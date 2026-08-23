@@ -219,6 +219,19 @@ not touch anything outside the worktree", "make local commits only", and "do not
 were never written by this project; the former framework's template is filling that in. dev-ralf states the
 same constraints itself, in the `$DEV_PROMPT` skeleton of `reference/dispatch.md`.
 
+### After this plan was written, the port source and this repository both widened
+
+The dev plugin's 0.22.0 added a commit-body contract to `$DEV_PROMPT`; in the same round this
+repository gained `B3` (measuring a body line in display columns) and `B8` (a bullet's noun ending)
+in `reasona.squash`, and `gh_pr` came to assemble the PR and issue body skeletons
+deterministically. The plan's structure is unchanged, but what PR 3 has to transcribe grew -- that
+section's §Design defines the detail.
+
+Only the direction needs noting here. Those contracts are **already in force without anything
+implemented here**, so they are not a premise of this plan but a condition this plan has to satisfy.
+`B8` in particular only records a violation and cannot repair it, which makes the prompt PR 3 builds
+the one place the contract is stated at all.
+
 ### Defect classes that disappear with the removal
 
 Implementing this here is not a feature addition but the structural removal of a class of defects.
@@ -357,7 +370,12 @@ one commit.
 - [ ] State the local-only rules: no push, no branch creation or switching, no issue creation, no PR
       creation or editing, no `gh` command, and the only output is a local commit in this worktree.
 - [ ] State the commit subject contract (`<type>: <subject>`) and its prohibitions: no issue-number
-      reference, no closing reference, no AI trailer.
+      reference, no closing reference, no AI trailer. The subject ends as a noun phrase and never
+      uses a declarative ending.
+- [ ] State the commit body contract alongside it: `- ` bullets only, one change per bullet, a noun
+      ending, and each line within 100 display columns. The authority for this contract is
+      `reasona.squash`'s `B3` and `B8`, and the prompt is where it is transcribed -- the two
+      places must never state different values.
 - [ ] Take the CI gate instruction from the configured value `reasona.ci_gate` already handles.
       Do not hardcode `make ci` as a string the way dev-ralf does. With nothing configured,
       substitute a generic sentence telling the role to run the project's own CI gate.
@@ -377,13 +395,36 @@ profile chooses; they are this pipeline's invariants, so code holds the single a
 The slot this PR fills is the slot the former framework's role template is filling today (see the background
 section, *Prompt pollution*). PR 5 and PR 6 use this builder when they convert their call sites.
 
+**The port source widened in the meantime.** The dev plugin's 0.22.0 added a commit-body contract to
+`$DEV_PROMPT` -- bullet form, one change per bullet, a noun ending, 100 display columns. In the same
+round `reasona.squash` gained the same contract as `B3` (display-column measurement) and `B8`
+(noun ending). So the prompt this PR builds must not carry the subject contract alone; it has to
+carry the body contract too, or it contradicts a contract this repository already enforces.
+
+**One upstream sentence is not ported, though.** `$DEV_PROMPT` says "your commit bodies ARE the
+squash message". In dev-ralf that is true -- its builder collects bullets from the bodies returned by
+`gh pr view --json commits`. In this repository it is false. The squash body comes from the `CHANGES`
+section `gh_pr.generate_pr_summary()` produces, and no path reads commit bodies. Porting that
+sentence verbatim would plant a false causal claim in the agent. What is written instead is the real
+reason to hold the contract: those commits are the material `_pr_summary_prompt` reads through
+`git log <base>..HEAD`, and an orderly summary needs orderly material.
+
+**With this PR missing, nowhere states the contract at all.** Today the former framework's role template fills
+in the commit-related instructions (with the wrong content), and PR 9 strips it out. If this builder
+does not carry the body contract in the meantime, `B8` only records a violation and cannot repair it
+(the basis for that disposition is `classify()` in `squash.py`), so a contract nobody was told about
+quietly collapses. There is a measured precedent -- declarative endings were 0% through 2026-06 and
+22% in August, and at that point nothing anywhere stated the rule.
+
 **Tests (positive + negative)**: the generated cycle-0 prompt carrying the worktree absolute path,
-the plan path, the PR title, and the checklist; the local-only rules and commit contract sentences
-present; the CI command filled from the configured value; the fix prompt carrying a finding's three
-fields verbatim; an addendum file appended when present and changing nothing when absent. On the
-negative path: the string `None` not leaking into the prompt when the CI command is unconfigured;
-the fix prompt not producing an empty finding list when there are no findings; no task server URL
-and no `owned_files` restriction anywhere in the prompt.
+the plan path, the PR title, and the checklist; the local-only rules and both the commit subject and
+body contract sentences present; the body limit the prompt states being the same value as
+`reasona.squash`'s (the test fails if the two diverge); the CI command filled from the configured
+value; the fix prompt carrying a finding's three fields verbatim; an addendum file appended when
+present and changing nothing when absent. On the negative path: the string `None` not leaking into
+the prompt when the CI command is unconfigured; the fix prompt not producing an empty finding list
+when there are no findings; no task server URL and no `owned_files` restriction anywhere in the
+prompt; the prompt not describing commit bodies as the squash message (false in this repository).
 
 **Rollback**: only new files are added and there is no call site, so reverting is one commit.
 

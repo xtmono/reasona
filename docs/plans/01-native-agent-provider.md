@@ -219,6 +219,31 @@ not touch anything outside the worktree", "make local commits only", and "do not
 were never written by this project; the former framework's template is filling that in. dev-ralf states the
 same constraints itself, in the `$DEV_PROMPT` skeleton of `reference/dispatch.md`.
 
+### Completion detection -- observation, not a report
+
+This is where the two sources diverge, and which side the native implementation takes is one of this
+plan's premises.
+
+the former framework starts a process and **returns at once** (`SpawnResult(pid, log_path, proc)`), then waits
+for the agent to report completion itself by calling `POST /tasks/<id>/complete`. If the agent dies
+without reporting, `handle_orphaned_task()` cleans up after the fact. dev-ralf **waits for the
+process to finish** and reads the exit code.
+
+This project already chose the latter. `legacy_dispatch.py`'s docstring records why -- the former framework's
+orphan-completion path raised on a non-serializable field and **left finished work standing in
+`claimed` forever**, which is why the completion decision moved back from task state to whether the
+artifact file exists.
+
+Reporting means one more channel that can break. Observation has no such channel -- a process must
+exit, and an exit code must exist. There is a side cost too. Reporting requires the task server to be
+alive, which is why `curl` usage, retry rules, and four kinds of rejection ride along in the prompt
+(the `completion_contract` under the background section, *Prompt pollution*). This project never
+reads that response, so all of it is waste, and the agent spends turns following the instruction.
+
+Process reaping points the same way. the former framework's watchdog sends `SIGTERM` -> 30s -> `SIGKILL` **to a
+single PID**, while dev-ralf reaps the whole process group with `killpg`. A grandchild such as a
+server a test started survives the former.
+
 ### After this plan was written, the port source and this repository both widened
 
 The dev plugin's 0.22.0 added a commit-body contract to `$DEV_PROMPT`; in the same round this
@@ -280,8 +305,18 @@ are not transcribed into a table here.
       wall-clock limit. It is a port of dev-ralf's `tools/run.py`, but as an in-process library
       function rather than a subprocess script. reasona's driver is already Python, so there is
       no reason for one more wrapper process.
-- [ ] Support both PIPE mode and PTY mode. PTY mode strips ANSI control characters and carriage
-      returns before writing to the output file.
+- [ ] **Accumulate bytes and decode only at a line boundary.** Do not call `decode` on every chunk
+      read. Both source implementations share this defect, and since most of this repository's
+      artifacts are Korean, porting it as-is inherits the corruption -- the measurement is defined in
+      §Design.
+- [ ] **Make PIPE the default mode and turn PTY on only when a tool requires it.** Which mode to use
+      is declared by the provider (PR 2); the runner follows the value it is given and never chooses
+      for itself.
+- [ ] PTY mode strips ANSI control characters and carriage returns before writing to the output file.
+      The ANSI stripping is done per line as well, for the same reason as the decoding.
+- [ ] **Set the window size explicitly when opening a PTY.** `openpty()` defaults to 0x0, and a tool
+      that asks for the width falls back to that or to 80 and folds its log. A folded log cannot be
+      undone by whatever parses it downstream.
 - [ ] Start the child with `start_new_session=True` so it leads its own process group, and reap
       grandchildren with `killpg` on timeout. Fall back to a direct `SIGKILL` only when the group
       kill fails.
@@ -302,14 +337,38 @@ its own. dev-ralf logs and reasona logs can sit in the same repository, and an i
 would make it impossible to tell which tool wrote a line. The output path convention is settled by
 PR 4.
 
+**The basis for line-boundary decoding is a measurement.** 340,000 Korean characters were streamed
+through the three paths of dev-ralf's `run.py` and the `U+FFFD` replacement characters counted.
+
+| Path | Corruption |
+|---|---|
+| PTY | **1642 characters** (about one in every 207) |
+| PIPE, default | 0 |
+| PIPE, `--merge-logs` | 0 |
+
+The cause is not PTY itself but calling `decode(errors="replace")` on **every chunk** read by
+`os.read(fd, 65536)`. A Korean character is 3 bytes, so one straddling a read boundary becomes a
+replacement character. PIPE reads 0 not because it is free of the defect but because it has fewer
+read boundaries (a pipe buffer is tens of KB, a PTY a few KB), and only the `--merge-logs` path
+buffers by line and is structurally safe. So this runner buffers by line regardless of mode.
+
+**The basis for making PIPE the default.** **Not one** the former framework adapter uses PTY (zero occurrences
+of `openpty` or `import pty` across the installed `adapters/`). They all use
+`stdout=log_file, stderr=STDOUT`. dev-ralf uses PTY because a human has to watch progress with
+`tail -f` and because `claude -p` buffers to the end without one -- but reasona's driver is not a
+human. Running roles that need no live rendering through a PTY only takes on the corruption above.
+PTY is turned on only for a tool that yields no output without it.
+
 The equivalent of `--live` is not ported. In dev-ralf that option exists to keep the default off so
 the LLM orchestrator cannot route around the jq extraction. A Python driver has nothing to route
 around, and one more option only widens the test matrix.
 
 **Tests (positive + negative)**: a normally exiting command's output landing in the file verbatim
 with its exit code passed through; ANSI sequences stripped in PTY mode; in merged mode, an stderr
-line wrapped as one JSON line while a long stdout line stays intact. On the negative path: a command
-past its limit reported as 124; a grandchild the child started not surviving the timeout; the
+line wrapped as one JSON line while a long stdout line stays intact; **`U+FFFD` at zero in both modes
+even when a large volume of Korean text is streamed so multi-byte characters straddle read
+boundaries** (without this test the corruption is silent); a terminal opened as a PTY reporting the
+width that was set. On the negative path: a command past its limit reported as 124; a grandchild the child started not surviving the timeout; the
 function returning within the drain grace period even when the child exits leaving an fd open; a
 missing executable reported as an exit code rather than an exception.
 
@@ -327,6 +386,10 @@ one commit.
       extraction. `claude` takes the `result` field of `type == "result"` out of stream-json,
       `opencode` strips merged log lines, `omp` strips transient-state lines, and for `ocr`
       everything left after removing the completion marker line is one JSON blob.
+- [ ] Do `claude`'s stream-json extraction **inside Python**. dev-ralf uses `render_claude.jq` and
+      the former framework a separate wrapper process (`claude_wrapper_script.py`), both detours that exist
+      because the orchestrator cannot handle JSON directly. That does not apply to this project, so
+      neither is ported.
 - [ ] Let each provider absorb the fact that the effort argument's name and accepted values differ
       per tool. `claude` takes `--effort`, `codex` takes `-c model_reasoning_effort=`, `opencode`
       takes `--variant`, `agy` takes `--effort`, and `omp` takes `--thinking`; `cursor` and `ocr`

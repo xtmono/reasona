@@ -227,10 +227,16 @@ in `reasona.squash`, and `gh_pr` came to assemble the PR and issue body skeleton
 deterministically. The plan's structure is unchanged, but what PR 3 has to transcribe grew -- that
 section's §Design defines the detail.
 
+Then the role invariants landed too. `reasona/role_preamble.py` owns the `dev`, `review`, and
+`doc` blocks, and all three entry points -- `pr_cycle`, `plan_compile`, and `plan/roles` -- pass
+through it. Wiring that up confirmed one thing: cycle-0 alone did not take that path, so **the only
+role that writes code and commits it was running without hearing anything about delegation, waiting,
+or scope**, and that was closed at the same time.
+
 Only the direction needs noting here. Those contracts are **already in force without anything
 implemented here**, so they are not a premise of this plan but a condition this plan has to satisfy.
-`B8` in particular only records a violation and cannot repair it, which makes the prompt PR 3 builds
-the one place the contract is stated at all.
+PR 3's scope therefore shrank -- the invariants are already there, and what is left is the **task
+description** the former framework's role template is still filling in.
 
 ### Defect classes that disappear with the removal
 
@@ -361,21 +367,21 @@ one commit.
 ## PR 3: Implement the role prompt scaffolding here
 
 **Items**:
-- [ ] Define in `reasona/agent/role_prompt.py` the preamble common to every role dispatch. It
-      says that the working path is confined to this unit's worktree, that the main checkout is not
-      read, and that the result is written to a named absolute path.
+- [ ] The common preamble **already exists, so do not build it again.**
+      `reasona/role_preamble.py` owns the `dev`, `review`, and `doc` invariant blocks, and
+      `pr_cycle`, `plan_compile`, and `plan/roles` already use it.
+      `reasona/agent/role_prompt.py` **consumes** that module and builds only the task-body
+      generator below.
+- [ ] Do not move `role_preamble.py` under `agent/`. `reasona/plan/` uses it, and `plan/`
+      importing `agent/` (the provider layer) stands the layering on its head. The package top level
+      is the right place for something both halves share.
 - [ ] Write the cycle-0 dev prompt builder. Base it on the `$DEV_PROMPT` skeleton of dev-ralf's
       `reference/dispatch.md`, but take everything specific to the target repository as arguments:
       the plan file path, the worktree relative path, the PR title, and that PR section's checklist.
-- [ ] State the local-only rules: no push, no branch creation or switching, no issue creation, no PR
-      creation or editing, no `gh` command, and the only output is a local commit in this worktree.
-- [ ] State the commit subject contract (`<type>: <subject>`) and its prohibitions: no issue-number
-      reference, no closing reference, no AI trailer. The subject ends as a noun phrase and never
-      uses a declarative ending.
-- [ ] State the commit body contract alongside it: `- ` bullets only, one change per bullet, a noun
-      ending, and each line within 100 display columns. The authority for this contract is
-      `reasona.squash`'s `B3` and `B8`, and the prompt is where it is transcribed -- the two
-      places must never state different values.
+- [ ] Do not rewrite the local-only rules or the commit subject and body contracts either.
+      `role_preamble`'s `dev` block already carries them as `LOCAL COMMITS ONLY`, `COMMIT SHAPE`,
+      and `GREEN BEFORE COMMIT`, and the body limit quotes `squash._BODY_LINE_LIMIT` with a test
+      binding the two values.
 - [ ] Take the CI gate instruction from the configured value `reasona.ci_gate` already handles.
       Do not hardcode `make ci` as a string the way dev-ralf does. With nothing configured,
       substitute a generic sentence telling the role to run the project's own CI gate.
@@ -386,10 +392,17 @@ one commit.
 - [ ] Allow an optional addendum file for cases needing per-profile extra instructions. With no
       file present, nothing is attached.
 
-**Design / cross-PR notes**: the structural constraints live in code rather than in a profile prompt
-file for compatibility. Prompt resolution today has only two layers, project and global, with no
-packaged default, so one more required prompt file would stop every existing installation at `ABORT`
-until the file is copied. Worktree confinement and the local-only rules are not the sort of thing a
+**Design / cross-PR notes**: **this PR's scope shrank after the plan was written.** The invariant
+blocks and their wiring already landed -- `role_preamble.py` owns the three kinds, and all three
+entry points, `pr_cycle`, `plan_compile`, and `plan/roles`, pass through it. What is left is the
+**task body** alone. Today cycle-0's task body is one verbatim plan section, and the task
+description -- what to implement, which PR of which plan this is, which CI gate to make pass -- is
+still being filled in by the former framework's role template. PR 9 strips that out, so this PR fills the slot.
+
+The structural constraints live in code rather than in a profile prompt file for compatibility.
+Prompt resolution today has only two layers, project and global, with no packaged default, so one
+more required prompt file would stop every existing installation at `ABORT` until the file is
+copied. Worktree confinement and the local-only rules are not the sort of thing a
 profile chooses; they are this pipeline's invariants, so code holds the single authority.
 
 The slot this PR fills is the slot the former framework's role template is filling today (see the background
@@ -417,10 +430,9 @@ quietly collapses. There is a measured precedent -- declarative endings were 0% 
 22% in August, and at that point nothing anywhere stated the rule.
 
 **Tests (positive + negative)**: the generated cycle-0 prompt carrying the worktree absolute path,
-the plan path, the PR title, and the checklist; the local-only rules and both the commit subject and
-body contract sentences present; the body limit the prompt states being the same value as
-`reasona.squash`'s (the test fails if the two diverge); the CI command filled from the configured
-value; the fix prompt carrying a finding's three fields verbatim; an addendum file appended when
+the plan path, the PR title, and the checklist; `role_preamble`'s `dev` block attached ahead of it
+and this PR not rewriting those sentences as its own copy (they must be identical to
+`role_preamble`'s strings); the CI command filled from the configured value; the fix prompt carrying a finding's three fields verbatim; an addendum file appended when
 present and changing nothing when absent. On the negative path: the string `None` not leaking into
 the prompt when the CI command is unconfigured; the fix prompt not producing an empty finding list
 when there are no findings; no task server URL and no `owned_files` restriction anywhere in the

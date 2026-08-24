@@ -93,7 +93,7 @@ reasona/
     dispatch.py                  single entry point: build argv, run, return exit code + diagnostics
     role_prompt.py               cycle-0 / fix-cycle task-body generators for the dev role
     env.py                       env-var filtering for a spawned agent process
-    worktree_guard.py            reverts a read-only role's worktree mutation, classifies it ERROR
+    worktree_guard.py            reverts a step's worktree mutation (reset --hard + clean -fd), classifies the whole step INCONCLUSIVE
   plan_compile.py             plan document -> validated PR units (dev's cycle-0 step, `only_index` for one unit)
   orchestrate.py              runs a whole plan: per-unit worktree + cycle-0 dispatch, dependency order, per-unit profile
   worktree.py                  one git worktree per PR unit, dev-0 through squash-merge/cleanup

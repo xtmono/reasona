@@ -74,12 +74,15 @@ from pathlib import Path
 
 from reasona import _shell, ci_gate, config_file, cycles_log, squash
 from reasona import gh_review as gh_review_mod
+from reasona.agent import worktree_guard
 from reasona.cycle_gate import (
     MAX_FINAL_PHASE_ROUNDS,
+    MAX_INCONCLUSIVE_ATTEMPTS,
     FixBudget,
     RecurrenceTracker,
     evaluate,
 )
+from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _head_sha, _missing_prompt_reason, _run_dev_fix, run_role
 from reasona.prompt_profile import resolve_prompt
@@ -588,24 +591,70 @@ def run_final_audit(
 
     dispatches: list[RoleRunResult] = []
     cycle = 0
+    # Counts consecutive `worktree_guard` trips on THIS step only -- kept
+    # separate from a genuine role-reported INCONCLUSIVE (see below, still
+    # refused outright: this stage is the last gate, and re-auditing an
+    # uncertain verification indefinitely is cheaper to simply refuse).
+    # A guard trip is different: it is an environment problem, the same
+    # "verification did not run" condition `MAX_INCONCLUSIVE_ATTEMPTS`
+    # already bounds for review/scan, so it earns the same bounded retry
+    # rather than an immediate fail (`worktree_guard`/PR 10).
+    guard_inconclusive = 0
     while True:
         cycle += 1
-        result = run_role_fn(
-            workdir=workdir, role="compliance",
-            title=f"{pr_title} -- final audit c{cycle}",
-            prompt=prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
-            )
+        # One snapshot/check pair for this step -- final_audit dispatches
+        # exactly one role, but a single-role step still gets its own pair
+        # rather than being skipped (`worktree_guard`/PR 10). `enforce()`
+        # runs in `finally` -- `run_role_fn` can raise `ModelUnavailableAbort`
+        # AFTER the dispatched agent already wrote to the worktree (the
+        # classification comes back only once the process exits), and the
+        # revert must still happen on that path.
+        guard_before = worktree_guard.capture(workdir)
+        result = None
+        try:
+            result = run_role_fn(
+                workdir=workdir, role="compliance",
+                title=f"{pr_title} -- final audit c{cycle}",
+                prompt=prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
+                )
+        finally:
+            guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+            if guard_result.violated and result is not None:
+                result.review_result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
+                result.error_detail = guard_result.detail
+                result.guard_tripped = True
         dispatches.append(result)
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
             role="final_audit", model=resolved["final_audit"].model,
             adapter=resolved["final_audit"].adapter, result=result.review_result,
+            error_detail=result.error_detail,
         )
         # Every cycle -- see `RecurrenceTracker.record_cycle`. The audit is a
         # single role, so it has no cross-reviewer convergence signal, and it
         # runs no recheck routing, so no `scope_exceeded` either: its only
         # available trigger is `observed_recurrence`.
         recurrence.record_cycle(result.review_result.must_fix)
+
+        if result.guard_tripped:
+            guard_inconclusive += 1
+            if guard_inconclusive >= MAX_INCONCLUSIVE_ATTEMPTS:
+                reason = (
+                    "final_audit: worktree guard tripped on every attempt "
+                    f"({guard_inconclusive}/{MAX_INCONCLUSIVE_ATTEMPTS}) -- {result.error_detail}"
+                )
+                cycles_log.record_decision(
+                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
+                    stage="final", cycle=cycle, action="abort", reason=reason,
+                )
+                return False, reason, dispatches
+            cycles_log.record_decision(
+                workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
+                stage="final", cycle=cycle, action="inconclusive_retry",
+                reason=f"worktree guard tripped, attempt {guard_inconclusive}/{MAX_INCONCLUSIVE_ATTEMPTS}",
+            )
+            continue
+        guard_inconclusive = 0  # a clean cycle -- the guard-trip streak is over
 
         decision = evaluate(
             result.review_result, budget, "final", recurrence,

@@ -82,6 +82,12 @@ class RoleRunResult:
     review_result: ReviewResult
     raw_output_path: Path
     error_detail: str | None = None
+    # Set by `_mark_guard_tripped()` when this dispatch's STEP (not
+    # necessarily this dispatch itself) tripped `worktree_guard` -- lets a
+    # caller (`run_final_audit()`'s own guard-retry budget) tell a
+    # guard-caused INCONCLUSIVE apart from one the role's own output
+    # produced, without inspecting `error_detail` text.
+    guard_tripped: bool = False
 
 
 class ModelUnavailableAbort(Exception):
@@ -187,14 +193,25 @@ def run_role(
     both into the same abort, which is the right gate decision and a useless
     diagnostic on its own.
 
-    Also `ERROR`, before the output file is even checked, when a role that
-    is NOT allowed to write (`reasona.agent.worktree_guard`) changed
-    the worktree anyway -- reverted first, then classified `ERROR` rather
-    than trusting whatever it reported (PR 8, docs/plans/01-native-agent-
-    provider.md -- `## Open decisions (human)` -> `guard-action`). Every
-    role now runs directly in the unit's own worktree with no nested
-    isolation layer underneath it, so this is the one thing standing
-    between a misbehaving review/scan/audit role and a real commit.
+    **This function no longer guards the worktree itself.** PR 8 had it
+    capture/enforce `reasona.agent.worktree_guard` around every single
+    dispatch; PR 10 (docs/plans/01-1-model-spec-parser.md) moved that pair
+    to STEP scope instead -- dev-ralf 0.25.0's own contract, one
+    snapshot/check pair per step (one dispatch, or one batch of dispatches
+    sharing the worktree), not one per `run_role()` call. A per-dispatch
+    guard was only ever correct while a step's dispatches ran strictly
+    sequentially; the moment two read-only roles share a worktree
+    concurrently (PR 9), one role's "after" snapshot would contain the
+    other's still-running activity. The caller now owns
+    `worktree_guard.capture()`/`worktree_guard.enforce()` around the WHOLE
+    step -- see `run_pr_cycle()`'s review/recheck/scan batches and
+    `reasona.final_phase.run_final_audit()`'s single-role step -- and,
+    on a trip, marks every `RoleRunResult` the step produced (not just the
+    dispatch that happened to trip it) `RoleStatus.INCONCLUSIVE` rather
+    than `ERROR`, since there is no way to attribute a mid-batch write to
+    one of several dispatches sharing one worktree. `dev`/escalated-dev
+    dispatches are never wrapped -- they are the one role kind meant to
+    write.
 
     `label`, when given, distinguishes this dispatch's raw-output/log
     filenames and its `RoleRunResult.role` (so `cycles_log` records each
@@ -265,24 +282,12 @@ def run_role(
     if raw_output_path.exists():
         raw_output_path.unlink()
 
-    guard_before = None if worktree_guard.role_may_write(role) else worktree_guard.capture(workdir)
-
     dispatch = agent_dispatch.run_role(
         role=role,
         prompt=_build_role_description(prompt, raw_output_path, role),
         model=model, workdir=workdir, log_path=log_path,
         tracker=tracker, tracker_key=(tracker_key or file_key),
     )
-
-    if guard_before is not None:
-        guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
-        if guard_result.violated:
-            return RoleRunResult(
-                role=file_key, cycle=cycle,
-                review_result=ReviewResult(role_status=RoleStatus.ERROR),
-                raw_output_path=raw_output_path,
-                error_detail=guard_result.detail,
-            )
 
     # PR 4's classification (`reasona.agent.dispatch.classify_dispatch`)
     # is the hard blocker -- a marker match or a second consecutive empty
@@ -343,6 +348,41 @@ def run_role(
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail,
     )
+
+
+def _with_guard_detail(reason: str, guard_result: worktree_guard.GuardResult) -> str:
+    """`cycle_gate.evaluate()`'s generic "inconclusive retry budget
+    exhausted" reason says nothing about WHY verification never ran -- when
+    THIS cycle's own step tripped `worktree_guard`, name that and the
+    guard's own `detail` so an aborted unit's cause is diagnosable from the
+    `CycleResult.reason` string alone, without having to cross-reference
+    `cycles_log`'s per-dispatch `error_detail`. Matches the detail
+    `reasona.final_phase.run_final_audit()` already gives on its own
+    guard-exhaustion abort. A no-op when this cycle's step did not trip the
+    guard -- an ordinary role-reported INCONCLUSIVE keeps its plain reason.
+    """
+    if not guard_result.violated:
+        return reason
+    return f"{reason} -- last cycle's worktree guard trip: {guard_result.detail}"
+
+
+def _mark_guard_tripped(results: list[RoleRunResult], detail: str) -> None:
+    """A tripped step untrusts EVERY role dispatched inside it, not just
+    whichever dispatch happened to trip the check -- `worktree_guard`'s own
+    module docstring: "there is no way to attribute a mid-batch write to
+    one of N ... processes sharing the same worktree." Overwrites each
+    result's `review_result` with a bare `INCONCLUSIVE` (never `ERROR` --
+    `cycle_gate.evaluate()` treats the two very differently: `ERROR` is a
+    hard `abort`, `INCONCLUSIVE` gets the same bounded retry a role's own
+    uncertain verification already gets), discarding whatever findings the
+    role actually reported -- a role that ran inside a worktree another
+    role's write may have altered cannot be trusted to have reviewed the
+    code this unit actually shipped.
+    """
+    for result in results:
+        result.review_result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
+        result.error_detail = detail
+        result.guard_tripped = True
 
 
 def _render_findings(findings) -> list[str]:
@@ -1120,12 +1160,32 @@ def run_pr_cycle(
                 # single configured recheck reviewer degenerates to today's
                 # one dispatch automatically.
                 rechecks = resolved.get("recheck_all") or [resolved["recheck"]]
-                dispatched, correction_results = _dispatch_reviewer_set(
-                    workdir=workdir, pr_title=pr_title,
-                    prompt=_build_recheck_prompt(recheck_profile_prompt, pending_confirm),
-                    models=rechecks, title_suffix="recheck",
-                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                )
+                # One snapshot/check pair for the WHOLE recheck batch --
+                # every reviewer `_dispatch_reviewer_set()` dispatches plus
+                # its own evidence-correction re-queries -- not one per
+                # dispatch inside it (`worktree_guard`/PR 10). `enforce()`
+                # runs in `finally` -- `_dispatch_reviewer_set()` can raise
+                # `ModelUnavailableAbort` partway through a multi-reviewer
+                # fan-out (one reviewer already dispatched and possibly
+                # wrote to the worktree, the next one hard-blocked), and the
+                # revert must still happen on that path, not only when the
+                # batch returns normally.
+                guard_before = worktree_guard.capture(workdir)
+                dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+                correction_results: list[RoleRunResult] = []
+                try:
+                    dispatched, correction_results = _dispatch_reviewer_set(
+                        workdir=workdir, pr_title=pr_title,
+                        prompt=_build_recheck_prompt(recheck_profile_prompt, pending_confirm),
+                        models=rechecks, title_suffix="recheck",
+                        rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                    )
+                finally:
+                    guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+                    if guard_result.violated:
+                        _mark_guard_tripped(
+                            [r for r, _ in dispatched] + correction_results, guard_result.detail,
+                        )
                 role_results.extend(correction_results)
                 for r, m in dispatched:
                     role_results.append(r)
@@ -1153,11 +1213,29 @@ def run_pr_cycle(
                 # primary one, merging both verdicts through
                 # finding_adapter.merge") -- no special case needed for it.
                 reviewers = resolved.get("review_all") or [resolved["review"]]
-                dispatched, correction_results = _dispatch_reviewer_set(
-                    workdir=workdir, pr_title=pr_title, prompt=review_profile_prompt,
-                    models=reviewers, title_suffix="review",
-                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                )
+                # One snapshot/check pair for the WHOLE initial reviewer
+                # batch (every `review_all` reviewer plus its own
+                # evidence-correction re-queries), not one per dispatch
+                # inside it (`worktree_guard`/PR 10). `enforce()` runs in
+                # `finally` -- see the recheck branch above for why: a
+                # `ModelUnavailableAbort` raised by a LATER reviewer in this
+                # same fan-out must not skip the revert of whatever an
+                # EARLIER reviewer already left in the worktree.
+                guard_before = worktree_guard.capture(workdir)
+                dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+                correction_results: list[RoleRunResult] = []
+                try:
+                    dispatched, correction_results = _dispatch_reviewer_set(
+                        workdir=workdir, pr_title=pr_title, prompt=review_profile_prompt,
+                        models=reviewers, title_suffix="review",
+                        rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                    )
+                finally:
+                    guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+                    if guard_result.violated:
+                        _mark_guard_tripped(
+                            [r for r, _ in dispatched] + correction_results, guard_result.detail,
+                        )
                 role_results.extend(correction_results)
                 for r, m in dispatched:
                     role_results.append(r)
@@ -1219,8 +1297,11 @@ def run_pr_cycle(
                 # rather than collapsing into FAIL -- `orchestrate.py` maps
                 # it to a `blocked` unit outcome, not `failed` (§3.7.11.1).
                 verdict = "ABORT" if decision.action == "abort" else "FAIL"
+                reason = decision.reason
+                if decision.action == "abort":
+                    reason = _with_guard_detail(reason, guard_result)
                 return CycleResult(
-                    verdict=verdict, stage="review", reason=decision.reason,
+                    verdict=verdict, stage="review", reason=reason,
                     review_cycles=cycle, role_results=role_results,
                 )
             if decision.action == "inconclusive_retry":
@@ -1282,50 +1363,77 @@ def run_pr_cycle(
         scan_route_full = False
         while True:
             cycle += 1
-            if docs_only:
-                # SKIPPED, not dispatched -- a clean pass with zero findings
-                # is the correct input to `merge()` below (never blocks,
-                # never counts as INCONCLUSIVE).
-                bugbot_result = RoleRunResult(
-                    role="bugbot", cycle=cycle,
-                    review_result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=[]),
-                    raw_output_path=Path("/dev/null"),
-                )
-            else:
-                bugbot_result = run_role_fn(
-                    workdir=workdir, role="bugbot", title=f"{pr_title} -- bugbot c{cycle}",
-                    prompt=bugbot_prompt + scope_suffix, model=resolved["bugbot"], rundir=rundir, cycle=cycle,
+            # One snapshot/check pair for the WHOLE bugbot+compliance batch
+            # -- both scanners plus their own evidence-correction
+            # re-queries -- not one per dispatch inside it
+            # (`worktree_guard`/PR 10). Captured even on a `docs_only`
+            # cycle (bugbot is SKIPPED, not dispatched, but compliance
+            # always runs) -- a no-op capture/enforce pair around a
+            # dispatch-free bugbot is harmless. `enforce()` runs in
+            # `finally` -- see the review branches above: a
+            # `ModelUnavailableAbort` from compliance's dispatch must not
+            # skip reverting whatever bugbot's already-completed dispatch
+            # left behind.
+            guard_before = worktree_guard.capture(workdir)
+            bugbot_result: RoleRunResult | None = None
+            compliance_result: RoleRunResult | None = None
+            bugbot_corrections: list[RoleRunResult] = []
+            compliance_corrections: list[RoleRunResult] = []
+            try:
+                if docs_only:
+                    # SKIPPED, not dispatched -- a clean pass with zero
+                    # findings is the correct input to `merge()` below
+                    # (never blocks, never counts as INCONCLUSIVE).
+                    bugbot_result = RoleRunResult(
+                        role="bugbot", cycle=cycle,
+                        review_result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=[]),
+                        raw_output_path=Path("/dev/null"),
                     )
-            compliance_result = run_role_fn(
-                workdir=workdir, role="compliance", title=f"{pr_title} -- compliance c{cycle}",
-                prompt=compliance_prompt + scope_suffix, model=resolved["compliance"], rundir=rundir, cycle=cycle,
+                else:
+                    bugbot_result = run_role_fn(
+                        workdir=workdir, role="bugbot", title=f"{pr_title} -- bugbot c{cycle}",
+                        prompt=bugbot_prompt + scope_suffix, model=resolved["bugbot"], rundir=rundir, cycle=cycle,
+                        )
+                compliance_result = run_role_fn(
+                    workdir=workdir, role="compliance", title=f"{pr_title} -- compliance c{cycle}",
+                    prompt=compliance_prompt + scope_suffix, model=resolved["compliance"], rundir=rundir, cycle=cycle,
+                    )
+                # worker.md scopes the *Incomplete evidence* re-query to
+                # review only -- its own bugbot/compliance are external
+                # skills with a KV wire shape that never carries
+                # contract/scenario/fix at all ("not a bug to work around
+                # here"). This project's own `rust-dev` profile asks
+                # bugbot/compliance for the SAME `||` text contract as
+                # review (parse_role_output()'s own docstring: "the wire
+                # shape is a property of the PROMPT, not the role"), so
+                # unlike dev-ralf's scan stage, this one CAN produce an
+                # incomplete MUST_FIX -- applying the same correction round
+                # here is the faithful adaptation, not an extension beyond
+                # worker.md's intent.
+                bugbot_corrections = [] if docs_only else _correct_incomplete_evidence(
+                    workdir=workdir, pr_title=pr_title, role="bugbot",
+                    findings=bugbot_result.review_result.must_fix, model=resolved["bugbot"],
+                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                 )
+                compliance_corrections = _correct_incomplete_evidence(
+                    workdir=workdir, pr_title=pr_title, role="compliance",
+                    findings=compliance_result.review_result.must_fix, model=resolved["compliance"],
+                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                )
+            finally:
+                guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+                if guard_result.violated:
+                    _mark_guard_tripped(
+                        [r for r in (bugbot_result, compliance_result) if r is not None]
+                        + bugbot_corrections + compliance_corrections,
+                        guard_result.detail,
+                    )
             role_results.extend((bugbot_result, compliance_result))
             if not docs_only:
                 _log("scan", cycle, bugbot_result, resolved["bugbot"])
             _log("scan", cycle, compliance_result, resolved["compliance"])
-            # worker.md scopes the *Incomplete evidence* re-query to review
-            # only -- its own bugbot/compliance are external skills with a
-            # KV wire shape that never carries contract/scenario/fix at all
-            # ("not a bug to work around here"). This project's own
-            # `rust-dev` profile asks bugbot/compliance for the SAME `||`
-            # text contract as review (parse_role_output()'s own docstring:
-            # "the wire shape is a property of the PROMPT, not the role"),
-            # so unlike dev-ralf's scan stage, this one CAN produce an
-            # incomplete MUST_FIX -- applying the same correction round
-            # here is the faithful adaptation, not an extension beyond
-            # worker.md's intent.
-            if not docs_only:
-                role_results.extend(_correct_incomplete_evidence(
-                    workdir=workdir, pr_title=pr_title, role="bugbot",
-                    findings=bugbot_result.review_result.must_fix, model=resolved["bugbot"],
-                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                ))
-            role_results.extend(_correct_incomplete_evidence(
-                workdir=workdir, pr_title=pr_title, role="compliance",
-                findings=compliance_result.review_result.must_fix, model=resolved["compliance"],
-                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-            ))
+            role_results.extend(bugbot_corrections)
+            role_results.extend(compliance_corrections)
             merged = merge(bugbot_result.review_result, compliance_result.review_result)
             # worker.md's *Merge scans & fix loop*: "the SAME
             # `finding_merge.py merge` call as reviewers, with
@@ -1358,8 +1466,11 @@ def run_pr_cycle(
                 # distinct from FAIL so `orchestrate.py` can report a
                 # `blocked` unit outcome rather than `failed`.
                 verdict = "ABORT" if decision.action == "abort" else "FAIL"
+                reason = decision.reason
+                if decision.action == "abort":
+                    reason = _with_guard_detail(reason, guard_result)
                 return CycleResult(
-                    verdict=verdict, stage="scan", reason=decision.reason,
+                    verdict=verdict, stage="scan", reason=reason,
                     review_cycles=review_cycles_used, scan_cycles=cycle, role_results=role_results,
                 )
             if decision.action == "inconclusive_retry":

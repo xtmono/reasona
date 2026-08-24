@@ -176,6 +176,103 @@ def test_audit_findings_spend_the_final_stage_budget(tmp_path, rust_dev_prompts)
     assert budget.review_cycles == 0  # the audit spends its OWN stage
 
 
+# --- final audit: worktree guard, single-role step -------------------------
+
+
+def _run_git(*args, cwd):
+    subprocess.run(list(args), cwd=str(cwd), check=True, capture_output=True, text=True)
+
+
+def _init_repo(path: Path) -> None:
+    _run_git("git", "init", "-q", cwd=path)
+    _run_git("git", "config", "user.email", "t@t.test", cwd=path)
+    _run_git("git", "config", "user.name", "t", cwd=path)
+    (path / "a.txt").write_text("original\n")
+    _run_git("git", "add", "-A", cwd=path)
+    _run_git("git", "commit", "-q", "-m", "init", cwd=path)
+
+
+def test_final_audit_single_role_step_still_gets_its_own_guard_pair(tmp_path, rust_dev_prompts, monkeypatch):
+    """final_audit dispatches exactly one role, but it is still a STEP --
+    it gets its own snapshot/check pair rather than being skipped because
+    there is only one dispatch to bracket (PR 10)."""
+    _init_repo(tmp_path)
+    from reasona.agent import worktree_guard
+
+    enforce_calls = {"n": 0}
+    real_enforce = worktree_guard.enforce
+
+    def _counting_enforce(*, workdir, before):
+        enforce_calls["n"] += 1
+        return real_enforce(workdir=workdir, before=before)
+
+    monkeypatch.setattr(final_phase.worktree_guard, "enforce", _counting_enforce)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, _, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True
+    assert len(dispatches) == 1
+    assert enforce_calls["n"] == 1
+
+
+def test_final_audit_guard_trip_is_inconclusive_not_error_and_retries(tmp_path, rust_dev_prompts):
+    """A guard trip on the audit's own step is classified INCONCLUSIVE, not
+    ERROR, produces no Finding, and -- unlike an ordinary role-reported
+    INCONCLUSIVE, which this stage still refuses to retry -- gets a bounded
+    retry of the SAME step; a clean re-run recovers to PASS."""
+    _init_repo(tmp_path)
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (Path(workdir) / "rogue.txt").write_text("written by final_audit\n")
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True
+    assert not (tmp_path / "rogue.txt").exists()  # clean -fd caught it
+    assert len(dispatches) == 2  # tripped attempt, then a clean retry
+    tripped = dispatches[0]
+    assert tripped.review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert tripped.review_result.role_status is not RoleStatus.ERROR
+    assert tripped.review_result.findings == []
+    assert tripped.guard_tripped is True
+
+
+def test_final_audit_guard_trip_exhausts_its_budget_and_aborts_naming_the_step(tmp_path, rust_dev_prompts):
+    _init_repo(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        (Path(workdir) / "rogue.txt").write_text("written by final_audit\n")
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is False
+    assert "final_audit" in reason
+    assert len(dispatches) == 3  # MAX_INCONCLUSIVE_ATTEMPTS, all guard-tripped
+    assert all(d.guard_tripped for d in dispatches)
+    assert all(d.review_result.role_status is RoleStatus.INCONCLUSIVE for d in dispatches)
+    assert not (tmp_path / "rogue.txt").exists()
+
+
 # --- composition ------------------------------------------------------------
 
 def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),

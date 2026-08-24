@@ -546,7 +546,15 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     assert r.error_detail is None
 
 
-# --- PR 8: worktree guard for read-only roles --------------------------------
+# --- worktree guard moved to STEP scope (PR 10) -----------------------------
+# PR 8 had `pr_cycle.run_role()` capture/enforce `worktree_guard` itself,
+# around every single dispatch; PR 10 moves that pair to the CALLER, once
+# per step (`run_pr_cycle()`'s review/recheck/scan batches,
+# `final_phase.run_final_audit()`'s single-role step) instead of once per
+# dispatch. `run_role()` itself no longer inspects or reverts the worktree
+# at all -- see tests/agent/test_worktree_guard.py for the guard module's
+# own revert/clean-fd/retry behavior, and tests/test_pr_cycle.py /
+# tests/test_final_phase.py for the step-scoped integration.
 
 def _init_git_repo(path):
     import subprocess
@@ -560,7 +568,11 @@ def _init_git_repo(path):
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(path), check=True)
 
 
-def test_a_read_only_role_that_mutates_a_tracked_file_is_reverted_and_errored(tmp_path):
+def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
+    """A read-only role's dispatch mutating the worktree is no longer
+    reverted or reclassified BY `run_role()` -- that pair now brackets the
+    whole STEP, one layer up, so a single `run_role()` call passes the
+    mutation straight through untouched."""
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
@@ -582,9 +594,9 @@ def test_a_read_only_role_that_mutates_a_tracked_file_is_reverted_and_errored(tm
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
-    assert r.review_result.role_status.value == "ERROR"
-    assert "reverted" in r.error_detail
-    assert (repo / "a.txt").read_text() == "original\n"
+    assert r.review_result.gate() == "PASS"
+    assert r.error_detail is None
+    assert (repo / "a.txt").read_text() == "mutated by a reviewer\n"
 
 
 def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_path):

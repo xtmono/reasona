@@ -1,5 +1,8 @@
+import subprocess
 from pathlib import Path
 
+from reasona.agent import worktree_guard
+from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS
 from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _build_role_description, _is_docs_only, run_pr_cycle
@@ -237,6 +240,289 @@ def test_is_docs_only_true_when_every_file_matches():
 
 def test_is_docs_only_false_with_any_source_file():
     assert not _is_docs_only(["docs/a.md", "src/a.rs"])
+
+
+# --- worktree guard: step scope, untrust-the-whole-step, retry+abort -------
+
+
+def _run(*args, cwd):
+    subprocess.run(list(args), cwd=str(cwd), check=True, capture_output=True, text=True)
+
+
+def _init_repo(path: Path) -> None:
+    _run("git", "init", "-q", cwd=path)
+    _run("git", "config", "user.email", "t@t.test", cwd=path)
+    _run("git", "config", "user.name", "t", cwd=path)
+    (path / "a.txt").write_text("original\n")
+    _run("git", "add", "-A", cwd=path)
+    _run("git", "commit", "-q", "-m", "init", cwd=path)
+
+
+def test_guard_captures_once_per_step_not_once_per_dispatch(tmp_path, rust_dev_prompts, monkeypatch):
+    """A two-reviewer FULL cycle plus a bugbot+compliance scan is FOUR role
+    dispatches, but only TWO steps (the reviewer batch, the scan batch) --
+    `worktree_guard.enforce()` (one snapshot/check pair's own "check" half)
+    must be called once per STEP, not once per dispatch (PR 10's own move
+    from dispatch scope to step scope).
+    """
+    _init_repo(tmp_path)
+    enforce_calls = {"n": 0}
+    real_enforce = worktree_guard.enforce
+
+    def _counting_enforce(*, workdir, before):
+        enforce_calls["n"] += 1
+        return real_enforce(workdir=workdir, before=before)
+
+    monkeypatch.setattr(worktree_guard, "enforce", _counting_enforce)
+
+    resolved = dict(_RESOLVED)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "sonnet", "claude", "high", "flag"),
+    ]
+    script = [
+        parse_text_contract(PASS_TEXT),  # reviewer
+        parse_text_contract(PASS_TEXT),  # reviewer_2
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PASS_TEXT),  # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    # one for the reviewer batch (2 dispatches) + one for the scan batch
+    # (2 dispatches) -- FOUR role dispatches, TWO steps.
+    assert enforce_calls["n"] == 2
+
+
+def test_guard_never_wraps_the_dev_fix_dispatch(tmp_path, rust_dev_prompts, monkeypatch):
+    """`dev`/escalated-dev is the one role kind meant to write -- its own
+    fix dispatch must never sit inside a `capture()`/`enforce()` pair."""
+    _init_repo(tmp_path)
+    enforce_calls = {"n": 0}
+    real_enforce = worktree_guard.enforce
+
+    def _counting_enforce(*, workdir, before):
+        enforce_calls["n"] += 1
+        return real_enforce(workdir=workdir, before=before)
+
+    monkeypatch.setattr(worktree_guard, "enforce", _counting_enforce)
+
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1: FIX_REQUIRED
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix -- must NOT be guard-wrapped
+        parse_text_contract(PASS_TEXT),  # review c2: PASS
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PASS_TEXT),  # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    # review c1 (1) + review c2 (1) + scan (1) = 3 steps -- the dev fix
+    # dispatch in between contributes none.
+    assert enforce_calls["n"] == 3
+
+
+def test_review_step_guard_trip_untrusts_every_role_in_the_step(tmp_path, rust_dev_prompts):
+    """One of two reviewers writes into the worktree mid-step; the OTHER
+    reviewer's perfectly clean MUST_FIX report is discarded too -- "there
+    is no way to attribute a mid-batch write to one of N ... processes
+    sharing the same worktree" (worktree_guard's own module docstring).
+    The step is classified INCONCLUSIVE, never ERROR, and produces no
+    Finding; the NEXT cycle (nothing left to trip) recovers to PASS.
+    """
+    _init_repo(tmp_path)
+    resolved = dict(_RESOLVED)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "sonnet", "claude", "high", "flag"),
+    ]
+    calls = {"n": 0}
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+        calls["n"] += 1
+        if role != "reviewer":
+            # bugbot/compliance -- never touch the worktree, always clean.
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if cycle == 1 and label == "reviewer":
+            # this one dispatch is the entire violation -- but the OTHER
+            # reviewer in the SAME step gets untrusted too.
+            (Path(workdir) / "rogue.txt").write_text("written by a read-only role\n")
+        result = parse_text_contract(MUST_FIX_TEXT) if cycle == 1 else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 2  # cycle 1 tripped and retried, cycle 2 was clean
+    assert not (tmp_path / "rogue.txt").exists()  # clean -fd caught it
+
+    cycle1_reviewers = [
+        r for r in result.role_results if r.cycle == 1 and r.role in ("reviewer", "reviewer_2")
+    ]
+    assert len(cycle1_reviewers) == 2
+    for r in cycle1_reviewers:
+        assert r.review_result.role_status is RoleStatus.INCONCLUSIVE
+        assert r.review_result.role_status is not RoleStatus.ERROR
+        assert r.review_result.findings == []  # the MUST_FIX it reported is discarded
+        assert r.guard_tripped is True
+        assert r.error_detail  # the guard's own detail, recorded
+
+
+def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_path, rust_dev_prompts):
+    """A step that trips the guard EVERY cycle exhausts the same
+    three-attempt INCONCLUSIVE budget review/scan already carry
+    (`MAX_INCONCLUSIVE_ATTEMPTS`) and aborts -- naming the stage it
+    aborted in -- rather than retrying forever."""
+    _init_repo(tmp_path)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+        (Path(workdir) / "rogue.txt").write_text("written by a read-only role\n")
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "ABORT"
+    assert result.stage == "review"
+    # MAX_INCONCLUSIVE_ATTEMPTS retries, then the abort itself on the next
+    # cycle -- `test_cycle_gate.test_inconclusive_retries_then_aborts()`
+    # shows the same "N retries, abort on attempt N+1" shape.
+    assert result.review_cycles == MAX_INCONCLUSIVE_ATTEMPTS + 1
+    assert not (tmp_path / "rogue.txt").exists()
+    # the generic cycle_gate reason alone doesn't say WHY verification
+    # never ran -- the guard's own detail must be diagnosable from the
+    # abort reason string itself, matching final_audit's own detail level.
+    assert "worktree guard trip" in result.reason
+    assert "reverted" in result.reason
+
+
+def test_a_clean_step_records_no_guard_trip(tmp_path, rust_dev_prompts):
+    script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    assert all(not r.guard_tripped for r in result.role_results)
+
+
+def test_recheck_step_guard_trip_untrusts_every_role_in_the_batch(tmp_path, rust_dev_prompts):
+    """The BOUNDED recheck branch is a SEPARATE code path from the FULL
+    review branch above -- both need their own guard pair, not just FULL.
+    A fix that lands entirely inside the finding's own file routes the next
+    cycle BOUNDED; the recheck dispatch that follows trips the guard, gets
+    classified INCONCLUSIVE (never ERROR) with no Finding, and retries the
+    SAME recheck step; a clean re-run recovers to PASS."""
+    _init_repo(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs", cwd=tmp_path)
+
+    recheck_dispatches = {"n": 0}
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+        if role == "backend":
+            # the fix touches EXACTLY the finding's own file -> BOUNDED
+            (Path(workdir) / "src" / "a.rs").write_text("fixed\n")
+            _run("git", "add", "-A", cwd=workdir)
+            _run("git", "commit", "-q", "-m", "fix", cwd=workdir)
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=Path("/dev/null"),
+            )
+        if role != "reviewer":  # bugbot/compliance -- never touch the worktree
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if cycle == 1:
+            # the initial FULL review: MUST_FIX on src/a.rs
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(MUST_FIX_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        # the BOUNDED recheck dispatch(es) -- trip the guard on the FIRST one
+        recheck_dispatches["n"] += 1
+        if recheck_dispatches["n"] == 1:
+            (Path(workdir) / "rogue.txt").write_text("written during recheck\n")
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "PASS"
+    assert not (tmp_path / "rogue.txt").exists()  # clean -fd caught it
+    tripped_recheck = [
+        r for r in result.role_results if r.role == "reviewer" and r.cycle == 2
+    ]
+    assert len(tripped_recheck) == 1
+    r = tripped_recheck[0]
+    assert r.review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert r.review_result.role_status is not RoleStatus.ERROR
+    assert r.review_result.findings == []
+    assert r.guard_tripped is True
+
+
+def test_scan_step_guard_trip_marks_bugbot_and_compliance_individually(tmp_path, rust_dev_prompts):
+    """The scan batch's guard trip must be visible on EACH dispatched
+    role's own `RoleRunResult` (bugbot, compliance, and any evidence-
+    correction re-query), not just observable indirectly through how many
+    times `enforce()` was called."""
+    _init_repo(tmp_path)
+    tripped_once = {"n": 0}
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+        if role == "reviewer":
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if role == "bugbot" and cycle == 1:
+            tripped_once["n"] += 1
+            (Path(workdir) / "rogue.txt").write_text("written by bugbot\n")
+        result = parse_text_contract(MUST_FIX_TEXT) if cycle == 1 else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "PASS"
+    assert tripped_once["n"] == 1
+    assert not (tmp_path / "rogue.txt").exists()  # clean -fd caught it
+
+    cycle1_scanners = [
+        r for r in result.role_results if r.cycle == 1 and r.role in ("bugbot", "compliance")
+    ]
+    assert len(cycle1_scanners) == 2
+    for r in cycle1_scanners:
+        assert r.review_result.role_status is RoleStatus.INCONCLUSIVE
+        assert r.review_result.role_status is not RoleStatus.ERROR
+        assert r.review_result.findings == []  # the MUST_FIX each reported is discarded
+        assert r.guard_tripped is True
+        assert r.error_detail
 
 
 def test_is_docs_only_false_with_no_declared_files():

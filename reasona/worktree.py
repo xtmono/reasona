@@ -52,6 +52,14 @@ docs/plans/01-native-agent-provider.md, a third entry --
 ensure_legacy_yaml()` at the end of this function -- kept `.legacy/
 legacy.yaml` seeded in every worktree too; nothing dispatched through
 `reasona.agent.dispatch` reads that file, so both are gone.)
+
+**`make-plan` gets a worktree of its own too, and it is NOT a unit
+worktree.** `ensure_run_worktree()`/`remove_run_worktree()` below are a
+sibling pair over the same shared internals (`_create_worktree_or_raise()`,
+`_remove_worktree()`), keyed by plan name alone because `make-plan` has no
+PR units to key a stage on. See `ensure_run_worktree()`'s own docstring for
+why its path and branch both carry a fixed `_run` segment rather than
+stopping at the plan name.
 """
 
 from __future__ import annotations
@@ -102,6 +110,55 @@ def _sync_reasona_config(workdir: Path, path: Path) -> None:
             shutil.copy(src, dst)
 
 
+def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str, label: str) -> None:
+    """Shared `git worktree add` + config sync used by both
+    `ensure_unit_worktree()` and `ensure_run_worktree()`. `label` is only
+    for the error message; it identifies which caller's request failed.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A fetch failure here is not fatal -- `base` may already be resolvable
+    # locally (a plain branch name, not a remote-tracking ref), and the
+    # worktree-add call below is the real, authoritative check.
+    _shell.run(
+        ["git", "fetch", base.split("/", 1)[0] if "/" in base else "origin"], workdir, timeout=180,
+    )
+    code, out, err = _shell.run(
+        ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,
+    )
+    if code != 0:
+        # `path.parent.mkdir()` above may have just created directories that
+        # a failed `worktree add` never populated -- clean those back up so
+        # a rejected non-git/non-empty target is left exactly as it was.
+        _cleanup_empty_ancestors(path.parent, workdir)
+        raise RuntimeError(f"git worktree add failed for {label}: {(err or out).strip()[:300]}")
+    _sync_reasona_config(workdir, path)
+
+
+def _cleanup_empty_ancestors(start: Path, stop: Path) -> None:
+    """Best-effort: remove directories `path.parent.mkdir(parents=True, ...)`
+    may have just created, walking up from `start` while each is still
+    empty, and never past `stop` (the target `workdir` itself). Stops the
+    moment a directory is non-empty -- one that pre-existed (e.g. holds a
+    sibling unit's worktree) is left alone.
+    """
+    current = start
+    stop = stop.resolve()
+    while current.resolve() != stop:
+        try:
+            current.rmdir()
+        except OSError:
+            return
+        current = current.parent
+
+
+def _remove_worktree(workdir: Path, path: Path, branch: str) -> None:
+    """Shared teardown used by both `remove_unit_worktree()` and
+    `remove_run_worktree()`."""
+    _reap_worktree_processes(path)
+    _shell.run(["git", "worktree", "remove", "--force", str(path)], workdir, timeout=60)
+    _shell.run(["git", "branch", "-D", branch], workdir, timeout=30)
+
+
 def ensure_unit_worktree(
     workdir: str | Path, plan_name: str, stage_name: str, *, base: str = "origin/main",
 ) -> tuple[Path, str]:
@@ -124,19 +181,7 @@ def ensure_unit_worktree(
         _sync_reasona_config(workdir, path)
         return path, branch
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # A fetch failure here is not fatal -- `base` may already be resolvable
-    # locally (a plain branch name, not a remote-tracking ref), and the
-    # worktree-add call below is the real, authoritative check.
-    _shell.run(
-        ["git", "fetch", base.split("/", 1)[0] if "/" in base else "origin"], workdir, timeout=180,
-    )
-    code, out, err = _shell.run(
-        ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,
-    )
-    if code != 0:
-        raise RuntimeError(f"git worktree add failed for {stage_name!r}: {(err or out).strip()[:300]}")
-    _sync_reasona_config(workdir, path)
+    _create_worktree_or_raise(workdir, path, branch, base, f"{stage_name!r}")
     return path, branch
 
 
@@ -160,9 +205,92 @@ def remove_unit_worktree(workdir: str | Path, plan_name: str, stage_name: str) -
     # still applies.
     _, branch_out, _ = _shell.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], path, timeout=30)
     branch = branch_out.strip() or unit_branch_name(plan_name, stage_name)
-    _reap_worktree_processes(path)
-    _shell.run(["git", "worktree", "remove", "--force", str(path)], workdir, timeout=60)
-    _shell.run(["git", "branch", "-D", branch], workdir, timeout=30)
+    _remove_worktree(workdir, path, branch)
+
+
+def run_worktree_path(workdir: str | Path, plan_name: str) -> Path:
+    return Path(workdir) / ".worktrees" / plan_name / "_run"
+
+
+def run_branch_name(plan_name: str) -> str:
+    return f"reasona/{plan_name}/_run"
+
+
+def _is_own_worktree(path: Path) -> bool:
+    """True only if `path` is itself the top level of a git worktree --
+    each worktree's own `--show-toplevel` is its own directory, never the
+    main repo's. Guards `ensure_run_worktree()`'s reuse branch against a
+    plain directory left behind by something else at the same path -- e.g.
+    `ensure_unit_worktree()`'s own `path.parent.mkdir(parents=True,
+    exist_ok=True)` creating `.worktrees/<plan>` as an ordinary directory
+    before this run's worktree ever existed under it. `path.is_dir()` alone
+    cannot tell the two apart, and reusing the wrong one would hand back a
+    path `git worktree list` never registered.
+    """
+    code, out, _ = _shell.run(["git", "rev-parse", "--show-toplevel"], path, timeout=30)
+    if code != 0:
+        return False
+    try:
+        return Path(out.strip()).resolve() == path.resolve()
+    except OSError:
+        return False
+
+
+def ensure_run_worktree(
+    workdir: str | Path, plan_name: str, *, base: str = "origin/main",
+) -> tuple[Path, str]:
+    """Create (or, on resume, reuse) a `make-plan` run's own worktree+branch.
+
+    Sibling to `ensure_unit_worktree()` over shared internals
+    (`_create_worktree_or_raise()`), not a call-through to it: `make-plan`
+    has no PR units, so this is keyed by plan name alone. Its path and
+    branch both carry a fixed, final `_run` segment that no unit's stage
+    name can ever produce (`_stage_name()` always yields `pr-<index>`), so
+    `.worktrees/<plan>/_run` is a SIBLING of `.worktrees/<plan>/pr-1`
+    rather than that unit worktree's own parent directory, and
+    `refs/heads/reasona/<plan>/_run` is a sibling ref path of
+    `refs/heads/reasona/<plan>/pr-1` rather than a file sitting where a
+    unit branch needs a directory. Git cannot represent a ref as both a
+    file and a directory at once, so without that fixed segment a run and
+    a unit sharing one plan name would deadlock each other's `git worktree
+    add` with a ref-lock conflict, in whichever order they ran.
+
+    An existing directory at the target path is reused only if it is
+    itself a git worktree (`_is_own_worktree()`) -- otherwise it is
+    something else's plain directory and reuse would silently hand back an
+    unregistered path, so this raises instead. When it IS this run's own
+    worktree, it is assumed to be an earlier, interrupted run of this same
+    plan and reused as-is, with `.reasona/` resynced either way.
+    """
+    workdir = Path(workdir)
+    path = run_worktree_path(workdir, plan_name)
+    branch = run_branch_name(plan_name)
+    if path.is_dir():
+        if not _is_own_worktree(path):
+            raise RuntimeError(
+                f"{path} exists but is not a git worktree for plan {plan_name!r} -- "
+                "refusing to reuse a directory this run did not create"
+            )
+        _sync_reasona_config(workdir, path)
+        return path, branch
+
+    _create_worktree_or_raise(workdir, path, branch, base, f"plan {plan_name!r}")
+    return path, branch
+
+
+def remove_run_worktree(workdir: str | Path, plan_name: str) -> None:
+    """Best-effort cleanup after a `make-plan` run has finished, mirroring
+    `remove_unit_worktree()` -- including reaping any process still running
+    inside the worktree before it is removed out from under it. Unlike a
+    unit branch, a run branch is never renamed by anything downstream, so
+    this uses `run_branch_name()` directly rather than re-querying it from
+    the worktree.
+    """
+    workdir = Path(workdir)
+    path = run_worktree_path(workdir, plan_name)
+    if not path.is_dir():
+        return
+    _remove_worktree(workdir, path, run_branch_name(plan_name))
 
 
 def _reap_worktree_processes(path: Path) -> None:

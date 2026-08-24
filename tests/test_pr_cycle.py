@@ -146,8 +146,13 @@ def test_role_error_status_aborts_immediately(tmp_path, rust_dev_prompts):
 def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, rust_dev_prompts):
     """PR 4's `MODEL_UNAVAILABLE` classification (a marker match, or a
     second consecutive empty dispatch) is a hard blocker -- the unit aborts
-    immediately, names the role/model/marker, and dispatches nothing else,
-    not even the SAME cycle's remaining fan-out reviewer."""
+    immediately, names the role/model/marker, and dispatches nothing
+    DOWNSTREAM of the fan-out batch (no dev fix, no next review cycle, no
+    scan). PR 9: the SAME cycle's fan-out reviewers now dispatch
+    concurrently, so a sibling already in flight when one hard-blocks
+    cannot be "un-dispatched" the way the old sequential loop could skip
+    it -- both `reviewer` and `reviewer_2` are called, but nothing after
+    the batch is."""
     from reasona.pr_cycle import ModelUnavailableAbort
 
     resolved = dict(_RESOLVED)
@@ -179,9 +184,10 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, 
     assert result.stage == "review"
     assert "usage limit" in result.reason
     assert "reviewer" in result.reason
-    # the SAME cycle's second fan-out reviewer never dispatched, and
-    # nothing downstream (dev fix, scan) did either -- one call, total
-    assert calls == ["reviewer"]
+    # PR 9: both fan-out reviewers dispatch concurrently (order between
+    # them is not guaranteed), but nothing DOWNSTREAM of this one batch
+    # (dev fix, next review cycle, scan) ever runs.
+    assert set(calls) == {"reviewer", "reviewer_2"}
 
 
 def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, rust_dev_prompts):

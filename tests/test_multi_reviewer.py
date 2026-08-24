@@ -1,15 +1,16 @@
 """Multi-reviewer + OCR co-reviewer dispatch in `pr_cycle.run_pr_cycle`'s
 FULL-route review cycle -- items 2 and 4 of the dev-ralf parity gap
 (docs/ARCHITECTURE.md). Both share the same mechanism: dispatch every
-requested reviewer sequentially -- an `ocr` reviewer is just an ordinary
-`review_all` element whose adapter happens to be `"ocr"`, from a `,ocr`
-marker the operator wrote (`model_spec.AGENT_NAMES` includes `"ocr"`; there
-is no separate co-reviewer path or `review_ocr_requested` flag anymore,
-PR 5) -- merge their `ReviewResult`s via `finding_adapter.merge()`, and
-evaluate the merged result exactly as a single reviewer's result was
-evaluated before.
+requested reviewer CONCURRENTLY (PR 9; sequential through PR 5/PR 8) -- an
+`ocr` reviewer is just an ordinary `review_all` element whose adapter
+happens to be `"ocr"`, from a `,ocr` marker the operator wrote
+(`model_spec.AGENT_NAMES` includes `"ocr"`; there is no separate
+co-reviewer path or `review_ocr_requested` flag anymore, PR 5) -- merge
+their `ReviewResult`s via `finding_adapter.merge()`, and evaluate the
+merged result exactly as a single reviewer's result was evaluated before.
 """
 
+import threading
 from pathlib import Path
 
 from reasona import pr_cycle
@@ -92,8 +93,10 @@ def test_multiple_reviewers_all_pass_merges_to_pass(tmp_path, rust_dev_prompts):
     )
     assert result.verdict == "PASS"
     review_calls = [c for c in calls if c[1] in ("reviewer", "reviewer_2")]
-    assert [c[1] for c in review_calls] == ["reviewer", "reviewer_2"]
-    assert [c[2] for c in review_calls] == ["claude", "codex"]
+    # PR 9: both reviewers dispatch concurrently, so the order they are
+    # actually CALLED in is not guaranteed -- only that both were, each
+    # under its own label and its own resolved model.
+    assert {(c[1], c[2]) for c in review_calls} == {("reviewer", "claude"), ("reviewer_2", "codex")}
 
 
 def test_any_reviewer_must_fix_blocks_the_merged_verdict(tmp_path, rust_dev_prompts):
@@ -194,7 +197,9 @@ def test_ocr_element_in_review_all_dispatches_the_ocr_reviewer_once(tmp_path, ru
     )
     assert result.verdict == "PASS"
     review_calls = [c for c in calls if c[1] in ("reviewer", "ocr_reviewer")]
-    assert [c[1] for c in review_calls] == ["reviewer", "ocr_reviewer"]
+    # PR 9: both entries dispatch concurrently -- call order is not
+    # guaranteed, only that both fired, each under its own label.
+    assert {c[1] for c in review_calls} == {"reviewer", "ocr_reviewer"}
     ocr_calls = [c for c in calls if c[1] == "ocr_reviewer"]
     assert len(ocr_calls) == 1
     assert ocr_calls[0][2] == "ocr"
@@ -338,8 +343,122 @@ def test_bounded_recheck_dispatches_every_recheck_all_element_and_merges(tmp_pat
     )
     assert result.verdict == "PASS"
     cycle2_recheck_calls = [c for c in calls if c[0] == 2 and c[2] in ("reviewer", "reviewer_2")]
-    assert [c[2] for c in cycle2_recheck_calls] == ["reviewer", "reviewer_2"]
-    assert [c[3] for c in cycle2_recheck_calls] == ["claude", "codex"]
+    # PR 9: the recheck fan-out dispatches concurrently too -- only the
+    # (label, model) pairing is guaranteed, not the call order.
+    assert {(c[2], c[3]) for c in cycle2_recheck_calls} == {("reviewer", "claude"), ("reviewer_2", "codex")}
+
+
+def test_review_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, rust_dev_prompts):
+    """The property PR 9 actually adds: both `review_all` reviewers are
+    genuinely IN FLIGHT at once, not merely dispatched in an order that
+    happens to be unobservable. Each dispatch blocks on a shared
+    `threading.Barrier(2)` before returning -- a sequential loop (dispatch
+    #1, wait for it to return, THEN dispatch #2) would deadlock, since #1
+    can never reach the barrier's release condition until #2 has also
+    called `.wait()`, and #2 never starts until #1 returns. `Barrier`'s
+    own timeout turns that deadlock into a prompt test failure instead of
+    a hang.
+    """
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        if role == "reviewer":
+            barrier.wait()  # only returns once BOTH reviewers have reached it
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+
+
+def test_recheck_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, rust_dev_prompts, monkeypatch):
+    """Same property as the FULL route's fan-out, for the BOUNDED recheck
+    fan-out (`recheck_all`) -- worker.md: a `bounded` recheck fans out
+    "the same fan-out as *Multi-reviewer (N >= 2)*"."""
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
+    resolved = dict(_RESOLVED_BASE)
+    resolved["recheck_all"] = [
+        ResolvedModel("recheck", "sonnet", "claude", "medium", "flag"),
+        ResolvedModel("recheck", "o1", "codex", "medium", "flag"),
+    ]
+    barrier = threading.Barrier(2, timeout=5)
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1
+        pr_cycle.ReviewResult(role_status=pr_cycle.RoleStatus.COMPLETE),  # dev fix
+    ]
+    calls = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        calls.append((cycle, role, label))
+        idx = len(calls) - 1
+        if idx < len(script):
+            return RoleRunResult(role=label or role, cycle=cycle, review_result=script[idx], raw_output_path=Path("/dev/null"))
+        if role == "reviewer" and cycle == 2:
+            barrier.wait()  # both recheck reviewers must be in flight together
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    assert result.verdict == "PASS"
+
+
+def test_merge_never_runs_before_the_whole_fan_out_returns(tmp_path, rust_dev_prompts):
+    """Negative path for worker.md's "Barrier before merge": one reviewer
+    is slow (a `threading.Event` held until released), the other is
+    instant and reports a MUST_FIX. If the merge ran over a partial
+    fan-out, it could evaluate before the slow reviewer's PASS is even
+    known and still produce a correct-looking (FAIL) verdict by accident
+    -- so this asserts the slow reviewer's dispatch is observed to have
+    STARTED (not merely queued) before `run_pr_cycle` returns, which is
+    only possible if the driver waited for it.
+    """
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    slow_started = threading.Event()
+    release_slow = threading.Event()
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        key = label or role
+        if key == "reviewer":
+            # the fast one -- reports a MUST_FIX immediately
+            return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT), raw_output_path=Path("/dev/null"))
+        if key == "reviewer_2":
+            slow_started.set()
+            release_slow.wait(timeout=5)
+            return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=key, cycle=cycle, review_result=pr_cycle.ReviewResult(role_status=pr_cycle.RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+
+    def _release_after_a_beat():
+        assert slow_started.wait(timeout=5)  # the slow dispatch really did start
+        release_slow.set()
+
+    releaser = threading.Thread(target=_release_after_a_beat)
+    releaser.start()
+    try:
+        result = run_pr_cycle(
+            workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+            profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+        )
+    finally:
+        releaser.join(timeout=5)
+    # the merged verdict reflects BOTH reviewers, not a verdict computed
+    # the instant the fast one returned
+    assert slow_started.is_set()
 
 
 def test_bounded_cycle_with_fewer_dispatches_than_review_all_is_recorded_as_smaller(

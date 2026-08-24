@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -95,9 +96,11 @@ class ModelUnavailableAbort(Exception):
     (`reasona.agent.dispatch`) comes back `MODEL_UNAVAILABLE` -- a
     marker match, or the second consecutive empty/unparseable dispatch on
     the same role. Unwinds every loop and helper in `run_pr_cycle()` in
-    one throw, so nothing gets re-dispatched anywhere in the unit once a
-    model/tool is confirmed unavailable -- not the next fan-out reviewer
-    in this same cycle, not the next review cycle, not the scan stage.
+    one throw, so nothing AFTER the raising batch is ever dispatched --
+    no dev fix, no next review cycle, no scan stage. A sibling already in
+    flight in the SAME concurrent fan-out batch (PR 9) still runs to
+    completion, and its result is carried on `.completed` below, not
+    silently lost.
 
     `reason` names the role, the resolved `agent:model:effort`, and the
     verbatim marker (worker.md's own contract for this hard blocker); a
@@ -110,6 +113,13 @@ class ModelUnavailableAbort(Exception):
         self.result = result
         self.reason = reason
         self.model = model
+        # Sibling dispatches from the SAME `_dispatch_reviewer_set()` batch
+        # that completed successfully before this one hard-blocked --
+        # `_dispatch_reviewer_set()` fills this in so `run_pr_cycle()`'s
+        # `except ModelUnavailableAbort` handler can still `_log()` them
+        # instead of silently dropping dispatches that actually ran and
+        # wrote to `rundir`. Empty for every raise site outside that batch.
+        self.completed: list[tuple[RoleRunResult, ResolvedModel]] = []
 
 
 @dataclass
@@ -498,11 +508,14 @@ def _dispatch_reviewer_set(
     cycle: int,
     run_role_fn,
 ) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
-    """Dispatch every element of `models` sequentially against the SAME
+    """Dispatch every element of `models` CONCURRENTLY against the SAME
     `prompt` -- the one loop both the FULL review fan-out (`review_all`)
     and the BOUNDED recheck fan-out (`recheck_all`) use (`multi-roles`,
     decided (ii)); a single-element list degenerates to today's one
-    dispatch automatically.
+    dispatch automatically. worker.md -> *Multi-reviewer (N >= 2)*:
+    "dispatch ALL concurrently in one batch" -- the order in which they
+    start does not matter and nothing downstream depends on it, only the
+    order the RESULTS are recorded/merged in (declaration order, below).
 
     An element whose `adapter` is `"ocr"` keeps its own `ocr_reviewer`
     role/label -- `finding_adapter` branches on the role to read ocr's
@@ -514,32 +527,55 @@ def _dispatch_reviewer_set(
     but the grammar does not forbid it) get the same treatment:
     `ocr_reviewer`/`ocr_reviewer_2`/....
 
+    **Barrier before merge (worker.md -> *Multi-reviewer*).** Every
+    element's dispatch is submitted to a thread pool up front, and
+    `wait_futures()` blocks until ALL of them have returned -- no result
+    (and no exception; see below) is read from any future until the whole
+    batch has finished. A caller merging a subset because one dispatch
+    happened to answer first is exactly the silent-weakening bug worker.md
+    calls out.
+
+    **A raised `ModelUnavailableAbort` still waits for the whole batch.**
+    Concurrency means a sibling dispatch that would have completed cleanly
+    is already IN FLIGHT the instant one of them hard-blocks -- unlike the
+    old sequential loop, there is no "next reviewer" to skip, so this
+    cannot reproduce dev-ralf's "not even the SAME cycle's remaining
+    fan-out reviewer" wording literally. What still holds: nothing AFTER
+    this batch (a dev fix, the next review cycle, the scan stage) ever
+    dispatches once ANY element in it hard-blocks. When more than one
+    element raises, the one from the EARLIEST element in `models`
+    (declaration order, never completion order -- same rule the merge
+    below follows) is re-raised, so which role/model the abort blames is
+    deterministic across runs of the identical configuration.
+
     Evidence correction (`_correct_incomplete_evidence`) runs for every
-    NON-ocr element right after its own dispatch, same as the FULL review
-    loop always did -- ocr never got that round even under the old
+    NON-ocr element that actually returned a result, same as the FULL
+    review loop always did -- ocr never got that round even under the old
     special-cased path (it returns JSON, not the `||` text contract), so
-    this keeps that exactly unchanged rather than extending it. Passes this
-    element's own per-reviewer `label` through as that call's `label` too
-    -- two independently-resolved reviewers both dispatch under the bare
-    `role="reviewer"`, so without the distinct label their correction
-    dispatches would collide on both the raw-output/log file path (this
-    function's own two reviewers, same cycle) and -- since a FULL review
-    cycle's first reviewer and a BOUNDED recheck cycle's first reviewer
-    ALSO share this same bare label -- the file path could theoretically
-    collide across the two fan-outs too, except a bounded cycle's number is
-    always strictly greater than the full cycle it followed, so the
-    `-c{cycle}` suffix already keeps those apart; only the
-    `DispatchTracker` streak KEY needed a separate fix for that half, see
-    `run_pr_cycle()`'s own `tracker_key` wiring below.
+    this keeps that exactly unchanged rather than extending it. It still
+    runs sequentially, after the whole fan-out has returned, in
+    declaration order. Passes this element's own per-reviewer `label`
+    through as that call's `label` too -- two independently-resolved
+    reviewers both dispatch under the bare `role="reviewer"`, so without
+    the distinct label their correction dispatches would collide on both
+    the raw-output/log file path (this function's own two reviewers, same
+    cycle) and -- since a FULL review cycle's first reviewer and a
+    BOUNDED recheck cycle's first reviewer ALSO share this same bare label
+    -- the file path could theoretically collide across the two fan-outs
+    too, except a bounded cycle's number is always strictly greater than
+    the full cycle it followed, so the `-c{cycle}` suffix already keeps
+    those apart; only the `DispatchTracker` streak KEY needed a separate
+    fix for that half, see `run_pr_cycle()`'s own `tracker_key` wiring
+    below.
 
     Returns `(dispatched, correction_results)` -- `dispatched` pairs each
     `RoleRunResult` with the `ResolvedModel` it ran under (for `_log()`ing
-    the REAL resolved model, never a literal `"default"`); `correction_results`
-    are the evidence-correction dispatches, kept separate so the caller
-    decides where they land in `role_results`.
+    the REAL resolved model, never a literal `"default"`), in DECLARATION
+    order regardless of completion order; `correction_results` are the
+    evidence-correction dispatches, kept separate so the caller decides
+    where they land in `role_results`.
     """
-    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
-    correction_results: list[RoleRunResult] = []
+    entries: list[tuple[str, str, ResolvedModel, bool]] = []
     review_idx = 0
     ocr_idx = 0
     for model in models:
@@ -552,13 +588,49 @@ def _dispatch_reviewer_set(
             review_idx += 1
             role = "reviewer"
             label = "reviewer" if review_idx == 1 else f"reviewer_{review_idx}"
-        r = run_role_fn(
+        entries.append((role, label, model, is_ocr))
+
+    def _dispatch_one(entry: tuple[str, str, ResolvedModel, bool]) -> RoleRunResult:
+        role, label, model, _is_ocr = entry
+        return run_role_fn(
             workdir=workdir, role=role, label=label,
             title=f"{pr_title} -- {title_suffix} c{cycle}" + (f" [{label}]" if label != "reviewer" else ""),
             prompt=prompt, model=model, rundir=rundir, cycle=cycle,
         )
-        dispatched.append((r, model))
-        if not is_ocr:
+
+    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+    if len(entries) <= 1:
+        # No fan-out to overlap -- a thread pool of one buys nothing and
+        # only adds thread-creation overhead on the common single-reviewer
+        # path.
+        if entries:
+            dispatched.append((_dispatch_one(entries[0]), entries[0][2]))
+    else:
+        with ThreadPoolExecutor(max_workers=len(entries)) as executor:
+            futures = [executor.submit(_dispatch_one, entry) for entry in entries]
+            wait_futures(futures)  # the barrier -- nobody reads a result yet
+        first_exc: BaseException | None = None
+        for (_role, _label, model, _is_ocr), future in zip(entries, futures):
+            exc = future.exception()
+            if exc is not None:
+                if first_exc is None:
+                    first_exc = exc
+                continue
+            dispatched.append((future.result(), model))
+        if first_exc is not None:
+            if isinstance(first_exc, ModelUnavailableAbort):
+                # These siblings already ran and wrote to `rundir` -- attach
+                # them so the caller's abort handler can still `_log()` them
+                # instead of losing the dispatch record.
+                first_exc.completed = list(dispatched)
+            raise first_exc
+
+    # Reaching here means every entry dispatched without raising, so
+    # `dispatched` has exactly one result per `entries`, in the same
+    # declaration order -- safe to zip.
+    correction_results: list[RoleRunResult] = []
+    for (_role, label, _entry_model, _is_ocr), (r, model) in zip(entries, dispatched):
+        if model.adapter != "ocr":
             correction_results.extend(_correct_incomplete_evidence(
                 workdir=workdir, pr_title=pr_title, role="reviewer",
                 findings=r.review_result.must_fix, model=model,
@@ -1148,8 +1220,10 @@ def run_pr_cycle(
         while not resuming_into_scan:
             cycle += 1
             bounded = route == "BOUNDED" and recheck_profile_prompt is not None
-            # BOUNDED never fans out to a second reviewer, so there is no
-            # cross-reviewer signal to observe on that route.
+            # BOUNDED recheck reviewers only CONFIRM already-identified
+            # findings rather than hunting for new ones, so there is no
+            # cross-reviewer signal to observe on that route even though
+            # `recheck_all` (>=1 reviewer) does fan out.
             convergent: set[str] = set()
             scope_exceeded = False
             if bounded:
@@ -1202,8 +1276,10 @@ def run_pr_cycle(
             else:
                 # FULL route: every reviewer in `resolved["review_all"]`
                 # (>=1, `--review` is dev-ralf's one repeatable role flag)
-                # dispatches against the SAME prompt, sequentially -- the
-                # same "several roles, one merged verdict" shape the scan
+                # dispatches against the SAME prompt, CONCURRENTLY (PR 9;
+                # `_dispatch_reviewer_set()` fans them out through a thread
+                # pool and waits for the whole batch before returning) --
+                # the same "several roles, one merged verdict" shape the scan
                 # cycle already uses for bugbot+compliance, just applied to
                 # independent reviewers instead of distinct roles. An `ocr`
                 # reviewer (an ordinary `review_all` element whose adapter is
@@ -1510,6 +1586,9 @@ def run_pr_cycle(
         # without ever reaching another `run_role_fn()` call. Logged here,
         # once, since every raising site skipped its own `_log()` call on
         # the way out.
+        for r, m in exc.completed:
+            role_results.append(r)
+            _log(stage_at_abort, r.cycle, r, m)
         role_results.append(exc.result)
         _log(stage_at_abort, exc.result.cycle, exc.result, exc.model)
         return CycleResult(

@@ -1848,12 +1848,14 @@ applies to review directly. `--review` (only this role flag, matching dev-ralf's
 now accepts `action="append"`; `model_config.resolve_review_list()` resolves each occurrence
 independently and `resolve_all()` returns them as `resolved["review_all"]` (always ≥ 1 element,
 `resolved["review"]` stays the first as the single-value representative every pre-existing call
-site already reads). `pr_cycle.py`'s FULL-route review cycle dispatches every model in
-`review_all` sequentially (role `"reviewer"` for all of them — the former framework's task-server role
-whitelist is per-ROLE, not per-model, so this needs no new whitelist entry) and merges their
-`ReviewResult`s via `merge()` before evaluating, exactly like the scan cycle. The BOUNDED recheck
-route never fans out — it exists specifically to re-confirm a small, already-identified finding
-set cheaply, not to re-open full independent review.
+site already reads). `pr_cycle.py`'s `_dispatch_reviewer_set()` dispatches every model in
+`review_all` CONCURRENTLY (role `"reviewer"` for all of them — the former framework's task-server role
+whitelist is per-ROLE, not per-model, so this needs no new whitelist entry) through one
+`ThreadPoolExecutor` batch, waits for the whole batch (`wait()`/`shutdown(wait=True)`) before
+reading any result, and merges their `ReviewResult`s via `merge()` before evaluating, exactly like
+the scan cycle (PR 9). The BOUNDED recheck route DOES fan out — added by PR 5, `recheck_all`
+(usually shorter than `review_all`) dispatches through the SAME `_dispatch_reviewer_set()`
+concurrent batch, not a separate mechanism.
 
 `,ocr` (dev-ralf's suffix marking "also run the OCR reviewer beside the primary one", §3.4) used to
 be parsed off and discarded (`model_config._split_composite()`). It is now captured on
@@ -3702,10 +3704,10 @@ signal, stated once, here:
 | `guard-action` | (i) revert, then classify the dispatch `ERROR` | **revised, and now landed**: PR 10 (`docs/plans/01-1-model-spec-parser.md`, merged into `origin/main`) reclassifies a tripped STEP `INCONCLUSIVE` instead of `ERROR`, scopes `worktree_guard.capture()`/`enforce()` to the whole step (one review/recheck/scan batch, or the single-role `final_audit` step; never `dev`/escalated-dev) rather than one dispatch, and retries every role the step ran under the SAME shared `MAX_INCONCLUSIVE_ATTEMPTS` budget `docs/INSTALL.md` §1.1 describes -- `reasona/agent/worktree_guard.py` ships exactly this today, still reverting via `git reset --hard` to the captured `HEAD` followed by `git clean -fd` |
 
 Every other divergence this plan found and did not change (e.g. sequential-vs-concurrent
-dispatch, slated to close in `docs/plans/01-1-model-spec-parser.md` PR 9 -- not yet merged, though
-no longer blocked now that its prerequisite, PR 10 above, has landed) is recorded in that plan
-document itself, which -- unlike plan 01 -- is still open for its own PR units to edit until it,
-too, is fully merged and becomes an archive under this same convention.
+dispatch, now closed: `docs/plans/01-1-model-spec-parser.md` PR 9 landed the concurrent
+reviewer/recheck fan-out -- see §3.14.1) is recorded in that plan document itself, which -- unlike
+plan 01 -- is still open for its own PR units to edit until it, too, is fully merged and becomes
+an archive under this same convention.
 
 **Verified against a live CLI, not assumed.** `ocr review --help`, run directly in the session that
 wrote this section, lists `--model` and `--provider` among its flags and no

@@ -1,4 +1,12 @@
-from reasona.model_config import resolve, resolve_all, resolve_review_list
+import pytest
+
+from reasona.model_config import (
+    resolve,
+    resolve_all,
+    resolve_review_list,
+    resolve_spec_list,
+)
+from reasona.model_spec import ModelSpecError
 
 
 def test_default_when_nothing_set():
@@ -9,39 +17,32 @@ def test_default_when_nothing_set():
     assert r.source == "default"
 
 
-def test_env_var_overrides_default_bare_model_only():
-    r = resolve("dev", env={"REASONA_DEV_DEV_MODEL": "opus"})
-    assert r.model == "opus"
-    assert r.adapter == "claude"  # bare string keeps the role's default adapter
-    assert r.effort == "high"  # ...and default effort
-    assert r.source == "env:REASONA_DEV_DEV_MODEL"
+def test_bare_agent_resolves_with_empty_model_not_as_a_model_override():
+    # The incident this whole plan closes: a bare word used to be misread
+    # as a MODEL override for the default claude adapter. Under the shared
+    # grammar it names the AGENT, with the model left empty.
+    r = resolve("dev", flag="codex")
+    assert r.adapter == "codex"
+    assert r.model == ""
+    assert r.effort == "high"  # backfilled from dev's own default
 
 
-def test_env_var_composite_overrides_adapter_and_effort_too():
-    # dev-ralf's own DEV_RALF_DEV_MODEL=claude:sonnet:high shape -- every
-    # layer (flag/env/config) must parse this identically, not just a bare
-    # model name.
+def test_empty_model_segment_is_never_backfilled():
+    r = resolve("dev", flag="claude::medium")
+    assert r.adapter == "claude"
+    assert r.model == ""  # deliberately empty -- the operator's own choice, not "unset"
+    assert r.effort == "medium"
+
+
+def test_env_var_composite_overrides_agent_and_effort_too():
     r = resolve("dev", env={"REASONA_DEV_DEV_MODEL": "codex:o1:max"})
     assert r.model == "o1"
     assert r.adapter == "codex"
     assert r.effort == "max"
 
 
-def test_composite_with_trailing_ocr_marker_is_captured_on_ocr_field():
-    r = resolve("review", env={"REASONA_DEV_REVIEW_MODEL": "claude:opus:high,ocr"})
-    assert r.model == "opus"
-    assert r.adapter == "claude"
-    assert r.effort == "high"
-    assert r.ocr is True
-
-
-def test_composite_without_ocr_marker_leaves_ocr_false():
-    r = resolve("review", env={"REASONA_DEV_REVIEW_MODEL": "claude:opus:high"})
-    assert r.ocr is False
-
-
 def test_flag_overrides_env_var():
-    r = resolve("dev", flag="haiku", env={"REASONA_DEV_DEV_MODEL": "opus"})
+    r = resolve("dev", flag="claude:haiku", env={"REASONA_DEV_DEV_MODEL": "opus"})
     assert r.model == "haiku"
     assert r.source == "flag"
 
@@ -58,7 +59,7 @@ def test_recheck_resolves_via_its_own_default_never_reviews():
 
 
 def test_recheck_own_env_var_wins_over_its_own_default():
-    recheck = resolve("recheck", env={"REASONA_DEV_RECHECK_MODEL": "sonnet-light"})
+    recheck = resolve("recheck", env={"REASONA_DEV_RECHECK_MODEL": "claude:sonnet-light"})
     assert recheck.model == "sonnet-light"
     assert recheck.source == "env:REASONA_DEV_RECHECK_MODEL"
 
@@ -66,16 +67,13 @@ def test_recheck_own_env_var_wins_over_its_own_default():
 def test_bugbot_does_not_consult_compliances_env_var():
     # SKILL.md: "no cross-role fallback anywhere in this table" -- a
     # COMPLIANCE_MODEL env var must never leak into bugbot's resolution.
-    bugbot = resolve("bugbot", env={"REASONA_DEV_COMPLIANCE_MODEL": "sonnet-strict"})
+    bugbot = resolve("bugbot", env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-strict"})
     assert bugbot.model == "deepseek-v4-pro"  # bugbot's OWN default, untouched
     assert bugbot.source == "default"
 
 
 def test_bugbot_does_not_inherit_compliances_own_flag_either():
-    # A bare `--compliance` flag or compliance resolving via ITS OWN default
-    # must NOT propagate to bugbot -- every role's resolution reads only its
-    # own flag/env var/config, never a sibling role's.
-    compliance = resolve("compliance", flag="whatever-compliance-flag-picked", env={})
+    compliance = resolve("compliance", flag="claude:whatever-compliance-flag-picked", env={})
     assert compliance.source == "flag"  # compliance itself resolved via its flag
     bugbot = resolve("bugbot", env={})  # no REASONA_DEV_COMPLIANCE_MODEL set
     assert bugbot.model == "deepseek-v4-pro"  # bugbot's OWN default, not compliance's flag value
@@ -84,8 +82,9 @@ def test_bugbot_does_not_inherit_compliances_own_flag_either():
 
 
 def test_bugbot_own_env_var_wins_over_its_own_default():
-    bugbot = resolve("bugbot", env={"REASONA_DEV_BUGBOT_MODEL": "deepseek-v4-pro"})
+    bugbot = resolve("bugbot", env={"REASONA_DEV_BUGBOT_MODEL": "codex:deepseek-v4-pro"})
     assert bugbot.model == "deepseek-v4-pro"
+    assert bugbot.adapter == "codex"
     assert bugbot.source == "env:REASONA_DEV_BUGBOT_MODEL"
 
 
@@ -101,7 +100,7 @@ def test_final_audit_does_not_consult_compliances_env_var():
     assert fa.model == "opus"
     assert fa.source == "default"
 
-    fa2 = resolve("final_audit", env={"REASONA_DEV_COMPLIANCE_MODEL": "sonnet-v3"})
+    fa2 = resolve("final_audit", env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-v3"})
     assert fa2.model == "opus"  # unaffected -- final_audit has no cross-role fallback
     assert fa2.source == "default"
 
@@ -119,10 +118,51 @@ def test_dev_escalation_resolves_like_any_other_role():
     assert r2.effort == "max"
 
 
+def test_resolved_model_has_no_ocr_attribute():
+    r = resolve("dev", env={})
+    assert not hasattr(r, "ocr")
+
+
+# -- negative path: rejected specs -------------------------------------
+
+
+def test_four_segment_spec_rejected_with_layer_named():
+    with pytest.raises(ModelSpecError, match=r"from flag"):
+        resolve("dev", flag="claude:sonnet:high:extra")
+
+
+def test_unknown_agent_rejected():
+    with pytest.raises(ModelSpecError, match=r"unknown agent"):
+        resolve("dev", flag="frobnicate")
+
+
+@pytest.mark.parametrize("role", ["dev", "bugbot", "compliance", "dev_escalation", "final_audit"])
+def test_comma_in_single_value_role_rejected_with_role_named(role):
+    with pytest.raises(ModelSpecError, match=role):
+        resolve(role, flag="claude:opus:high,codex:o1:max")
+
+
+def test_effort_segment_on_ocr_rejected_while_same_spec_without_it_resolves():
+    with pytest.raises(ModelSpecError):
+        resolve("dev", flag="ocr::high")
+    r = resolve("dev", flag="ocr")
+    assert r.adapter == "ocr"
+    assert r.model == ""
+
+
+def test_effort_segment_on_cursor_rejected_while_same_spec_without_it_resolves():
+    with pytest.raises(ModelSpecError):
+        resolve("dev", flag="cursor::max")
+    r = resolve("dev", flag="cursor")
+    assert r.adapter == "cursor"
+    assert r.model == ""
+
+
+# -- review/recheck list resolution --------------------------------------
+
+
 def test_resolve_all_resolves_every_role_independently():
-    # No role's resolution depends on another's -- a COMPLIANCE_MODEL env
-    # var affects ONLY compliance, never bugbot/final_audit/recheck.
-    resolved = resolve_all(load_config_files=False, env={"REASONA_DEV_COMPLIANCE_MODEL": "sonnet-v2"})
+    resolved = resolve_all(load_config_files=False, env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-v2"})
     assert resolved["compliance"].model == "sonnet-v2"
     assert resolved["bugbot"].model == "deepseek-v4-pro"
     assert resolved["final_audit"].model == "opus"
@@ -131,49 +171,126 @@ def test_resolve_all_resolves_every_role_independently():
 
 
 def test_resolve_all_flags_take_priority_everywhere():
-    resolved = resolve_all(load_config_files=False, flags={"dev": "haiku", "bugbot": "custom"}, env={})
+    resolved = resolve_all(load_config_files=False, flags={"dev": "claude:haiku", "bugbot": "codex:custom"}, env={})
     assert resolved["dev"].model == "haiku"
     assert resolved["bugbot"].model == "custom"
+    assert resolved["bugbot"].source == "flag"
     assert resolved["dev"].source == "flag"
+
+
+def test_resolve_all_no_review_ocr_requested_key():
+    resolved = resolve_all(load_config_files=False, env={})
+    assert "review_ocr_requested" not in resolved
 
 
 def test_resolve_all_without_review_flags_has_one_reviewer():
     resolved = resolve_all(load_config_files=False, env={})
     assert len(resolved["review_all"]) == 1
     assert resolved["review_all"][0] is resolved["review"]
-    assert resolved["review_ocr_requested"] is False
 
 
-def test_resolve_all_multiple_review_flags_are_all_resolved_in_order():
+def test_resolve_all_without_recheck_flags_has_one_recheck():
+    resolved = resolve_all(load_config_files=False, env={})
+    assert len(resolved["recheck_all"]) == 1
+    assert resolved["recheck_all"][0] is resolved["recheck"]
+
+
+def test_bare_codex_review_flag_resolves_to_codex_agent_empty_model():
+    resolved = resolve_all(load_config_files=False, env={}, review_flags=["codex"])
+    assert len(resolved["review_all"]) == 1
+    only = resolved["review_all"][0]
+    assert only.adapter == "codex"
+    assert only.model == ""
+
+
+def test_two_reviewer_flags_resolve_to_claude_and_codex():
     resolved = resolve_all(
         load_config_files=False, env={},
-        review_flags=["claude:opus:high", "codex:o1:max"],
+        review_flags=["claude:opus:high", "codex:gpt-5.6-sol:max"],
     )
-    assert [r.model for r in resolved["review_all"]] == ["opus", "o1"]
     assert [r.adapter for r in resolved["review_all"]] == ["claude", "codex"]
+    assert [r.model for r in resolved["review_all"]] == ["opus", "gpt-5.6-sol"]
     assert resolved["review"] is resolved["review_all"][0]  # first stays the single-value representative
 
 
-def test_resolve_all_ocr_requested_true_if_any_review_flag_carries_the_marker():
+def test_review_flag_with_trailing_ocr_resolves_to_two_reviewers_second_is_ocr():
     resolved = resolve_all(
         load_config_files=False, env={},
-        review_flags=["claude:opus:high", "codex:o1:max,ocr"],
+        review_flags=["claude:opus:high,ocr"],
     )
-    assert resolved["review_ocr_requested"] is True
+    assert len(resolved["review_all"]) == 2
+    assert resolved["review_all"][1].adapter == "ocr"
+    assert resolved["review_all"][1].model == ""
+
+
+def test_recheck_flag_with_trailing_ocr_resolves_to_two_specs_and_appears_as_recheck_all():
+    resolved = resolve_all(
+        load_config_files=False, env={},
+        flags={"recheck": "claude:sonnet:high,ocr"},
+    )
+    assert len(resolved["recheck_all"]) == 2
+    assert resolved["recheck_all"][0].adapter == "claude"
+    assert resolved["recheck_all"][1].adapter == "ocr"
+    assert resolved["recheck"] is resolved["recheck_all"][0]
+
+
+def test_same_review_list_from_repeated_flag_env_var_config_string_and_config_list():
+    expected = [("claude", "opus"), ("codex", "gpt-5.6-sol")]
+
+    via_flags = resolve_review_list(["claude:opus:high", "codex:gpt-5.6-sol:max"], env={})
+    via_env = resolve_review_list(
+        None, env={"REASONA_DEV_REVIEW_MODEL": "claude:opus:high,codex:gpt-5.6-sol:max"}
+    )
+    via_config_string = resolve_review_list(
+        None, env={},
+        project_cfg={"dev-models": {"review": "claude:opus:high,codex:gpt-5.6-sol:max"}},
+    )
+    via_config_list = resolve_review_list(
+        None, env={},
+        project_cfg={"dev-models": {"review": ["claude:opus:high", "codex:gpt-5.6-sol:max"]}},
+    )
+
+    for reviewers in (via_flags, via_env, via_config_string, via_config_list):
+        assert [(r.adapter, r.model) for r in reviewers] == expected
+
+
+def test_review_priority_chain_unchanged_flag_beats_env_beats_project_beats_global_beats_default():
+    common = {
+        "flags": ["claude:haiku"],
+        "env": {"REASONA_DEV_REVIEW_MODEL": "codex:o1"},
+        "project_cfg": {"dev-models": {"review": "agy:agy-model"}},
+        "global_cfg": {"dev-models": {"review": "opencode:oc-model"}},
+    }
+    assert resolve_spec_list("review", **common)[0].adapter == "claude"
+
+    no_flag = dict(common, flags=None)
+    assert resolve_spec_list("review", **no_flag)[0].adapter == "codex"
+
+    no_flag_no_env = dict(no_flag, env={})
+    assert resolve_spec_list("review", **no_flag_no_env)[0].adapter == "agy"
+
+    global_only = dict(no_flag_no_env, project_cfg={})
+    assert resolve_spec_list("review", **global_only)[0].adapter == "opencode"
+
+    nothing = dict(global_only, global_cfg={})
+    default_review = resolve_spec_list("review", **nothing)[0]
+    assert default_review.adapter == "claude"
+    assert default_review.source == "default"
 
 
 def test_resolve_review_list_no_flags_falls_back_to_single_chain():
-    reviewers = resolve_review_list(None, env={"REASONA_DEV_REVIEW_MODEL": "opus"})
+    reviewers = resolve_review_list(None, env={"REASONA_DEV_REVIEW_MODEL": "claude:opus"})
     assert len(reviewers) == 1
     assert reviewers[0].model == "opus"
     assert reviewers[0].source == "env:REASONA_DEV_REVIEW_MODEL"
 
 
-def test_resolve_review_list_multiple_flags_each_resolve_independently():
-    reviewers = resolve_review_list(["opus", "codex:o1:max,ocr"], env={})
-    assert reviewers[0].model == "opus"
-    assert reviewers[0].adapter == "claude"  # bare flag keeps review's default adapter
-    assert reviewers[0].ocr is False
-    assert reviewers[1].model == "o1"
-    assert reviewers[1].adapter == "codex"
-    assert reviewers[1].ocr is True
+def test_config_file_review_list_returns_every_entry_not_just_one():
+    # The bug this PR fixes: the config-file branch used to collapse to one
+    # element regardless of what the file said.
+    resolved = resolve_review_list(
+        None, env={},
+        project_cfg={"dev-models": {"review": ["claude:opus:high", "codex:o1:max", "ocr"]}},
+    )
+    assert len(resolved) == 3
+    assert [r.adapter for r in resolved] == ["claude", "codex", "ocr"]

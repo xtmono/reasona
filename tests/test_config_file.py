@@ -56,15 +56,15 @@ def test_load_project_a_corrupt_yaml_file_loads_as_empty_dict(tmp_path):
 
 
 def test_project_config_beats_global_config():
-    project_cfg = {"dev-models": {"dev": "opus-project"}}
-    global_cfg = {"dev-models": {"dev": "opus-global"}}
+    project_cfg = {"dev-models": {"dev": "claude:opus-project"}}
+    global_cfg = {"dev-models": {"dev": "claude:opus-global"}}
     r = resolve("dev", env={}, project_cfg=project_cfg, global_cfg=global_cfg)
     assert r.model == "opus-project"
     assert r.source == "config:project:dev"
 
 
 def test_global_config_used_when_project_silent():
-    r = resolve("dev", env={}, project_cfg={}, global_cfg={"dev-models": {"dev": "opus-global"}})
+    r = resolve("dev", env={}, project_cfg={}, global_cfg={"dev-models": {"dev": "claude:opus-global"}})
     assert r.model == "opus-global"
     assert r.source == "config:global:dev"
 
@@ -72,16 +72,16 @@ def test_global_config_used_when_project_silent():
 def test_env_var_beats_both_config_layers():
     r = resolve(
         "dev",
-        env={"REASONA_DEV_DEV_MODEL": "from-env"},
-        project_cfg={"dev-models": {"dev": "from-project"}},
-        global_cfg={"dev-models": {"dev": "from-global"}},
+        env={"REASONA_DEV_DEV_MODEL": "claude:from-env"},
+        project_cfg={"dev-models": {"dev": "claude:from-project"}},
+        global_cfg={"dev-models": {"dev": "claude:from-global"}},
     )
     assert r.model == "from-env"
     assert r.source == "env:REASONA_DEV_DEV_MODEL"
 
 
 def test_config_beats_hardcoded_default():
-    r = resolve("dev", env={}, project_cfg={}, global_cfg={"dev-models": {"dev": "opus-global"}})
+    r = resolve("dev", env={}, project_cfg={}, global_cfg={"dev-models": {"dev": "claude:opus-global"}})
     assert r.model != "sonnet"  # would be the hardcoded default without config
 
 
@@ -95,14 +95,14 @@ def test_bugbot_does_not_consult_compliances_config_slot():
 
 
 def test_recheck_config_slot_beats_its_own_default():
-    project_cfg = {"dev-models": {"recheck": "sonnet-recheck-config"}}
+    project_cfg = {"dev-models": {"recheck": "claude:sonnet-recheck-config"}}
     r = resolve("recheck", env={}, project_cfg=project_cfg, global_cfg={})
     assert r.model == "sonnet-recheck-config"
     assert r.source == "config:project:recheck"
 
 
 def test_flag_beats_config_file():
-    r = resolve("dev", flag="haiku", project_cfg={"dev-models": {"dev": "opus"}}, env={})
+    r = resolve("dev", flag="claude:haiku", project_cfg={"dev-models": {"dev": "claude:opus"}}, env={})
     assert r.model == "haiku"
     assert r.source == "flag"
 

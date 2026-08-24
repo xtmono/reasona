@@ -246,7 +246,7 @@ def test_run_plan_review_flag_given_once_is_a_single_reviewer(tmp_path, monkeypa
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--review", "opus"])
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--review", "claude:opus"])
     assert rc == 0
     assert [r.model for r in seen["resolved"]["review_all"]] == ["opus"]
 
@@ -269,10 +269,13 @@ def test_run_plan_review_flag_repeated_resolves_multiple_reviewers(tmp_path, mon
     ])
     assert rc == 0
     reviewers = seen["resolved"]["review_all"]
-    assert [r.model for r in reviewers] == ["opus", "o1"]
-    assert [r.adapter for r in reviewers] == ["claude", "codex"]
+    # "codex:o1:max,ocr" is one flag value carrying a comma -- split_specs
+    # reads it as two independent specs, not a single spec plus an OCR
+    # marker, so this one repeated flag resolves to three reviewers total.
+    assert [r.model for r in reviewers] == ["opus", "o1", ""]
+    assert [r.adapter for r in reviewers] == ["claude", "codex", "ocr"]
     assert seen["resolved"]["review"].model == "opus"  # first stays the single-value representative
-    assert seen["resolved"]["review_ocr_requested"] is True
+    assert "review_ocr_requested" not in seen["resolved"]
 
 
 def test_run_plan_skip_dev_reaches_orchestrate(tmp_path, monkeypatch):
@@ -308,10 +311,10 @@ def test_run_plan_dev_flag_and_policy_flags_reach_orchestrate(tmp_path, monkeypa
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--dev", "opus", "--bugbot", "codex:o1:max"])
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--dev", "claude:opus", "--bugbot", "codex:o1:max"])
     assert rc == 0
-    assert seen["dev_flag"] == "opus"
-    assert seen["policy_flags"] == {"dev": "opus", "bugbot": "codex:o1:max"}
+    assert seen["dev_flag"] == "claude:opus"
+    assert seen["policy_flags"] == {"dev": "claude:opus", "bugbot": "codex:o1:max"}
 
 
 # --- ledger-based resume ------------------------------------------------------

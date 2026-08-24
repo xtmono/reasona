@@ -24,12 +24,13 @@ it no longer does. Every role, including `recheck`, `bugbot` and
     final_audit:    --final-audit    -> REASONA_DEV_FINAL_AUDIT_MODEL    -> project cfg -> global cfg -> claude:opus:high
     dev_escalation: --dev-escalation -> REASONA_DEV_DEV_ESCALATION_MODEL -> project cfg -> global cfg -> claude:opus:high
 
-Every layer accepts the SAME string shape dev-ralf itself used
-(`DEV_RALF_DEV_MODEL=claude:sonnet:high`, i.e. `tool:model:effort` -- see
-`_split_composite`), not just a bare model name. A bare string (no `:`)
-still works and is treated as "override the model only, keep this role's
-default adapter/effort" -- so existing `--dev opus`-style flags/config
-entries are unaffected.
+Every layer accepts `reasona.model_spec`'s shared `agent[:model[:effort]]`
+grammar (`parse_spec`) -- not a local copy of it (see that module's own
+docstring for the incident two divergent copies of this parser caused).
+`review` and `recheck` are the only roles a layer may resolve to MORE than
+one spec for (`resolve_spec_list`/`resolve_review_list`, `"review_all"`/
+`"recheck_all"` below) -- every other role's raw string is rejected outright
+if it contains a comma, named by role (see `resolve()`).
 
 This module never applies LEGACY_ROUTING (bandit) logic -- it is the
 single source of truth for the `model:`/adapter/`effort:` values written
@@ -42,7 +43,9 @@ executes, nothing adaptive, nothing hardcoded downstream.
 CONDUCTOR-COLLAPSE guard: every resolution records not just the value but
 WHERE it came from (flag/env/config/default) so a wrong model is
 diagnosable after the fact -- never re-derive silently at a later point in
-the pipeline.
+the pipeline. A rejected spec carries that same layer in its error message,
+since the layer is the half of the message that tells an operator which
+file to open.
 """
 
 from __future__ import annotations
@@ -51,7 +54,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from reasona import config_file
+from reasona import config_file, model_spec
 
 # role: (model, adapter, effort) -- the ONLY place a model/adapter/effort
 # default may be written as a literal in this project. Every consumer
@@ -79,42 +82,13 @@ _ENV_VARS: dict[str, str] = {
     "dev_escalation": "REASONA_DEV_DEV_ESCALATION_MODEL",
 }
 
-
 @dataclass(frozen=True)
 class ResolvedModel:
     role: str
     model: str
     adapter: str
     effort: str
-    source: str  # "flag" | "env:<VAR>" | "config:project:<role>" | "config:global:<role>" | "fallback:<role>" | "default"
-    # dev-ralf's `,ocr` co-reviewer marker (see `_split_composite`), carried
-    # on whichever spec actually won resolution. Only meaningful for
-    # `role == "review"` -- `pr_cycle.py`'s review cycle checks this to
-    # decide whether to also dispatch the OCR reviewer alongside this one.
-    ocr: bool = False
-
-
-def _split_composite(raw: str) -> tuple[str | None, str, str | None, bool]:
-    """Parse dev-ralf's own `tool:model:effort[,extra]` shape.
-
-    `"opus"` (no colon)        -> (None, "opus", None, False) -- caller fills adapter/effort from role defaults.
-    `"claude:opus"`            -> ("claude", "opus", None, False) -- effort from role defaults.
-    `"claude:opus:high"`       -> ("claude", "opus", "high", False)
-    `"claude:sonnet:high,ocr"` -> ("claude", "sonnet", "high", True) -- the `,ocr` suffix is dev-ralf's
-        "also run the OCR reviewer" marker. `pr_cycle.py`'s review cycle dispatches the OCR
-        reviewer (`reasona/adapters/ocr.py`) alongside the primary one when this is set --
-        see `ResolvedModel.ocr`.
-    """
-    parts = [p.strip() for p in raw.split(":")]
-    if len(parts) == 1:
-        model, ocr = parts[0].split(",", 1)[0], "," in parts[0]
-        return None, model, None, ocr
-    if len(parts) == 2:
-        model, ocr = parts[1].split(",", 1)[0], "," in parts[1]
-        return parts[0], model, None, ocr
-    effort_field = parts[2]
-    effort, ocr = effort_field.split(",", 1)[0].strip(), "," in effort_field
-    return parts[0], parts[1], effort, ocr
+    source: str  # "flag" | "env:<VAR>" | "config:project:<role>" | "config:global:<role>" | "default"
 
 
 def _role_defaults(role: str) -> tuple[str, str, str]:
@@ -137,6 +111,31 @@ def _config(role: str, project_cfg: dict, global_cfg: dict) -> tuple[str, str] |
     return None
 
 
+def _to_resolved(role: str, raw: str, source: str) -> ResolvedModel:
+    """Parse one already-comma-free `raw` spec via `model_spec.parse_spec`
+    and fill this role's own fallback agent/effort into whichever field
+    parsing left empty. `model` is never backfilled -- an empty model is
+    the operator asking for the tool's own default, not "unset, use ours".
+
+    A `ModelSpecError` from `parse_spec` (unknown agent, a fourth segment,
+    an effort segment on an agent with none) is re-raised with `source`
+    appended, so the message names the role, the raw string, AND the layer
+    it came from.
+    """
+    try:
+        spec = model_spec.parse_spec(raw, role)
+    except model_spec.ModelSpecError as exc:
+        raise model_spec.ModelSpecError(f"{exc} (from {source})") from exc
+    _, fb_agent, fb_effort = _role_defaults(role)
+    return ResolvedModel(
+        role=role,
+        model=spec.model,
+        adapter=spec.agent or fb_agent,
+        effort=spec.effort or fb_effort,
+        source=source,
+    )
+
+
 def resolve(
     role: str,
     *,
@@ -145,12 +144,12 @@ def resolve(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
 ) -> ResolvedModel:
-    """Resolve one role: flag -> its OWN env var -> project cfg -> global
-    cfg -> its OWN hardcoded default. Every role takes this exact same
-    path -- no role's resolution ever reads another role's flag, env var,
-    or resolved value (SKILL.md: "no cross-role fallback anywhere in this
-    table"; see the module docstring for the two designs that used to do
-    this and were abandoned).
+    """Resolve one single-value role: flag -> its OWN env var -> project
+    cfg -> global cfg -> its OWN hardcoded default. Every role takes this
+    exact same path -- no role's resolution ever reads another role's flag,
+    env var, or resolved value (SKILL.md: "no cross-role fallback anywhere
+    in this table"; see the module docstring for the two designs that used
+    to do this and were abandoned).
 
     `env` defaults to `os.environ`; `project_cfg`/`global_cfg` default to
     loading nothing (`{}`) rather than touching the filesystem, so tests
@@ -158,40 +157,87 @@ def resolve(
     stay explicit and side-effect-free. Use `config_file.load_global()` /
     `config_file.load_project(workdir)` to actually load them.
 
-    Every raw string accepted at any layer (`flag`, the env var, or a
-    `models.<role>` config entry) may be either a bare model name or the
-    full `tool:model:effort` composite (see `_split_composite`) -- a bare
-    name only overrides the model, leaving this role's own default
-    adapter/effort in place.
+    A raw string carrying a comma is rejected here regardless of which
+    layer it came from -- only `review`/`recheck` interpret a comma as a
+    list (`resolve_spec_list`); every other role's comma is an operator
+    writing a list where none is read.
     """
     env = env if env is not None else dict(os.environ)
     project_cfg = project_cfg if project_cfg is not None else {}
     global_cfg = global_cfg if global_cfg is not None else {}
-    fb_model, fb_adapter, fb_effort = _role_defaults(role)
+    fb_model, fb_agent, fb_effort = _role_defaults(role)
 
-    def _spec_from(raw: str, source: str) -> ResolvedModel:
-        adapter, model, effort, ocr = _split_composite(raw)
-        return ResolvedModel(
-            role=role,
-            model=model,
-            adapter=adapter or fb_adapter,
-            effort=effort or fb_effort,
-            source=source,
-            ocr=ocr,
-        )
+    def _single(raw: str, source: str) -> ResolvedModel:
+        if "," in raw:
+            raise model_spec.ModelSpecError(
+                f"{role}: model spec {raw!r} (from {source}) contains a comma -- "
+                f"{role!r} takes a single value; only 'review'/'recheck' accept a list"
+            )
+        return _to_resolved(role, raw, source)
 
     if flag:
-        return _spec_from(flag, "flag")
+        return _single(flag, "flag")
 
     env_val = _env(_ENV_VARS[role], env)
     if env_val:
-        return _spec_from(env_val, f"env:{_ENV_VARS[role]}")
+        return _single(env_val, f"env:{_ENV_VARS[role]}")
 
     cfg_hit = _config(role, project_cfg, global_cfg)
     if cfg_hit:
-        return _spec_from(cfg_hit[0], cfg_hit[1])
+        return _single(cfg_hit[0], cfg_hit[1])
 
-    return ResolvedModel(role=role, model=fb_model, adapter=fb_adapter, effort=fb_effort, source="default")
+    return ResolvedModel(role=role, model=fb_model, adapter=fb_agent, effort=fb_effort, source="default")
+
+
+def resolve_spec_list(
+    role: str,
+    flags: list[str] | None,
+    *,
+    env: dict[str, str] | None = None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+) -> list[ResolvedModel]:
+    """Resolve a list-capable role (`review`/`recheck`, `multi-roles`,
+    decided (ii)) to one `ResolvedModel` per spec, from whichever layer
+    wins -- flag(s) -> env var -> project config -> global config -> the
+    role's own single-element default. A comma anywhere in this chain
+    (a repeated flag's own value, the env var, or a config-file string) is
+    split into independent specs via `model_spec.split_specs`; a config
+    value given as a YAML list is taken element-wise
+    (`config_file.model_specs_for`) with no further comma-splitting.
+
+    `flags` mirrors dev-ralf's own repeatable `--review` convention: each
+    element may itself carry a comma (`"codex:o1:max,ocr"` is two specs),
+    so every element is split before parsing. Falls through to the next
+    layer only when a layer resolves to zero specs, not merely when
+    `flags` itself is falsy -- e.g. an empty list behaves like `None`.
+    """
+    env = env if env is not None else dict(os.environ)
+    project_cfg = project_cfg if project_cfg is not None else {}
+    global_cfg = global_cfg if global_cfg is not None else {}
+
+    if flags:
+        raw_specs = [s for f in flags for s in model_spec.split_specs(f)]
+        if raw_specs:
+            return [_to_resolved(role, s, "flag") for s in raw_specs]
+
+    env_var = _ENV_VARS[role]
+    env_val = _env(env_var, env)
+    if env_val:
+        raw_specs = model_spec.split_specs(env_val)
+        if raw_specs:
+            return [_to_resolved(role, s, f"env:{env_var}") for s in raw_specs]
+
+    project_specs = config_file.model_specs_for(role, project_cfg)
+    if project_specs:
+        return [_to_resolved(role, s, f"config:project:{role}") for s in project_specs]
+
+    global_specs = config_file.model_specs_for(role, global_cfg)
+    if global_specs:
+        return [_to_resolved(role, s, f"config:global:{role}") for s in global_specs]
+
+    fb_model, fb_agent, fb_effort = _role_defaults(role)
+    return [ResolvedModel(role=role, model=fb_model, adapter=fb_agent, effort=fb_effort, source="default")]
 
 
 def resolve_review_list(
@@ -203,23 +249,11 @@ def resolve_review_list(
 ) -> list[ResolvedModel]:
     """One `ResolvedModel` per `--review` flag given (repeatable, dev-ralf's
     own multi-reviewer convention -- `--review` is the only role flag
-    dev-ralf itself allows more than once).
-
-    `flags` empty/None falls through to the normal single-reviewer chain
-    (`resolve("review", ...)`: env var -> project cfg -> global cfg ->
-    default), returned as a one-element list -- so a plain `--review`
-    invocation (or none at all) still dispatches exactly one reviewer,
-    unchanged from before this function existed.
+    dev-ralf itself allows more than once). Thin wrapper over
+    `resolve_spec_list("review", ...)`, kept as its own name since it
+    predates `recheck` gaining the same list resolution.
     """
-    env = env if env is not None else dict(os.environ)
-    project_cfg = project_cfg if project_cfg is not None else {}
-    global_cfg = global_cfg if global_cfg is not None else {}
-    if not flags:
-        return [resolve("review", env=env, project_cfg=project_cfg, global_cfg=global_cfg)]
-    return [
-        resolve("review", flag=f, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
-        for f in flags
-    ]
+    return resolve_spec_list("review", flags, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
 
 
 def resolve_all(
@@ -232,8 +266,8 @@ def resolve_all(
 ) -> dict:
     """Resolve every role. No role depends on another's resolved value
     (see `resolve()`'s own docstring), so there is no ordering constraint
-    here beyond needing `reviewers`/`review` computed before they are read
-    into the returned dict below.
+    here beyond needing `reviewers`/`rechecks` computed before they are
+    read into the returned dict below.
 
     When `load_config_files` is True (default), actually reads
     `~/.reasona/reasona.yaml` and `<workdir>/.reasona/reasona.yaml` from disk
@@ -244,17 +278,16 @@ def resolve_all(
     filesystem-free, e.g. in tests.
 
     `review_flags` is the full repeatable `--review` list (see
-    `resolve_review_list`); `flags["review"]` (if present) is still used as
-    a single-value fallback when `review_flags` is empty, so a caller that
+    `resolve_spec_list`); `flags["review"]` (if present) is still used as a
+    single-value fallback when `review_flags` is empty, so a caller that
     only has the single-value `flags` dict (e.g. `compile-plan`, which never
-    dispatches multiple reviewers) keeps working unchanged. The result's
-    `"review"` key is always the FIRST resolved reviewer -- the one every
-    other call site in this project already reads (`pr_cycle.py`'s
+    dispatches multiple reviewers) keeps working unchanged. `flags["recheck"]`
+    gets the same treatment for `recheck`'s own list. The result's
+    `"review"`/`"recheck"` keys are always the FIRST resolved spec -- the one
+    every other call site in this project already reads (`pr_cycle.py`'s
     non-review roles, `legacy_config.py`'s role_model_policy sync) -- and
-    `"review_all"` is the full ordered list (always >= 1 element).
-    `"review_ocr_requested"` is True when ANY resolved reviewer carried the
-    `,ocr` marker (see `ResolvedModel.ocr`) -- the OCR co-reviewer is
-    dispatched once per review cycle, not once per marked reviewer.
+    `"review_all"`/`"recheck_all"` are the full ordered lists (always >= 1
+    element each).
     """
     flags = flags or {}
     env = env if env is not None else dict(os.environ)
@@ -265,20 +298,20 @@ def resolve_all(
     else:
         project_cfg, global_cfg = {}, {}
 
-    if review_flags:
-        reviewers = resolve_review_list(review_flags, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
-    elif flags.get("review"):
-        reviewers = [resolve("review", flag=flags["review"], env=env, project_cfg=project_cfg, global_cfg=global_cfg)]
-    else:
-        reviewers = resolve_review_list(None, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
+    review_flag_list = review_flags if review_flags else ([flags["review"]] if flags.get("review") else None)
+    reviewers = resolve_spec_list("review", review_flag_list, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
     review = reviewers[0]
+
+    recheck_flag_list = [flags["recheck"]] if flags.get("recheck") else None
+    rechecks = resolve_spec_list("recheck", recheck_flag_list, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
+    recheck = rechecks[0]
 
     return {
         "dev": resolve("dev", flag=flags.get("dev"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
         "review": review,
         "review_all": reviewers,
-        "review_ocr_requested": any(r.ocr for r in reviewers),
-        "recheck": resolve("recheck", flag=flags.get("recheck"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
+        "recheck": recheck,
+        "recheck_all": rechecks,
         "compliance": resolve("compliance", flag=flags.get("compliance"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
         "bugbot": resolve("bugbot", flag=flags.get("bugbot"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
         "final_audit": resolve(
@@ -290,5 +323,3 @@ def resolve_all(
             project_cfg=project_cfg, global_cfg=global_cfg,
         ),
     }
-
-

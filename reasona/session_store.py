@@ -6,10 +6,23 @@ the session a killed or restarted process already paid for.
 
 **Anchored the same way `ledger.py` is, for the same reason.** Both must
 survive a driver restart, so both live under
-`<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/` -- the target
+`<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/` -- the target
 repository the run operates on, never the installed package's own
 location. Nothing here computes that root independently; `_unit_dir()`
-below is the same path shape as `ledger.unit_dir()`.
+below is the same path shape as `ledger.unit_dir()` (`half` defaults to
+`"dev"`, `ledger.unit_dir()`'s own hardcoded root -- see the next
+paragraph for why it is a parameter here at all).
+
+**`half` is what makes this one module usable by both halves.** The dev
+half's own runtime state lives under `.../log/dev/...`, and the plan half's
+(`docs/plans/01-2-session-reuse.md` PR 6) lives under `.../log/plan/...`,
+matching `reasona.plan.orchestrate.paths_for()`'s own root -- calling
+this module's dev-shaped default from the plan half would put its session
+state under the DEV half's own root instead, a wrong location and a
+collision surface if a plan name and a dev plan name ever coincide. Every
+function below takes `half` as a keyword-only parameter defaulting to
+`"dev"`, so every call site and test written before PR 6 is unaffected; the
+plan half is the one caller that passes `half="plan"`.
 
 **A separate module and a separate file, not more fields on
 `ledger.json`.** The two have different lifetimes and different owners.
@@ -97,22 +110,34 @@ import tempfile
 from pathlib import Path
 
 
-def _unit_dir(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
-    return Path(workdir) / ".reasona" / "log" / "dev" / plan_name / stage_name
+def _unit_dir(workdir: str | Path, plan_name: str, stage_name: str, *, half: str = "dev") -> Path:
+    """`half` disambiguates which caller's runtime root this is -- the dev
+    half anchors under `.../log/dev/...` (the only root that existed before
+    `docs/plans/01-2-session-reuse.md` PR 6), and the plan half anchors
+    under `.../log/plan/...` instead, matching `reasona.plan.orchestrate.
+    paths_for()`'s own root exactly. Defaults to `"dev"` so every call site
+    and test that predates PR 6 is unaffected. The plan half has no
+    per-unit sublevel (`paths_for()`'s own docstring: "it stops one level
+    shallower"), so its caller passes `stage_name=""` -- `Path(...) /
+    plan_name / ""` collapses to `Path(.../plan_name)` (a no-op join), which
+    lands its `sessions/` directly under the plan half's own run root
+    instead of an extra empty segment."""
+    return Path(workdir) / ".reasona" / "log" / half / plan_name / stage_name
 
 
-def session_dir(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
-    """`<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/` --
-    alongside that unit's `ledger.json`, so `ls` on a unit's directory
-    still shows everything that happened in it. One file per `(role,
-    index)` key lives under here; see the module docstring for why."""
-    return _unit_dir(workdir, plan_name, stage_name) / "sessions"
+def session_dir(workdir: str | Path, plan_name: str, stage_name: str, *, half: str = "dev") -> Path:
+    """`<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/sessions/` --
+    alongside that unit's `ledger.json` for the dev half, so `ls` on a
+    unit's directory still shows everything that happened in it. One file
+    per `(role, index)` key lives under here; see the module docstring for
+    why."""
+    return _unit_dir(workdir, plan_name, stage_name, half=half) / "sessions"
 
 
 def session_entry_path(
-    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int,
+    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int, *, half: str = "dev",
 ) -> Path:
-    return session_dir(workdir, plan_name, stage_name) / f"{role}-{index}.json"
+    return session_dir(workdir, plan_name, stage_name, half=half) / f"{role}-{index}.json"
 
 
 def _read_entry(path: Path) -> dict | None:
@@ -154,6 +179,7 @@ def save_session(
     tool: str,
     model: str,
     warmed_at: str,
+    half: str = "dev",
 ) -> None:
     """Record the session id warmed for `(role, index)` in this unit,
     overwriting any earlier entry for the same key -- a fresh warmup after
@@ -161,7 +187,7 @@ def save_session(
     was there before. Writes only the one file this key owns, so a
     concurrent `save_session()` for a different `(role, index)` in the
     same unit never contends with this one."""
-    path = session_entry_path(workdir, plan_name, stage_name, role, index)
+    path = session_entry_path(workdir, plan_name, stage_name, role, index, half=half)
     _write_entry(path, {
         "session_id": session_id,
         "tool": tool,
@@ -171,17 +197,17 @@ def save_session(
 
 
 def load_session(
-    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int,
+    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int, *, half: str = "dev",
 ) -> dict | None:
     """The stored entry for `(role, index)` in this unit, or `None` when
     there is none yet, the file is missing, or the file is unreadable or
     corrupt in any way -- undecodable bytes, invalid JSON, JSON that is
     not an object, and an object with no usable `session_id` alike. Every
     one of those is "warm fresh", never a caller-visible error."""
-    return _read_entry(session_entry_path(workdir, plan_name, stage_name, role, index))
+    return _read_entry(session_entry_path(workdir, plan_name, stage_name, role, index, half=half))
 
 
-def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
+def clear(workdir: str | Path, plan_name: str, stage_names: list[str], *, half: str = "dev") -> None:
     """Wipe every listed unit's session entries for this plan -- `--restart`
     uses this, alongside `ledger.clear()`, so a restarted run warms fresh
     sessions instead of resuming conversations about a superseded plan
@@ -195,6 +221,6 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
     conversations the restart exists to discard."""
     for name in stage_names:
         try:
-            shutil.rmtree(session_dir(workdir, plan_name, name))
+            shutil.rmtree(session_dir(workdir, plan_name, name, half=half))
         except FileNotFoundError:
             pass

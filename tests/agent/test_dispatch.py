@@ -981,6 +981,44 @@ def test_resolve_session_surfaces_a_warmup_failure_unchanged(tmp_path):
     assert session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1) is None
 
 
+def test_resolve_session_half_routes_the_plan_half_under_its_own_root(tmp_path):
+    """`docs/plans/01-2-session-reuse.md` PR 6: `half` defaults to `"dev"`
+    (every call site above is unaffected), but the plan half passes
+    `half="plan"` so its session state lands under
+    `.reasona/log/plan/...`, never under the dev half's own
+    `.reasona/log/dev/...` root."""
+    warm = _warm_stub([_outcome(session_id="sess-1")])
+    result = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="review", workdir=tmp_path,
+        plan_name="plan", stage_name="", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z", half="plan",
+    )
+    assert result.session_id == "sess-1"
+    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="plan")["session_id"] == "sess-1"
+    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="dev") is None
+    expected = tmp_path / ".reasona" / "log" / "plan" / "plan" / "sessions" / "review-1.json"
+    assert expected.is_file()
+
+
+def test_resolve_session_warm_cwd_dispatches_the_warmup_in_a_different_directory_than_the_store_root(tmp_path):
+    """The plan half warms a reviewer's session inside that reviewer's own
+    throwaway worktree, while the session id still lives under the run's
+    persistent `workdir` -- `warm_cwd` lets the warmup dispatch itself run
+    somewhere other than the store's own root."""
+    reviewer_worktree = tmp_path / "review-worktree"
+    reviewer_worktree.mkdir()
+    warm = _warm_stub([_outcome(session_id="sess-1")])
+    dispatch.resolve_session(
+        model=_model(adapter="codex"), role="review", workdir=tmp_path,
+        plan_name="plan", stage_name="", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z", half="plan", warm_cwd=reviewer_worktree,
+    )
+    assert warm.calls[0]["workdir"] == reviewer_worktree
+    # the store entry is still anchored under the persistent `workdir`, not the worktree
+    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="plan")["session_id"] == "sess-1"
+    assert not (reviewer_worktree / ".reasona").exists()
+
+
 def test_resolve_session_after_a_driver_restart_reuses_the_stored_id_rather_than_warming_again(tmp_path):
     # Simulates what a resumed process sees: an id a prior process already
     # warmed and saved, with no in-memory state carried over -- only the

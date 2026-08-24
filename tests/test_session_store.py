@@ -222,6 +222,66 @@ def test_no_prompt_or_role_output_present_anywhere_in_the_file(tmp_path):
     assert "output" not in raw.lower()
 
 
+# ---- `half` (docs/plans/01-2-session-reuse.md PR 6): dev half vs plan half root ----
+
+
+def test_half_defaults_to_dev_so_every_call_site_before_pr_6_is_unaffected(tmp_path):
+    assert session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1) == (
+        tmp_path / ".reasona" / "log" / "dev" / PLAN / "pr-1" / "sessions" / "review-1.json"
+    )
+
+
+def test_plan_half_sessions_land_under_the_plan_half_root(tmp_path):
+    """The plan half has no PR-unit sublevel (`paths_for()`'s own
+    docstring: "it stops one level shallower") -- passing `stage_name=""`
+    collapses the usual `<half>/<plan_name>/<stage_name>/sessions/` shape
+    to land `sessions/` directly under `.reasona/log/plan/<plan_name>/`,
+    matching `paths_for()`'s own root exactly."""
+    session_store.save_session(
+        tmp_path, PLAN, "", "review", 1, "sess-plan-half",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", half="plan",
+    )
+    expected = tmp_path / ".reasona" / "log" / "plan" / PLAN / "sessions" / "review-1.json"
+    assert expected.is_file()
+    entry = session_store.load_session(tmp_path, PLAN, "", "review", 1, half="plan")
+    assert entry["session_id"] == "sess-plan-half"
+
+
+def test_dev_half_and_plan_half_sessions_never_collide_for_the_same_key(tmp_path):
+    """The advisory this regresses: `resolve_session()` calling the store
+    with its dev-shaped default would put plan-half session state under the
+    dev half's own `log/dev/` root -- a collision surface the moment a plan
+    name and a dev plan name coincide. Saving the SAME `(plan_name,
+    stage_name, role, index)` key under each half must produce two
+    completely independent entries."""
+    session_store.save_session(
+        tmp_path, PLAN, "pr-1", "review", 1, "sess-dev-half",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", half="dev",
+    )
+    session_store.save_session(
+        tmp_path, PLAN, "pr-1", "review", 1, "sess-plan-half",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", half="plan",
+    )
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1, half="dev")["session_id"] == "sess-dev-half"
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1, half="plan")["session_id"] == "sess-plan-half"
+
+
+def test_clearing_the_plan_half_never_touches_the_dev_halfs_entries(tmp_path):
+    session_store.save_session(
+        tmp_path, PLAN, "pr-1", "review", 1, "sess-dev-half",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", half="dev",
+    )
+    session_store.save_session(
+        tmp_path, PLAN, "", "review", 1, "sess-plan-half",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", half="plan",
+    )
+
+    session_store.clear(tmp_path, PLAN, [""], half="plan")
+
+    assert session_store.load_session(tmp_path, PLAN, "", "review", 1, half="plan") is None
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1, half="dev")["session_id"] == "sess-dev-half"
+
+
 def test_no_stray_temp_files_survive_a_save(tmp_path):
     _save(tmp_path)
     names = {p.name for p in session_store.session_dir(tmp_path, PLAN, "pr-1").iterdir()}

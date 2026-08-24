@@ -1,5 +1,9 @@
 import subprocess
+from pathlib import Path
 
+from reasona import session_store
+from reasona.agent import dispatch as agent_dispatch
+from reasona.agent import warmup as warmup_mod
 from reasona.plan import finding_key, orchestrate, roles
 from reasona.plan.model_config import ResolvedModel
 
@@ -133,7 +137,7 @@ def test_converges_with_zero_cycles_when_everything_passes_immediately(tmp_path,
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -150,7 +154,7 @@ def test_run_never_touches_legacy_yaml(tmp_path, monkeypatch):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -165,7 +169,7 @@ def test_a_reviewer_failure_triggers_one_dev_fix_cycle_then_converges(tmp_path, 
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -181,7 +185,7 @@ def test_incomplete_when_max_cycles_exhausted_with_a_persistent_finding(tmp_path
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return DEV_PASS
@@ -216,7 +220,7 @@ def test_a_structurally_broken_draft_gets_one_dev_fix_before_consolidation(tmp_p
     _no_lint(monkeypatch)
     seen = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         seen.append((role, label))
         if role == "dev" and label == "dev":
             paths.plan_file.write_text(VALID_PLAN, encoding="utf-8")
@@ -235,7 +239,7 @@ def test_consolidation_runs_exactly_once_even_across_a_resumed_run(tmp_path, mon
     _no_lint(monkeypatch)
     consolidate_calls = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             consolidate_calls.append(1)
             return DEV_PASS
@@ -260,7 +264,7 @@ def test_consolidate_result_fail_is_retried_once_before_abort(tmp_path, monkeypa
     _no_lint(monkeypatch)
     consolidate_calls = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             consolidate_calls.append(1)
             return DEV_FAIL
@@ -279,7 +283,7 @@ def test_a_persistently_failing_format_only_dev_fix_aborts_after_one_retry(tmp_p
     _no_lint(monkeypatch)
     dev_calls = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if label == "dev":
             dev_calls.append(1)
             return DEV_FAIL  # never actually fixes the plan
@@ -303,7 +307,7 @@ def test_an_escalated_key_is_dropped_on_the_next_review_cycle(tmp_path, monkeypa
     desc = "a recurring format nit that never actually gets fixed"
     key = finding_key.make_key(str(plan), None, desc)["key"]
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail(desc)
         if role == "plan_reviewer" and label == "final":
@@ -370,7 +374,7 @@ def test_final_review_logs_findings_with_their_repo_ref_so_oscillation_can_be_de
     desc = "the plan claims X but the code contradicts it"
     ref = "crates/target-core/src/verdict.rs:88"
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         return review_fail(desc, ref=ref)
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -390,7 +394,7 @@ def test_review_all_logs_demoted_repo_scope_findings_so_codedepth_can_reach_the_
     reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         return review_fail(f"a fresh code-level nit #{calls['n']}", ref=f"src/fresh_{calls['n']}.py:1")
 
@@ -424,7 +428,7 @@ def test_codedepth_boundary_dispatches_one_deferral_entry_to_dev_and_only_once(t
     _no_lint(monkeypatch)
     dev_prompts = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             return DEV_PASS
         if role == "plan_reviewer":
@@ -455,7 +459,7 @@ def test_advisories_are_threaded_into_the_dev_fix_prompt(tmp_path, monkeypatch):
     _no_lint(monkeypatch)
     seen_prompts = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             seen_prompts.append(prompt)
             paths.plan_file.write_text(VALID_PLAN, encoding="utf-8")
@@ -477,7 +481,7 @@ def test_unaddressed_non_blocking_accumulates_across_review_cycles(tmp_path, mon
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             if cycle == 0:
                 return """=== plan-ralf-review RESULT ===
@@ -508,7 +512,7 @@ def test_an_unkeyable_finding_surfaces_a_warning_in_the_run_result(tmp_path, mon
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
             return review_fail("a a a")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -798,7 +802,7 @@ def test_a_reviewer_with_no_artifact_is_classified_inconclusive_and_dev_is_never
     _no_lint(monkeypatch)
     dev_calls = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "dev":
             if label == "dev":  # the actual fix-cycle dispatch, not consolidation
                 dev_calls.append(1)
@@ -829,7 +833,7 @@ def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_pa
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label == "review-0":
             return "the agent produced nothing readable"
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -849,7 +853,7 @@ def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_pa
     plan2 = tmp_path / "plan2.md"
     plan2.write_text(VALID_PLAN, encoding="utf-8")
 
-    def fake_full(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake_full(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake_full)
@@ -868,7 +872,7 @@ def test_all_reviewers_inconclusive_aborts_with_the_resolved_specs_named(tmp_pat
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer":
             return "nothing readable"
         return DEV_PASS
@@ -894,7 +898,7 @@ def test_concurrent_reviewers_each_get_their_own_git_worktree(tmp_path, monkeypa
     _no_lint(monkeypatch)
     seen_cwds = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             seen_cwds.append(cwd)
             assert cwd is not None and cwd.is_dir() and cwd != paths.repo_root
@@ -945,7 +949,7 @@ def test_a_non_git_repo_falls_back_to_sequential_review_dispatch(tmp_path, monke
     _no_lint(monkeypatch)
     seen_cwds = []
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             seen_cwds.append(cwd)
             return REVIEW_PASS
@@ -964,7 +968,7 @@ def test_restart_clears_state_and_reruns_from_scratch(tmp_path, monkeypatch):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -972,3 +976,401 @@ def test_restart_clears_state_and_reruns_from_scratch(tmp_path, monkeypatch):
     assert r1.paths.state_path.is_file()
     r2 = orchestrate.run(str(plan), workdir=tmp_path, restart=True)
     assert r2.outcome == "CONVERGED"
+
+
+# ---------------------------------------------------------------------------
+# Session reuse (docs/plans/01-2-session-reuse.md PR 6) -- dispatch_role()'s
+# own session_role/session_index wiring, exercised with the REAL
+# resolve_session()/session_store so a warm-once-then-resume claim is
+# actually proven by the store, not merely asserted against a stub.
+#
+# The confirm+regression prompt text itself (the plan's own "Keep the
+# confirm+regression prompt text as it is") is NOT re-tested here:
+# reasona/plan/roles.py is untouched by this PR's diff, and
+# tests/plan/test_roles.py already pins its content down --
+# test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findings
+# and test_final_review_prompt_pass_two_resumes_with_prior_context both
+# assert the restated prior findings appear verbatim. The dev-session test
+# below additionally asserts dispatch_role() passes `prompt` through to
+# `run_role()` byte-for-byte, session or not, so the session wiring itself
+# is proven not to touch prompt content.
+# ---------------------------------------------------------------------------
+
+
+def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycle(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    warm_calls = []
+
+    def fake_warm(*, model, workdir, log_path):
+        warm_calls.append({"model": model, "workdir": workdir})
+        return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:m:high", session_id="sess-dev")
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+
+    run_role_calls = []
+
+    def _fake_run_role(**kw):
+        run_role_calls.append(kw)
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
+
+    result_c0 = paths.logdir / "dev-c0.result.txt"
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_c0, paths=paths, cycle=0,
+        session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+    result_c1 = paths.logdir / "dev-c1.result.txt"
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_c1, paths=paths, cycle=1,
+        session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(warm_calls) == 1  # warmed once -- the 2nd cycle finds it already in the store
+    assert run_role_calls[0]["session_id"] == "sess-dev"
+    assert run_role_calls[1]["session_id"] == "sess-dev"  # resumed, not re-warmed
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+    )["session_id"] == "sess-dev"
+    # dispatch_role() never mutates the prompt it was given, session or not --
+    # the confirm+regression restatement (reasona/plan/roles.py, untouched
+    # by this PR) reaches the CLI exactly as the caller built it.
+    assert run_role_calls[0]["prompt"] == "p"
+    assert run_role_calls[1]["prompt"] == "p"
+
+
+def test_dispatch_role_never_recreates_a_claude_session_on_a_retry_within_the_same_call(tmp_path, monkeypatch):
+    """Regression: `new_session` used to be resolved ONCE outside the retry
+    loop and passed unchanged to every attempt. `claude` (the plan half's
+    own default adapter -- model_config.py's `_DEFAULTS`) is the only
+    adapter `resolve_session()` ever returns `new_session=True` for, so a
+    retry after an unparseable-but-real attempt 1 used to re-emit
+    `--session-id <id>` a SECOND time -- which the claude CLI rejects
+    outright ("Session ID ... is already in use", empty output), collapsing
+    worker.md's guaranteed 3 attempts to effectively 1 and escalating a
+    healthy credential to a false MODEL_UNAVAILABLE abort."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    SESSION_ID = "sess-claude-fixed"
+    monkeypatch.setattr(
+        warmup_mod, "warm",
+        lambda **kw: warmup_mod.WarmupOutcome(ok=True, tool="claude", spec="claude:opus:high", session_id=SESSION_ID),
+    )
+
+    UNPARSEABLE_RESULT = """=== plan-ralf-dev RESULT ===
+**RESULT: PASS**
+CHANGES: rewrote something
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+=== END ==="""
+
+    run_role_calls = []
+
+    def _fake_run_role(**kw):
+        run_role_calls.append(kw)
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        # A REAL dispatch every attempt -- `claude`'s own leading
+        # `{"type":"system","subtype":"init",...}` event echoes the session
+        # id verbatim into the log, the positive evidence the fix keys off.
+        log_path.write_text(
+            f'{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}\n', encoding="utf-8",
+        )
+        if len(run_role_calls) == 1:
+            result_path.write_text(UNPARSEABLE_RESULT, encoding="utf-8")  # real dispatch, unparseable RESULT
+        else:
+            result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    result_path = paths.logdir / "dev-c0.result.txt"
+    text = orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+        session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(run_role_calls) == 2  # attempt 1 unparseable, attempt 2 answers -- the 3rd never spent
+    assert run_role_calls[0]["session_id"] == SESSION_ID
+    assert run_role_calls[0]["new_session"] is True  # attempt 1 CREATES the conversation
+    assert run_role_calls[1]["new_session"] is False  # attempt 2 must RESUME, never re-create
+    assert run_role_calls[0]["session_id"] == run_role_calls[1]["session_id"]  # the SAME id throughout
+    assert roles.parse_dev_result(text).result == "PASS"
+
+
+def test_dispatch_role_does_not_flip_to_resume_when_the_first_attempt_shows_no_evidence_a_session_was_established(tmp_path, monkeypatch):
+    """The guard's other half. `agent/runner.py`'s `_run_pipe()` and its
+    siblings always `open(outfile, "w")` BEFORE the child is even spawned
+    (and the binary-not-found path still appends a done marker), so a log
+    file merely EXISTING is never evidence a conversation was established --
+    attempt 1 can leave a real log with no trace of the session id at all
+    (a spawn failure, an in-flight auth-token refresh that kills the CLI
+    before its own leading `system`/`init` event is ever written). Attempt 2
+    must still be allowed to CREATE with `--session-id`, not `--resume` an
+    id nothing has ever established."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    SESSION_ID = "sess-claude-fixed"
+    monkeypatch.setattr(
+        warmup_mod, "warm",
+        lambda **kw: warmup_mod.WarmupOutcome(ok=True, tool="claude", spec="claude:opus:high", session_id=SESSION_ID),
+    )
+
+    run_role_calls = []
+
+    def _fake_run_role(**kw):
+        run_role_calls.append(kw)
+        log_path = Path(kw["log_path"])
+        if len(run_role_calls) == 1:
+            # A log EXISTS (matching runner.run()'s own guarantee) but names
+            # no session -- the CLI never got far enough to print its own
+            # leading init event.
+            log_path.write_text("spawn failed: auth token refresh in flight\n", encoding="utf-8")
+            return agent_dispatch.DispatchResult(returncode=1, stderr_tail="spawn failed")
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        log_path.write_text(f'{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}\n', encoding="utf-8")
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    result_path = paths.logdir / "dev-c0.result.txt"
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+        session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(run_role_calls) == 2
+    assert run_role_calls[0]["new_session"] is True
+    assert run_role_calls[1]["new_session"] is True  # attempt 1 never reached the CLI -- still safe to create
+
+
+def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_resumes_their_own_sessions(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    plan = repo / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    warm_cwds = []
+
+    def fake_warm(*, model, workdir, log_path):
+        warm_cwds.append(Path(workdir))
+        return warmup_mod.WarmupOutcome(
+            ok=True, tool=model.adapter, spec="codex:m:high", session_id=f"sess-{len(warm_cwds)}",
+        )
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+
+    run_role_calls = []
+
+    def _fake_run_role(**kw):
+        run_role_calls.append(kw)
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    reviewers = [
+        ResolvedModel(role="review", model="m1", adapter="codex", effort="high", source="default"),
+        ResolvedModel(role="review", model="m2", adapter="codex", effort="high", source="default"),
+    ]
+    result = orchestrate.review_all(
+        paths=paths, reviewers=reviewers, cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert result.verdict == "PASS"
+    assert len(warm_cwds) == 2  # each reviewer warmed once
+    assert len(set(warm_cwds)) == 2  # each in its OWN worktree, never repo_root/paths.workdir
+    assert paths.repo_root not in warm_cwds
+
+    entry_1 = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.REVIEW_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+    )
+    entry_2 = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.REVIEW_SESSION_ROLE, 2, half=orchestrate.SESSION_HALF,
+    )
+    assert entry_1["session_id"] != entry_2["session_id"]  # a reviewer never resumes another reviewer's session
+
+    by_label_cycle0 = {kw["tracker_key"]: kw["session_id"] for kw in run_role_calls}
+
+    # A LATER cycle must resume each reviewer's own session by id, warming
+    # neither reviewer again -- prior only regression-tested cycle 0.
+    result2 = orchestrate.review_all(
+        paths=paths, reviewers=reviewers, cycle=1,
+        prior=[{"verdict": "PASS", "blocking": []}, {"verdict": "PASS", "blocking": []}],
+        escalated_keys=set(), dev_changes=None,
+    )
+
+    assert result2.verdict == "PASS"
+    assert len(warm_cwds) == 2  # still 2 -- no new warmup on cycle 1
+    # every cycle-1 call resumed the SAME id its own reviewer used on cycle 0,
+    # index-aligned by `tracker_key` ("review-0"/"review-1"), never swapped.
+    cycle1_calls = run_role_calls[2:]
+    assert len(cycle1_calls) == 2
+    for kw in cycle1_calls:
+        assert kw["session_id"] == by_label_cycle0[kw["tracker_key"]]
+        assert kw["new_session"] is False
+    assert {kw["session_id"] for kw in cycle1_calls} == {entry_1["session_id"], entry_2["session_id"]}
+
+
+def test_final_review_dispatches_with_no_session_and_never_touches_the_store(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    # Pre-seed an entry under the exact key `final_audit` would collide with
+    # if it ever read the store, so a real read here would be caught.
+    session_store.save_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, agent_dispatch.FINAL_AUDIT_ROLE, 1, "pre-existing",
+        tool="claude", model="claude:m:high", warmed_at="2026-08-25T00:00:00Z", half=orchestrate.SESSION_HALF,
+    )
+
+    run_role_calls = []
+    result_path = paths.logdir / "final-p1.result.txt"  # matches final_review()'s own naming exactly
+
+    def _fake_run_role(**kw):
+        run_role_calls.append(kw)
+        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    final_model = ResolvedModel(role="final_audit", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.final_review(paths=paths, final_model=final_model, pass_number=1, prior=None, dev_changes=None)
+
+    assert len(run_role_calls) == 1
+    assert run_role_calls[0]["session_id"] == ""  # always fresh, never the pre-seeded id
+    assert run_role_calls[0]["new_session"] is False
+
+
+def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, monkeypatch):
+    """Simulates what a resumed process sees: `paths_for()` recomputed from
+    scratch (no in-memory state carried over) still resumes the id the
+    prior process warmed and saved to disk."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    warm_calls = []
+
+    def fake_warm(*, model, workdir, log_path):
+        warm_calls.append(1)
+        return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:m:high", session_id="sess-dev")
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+
+    def _fake_run_role(**kw):
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
+
+    paths1 = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths1)
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=paths1.logdir / "dev-c0.result.txt",
+        paths=paths1, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    # A brand-new `RunPaths`, exactly what a restarted process re-derives.
+    paths2 = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths2)
+    text2 = orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=paths2.logdir / "dev-c1.result.txt",
+        paths=paths2, cycle=1, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(warm_calls) == 1  # never warmed a 2nd time
+    assert roles.parse_dev_result(text2).result == "PASS"
+
+
+def test_restart_clears_plan_half_session_ids_alongside_other_run_state(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    session_store.save_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, "sess-dev",
+        tool="codex", model="codex:m:high", warmed_at="2026-08-25T00:00:00Z", half=orchestrate.SESSION_HALF,
+    )
+
+    orchestrate.clear_run(paths)
+
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+    ) is None
+    assert not paths.state_path.exists()
+    assert not paths.cycles_path.exists()
+    assert not paths.draft_orig.exists()
+
+
+def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_warm(*, model, workdir, log_path):
+        return warmup_mod.WarmupOutcome(
+            ok=False, tool=model.adapter, spec="codex:m:high", reason="warmup exited 1", raw_tail="boom",
+        )
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+
+    run_role_calls = []
+    monkeypatch.setattr(agent_dispatch, "run_role", lambda **kw: run_role_calls.append(kw))
+
+    model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
+    result_path = paths.logdir / "never-written.txt"
+    try:
+        orchestrate.dispatch_role(
+            role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+            session_role=orchestrate.DEV_SESSION_ROLE,
+        )
+        assert False, "expected AbortRun"
+    except orchestrate.AbortRun as e:
+        reason = str(e)
+
+    assert run_role_calls == []  # aborted before spending any of the retry attempts
+    assert orchestrate.DEV_SESSION_ROLE in reason
+    assert "codex:m:high" in reason  # the resolved spec
+    assert "warmup exited 1" in reason
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+    ) is None

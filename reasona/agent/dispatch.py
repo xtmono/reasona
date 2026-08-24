@@ -411,10 +411,27 @@ def resolve_session(
     index: int = 1,
     warm_fn=None,
     now_fn=None,
+    half: str = "dev",
+    warm_cwd: Path | None = None,
 ) -> SessionResolution | warmup.WarmupOutcome:
     """The one place that decides warm-or-reuse for one role's session, so
     neither half (PR 5, PR 6) can drift on it. `index` distinguishes several
     reviewers/rechecks of one role, matching `session_store`'s own key.
+
+    `half`, forwarded to `session_store` unchanged, is which caller's
+    runtime root this session lives under -- `"dev"` (the default, so every
+    call site written before `docs/plans/01-2-session-reuse.md` PR 6 is
+    unaffected) or `"plan"`. `workdir` is always the run's own persistent
+    root (what anchors the store, survives a driver restart, and is passed
+    to `session_store` unchanged); `warm_cwd`, when given, is the directory
+    the WARMUP DISPATCH itself runs in instead -- the plan half warms a
+    reviewer's session inside that reviewer's own throwaway worktree (PR 6:
+    "warming in the reviewer's own worktree is what makes the conversation
+    see the right tree") while its session state still lives under the
+    run's persistent root, not that worktree, which is removed once the
+    dispatch finishes. Omitted, it defaults to `workdir`, matching every
+    call site before this parameter existed -- the dev half's own session
+    scope is the unit's worktree, so there the two happen to coincide.
 
     Exempt from `session_store` and from warming entirely, per the sources'
     own exemptions: `role == FINAL_AUDIT_ROLE` (always a fresh session) and
@@ -444,19 +461,19 @@ def resolve_session(
     if role == FINAL_AUDIT_ROLE or not provider.supports_session:
         return SessionResolution()
 
-    existing = session_store.load_session(workdir, plan_name, stage_name, role, index)
+    existing = session_store.load_session(workdir, plan_name, stage_name, role, index, half=half)
     if existing is not None:
         return SessionResolution(session_id=existing["session_id"], new_session=False)
 
     warm = warm_fn or warmup.warm
-    outcome = warm(model=model, workdir=workdir, log_path=log_path)
+    outcome = warm(model=model, workdir=warm_cwd if warm_cwd is not None else workdir, log_path=log_path)
     if not outcome.ok:
         return outcome
 
     warmed_at = (now_fn or _default_now)()
     session_store.save_session(
         workdir, plan_name, stage_name, role, index, outcome.session_id,
-        tool=outcome.tool, model=outcome.spec, warmed_at=warmed_at,
+        tool=outcome.tool, model=outcome.spec, warmed_at=warmed_at, half=half,
     )
     return SessionResolution(session_id=outcome.session_id, new_session=not provider.warmup_required)
 

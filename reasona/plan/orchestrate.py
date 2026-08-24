@@ -47,13 +47,40 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reasona import session_store
 from reasona.agent import dispatch as agent_dispatch
+from reasona.agent import warmup
 from reasona.plan import check_plan, finding_key, format_gate, model_config, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
 ROLE_TIMEOUT = 1800
 MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
+
+#: `session_store`'s `half` for every session this module resolves
+#: (`docs/plans/01-2-session-reuse.md` PR 6) -- keeps the plan half's
+#: session state under its own `.reasona/log/plan/...` root, never under
+#: the dev half's `.reasona/log/dev/...` one the store defaults to.
+SESSION_HALF = "plan"
+
+#: The plan half has no PR-unit sublevel (`paths_for()`'s own docstring:
+#: "it stops one level shallower") -- there is no per-unit worktree to key
+#: a session under, only the run. An empty `stage_name` collapses
+#: `session_store`'s own path shape to land `sessions/` directly under
+#: this run's `paths.workdir`-relative root instead of under a spurious
+#: extra unit segment; see `session_store._unit_dir()`'s own docstring.
+SESSION_STAGE = ""
+
+#: `session_store`'s own key for the dev role's session -- one conversation
+#: per run, resumed by both `consolidate()` and every `dev_fix()` cycle
+#: after it (PR 6: "warm the dev ... role's session once per run ... resume
+#: ... on every later cycle").
+DEV_SESSION_ROLE = "dev"
+
+#: `session_store`'s own key prefix for a reviewer's session -- indexed by
+#: the reviewer's position in the resolved `reviewers` list, 1-based to
+#: match `session_store`'s own tests and PR 3's key convention.
+REVIEW_SESSION_ROLE = "review"
 
 #: worker.md:129: "Retry the SAME role on the SAME diff, up to 3 attempts
 #: total, short backoff between." Expressed as a retry COUNT (attempts
@@ -148,10 +175,14 @@ def _git_toplevel(start: Path) -> Path | None:
 
 def clear_run(paths: RunPaths) -> None:
     """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md` -- never
-    the plan file itself, which is the durable artifact."""
+    the plan file itself, which is the durable artifact -- and, per
+    `docs/plans/01-2-session-reuse.md` PR 6, this run's session ids too, so
+    a restart does not resume conversations that remember a plan revision
+    the restart exists to discard."""
     state_mod.clear(paths.state_path)
     paths.cycles_path.unlink(missing_ok=True)
     paths.draft_orig.unlink(missing_ok=True)
+    session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
 
 
 def _spec(model: ResolvedModel) -> str:
@@ -179,7 +210,10 @@ def _parsed_ok(role: str, text: str) -> bool:
     return roles.parse_review_result(text).parsed
 
 
-def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, result_path: Path, paths: RunPaths, cycle: int, cwd: Path | None = None) -> str:
+def dispatch_role(
+    *, role: str, label: str, prompt: str, model: ResolvedModel, result_path: Path, paths: RunPaths, cycle: int,
+    cwd: Path | None = None, session_role: str = "", session_index: int = 1,
+) -> str:
     """Real dispatch via `reasona.agent.dispatch` (PR 7,
     docs/plans/01-native-agent-provider.md), then read the artifact file the
     prompt told the role to write -- see that module's own docstring for
@@ -190,6 +224,40 @@ def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, r
     worktree under concurrent `review_all()` dispatch -- see
     `_make_reviewer_worktree()`); defaults to `paths.repo_root` for every
     other (non-concurrent) role.
+
+    `session_role`/`session_index` (`docs/plans/01-2-session-reuse.md`
+    PR 6) resolve this dispatch's session through `agent_dispatch.
+    resolve_session()` before the retry loop below -- warming once per
+    `(session_role, session_index)` for the life of this run (PR 3's store,
+    under `SESSION_HALF`/`SESSION_STAGE`) and reusing the stored id on
+    every later call, including across a driver restart. The warmup
+    dispatch itself runs in THIS call's own `dispatch_cwd` (a reviewer's
+    own worktree under concurrent review), while the session's on-disk
+    record stays anchored under `paths.workdir`, the run's persistent root.
+    Empty `session_role` (the default) skips session resolution entirely --
+    no store read, no warmup, no session id in the dispatch's argv --
+    matching every dispatch before this parameter existed; the low-level
+    retry tests below exercise exactly that path. `role == agent_dispatch.
+    FINAL_AUDIT_ROLE` and a session-unsupported provider (`ocr`) both
+    resolve to no session either, via `resolve_session()`'s own exemptions,
+    even when `session_role` is given.
+
+    A warmup failure raises `AbortRun` naming the role, the reviewer index,
+    and the resolved `agent:model:effort` spec, before any of the retry
+    attempts below are spent -- matching PR 5's disposition for the dev
+    half. It is never retried itself (`docs/plans/01-2-session-reuse.md`
+    PR 2: "a warmup that cannot produce an id is a setup failure").
+
+    `new_session`, once `True` (only ever for `claude`'s first dispatch of
+    a role in this run), is downgraded to `False` inside the retry loop the
+    moment an attempt leaves POSITIVE evidence its conversation was actually
+    established -- see the loop's own comment for why a log merely existing
+    is not that evidence. `resolve_session()` only decides `new_session`
+    ONCE per `dispatch_role()` call; a `claude` retry after an
+    unparseable-but-real attempt 1 must `--resume` the conversation
+    attempt 1 already created, never `--session-id` it again -- and a retry
+    after an attempt that never got far enough to create one must still be
+    allowed to create it.
 
     `timeout=ROLE_TIMEOUT` is passed explicitly rather than left to
     `reasona.agent.dispatch`'s own dev-vs-review default: that default
@@ -244,6 +312,25 @@ def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, r
     """
     dispatch_cwd = cwd or paths.repo_root
     log_path = paths.logdir / f"{label}-c{cycle}.log"
+
+    session_id = ""
+    new_session = False
+    if session_role:
+        warmup_log = paths.logdir / f"warmup-{session_role}-{session_index}.log"
+        resolution = agent_dispatch.resolve_session(
+            model=model, role=session_role, workdir=paths.workdir, plan_name=paths.plan_name,
+            stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
+            half=SESSION_HALF, warm_cwd=dispatch_cwd,
+        )
+        if isinstance(resolution, warmup.WarmupOutcome):
+            detail = resolution.reason or "warmup failed"
+            raise AbortRun(
+                f"{session_role}[{session_index}] warmup failed at {resolution.spec}: "
+                f"{detail} -- {resolution.raw_tail}"
+            )
+        session_id = resolution.session_id
+        new_session = resolution.new_session
+
     tracker = agent_dispatch.DispatchTracker()
     dr = None
     text = ""
@@ -254,7 +341,42 @@ def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, r
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
             log_path=log_path, timeout=ROLE_TIMEOUT, tracker=tracker, tracker_key=label,
+            session_id=session_id, new_session=new_session,
         )
+        if new_session and session_id and log_path.is_file() and session_id in log_path.read_text(encoding="utf-8", errors="replace"):
+            # `claude`'s own contract (docs/plans/01-2-session-reuse.md:119,
+            # providers/claude.py): `--session-id` CREATES a conversation and
+            # `--resume` CONTINUES one -- the two are never mixed, and
+            # `--session-id` a SECOND time for the same id fails outright
+            # ("Session ID ... is already in use"). `new_session=True` is
+            # only ever produced by `resolve_session()` for `claude`'s first
+            # dispatch of this role in this run.
+            #
+            # `log_path.is_file()` ALONE is not evidence of anything --
+            # `agent.runner._run_pipe()`/`_run_pipe_merged()`/`_run_pty()`
+            # all `open(outfile, "w")` before the child is even spawned, and
+            # the binary-not-found path still appends a done marker via
+            # `open(outfile, "a")`, so a log exists even when the CLI never
+            # started at all (a bad binary path, a spawn failure, an
+            # in-flight auth refresh that kills it before it can create
+            # anything). Demoting on that alone would send attempt 2's
+            # `--resume session_id` at a conversation nothing ever
+            # established, which fails just as deterministically as a
+            # colliding `--session-id` would -- the same collapsed-retries
+            # failure this guard exists to prevent, from the other
+            # direction.
+            #
+            # The session id ITSELF appearing in the log is real evidence:
+            # `claude --output-format stream-json`'s leading
+            # `{"type":"system","subtype":"init",...}` event echoes the
+            # session id verbatim, `"system"` is not in `_ROLE_EVENT_TYPES`
+            # (providers/claude.py), so nothing here strips it before it
+            # reaches `log_path`, and no other source could have written
+            # this exact locally-generated uuid into the log. Every retry
+            # left in this call must RESUME that conversation, never
+            # re-create it -- an unparseable-but-real attempt 1 must not
+            # turn attempt 2 into a second, colliding `--session-id`.
+            new_session = False
         if dr.classification is not None and dr.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE:
             detail = dr.classification.marker or f"{dr.classification.consecutive_empty} consecutive empty/garbled dispatches"
             raise AbortRun(f"{role} MODEL_UNAVAILABLE at {_spec(model)}: {detail}")
@@ -346,12 +468,12 @@ def _require_conclusive_dev(dr: DevResult, *, dev_model: ResolvedModel, what: st
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     result_path = paths.logdir / "consolidate.result.txt"
     prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), result_path=str(result_path), workdir=paths.workdir)
-    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
+    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
     if dr.result != "PASS":
         # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
-        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
+        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
     return dr
@@ -363,7 +485,7 @@ def dev_fix(*, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: 
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), cycle=cycle,
         blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
     )
-    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle)
+    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text)
     return dr
@@ -428,7 +550,10 @@ def review_all(
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
         try:
-            text = dispatch_role(role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, result_path=result_path, paths=paths, cycle=cycle, cwd=wt)
+            text = dispatch_role(
+                role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, result_path=result_path,
+                paths=paths, cycle=cycle, cwd=wt, session_role=REVIEW_SESSION_ROLE, session_index=i + 1,
+            )
         finally:
             if wt is not None:
                 _remove_reviewer_worktree(paths, wt)
@@ -518,7 +643,10 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), pass_number=pass_number,
         result_path=str(result_path), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
     )
-    text = dispatch_role(role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path, paths=paths, cycle=pass_number)
+    text = dispatch_role(
+        role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path,
+        paths=paths, cycle=pass_number, session_role=agent_dispatch.FINAL_AUDIT_ROLE,
+    )
     r = roles.parse_review_result(text)
     if r.role_status is roles.RoleStatus.INCONCLUSIVE:
         # No reviewer set to fall back to here (final review is single-

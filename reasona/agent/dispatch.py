@@ -21,11 +21,13 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
-from reasona import role_preamble
+from reasona import role_preamble, session_store
 from reasona.agent import env as env_mod
+from reasona.agent import warmup
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import UnknownProviderError
 from reasona.agent.runner import run as run_process
@@ -42,6 +44,12 @@ PROMPT_ARGV_THRESHOLD = 8_000
 #: the same point about `legacy_dispatch.DEV_SHAPED_ROLES`, which this
 #: replaces).
 DEV_SHAPED_ROLES = role_preamble.DEV_ROLES
+
+#: `resolve_session()`'s one role-level exemption (`docs/plans/
+#: 01-2-session-reuse.md` PR 4): always a fresh session, never read from or
+#: written to `session_store` -- what makes it an independent last look
+#: rather than a continuation of the reviewer that already passed the unit.
+FINAL_AUDIT_ROLE = "final_audit"
 
 # dev-ralf's own per-role dispatch timeouts (`reference/dispatch.md`): dev
 # 3600s (60 min, including an escalated dev-shaped fix cycle), every other
@@ -370,6 +378,89 @@ def _prompt_for_argv(prompt: str, log_path: Path) -> str:
     return f"Your full assignment is written to {prompt_file}. Read that file and follow it exactly."
 
 
+@dataclass(frozen=True)
+class SessionResolution:
+    """What `run_role()` needs to thread a session through one dispatch --
+    the id, and whether this dispatch CREATES that id's conversation or
+    CONTINUES one that already exists. `run_role()` itself decides neither;
+    it is told (see its own docstring) -- `resolve_session()` is the one
+    place that does the deciding.
+
+    Both fields default empty/`False`, which is also what a role this
+    project never gives a session to resolves to (`FINAL_AUDIT_ROLE`, or any
+    provider with `supports_session = False`): `run_role()` then passes no
+    session id to the provider at all, and no session flag reaches argv.
+    """
+
+    session_id: str = ""
+    new_session: bool = False
+
+
+def _default_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_session(
+    *,
+    model: ResolvedModel,
+    role: str,
+    workdir: Path,
+    plan_name: str,
+    stage_name: str,
+    log_path: Path,
+    index: int = 1,
+    warm_fn=None,
+    now_fn=None,
+) -> SessionResolution | warmup.WarmupOutcome:
+    """The one place that decides warm-or-reuse for one role's session, so
+    neither half (PR 5, PR 6) can drift on it. `index` distinguishes several
+    reviewers/rechecks of one role, matching `session_store`'s own key.
+
+    Exempt from `session_store` and from warming entirely, per the sources'
+    own exemptions: `role == FINAL_AUDIT_ROLE` (always a fresh session) and
+    any provider declaring `supports_session = False` (`ocr`). Both return
+    the empty `SessionResolution` without touching the store at all.
+
+    Every other role/tool resolves through `session_store`, keyed by
+    `(plan_name, stage_name, role, index)`: an existing entry is reused as
+    given (`new_session=False` -- the id already names an existing
+    conversation, including `claude`'s, whose own creating dispatch already
+    happened the one time it was warmed). A missing entry is warmed through
+    `warm_fn` (`warmup.warm` by default, which itself returns a locally
+    generated id with no dispatch at all for `claude` --
+    `provider.warmup_required` is `False`), and the result is saved before
+    being handed back. `new_session` is `True` only then, and only for
+    `claude`: the one tool whose `build_command` distinguishes creating a
+    conversation from resuming one.
+
+    A warmup failure is returned UNCHANGED as the `WarmupOutcome` `warm_fn`
+    produced -- never classified as one of `DispatchKind`'s three dispatch
+    outcomes, which describe a role dispatch, never a warmup (see this
+    module's own docstring). The caller (PR 5, PR 6) tells the two results
+    apart with `isinstance(result, warmup.WarmupOutcome)`.
+    """
+    provider = registry.get(model.adapter)
+
+    if role == FINAL_AUDIT_ROLE or not provider.supports_session:
+        return SessionResolution()
+
+    existing = session_store.load_session(workdir, plan_name, stage_name, role, index)
+    if existing is not None:
+        return SessionResolution(session_id=existing["session_id"], new_session=False)
+
+    warm = warm_fn or warmup.warm
+    outcome = warm(model=model, workdir=workdir, log_path=log_path)
+    if not outcome.ok:
+        return outcome
+
+    warmed_at = (now_fn or _default_now)()
+    session_store.save_session(
+        workdir, plan_name, stage_name, role, index, outcome.session_id,
+        tool=outcome.tool, model=outcome.spec, warmed_at=warmed_at,
+    )
+    return SessionResolution(session_id=outcome.session_id, new_session=not provider.warmup_required)
+
+
 def run_role(
     *,
     role: str,
@@ -378,11 +469,19 @@ def run_role(
     workdir: Path,
     log_path: Path,
     timeout: int | None = None,
+    session_id: str = "",
+    new_session: bool = False,
     run_process_fn=None,
     tracker: DispatchTracker | None = None,
     tracker_key: str | None = None,
 ) -> DispatchResult:
     """Dispatch one role once, via this project's own CLI provider + runner.
+
+    `session_id` and `new_session` are threaded through unchanged to
+    `provider.build_command` -- this function does not decide either one
+    (`resolve_session()` does; see its own docstring). An empty `session_id`
+    (the default) reaches the provider exactly as it did before this
+    project had sessions at all: no session flag in argv.
 
     `run_process_fn`, when given, replaces `reasona.agent.runner.run` --
     tests use this the same way `pr_cycle`/`gh_pr` already accept a
@@ -410,6 +509,8 @@ def run_role(
         effort=model.effort,
         workdir=str(workdir),
         timeout_seconds=effective_timeout,
+        session_id=session_id,
+        new_session=new_session,
     )
 
     rc = run(

@@ -1,5 +1,8 @@
+import pytest
+
 from reasona import config_file
 from reasona.model_config import resolve
+from reasona.model_spec import ModelSpecError, parse_spec
 
 
 def test_model_for_extracts_role_from_dev_models_key():
@@ -129,3 +132,65 @@ def test_resolve_ci_command_falls_back_to_global():
 
 def test_resolve_ci_command_none_when_neither_configured():
     assert config_file.resolve_ci_command("fast", {}, {}) is None
+
+
+def test_model_specs_for_comma_string_and_yaml_list_agree():
+    str_cfg = {"dev-models": {"review": "claude:opus:high,ocr"}}
+    list_cfg = {"dev-models": {"review": ["claude:opus:high", "ocr"]}}
+    assert config_file.model_specs_for("review", str_cfg) == ["claude:opus:high", "ocr"]
+    assert config_file.model_specs_for("review", list_cfg) == config_file.model_specs_for(
+        "review", str_cfg
+    )
+
+
+def test_model_specs_for_single_spec_string():
+    cfg = {"dev-models": {"review": "claude:opus:high"}}
+    assert config_file.model_specs_for("review", cfg) == ["claude:opus:high"]
+
+
+def test_model_specs_for_reads_plan_models_namespace_when_asked():
+    cfg = {"plan-models": {"review": "codex:gpt-5:high,omp:x:max"}}
+    assert config_file.model_specs_for("review", cfg, models_key="plan-models") == [
+        "codex:gpt-5:high",
+        "omp:x:max",
+    ]
+
+
+def test_model_specs_for_absent_role_or_key_is_empty():
+    assert config_file.model_specs_for("review", {}) == []
+    assert config_file.model_specs_for("review", {"dev-models": {}}) == []
+    assert config_file.model_specs_for("review", {"dev-models": "not-a-dict"}) == []
+
+
+def test_model_specs_for_empty_string_is_empty_list():
+    cfg = {"dev-models": {"review": ""}}
+    assert config_file.model_specs_for("review", cfg) == []
+
+
+def test_model_specs_for_rejects_non_str_non_list_values():
+    with pytest.raises(ModelSpecError, match="review"):
+        config_file.model_specs_for("review", {"dev-models": {"review": 5}})
+    with pytest.raises(ModelSpecError, match="review"):
+        config_file.model_specs_for("review", {"dev-models": {"review": {"a": 1}}})
+
+
+def test_model_specs_for_rejects_a_list_containing_a_non_string():
+    with pytest.raises(ModelSpecError, match="review"):
+        config_file.model_specs_for("review", {"dev-models": {"review": ["claude", 5]}})
+
+
+def test_model_specs_for_list_element_with_a_comma_is_not_split():
+    # A list element is one spec (config-list-form, decided (i)) -- the
+    # comma inside it is left for model_spec.parse_spec to reject as a
+    # malformed spec, not split into two entries here.
+    cfg = {"dev-models": {"review": ["claude", "b,c"]}}
+    specs = config_file.model_specs_for("review", cfg)
+    assert specs == ["claude", "b,c"]
+
+    # Round-trip the second half of the contract: the un-split element
+    # must actually be rejected by parse_spec as a malformed spec, not
+    # silently accepted -- else a future parse_spec change that tolerates
+    # commas would leave this test green with no warning.
+    parse_spec(specs[0], role="review")  # must not raise
+    with pytest.raises(ModelSpecError):
+        parse_spec(specs[1], role="review")

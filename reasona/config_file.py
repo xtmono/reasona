@@ -49,6 +49,8 @@ from pathlib import Path
 
 import yaml
 
+from reasona import model_spec
+
 GLOBAL_CONFIG_PATH = Path.home() / ".reasona" / "reasona.yaml"
 
 
@@ -88,6 +90,49 @@ def model_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> str | 
         return None
     val = models.get(role)
     return val.strip() if isinstance(val, str) and val.strip() else None
+
+
+def model_specs_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> list[str]:
+    """Extract `<models_key>.<role>` as a list of raw spec strings, for a
+    role that accepts more than one reviewer (`review`/`recheck` --
+    `multi-roles`, decided (ii)).
+
+    A `str` value is comma-split (`model_spec.split_specs`) -- the same
+    interpretation a repeated flag or a comma-separated env var gets. A
+    `list` value is taken element-wise, each entry stripped and kept as one
+    spec; a list element is never itself comma-split (`config-list-form`,
+    decided (i)) -- `["a", "b,c"]` is two entries, and the second is a
+    malformed spec for `model_spec.parse_spec` to reject, not two specs.
+    An absent role, or an empty string, returns `[]`. Any other value type
+    (int, dict, a list containing a non-string element) raises
+    `model_spec.ModelSpecError` naming the role and the type found -- this
+    is the config-file case for the incident this module's docstring
+    references: a YAML list silently read as "not configured" is a codex
+    reviewer replaced by the default claude one without a word said about
+    it.
+    """
+    models = cfg.get(models_key)
+    if not isinstance(models, dict):
+        return []
+    val = models.get(role)
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return model_spec.split_specs(val)
+    if isinstance(val, list):
+        specs = []
+        for item in val:
+            if not isinstance(item, str):
+                raise model_spec.ModelSpecError(
+                    f"{role}: model spec list entry must be a string, got {type(item).__name__}"
+                )
+            item = item.strip()
+            if item:
+                specs.append(item)
+        return specs
+    raise model_spec.ModelSpecError(
+        f"{role}: model spec config value must be a string or a list, got {type(val).__name__}"
+    )
 
 
 def ci_command(kind: str, cfg: dict) -> str | None:

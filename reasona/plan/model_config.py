@@ -18,6 +18,15 @@ orchestrator's own model and defeat reviewer independence (same rule).
 one independent reviewer"; reasona's own `--review` repeatability was
 ported FROM here). A `--review` flag present even once overrides
 `REASONA_PLAN_REVIEW_MODEL` entirely (no merging flag + env lists).
+
+Every raw spec (flag, env var, or config-file entry) is parsed by the shared
+`reasona.model_spec.parse_spec` grammar rather than a local copy -- see
+that module's docstring for the incident (a fourth, comma-joined segment
+silently kept as part of the effort) a local copy here used to produce.
+`dev` and `final_audit` reject a raw spec containing a comma outright, since
+neither takes a list; `review` is the only plan-side role that does, and its
+list form (repeated flag, comma-split env var, or a config-file string/YAML
+list under `plan-models: review:`) is handled by `resolve_review_list`.
 """
 
 from __future__ import annotations
@@ -26,7 +35,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from reasona import config_file
+from reasona import config_file, model_spec
 
 _DEFAULTS: dict[str, tuple[str, str, str]] = {
     "dev": ("opus", "claude", "high"),
@@ -50,19 +59,38 @@ class ResolvedModel:
     source: str  # "flag" | "env:<VAR>" | "config:project:<role>" | "config:global:<role>" | "default"
 
 
-def _split_composite(raw: str) -> tuple[str | None, str, str | None]:
-    """Parse plan-ralf's own `tool[:model[:effort]]` shape (SKILL.md).
+def _resolve_from_raw(role: str, raw: str, source: str, fb_adapter: str, fb_effort: str) -> ResolvedModel:
+    """Turn one raw `agent[:model[:effort]]` spec into a `ResolvedModel`.
 
-    `"opus"`               -> (None, "opus", None)
-    `"claude:opus"`        -> ("claude", "opus", None)
-    `"claude:opus:high"`   -> ("claude", "opus", "high")
+    Delegates the grammar to `model_spec.parse_spec`, the single authority
+    both halves (`reasona.model_config` and this module) now share --
+    see `reasona/model_spec.py`'s module docstring for the incident two
+    divergent local copies caused. `dev` and `final_audit` take a single
+    spec, not a list (`review` is the only plan-side role that does), so a
+    comma in `raw` for either is rejected here before it can reach
+    `parse_spec` and end up silently folded into a segment (the exact shape
+    of the original incident: a fourth, comma-joined segment kept as part
+    of the effort). The empty-field fallback rule matches PR 2's: `agent`
+    and `effort` fall back to this role's own default when omitted, `model`
+    stays `""` -- `parse_spec` already returns `""` rather than `None` for
+    an omitted field, so no fallback is applied to it here.
     """
-    parts = [p.strip() for p in raw.split(":")]
-    if len(parts) == 1:
-        return None, parts[0], None
-    if len(parts) == 2:
-        return parts[0], parts[1], None
-    return parts[0], parts[1], parts[2]
+    if role in ("dev", "final_audit") and "," in raw:
+        raise model_spec.ModelSpecError(
+            f"{role}: model spec {raw!r} contains a comma -- "
+            f"role {role!r} takes a single spec, not a list (from {source})"
+        )
+    try:
+        spec = model_spec.parse_spec(raw, role)
+    except model_spec.ModelSpecError as exc:
+        raise model_spec.ModelSpecError(f"{exc} (from {source})") from exc
+    return ResolvedModel(
+        role=role,
+        model=spec.model,
+        adapter=spec.agent or fb_adapter,
+        effort=spec.effort or fb_effort,
+        source=source,
+    )
 
 
 def _env(var: str, env: dict[str, str]) -> str | None:
@@ -93,20 +121,16 @@ def resolve(
     global_cfg = global_cfg if global_cfg is not None else {}
     fb_model, fb_adapter, fb_effort = _DEFAULTS[role]
 
-    def _spec_from(raw: str, source: str) -> ResolvedModel:
-        adapter, model, effort = _split_composite(raw)
-        return ResolvedModel(role=role, model=model, adapter=adapter or fb_adapter, effort=effort or fb_effort, source=source)
-
     if flag:
-        return _spec_from(flag, "flag")
+        return _resolve_from_raw(role, flag, "flag", fb_adapter, fb_effort)
 
     env_val = _env(_ENV_VARS[role], env)
     if env_val:
-        return _spec_from(env_val, f"env:{_ENV_VARS[role]}")
+        return _resolve_from_raw(role, env_val, f"env:{_ENV_VARS[role]}", fb_adapter, fb_effort)
 
     cfg_hit = _config(role, project_cfg, global_cfg)
     if cfg_hit:
-        return _spec_from(cfg_hit[0], cfg_hit[1])
+        return _resolve_from_raw(role, cfg_hit[0], cfg_hit[1], fb_adapter, fb_effort)
 
     return ResolvedModel(role=role, model=fb_model, adapter=fb_adapter, effort=fb_effort, source="default")
 
@@ -118,23 +142,50 @@ def resolve_review_list(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
 ) -> list[ResolvedModel]:
-    """One `ResolvedModel` per `--review` flag given.
+    """One `ResolvedModel` per `--review` entry given.
 
-    `flags` empty/None falls through to the normal single-reviewer chain
-    (env var, comma-split, else project cfg / global cfg / default),
-    returned as a one-or-more-element list.
+    `flags` empty/None falls through to the env var (comma-split via
+    `model_spec.split_specs`), then to the config-file layer read through
+    `config_file.model_specs_for` (project cfg wins over global cfg, same
+    precedence `_config()` uses for the single-value roles) -- a
+    comma-separated string or a YAML list under `plan-models: review:`
+    each produce one reviewer per entry there, exactly like a repeated
+    `--review` flag or a comma-split env var already do. Only once none of
+    those layers produced anything does this fall to the single bare
+    default, returned as a one-element list.
     """
     env = env if env is not None else dict(os.environ)
     project_cfg = project_cfg if project_cfg is not None else {}
     global_cfg = global_cfg if global_cfg is not None else {}
+    fb_model, fb_adapter, fb_effort = _DEFAULTS["review"]
+
     if flags:
-        return [resolve("review", flag=f, env=env, project_cfg=project_cfg, global_cfg=global_cfg) for f in flags]
+        flag_specs = [f for raw_flag in flags for f in model_spec.split_specs(raw_flag)]
+        if flag_specs:
+            return [_resolve_from_raw("review", f, "flag", fb_adapter, fb_effort) for f in flag_specs]
 
     env_val = _env(_ENV_VARS["review"], env)
     if env_val:
-        return [resolve("review", flag=f, env=env, project_cfg=project_cfg, global_cfg=global_cfg) for f in env_val.split(",") if f.strip()]
+        env_specs = model_spec.split_specs(env_val)
+        if env_specs:
+            source = f"env:{_ENV_VARS['review']}"
+            return [_resolve_from_raw("review", f, source, fb_adapter, fb_effort) for f in env_specs]
 
-    return [resolve("review", env=env, project_cfg=project_cfg, global_cfg=global_cfg)]
+    source = "config:project:review"
+    try:
+        specs = config_file.model_specs_for("review", project_cfg, models_key="plan-models")
+    except model_spec.ModelSpecError as exc:
+        raise model_spec.ModelSpecError(f"{exc} (from {source})") from exc
+    if not specs:
+        source = "config:global:review"
+        try:
+            specs = config_file.model_specs_for("review", global_cfg, models_key="plan-models")
+        except model_spec.ModelSpecError as exc:
+            raise model_spec.ModelSpecError(f"{exc} (from {source})") from exc
+    if specs:
+        return [_resolve_from_raw("review", f, source, fb_adapter, fb_effort) for f in specs]
+
+    return [ResolvedModel(role="review", model=fb_model, adapter=fb_adapter, effort=fb_effort, source="default")]
 
 
 def independence_warning(dev: ResolvedModel, reviewers: list[ResolvedModel], final_audit: ResolvedModel) -> str | None:

@@ -3558,6 +3558,161 @@ recheck/escalation/convergence logic, and every gate in `final_phase.py`/`ship_g
 unaffected -- the migration replaced how a role's process gets started and reaped, not what a
 role is asked to do or how its answer is judged.
 
+## 3.38 The model-spec grammar had two divergent parsers -- a config-file spec silently laundered into an open decision
+
+**This section is the current, single authority for the `agent[:model[:effort]]` grammar and the
+dispatch failure contract.** The migration §3.37 records replaced the former framework's process-spawning
+layer; it did not touch model resolution, which stayed this project's own
+(`reasona/model_config.py`, unchanged by that migration). This section records a defect found
+in that pre-existing layer, closed by `docs/plans/01-1-model-spec-parser.md` (ten PR units: PR 1-6,
+PR 8, and PR 10 are merged into `origin/main`, PR 7 is this document itself, and PR 9 remains).
+README.md and `docs/INSTALL.md` are the operator-facing statement of the result; this section is
+the incident behind it.
+
+**The specification vs. two divergent copies.** Both port sources define one grammar,
+`agent[:model[:effort]]`, with a comma separating a list for the roles that accept one. This
+project implemented it twice -- `reasona/model_config.py`'s own `_split_composite` (dev half)
+and `reasona/plan/model_config.py`'s own copy of the same function (plan half) -- and the two
+copies diverged from the spec in different ways: the dev half read a trailing `,ocr` as a boolean
+marker instead of a second reviewer spec, and the plan half's parser silently discarded a spec's
+fourth-and-later colon-segments instead of rejecting them -- which mattered only because the
+config-file layer that fed it never comma-split a `plan-models:` value into separate specs to begin
+with, so an operator's intended second reviewer stayed glued to the first as one long, over-long
+string. Both defects are closed by
+routing every caller through one shared module, `reasona/model_spec.py`, described in
+README.md and `docs/INSTALL.md` §2.1.
+
+**The exact string and the 400 it produced.** A target repository's `.reasona/reasona.yaml` carried,
+under `plan-models:`, a line written by analogy with a working `dev-models:` line directly above
+it -- both transcriptions of the operator's own environment variables, intended as two reviewers:
+
+```yaml
+plan-models:
+  review: codex:gpt-5.6-sol:high,omp:opencode-zen/x-preview-f-free:max
+```
+
+Nothing comma-split this string first -- `resolve_review_list()`'s config-file branch (unlike its
+env-var branch) passed the raw `plan-models:` value straight through as one spec. The plan half's
+parser then split that one spec on `:` into five colon-segments, kept the first three, and silently
+discarded the rest:
+
+```
+('codex', 'gpt-5.6-sol', 'high,omp')
+  -> codex exec ... -c model_reasoning_effort=high,omp --json <prompt>
+  -> 400, the value is not in the enum
+  -> no artifact file written
+```
+
+**The laundering.** A dispatch that never produced a readable answer is not the same fact as "the
+plan document has an unresolved question", but the plan half had no state to distinguish them.
+`parse_review_result()` found no RESULT block, so `dispatch_role()`'s own diagnostic tail
+(`[dispatch failed] exit=… stderr_tail=…`) reached `ReviewResult(verdict="FAIL",
+blocking=["result block missing or unparseable"], parsed=False)` -- and `ReviewResult.parsed`,
+which exists precisely to keep "no answer" separate from "an answer that said FAIL", was read
+nowhere in the package outside its own tests. A synthesized FAIL finding with that blocking string
+made its own key and was written into the plan document's `## Open decisions (human)` section --
+a tool-level 400 from a malformed CLI invocation, presented to a human reader as if it were a
+design question the plan itself had left open. PR 4 (`reasona/agent/dispatch.py`) and PR 6
+(`reasona/plan/roles.py`, `reasona/plan/orchestrate.py`) close this by giving the plan half
+its own `RoleStatus.INCONCLUSIVE` -- a state it had no way to express before -- with the same
+`DispatchKind.MODEL_UNAVAILABLE` hard blocker underneath it the dev half already had. The two state
+machines are NOT identical: `reasona/plan/roles.py`'s `RoleStatus` declares exactly two members,
+`COMPLETE` and `INCONCLUSIVE`; it has no `ERROR` member at all, unlike the dev half's three-member
+`finding_adapter.RoleStatus` (`COMPLETE`/`INCONCLUSIVE`/`ERROR`). What the dev half classifies
+`ERROR`, the plan half instead resolves one of two other ways: a missing or unparseable artifact
+becomes `parsed=False`, which `ReviewResult.role_status`/`DevResult.role_status` derives as
+`INCONCLUSIVE` (never a distinct error state); a `DispatchKind.MODEL_UNAVAILABLE` classification
+skips both states entirely and raises `AbortRun` straight out of `dispatch_role()`. See
+`docs/INSTALL.md` §1.1 for the resulting contract and exactly where the two halves still diverge.
+
+**What "the OCR special path" means, precisely -- and what it does not.** Earlier in this
+project's history, `,ocr` appended to a `--review`/`review:` value was read as a boolean flag that
+synthesized a hardcoded co-reviewer, entirely separate from the ordinary reviewer list. That was
+never the grammar's design -- it was an artifact of the dev half's own parser bug above, which
+could not read `,ocr` as what it actually is, a second comma-separated spec naming the `ocr`
+provider. Once `reasona/model_spec.py` parses the comma correctly, dispatch and merging need no
+special case for it at all: an `ocr` element resolves into the same `review_all` list any other
+agent name would, and its result merges through `finding_adapter.merge()` like every other
+reviewer's (`reasona/pr_cycle.py`, the comment at the FULL-route dispatch: "no special case
+needed for it").
+
+That is narrower than "`ocr` is indistinguishable from any other reviewer" -- it is not.
+`_dispatch_reviewer_set()` (`reasona/pr_cycle.py:450`) still gives an element whose
+`adapter == "ocr"` its own `role`/`label`, `"ocr_reviewer"` rather than `"reviewer"`/`"reviewer_2"`
+(`pr_cycle.py:506-514`), and uses that same `is_ocr` flag as the branch key that skips it for
+evidence correction (`if not is_ocr:`, `pr_cycle.py:521`). Both are deliberate, not leftovers.
+The role name is what `cycles_log` writes into each `cycles.jsonl` row verbatim
+(`reasona/cycles_log.py:159`), so rows recorded under `ocr_reviewer` stay comparable with the
+ones the old hardcoded co-reviewer wrote for the same repo; and the evidence-correction skip
+preserves the old special-cased path exactly, which never gave `ocr` that round either, rather
+than extending a round it never had.
+
+**Parsing is not one of those special cases.** `run_role()` calls
+`finding_adapter.parse_role_output(text)` for every role, `ocr_reviewer` included and
+unconditionally (`reasona/pr_cycle.py:343`), and that function takes the output text as its
+only argument: it chooses `parse_kv_contract` over `parse_text_contract` by whether the text
+carries a literal `BLOCKING_JSON=` / `NON_BLOCKING_JSON=` / `=== <skill> RESULT ===` marker
+(`reasona/finding_adapter.py:509-538`), never by role name -- the module comment directly
+above `_KV_MARKER_RE` states the rule as "nothing is inferred from role names"
+(`reasona/finding_adapter.py:507-508`; `parse_role_output()`'s own docstring makes the same
+point at greater length, as "Detection is exact"). `parse_ocr_result()`
+(`reasona/finding_adapter.py:411`) does normalize `ocr`'s `{status, comments[], failed[]}`
+JSON directly, but nothing on the live dispatch path reaches it; `tests/test_finding_adapter.py`
+is its only caller in the package.
+
+`tests/test_multi_reviewer.py`
+(`test_ocr_element_in_review_all_dispatches_the_ocr_reviewer_once` and its neighbors) pins the
+role/label routing and the one-dispatch-per-`ocr`-element count. It does not cover parser
+selection: the injected `run_role_fn` returns an already-parsed `ReviewResult` keyed by
+role/label, so no parser runs inside those tests at all. A reader who greps for `ocr_reviewer` and
+finds it in `pr_cycle.py` is not looking at the removed defect returning -- the defect was the
+boolean `,ocr` marker that bypassed the reviewer list entirely; an `ocr` element that arrives
+through the list and is merely *routed* under its own role name is the intended, still-current
+design.
+
+**CREDIT-BURN, closed by half.** §3.6 records CREDIT-BURN as the former framework's own defect: a role
+dispatch's model silently escalates on retry, with no way to turn it off from configuration. The
+self-provider migration (§3.37) removed the former framework's retry-escalation ladder entirely, and
+`reasona/agent/dispatch.py`'s `run_role_with_retry()` never changes the `model` value across
+attempts -- that half of CREDIT-BURN ("never silently swap the model") was closed by the
+migration itself, before this plan. But the migration also carried over nothing that watched for
+an *exhausted* model in the first place: before this plan's PR 4 shipped, no code in
+`reasona/agent/` or `reasona/plan/` scanned a dispatch's log for an exhaustion or auth
+marker, so a dead credential was indistinguishable from an ordinary empty dispatch and the stage
+budget was spent re-dispatching against it instead of halting. **PR 4 of this plan
+(`reasona/agent/dispatch.py`'s `classify_dispatch()`/`DispatchKind.MODEL_UNAVAILABLE`) is where
+the second half landed** -- the exhaustion-marker scan and the 2nd-consecutive-empty streak
+described in `docs/INSTALL.md` §1.1.
+
+**Plan 01's decisions: which this plan superseded, which stand.**
+`docs/plans/01-native-agent-provider.md` is a completed, merged plan and, per this project's
+archive convention, nothing in it is edited once merged -- its own `## Open decisions (human)`
+section is left exactly as it was written, including entries this plan later answered
+differently. That means an operator who opens plan 01 and finds an entry answered there can be
+looking at a superseded answer without any signal inside plan 01 itself; this section is that
+signal, stated once, here:
+
+| Entry | Plan 01's answer | This plan's answer |
+|---|---|---|
+| `turn-budget` | (i) an explicit per-effort-tier literal table (`agent/budget.py`) | **(ii)**, superseded: no turn budget passed at all, the wall-clock timeout is the only limit -- neither port source passes one either |
+| `retry-policy` | left open, defaulted to no retry (`DEFAULT_MAX_RETRIES = 0`) | resolved to a fourth shape neither of plan 01's own options named: the global default stays 0, but a call site that has classified a dispatch INCONCLUSIVE retries up to 3 attempts with a short backoff, and an exhaustion marker or 2nd-consecutive-empty is a hard blocker that never enters that loop -- see `docs/INSTALL.md` §1.1 |
+| `session-reuse` | (i) single-shot, no warmup | superseded to (iii), warm-once-and-resume -- implementation deferred to the sibling plan `docs/plans/01-2-session-reuse.md`, not this one |
+| `provider-scope` | (i) all seven providers | unchanged -- shipped on plan 01's own answer, not revisited here |
+| `compile-plan-command` | printed default-if-unresolved was (i); the answer plan 01 actually decided and shipped was **(iii)** -- name and CLI surface stayed `compile-plan`, only the internals became validation (`docs/plans/01-1-model-spec-parser.md:317`, and §3.37's own "What disappeared entirely, PR 9" paragraph above) | unchanged -- this plan only verified (iii) against the code, it did not decide it |
+| `guard-action` | (i) revert, then classify the dispatch `ERROR` | **revised, and now landed**: PR 10 (`docs/plans/01-1-model-spec-parser.md`, merged into `origin/main`) reclassifies a tripped STEP `INCONCLUSIVE` instead of `ERROR`, scopes `worktree_guard.capture()`/`enforce()` to the whole step (one review/recheck/scan batch, or the single-role `final_audit` step; never `dev`/escalated-dev) rather than one dispatch, and retries every role the step ran under the SAME shared `MAX_INCONCLUSIVE_ATTEMPTS` budget `docs/INSTALL.md` §1.1 describes -- `reasona/agent/worktree_guard.py` ships exactly this today, still reverting via `git reset --hard` to the captured `HEAD` followed by `git clean -fd` |
+
+Every other divergence this plan found and did not change (e.g. sequential-vs-concurrent
+dispatch, slated to close in `docs/plans/01-1-model-spec-parser.md` PR 9 -- not yet merged, though
+no longer blocked now that its prerequisite, PR 10 above, has landed) is recorded in that plan
+document itself, which -- unlike plan 01 -- is still open for its own PR units to edit until it,
+too, is fully merged and becomes an archive under this same convention.
+
+**Verified against a live CLI, not assumed.** `ocr review --help`, run directly in the session that
+wrote this section, lists `--model` and `--provider` among its flags and no
+effort/thinking/reasoning flag of any kind -- confirming the `docs/INSTALL.md` §2.1 effort table's
+`ocr` row (no effort parameter) against the tool itself rather than the port source's own
+transcription of it.
+
 ## 4. Directory structure
 
 ```

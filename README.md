@@ -123,6 +123,27 @@ reasona/
 tests/                      pytest, ~800 cases (tests/plan/ mirrors reasona/plan/)
 ```
 
+## Model spec grammar
+
+Every place a model is configured -- a `--dev`/`--review`/`--recheck`/...
+flag, a `REASONA_DEV_*_MODEL` env var (or `REASONA_PLAN_*_MODEL` for the
+`make-plan` half), or a `.reasona/reasona.yaml` entry -- shares one grammar
+(`reasona/model_spec.py`, the single parser both the `run-plan` half
+and the `make-plan` half consume):
+
+```
+agent[:model[:effort]]
+```
+
+`agent` is required and must be one of the seven registered providers
+(`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`); `model` and
+`effort` are optional and may be dropped from the right (`claude`,
+`claude:sonnet`, `claude:sonnet:medium`). An empty middle segment
+(`claude::medium`) is not an error -- it means "the tool's own default
+model, with this effort". A comma separates a list of specs, but only
+`review` and `recheck` interpret a raw string that way; every other role
+rejects a comma as a malformed spec.
+
 ## CLI
 
 ```bash
@@ -139,11 +160,12 @@ dispatch, in `run-plan`.
 
 `--review` is repeatable (`--review claude:opus:high --review codex:o1:max`)
 to run multiple independent reviewers, merged via `finding_adapter.merge()`;
-appending `,ocr` to any one of them (e.g. `--review claude:opus:high,ocr`)
-also dispatches the OCR co-reviewer once alongside them. `run-plan --job K`
-(default 4, matching dev-ralf's own default) runs up to `K` independent PR
-units concurrently; `--job 1` forces the original strictly-sequential
-behavior.
+a comma inside one of them (e.g. `--review claude:opus:high,ocr`) splits
+into a second reviewer spec the same way -- `ocr` here is an ordinary
+agent name, ordered second in the list, not a special marker. `run-plan
+--job K` (default 4, matching dev-ralf's own default) runs up to `K`
+independent PR units concurrently; `--job 1` forces the original
+strictly-sequential behavior.
 
 ## Prompt profiles
 

@@ -28,6 +28,93 @@ run-plan  |- per-unit worktree -> cycle-0
           |- review -> scan -> ship (-> merge tail)
 ```
 
+### 1.1 Failure contract
+
+A dispatch's outcome is judged by two layers together.
+`reasona/agent/dispatch.py`'s `DispatchKind` classifies the raw log
+alone — a missing/essentially-empty log, or an exhaustion/auth marker
+found in it — and, by its own docstring, never sees a role's parsed
+RESULT block. A log that IS present and non-empty but whose RESULT block
+is garbled or absent is instead the parse layer's own call --
+`RoleStatus.INCONCLUSIVE` on the plan half (`reasona/plan/roles.py`),
+or `RoleStatus.ERROR` (sometimes) / silently `RoleStatus.COMPLETE`
+(otherwise) on the dev half (`finding_adapter.py`) -- see the closing
+paragraph below for exactly which. Both layers feed the SAME three-way
+contract below — an operator watching a run should not read it as one
+rule with exceptions:
+
+- **Inconclusive** (`DispatchKind`: a missing or essentially-empty log,
+  the first time on a role; or the parse layer: a present-but-unreadable
+  RESULT block): retried on the SAME role and the SAME input, up to **3
+  attempts total**, with a short pause (2 seconds) between attempts —
+  never before the first, never after the last. Exhausting all 3 aborts
+  the PR unit as INCONCLUSIVE, naming the last attempt's own failure.
+- **Exhaustion or auth marker** (`out_of_credits`,
+  `"overageStatus":"rejected"`, `overageDisabledReason`, "usage limit",
+  "rate limit", "quota", or an HTTP 401/403 in real auth context): a hard
+  blocker. The run halts at once, quoting the tool's own matched text —
+  it never enters the retry loop above, no matter how many attempts are
+  left.
+- **A second consecutive missing-or-essentially-empty log on the same
+  role**: the same hard-blocker classification as the marker case above,
+  and it also skips the retry loop. This streak counts log BYTES only
+  (`<= 100` bytes after stripping counts as empty) — `DispatchKind` never
+  reads a role's parsed output at all, so a longer log resets the streak
+  even when its RESULT block is garbled or missing. The first
+  missing/empty dispatch on a role is ordinary Inconclusive; a second one
+  in a row on that same role reads as a dead model or credential, not as
+  one more retryable attempt.
+
+**The model is never swapped on any of the three** — every attempt, and
+the eventual abort message, name the identical `agent:model:effort` spec
+the run started with. `reasona/plan/orchestrate.py`'s `dispatch_role()`
+retries Inconclusive within one dispatch: its own loop runs
+`MAX_INCONCLUSIVE_RETRIES + 1 == 3` attempts total, with the literal
+2-second `time.sleep` between them, and it is what names the last
+attempt's own failure in the abort message. `reasona/pr_cycle.py`
+(via `cycle_gate.py`) carries a DIFFERENT retry shape in code — an
+Inconclusive budget checked before it increments, so it spends up to 4
+dispatched cycles, not 3, before aborting with a generic "verification
+never ran" reason. What actually PRODUCES that `RoleStatus.INCONCLUSIVE`
+on the dev half is not a role's parsed output — no parse result on the
+live dispatch path ever yields it: `parse_text_contract`/`parse_kv_contract`
+(`finding_adapter.py`) only ever return `COMPLETE` or `ERROR`, and
+`parse_ocr_result()`, the sole parser that CAN return `INCONCLUSIVE`, is
+never reached by a live dispatch (see `docs/ARCHITECTURE.md` §3.38's
+"Parsing is not one of those special cases"). The dev half's live route to
+`INCONCLUSIVE` bypasses parsing entirely: `reasona/agent/worktree_guard.py`
+(step-scoped since PR 10, merged) brackets a whole review/recheck/scan
+batch or the single-role `final_audit` step, and on a trip
+`_mark_guard_tripped()` OVERWRITES every role result the step produced
+with a bare `RoleStatus.INCONCLUSIVE` — discarding whatever each role
+actually parsed — because a worktree one read-only role mutated cannot be
+trusted for ANY role that ran inside it. That flows into
+`cycle_gate.evaluate()` exactly like an ordinary Inconclusive, spending
+the SAME shared budget, and the eventual abort names the guard's own
+`detail` on top of the generic reason (`pr_cycle._with_guard_detail()`).
+
+A role's own dispatch/parse outcome, independent of any guard trip, still
+splits three ways:
+
+- An **exhaustion/auth marker** never even reaches the missing-artifact
+  check below it -- `pr_cycle.run_role()` raises `ModelUnavailableAbort`
+  as soon as `classify_dispatch()` reports it, before checking whether
+  the role wrote an output artifact at all.
+- A **missing artifact** (the role's process died, or wrote nothing)
+  reads as `RoleStatus.ERROR`, and `cycle_gate.evaluate()` aborts the PR
+  unit on that FIRST occurrence ("role/model unavailable -- hard blocker,
+  never swap") -- unless a guard trip already overwrote it as described
+  above.
+- An **unreadable RESULT block** is the surprising one: `parse_text_contract`
+  -- the default parser whenever the output carries no KV marker at all --
+  has no failure path of its own and always returns `RoleStatus.COMPLETE`,
+  so a garbled non-KV response parses as zero findings and GATES PASS, not
+  a failure. Only under the KV contract, and only when neither a
+  `BLOCKING_JSON=` nor a `NON_BLOCKING_JSON=` line is present at all, does
+  an unreadable block become `RoleStatus.ERROR` -- a KV-marked block whose
+  JSON payload is itself malformed still parses as COMPLETE with zero
+  findings, the same silent pass.
+
 ## 2. Global config — `~/.reasona/`
 
 ```bash
@@ -49,28 +136,75 @@ dev-models:
   dev_escalation: claude:opus:high
 ```
 
-Format is `tool:model:effort` (flag, env var, and this file all accept it
-identically); a bare model name is also valid. `tool` must be one of the
-providers `reasona/agent/providers/registry.py` knows:
-`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`. Runs without this
-file, but not recommended — defaults if absent:
+Format is `agent[:model[:effort]]` (flag, env var, and this file all accept
+it identically, via the shared parser `reasona/model_spec.py`). `agent`
+is required and must be one of the providers
+`reasona/agent/providers/registry.py` knows:
+`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`; a value of `sonnet`
+or `opus` alone is rejected — the model always goes in the second segment,
+never the first. `model` and `effort` are optional and may be dropped from
+the right; an empty middle segment asks for the tool's own default model
+while still setting an effort. Worked forms:
+
+| Spec | Parses to |
+|---|---|
+| `claude` | agent `claude`, tool's own default model and effort |
+| `claude:sonnet` | agent `claude`, model `sonnet`, tool's own default effort |
+| `claude:sonnet:medium` | agent `claude`, model `sonnet`, effort `medium` |
+| `claude::medium` | agent `claude`, tool's own default model, effort `medium` |
+| `claude:opus:high,ocr` | two specs — `claude:opus:high` and a bare `ocr` (its own default model/effort) |
+| `ocr:claude-opus-4-6` | agent `ocr`, model `claude-opus-4-6`, no effort (see below) |
+
+A comma separates a list of specs, but only `review` and `recheck` resolve
+to more than one `ResolvedModel` — every other role (`dev`, `bugbot`,
+`compliance`, `final_audit`, `dev_escalation`) rejects a raw value
+containing a comma as a malformed spec, naming the role and the offending
+string in the error.
+
+**Per-tool effort mapping.** The `effort` segment is passed straight
+through as whichever flag that tool's own provider module maps it to; two
+tools have no effort parameter at all, and giving one a third segment is
+rejected at parse time rather than silently dropped:
+
+| Agent | Effort maps to | Notes |
+|---|---|---|
+| `claude` | `--effort <value>` | |
+| `codex` | `-c model_reasoning_effort=<value>` | |
+| `agy` | `--effort <value>` | |
+| `opencode` | `--variant <value>` | |
+| `omp` | `--thinking <value>` | |
+| `cursor` | — | no effort parameter; `cursor::<anything>` is rejected |
+| `ocr` | — | no effort parameter; `ocr:<model>:<anything>` is rejected |
+
+The accepted **values** for a given flag (e.g. which strings `--effort`
+takes) are that tool's own business and are not validated by this project
+— check the tool's own documentation for its vocabulary, not this table.
+Verified directly against a live binary in this environment: `ocr review
+--help` lists `--model` and `--provider` but no effort/thinking/reasoning
+flag, confirming the `ocr` row above.
+
+Runs without this file, but not recommended — defaults if absent:
 
 | Role | Default | Note |
 |---|---|---|
 | `dev` | `claude:sonnet:high` | |
 | `review` | `claude:opus:high` | |
-| `recheck` | `claude:opus:high` | falls back to `review` — loses bounded-recheck savings |
+| `recheck` | `claude:sonnet:high` | its own default -- does not fall back to `review`'s resolved value |
 | `compliance` | `claude:sonnet:high` | |
 | `bugbot` | `kilo:deepseek-v4-pro:high` | `kilo` is not a registered provider -- set this explicitly |
 | `final_audit` | `claude:opus:high` | |
 | `dev_escalation` | `claude:opus:high` | |
 
-**`effort` is passed straight through to the target tool** (e.g. `claude
---effort <effort>`, `omp --thinking <effort>`) and sets only that tool's own
-reasoning strength — this project applies no turn budget on top of it. The
-one limit a dispatch runs under is the wall clock: a dev-shaped role gets
-3600 seconds and every other role gets 900 seconds, and a timeout reports
-exit 124.
+This project applies no turn budget on top of the effort segment (see the
+per-tool table above). The one limit a dispatch runs under is the wall
+clock -- for `run-plan` (this table's roles): a dev-shaped role gets 3600
+seconds and every other role gets 900 seconds. `make-plan`'s own roles
+(`dev`/`review`/`final_audit`, the resolution keys `reasona/plan/model_config.py`
+uses -- `dispatch_role()` itself is called with only two literal `role=`
+strings, `"dev"` and `"plan_reviewer"`, the latter shared by `review` and
+`final_audit` under different `label`s) use a single flat 1800-second
+timeout for all of them instead (`reasona/plan/orchestrate.py`'s
+`ROLE_TIMEOUT`) -- a timeout reports exit 124 either way.
 
 ### 2.2 `prompts/<profile>/*.md` — role prompts
 

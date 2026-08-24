@@ -1,0 +1,148 @@
+from reasona.plan.roles import (
+    Finding,
+    ReviewResult,
+    consolidate_prompt,
+    dev_fix_prompt,
+    final_review_prompt,
+    parse_dev_result,
+    parse_review_result,
+    plan_format_block,
+    review_prompt,
+)
+
+
+def test_plan_format_block_extracts_the_role_invariants_fence():
+    block = plan_format_block()
+    assert "SINGLE AUTHORITY" in block
+    assert "BEGIN ROLE-INVARIANTS" not in block  # the fence markers themselves are stripped
+
+
+def test_review_prompt_embeds_the_invariants_and_result_path(tmp_path):
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    assert "SINGLE AUTHORITY" in p
+    assert "/x/r.txt" in p
+    assert "confirm+regression" not in p  # cycle 0 = from-scratch, no append
+
+
+def test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findings(tmp_path):
+    prior = ReviewResult(verdict="FAIL", blocking=["plan.md:5 — missing rollback — add one"])
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, result_path="/x/r.txt", workdir=tmp_path, prior=prior, dev_changes="added rollback")
+    assert "confirm+regression" in p
+    assert "missing rollback" in p
+    assert "added rollback" in p
+
+
+def test_review_prompt_reads_a_project_local_override_before_the_packaged_default(tmp_path):
+    override_dir = tmp_path / ".reasona" / "prompts" / "rust-plan"
+    override_dir.mkdir(parents=True)
+    (override_dir / "review.md").write_text("CUSTOM REVIEW $plan_file $repo_root $plan_format_block $cycle $result_path $confirm_regression_block", encoding="utf-8")
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    # The override supplies the ASSIGNMENT, which now follows the invariant
+    # preamble every role prompt opens with (`reasona.role_preamble`) --
+    # so it is no longer the first thing in the string, only the first thing
+    # after the separator.
+    assert "CUSTOM REVIEW" in p
+    assert p.split("\n---\n\n", 1)[1].startswith("CUSTOM REVIEW")
+
+
+def test_dev_fix_prompt_lists_every_blocking_finding(tmp_path):
+    findings = [Finding(ref="src/a.py:1", desc="missing check", fix="add it", reviewer=0)]
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
+    assert "src/a.py:1" in p
+    assert "missing check" in p
+    assert "[reviewer 0]" in p
+
+
+def test_dev_fix_prompt_from_final_review_asks_for_a_scope_classification(tmp_path):
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=3, blocking=[], result_path="/x/r.txt", workdir=tmp_path, from_final_review=True)
+    assert "SCOPE: mechanical|substantive" in p
+    assert "FINAL REVIEW" in p
+
+
+def test_a_finding_with_a_key_renders_the_key_tag_so_the_dev_can_escalate_it(tmp_path):
+    findings = [Finding(ref=None, desc="a recurring nit", key="plan-level|recurring-nit", tag="ESCALATE")]
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
+    assert "[key: plan-level|recurring-nit]" in p
+    assert "ESCALATE:" in p
+
+
+def test_consolidate_prompt_mentions_both_goals(tmp_path):
+    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    assert "MERGE OVERLAPPING PRs" in p
+    assert "MAXIMIZE PARALLELISM" in p
+
+
+def test_final_review_prompt_pass_one_has_no_confirm_regression_append(tmp_path):
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, result_path="/x/r.txt", workdir=tmp_path)
+    assert "final pass >= 2" not in p
+
+
+def test_final_review_prompt_pass_two_resumes_with_prior_context(tmp_path):
+    prior = ReviewResult(verdict="FAIL", blocking=["missing metric"])
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2, result_path="/x/r.txt", workdir=tmp_path, prior=prior, dev_changes="added metric")
+    assert "confirm+regression" in p
+    assert "missing metric" in p
+    assert "added metric" in p
+
+
+def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
+    p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, result_path="/x/r.txt", workdir="/x")
+    assert "plan<->code reconciliation depth boundary" in p
+
+
+def test_parse_review_result_extracts_verdict_and_blocking():
+    text = """some agent chatter
+
+=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- plan.md:10 — missing rollback — add one
+NON_BLOCKING:
+- plan.md:20 — nit
+=== END ===
+"""
+    r = parse_review_result(text)
+    assert r.verdict == "FAIL"
+    assert r.blocking == ["plan.md:10 — missing rollback — add one"]
+    assert r.non_blocking == ["plan.md:20 — nit"]
+    assert r.parsed is True
+
+
+def test_parse_review_result_with_empty_blocking_passes():
+    text = """=== plan-ralf-review RESULT ===
+VERDICT: PASS
+BLOCKING:
+NON_BLOCKING:
+- plan.md:1 — a suggestion
+=== END ===
+"""
+    r = parse_review_result(text)
+    assert r.verdict == "PASS"
+    assert r.blocking == []
+
+
+def test_parse_review_result_missing_block_is_a_synthetic_fail():
+    r = parse_review_result("the agent said something unparseable")
+    assert r.verdict == "FAIL"
+    assert r.parsed is False
+
+
+def test_parse_dev_result_extracts_all_fields():
+    text = """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: added rollback note to PR 1
+CONFLICT: none
+ESCALATED: none
+SCOPE: mechanical
+=== END ===
+"""
+    r = parse_dev_result(text)
+    assert r.result == "PASS"
+    assert r.changes == "added rollback note to PR 1"
+    assert r.scope == "mechanical"
+
+
+def test_parse_dev_result_missing_block_is_a_synthetic_fail():
+    r = parse_dev_result("nothing here")
+    assert r.result == "FAIL"
+    assert r.parsed is False

@@ -1,0 +1,107 @@
+import pytest
+
+from reasona.plan_compile import PlanError, compile_plan_units, parse_plan_units
+
+PLAN = """\
+# Sample plan
+
+## PR 1: bootstrap config
+type: feat
+depends_on: none
+
+- [ ] add config.rs
+
+## PR 2: use config in server
+type: feat
+depends_on: 1
+
+- [ ] wire config into src/server.rs
+"""
+
+
+def test_parses_two_units_with_dependency():
+    units = parse_plan_units(PLAN)
+    assert [u.index for u in units] == ["1", "2"]
+    assert units[1].depends_on == ["1"]
+
+
+def test_compile_plan_units_returns_every_unit_in_order(tmp_path):
+    units = compile_plan_units(PLAN, workdir=tmp_path)
+    assert [u.index for u in units] == ["1", "2"]
+    assert units[1].depends_on == ["1"]
+
+
+def test_only_index_returns_a_single_unit(tmp_path):
+    """`reasona.orchestrate` dispatches each unit's cycle-0 separately,
+    into that unit's own worktree -- `only_index` is what filters the plan
+    down to the one unit that dispatch needs."""
+    units = compile_plan_units(PLAN, workdir=tmp_path, only_index="2")
+    assert len(units) == 1
+    assert units[0].index == "2"
+    assert units[0].depends_on == ["1"]  # the unit's OWN declaration is untouched
+
+
+def test_only_index_matching_nothing_raises(tmp_path):
+    with pytest.raises(PlanError, match="only_index"):
+        compile_plan_units(PLAN, workdir=tmp_path, only_index="99")
+
+
+def test_no_pr_markers_falls_back_to_single_unit():
+    units = parse_plan_units("just prose, no PR headings")
+    assert len(units) == 1
+    assert units[0].index == "1"
+
+
+def test_strict_plan_refuses_a_manifest_with_defects(tmp_path):
+    bad = """---
+plan: p
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "x"
+    type: feat
+    depends_on: []
+    acceptance:
+      - id: ""
+        cmd: "true"
+        expect: exit0
+---
+
+## PR 1: x
+
+- [ ] x
+"""
+    with pytest.raises(PlanError, match="defect"):
+        compile_plan_units(bad, workdir=tmp_path)
+
+
+def test_validate_profiles_can_be_disabled_deliberately(tmp_path):
+    # No profile map configured at all in this tmp_path -- with
+    # validate_profiles left on, a unit whose files span an undeclared
+    # profile boundary would still resolve to nothing and pass here, so
+    # this only exercises that the flag is honored, not conflict detection
+    # itself (covered by tests/test_unit_profile.py).
+    units = compile_plan_units(PLAN, workdir=tmp_path, validate_profiles=False)
+    assert len(units) == 2
+
+
+def test_write_acceptance_can_be_disabled(tmp_path):
+    from reasona import plan_compile
+
+    compile_plan_units(PLAN, workdir=tmp_path, write_acceptance=False)
+    assert not plan_compile.acceptance_path(tmp_path, "pr-1").exists()
+
+
+def test_legacy_legacy_kwargs_are_accepted_and_ignored(tmp_path):
+    """`plan_name`/`description`/`dev_role`/`dev_model`/`dev_flag`/
+    `write_legacy_yaml`/`policy_flags` are call-site compatibility only
+    (PR 6, docs/plans/01-native-agent-provider.md) -- passing them must not
+    raise, and must not write a `legacy.yaml` anywhere."""
+    units = compile_plan_units(
+        PLAN, plan_name="sample", description="test plan", dev_role="backend",
+        dev_flag="opus", write_legacy_yaml=True, policy_flags={"bugbot": "codex:o1:max"},
+        workdir=tmp_path,
+    )
+    assert len(units) == 2
+    assert not (tmp_path / "legacy.yaml").exists()
+    assert not (tmp_path / ".legacy").exists()

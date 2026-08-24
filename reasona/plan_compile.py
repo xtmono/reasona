@@ -1,0 +1,332 @@
+"""Parse and validate a reasona-plan/dev-ralf-style plan document into PR units.
+
+Ports `dev-ralf/tools/parse_plan.py`'s PR-unit extraction. Until PR 6
+(docs/plans/01-native-agent-provider.md) this module also compiled a
+the former framework-schema `plan.yaml` (one stage per PR unit, a plan-wide `cli:`
+adapter, no per-step override) -- that responsibility is gone along with
+the dispatcher that consumed it (`reasona.agent.dispatch` reads a
+`ResolvedModel` and a prompt string directly; there is no intermediate file
+format for it to read). What remains here -- manifest parsing, unit
+filtering, profile-conflict validation, acceptance-file writing -- is what
+every other stage of this pipeline still depends on.
+
+The develop -> review -> fix -> recheck loop was never pre-declared here
+either way -- it is driven at runtime by `reasona.cycle_gate.evaluate()`
+inside `reasona.pr_cycle`, which dispatches follow-up work as findings
+demand.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from reasona.acceptance import AcceptanceCriterion, parse_criteria
+from reasona.model_config import ResolvedModel
+
+_PR_HEADING_RE = re.compile(r"^## PR (?P<index>[\w.]+):\s*(?P<title>.+)$", re.MULTILINE)
+_DEPENDS_RE = re.compile(r"^depends_on:\s*(.+)$", re.MULTILINE)
+_FILES_TOKEN_RE = re.compile(
+    r"(?:crates|src|docs|agent|config|tests|examples|scripts|\.github)/[\w./-]+"
+    r"\.(?:rs|md|toml|yaml|yml|json|sh|py)"
+)
+_FRONTMATTER_RE = re.compile(r"\A---\s*\n(?P<body>.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
+
+@dataclass
+class PRUnit:
+    index: str
+    title: str
+    depends_on: list[str] = field(default_factory=list)
+    files: list[str] = field(default_factory=list)
+    section: str = ""
+    unit_type: str | None = None
+    profile: str | None = None
+    acceptance: list[AcceptanceCriterion] = field(default_factory=list)
+
+
+class PlanError(ValueError):
+    """A plan defect worth refusing to compile.
+
+    Raised only for conditions a human must fix in the plan document
+    (malformed acceptance criteria, a manifest/prose mismatch). Anything
+    recoverable is a warning instead -- see `compile_to_legacy_plan`'s
+    `warnings` return path.
+    """
+
+
+def _parse_manifest(plan_text: str) -> tuple[dict | None, str]:
+    """Split a leading YAML frontmatter manifest from the prose body.
+
+    Returns `(manifest_or_None, body)`. A malformed frontmatter block is
+    treated as absent rather than fatal, so a plan that merely opens with a
+    `---` horizontal rule still parses through the prose fallback.
+    """
+    m = _FRONTMATTER_RE.match(plan_text)
+    if not m:
+        return None, plan_text
+    try:
+        data = yaml.safe_load(m.group("body"))
+    except yaml.YAMLError:
+        return None, plan_text
+    if not isinstance(data, dict) or not isinstance(data.get("pr_units"), list):
+        return None, plan_text
+    return data, plan_text[m.end():]
+
+
+def _sections_by_index(body: str) -> dict[str, str]:
+    headings = list(_PR_HEADING_RE.finditer(body))
+    out: dict[str, str] = {}
+    for i, m in enumerate(headings):
+        start = m.end()
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(body)
+        out[m.group("index")] = body[start:end].strip()
+    return out
+
+
+def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
+    """Manifest-driven extraction -- the authoritative path when a plan
+    carries YAML frontmatter.
+
+    dev-ralf's plan format already declares the manifest "authoritative;
+    the scheduler parses ONLY this for structure", but reasona had
+    implemented only the prose fallback. Adding the manifest path here is
+    also what makes `acceptance:` expressible at all: it is structured data,
+    and the prose fallback has nowhere to put it.
+
+    Returns `(units, errors)`. Errors describe plan defects; the caller
+    decides whether to refuse.
+    """
+    manifest, body = _parse_manifest(plan_text)
+    if manifest is None:
+        return [], []
+
+    sections = _sections_by_index(body)
+    units: list[PRUnit] = []
+    errors: list[str] = []
+    for raw in manifest["pr_units"]:
+        if not isinstance(raw, dict):
+            errors.append("pr_units entry is not a mapping")
+            continue
+        index = str(raw.get("index", "")).strip()
+        if not index:
+            errors.append("pr_units entry has no index")
+            continue
+        criteria, ac_errors = parse_criteria(raw.get("acceptance"))
+        errors.extend(f"PR {index}: {e}" for e in ac_errors)
+        depends_on = [str(d).strip() for d in (raw.get("depends_on") or []) if str(d).strip()]
+        files = [str(f).strip() for f in (raw.get("files") or []) if str(f).strip()]
+        if index not in sections:
+            # The 1:1 manifest<->prose invariant the plan format states.
+            # A manifest entry with no section means the PR was declared but
+            # never specified, and the dev agent would receive an empty brief.
+            errors.append(f"PR {index}: manifest entry has no matching '## PR {index}:' section")
+        units.append(
+            PRUnit(
+                index=index,
+                title=str(raw.get("title", "")).strip() or f"PR {index}",
+                depends_on=depends_on,
+                files=files,
+                section=sections.get(index, ""),
+                unit_type=str(raw["type"]).strip() if raw.get("type") else None,
+                profile=str(raw["profile"]).strip() if raw.get("profile") else None,
+                acceptance=criteria,
+            )
+        )
+    return units, errors
+
+
+def parse_plan_units(plan_text: str) -> list[PRUnit]:
+    """Manifest first, prose fallback second.
+
+    A plan carrying YAML frontmatter is parsed from it (authoritative, and
+    the only path that can carry `acceptance:`); a plan without one falls
+    back to `## PR <n>:` heading extraction, the same fallback spec
+    dev-ralf documents. Errors from the manifest path are dropped here --
+    `parse_manifest_units()` is the entry point for callers that want to
+    act on them.
+    """
+    units, _ = parse_manifest_units(plan_text)
+    if units:
+        return units
+
+    headings = list(_PR_HEADING_RE.finditer(plan_text))
+    units: list[PRUnit] = []
+    for i, m in enumerate(headings):
+        start = m.end()
+        end = headings[i + 1].start() if i + 1 < len(headings) else len(plan_text)
+        section = plan_text[start:end]
+
+        depends_match = _DEPENDS_RE.search(section)
+        depends_on = []
+        if depends_match:
+            raw = depends_match.group(1).strip()
+            if raw.lower() != "none":
+                depends_on = [d.strip() for d in raw.split(",") if d.strip()]
+
+        files = sorted(set(_FILES_TOKEN_RE.findall(section)))
+
+        units.append(
+            PRUnit(
+                index=m.group("index"),
+                title=m.group("title").strip(),
+                depends_on=depends_on,
+                files=files,
+                section=section.strip(),
+            )
+        )
+    if not units:
+        # No PR markers -- single PR, matches dev-ralf's documented fallback.
+        units.append(PRUnit(index="1", title="single unit", section=plan_text.strip()))
+    return units
+
+
+def _stage_name(pr_index: str) -> str:
+    return f"pr-{pr_index}"
+
+
+def acceptance_path(workdir: str | Path, stage_name: str) -> Path:
+    """`<workdir>/.reasona/acceptance-<stage>.json` -- the same `.reasona/`
+    convention `review-<stage>.json` already uses, so the driver finds a
+    unit's criteria by stage name without needing the plan document again
+    at gate time.
+    """
+    return Path(workdir) / ".reasona" / f"acceptance-{stage_name}.json"
+
+
+def _write_acceptance_file(workdir: Path, stage_name: str, criteria: list[AcceptanceCriterion]) -> None:
+    """Write a unit's criteria, or REMOVE a stale file when it now has none.
+
+    A unit with no declared criteria writes nothing at all -- an empty file
+    and an absent one would mean the same thing to the gate, and creating
+    `.reasona/` for a plan that declared nothing is a surprising side
+    effect. The removal branch matters more than it looks: criteria deleted
+    from a plan must stop being enforced, and a lingering file from a
+    previous compile would keep gating on a contract the plan no longer
+    states.
+    """
+    path = acceptance_path(workdir, stage_name)
+    if not criteria:
+        if path.is_file():
+            path.unlink()
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "stage_name": stage_name,
+                "criteria": [
+                    {"id": c.id, "cmd": c.cmd, "expect": c.expect, "pattern": c.pattern,
+                     "timeout_s": c.timeout_s}
+                    for c in criteria
+                ],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+def compile_plan_units(
+    plan_text: str,
+    *,
+    # Accepted for call-site compatibility with the pre-PR-6 signature
+    # (`compile_to_legacy_plan`) and otherwise unused: `plan_name`/
+    # `description` named the compiled plan.yaml's own top-level fields,
+    # which no longer exist; `dev_role`/`dev_model`/`dev_flag`/
+    # `write_legacy_yaml`/`policy_flags` drove the stage/step/`cli:`
+    # construction and the `legacy.yaml` bootstrap+sync, both removed by
+    # this PR (docs/plans/01-native-agent-provider.md PR 6). PR 9 drops
+    # these once every caller has stopped passing them.
+    plan_name: str | None = None,
+    description: str | None = None,
+    dev_role: str | None = None,
+    dev_model: ResolvedModel | None = None,
+    dev_flag: str | None = None,
+    workdir: str | Path | None = None,
+    write_legacy_yaml: bool = False,
+    policy_flags: dict[str, str] | None = None,
+    write_acceptance: bool = True,
+    strict_plan: bool = True,
+    validate_profiles: bool = True,
+    only_index: str | None = None,
+) -> list[PRUnit]:
+    """Parse, filter, and validate a plan document -- return its PR units.
+
+    This is what remains of `compile_to_legacy_plan()` once the
+    responsibilities that produced a `plan.yaml` are gone (PR 6): stage/step
+    construction, the plan-wide `cli:` adapter field, and the
+    `legacy.yaml` bootstrap/sync. What is left is manifest parsing, unit
+    filtering (`only_index`), profile-conflict validation, and acceptance-
+    file writing -- the parts every other stage of this pipeline still
+    depends on. `del dev_role, dev_model, dev_flag, write_legacy_yaml,
+    policy_flags, plan_name, description` would be accurate but these stay
+    as accepted-and-ignored parameters rather than being removed outright,
+    for the same reason `pr_cycle.run_role()`'s now-dead `scope` stayed
+    (PR 9 already dropped that function's `port` the same way it drops
+    these): multiple call sites across this migration pass the old kwargs,
+    and forcing every one to drop them in the same change that also swaps
+    what this function returns would make unrelated PRs race on one shared
+    signature.
+
+    `only_index`, when given, returns ONLY that one PR unit (as a
+    single-element list). `reasona.orchestrate` uses this to validate
+    and dispatch each unit's cycle-0 into that unit's own git worktree, one
+    unit at a time, in the dependency order it already enforces at the
+    Python level.
+
+    `workdir` is the TARGET repository this plan runs against -- never
+    reasona's own install location. Defaults to `Path.cwd()`.
+    """
+    workdir = Path(workdir) if workdir is not None else Path.cwd()
+
+    manifest_units, manifest_errors = parse_manifest_units(plan_text)
+    if manifest_errors and strict_plan:
+        raise PlanError(
+            "plan has "
+            + str(len(manifest_errors))
+            + " defect(s):\n  - "
+            + "\n  - ".join(manifest_errors)
+        )
+    units = manifest_units or parse_plan_units(plan_text)
+
+    if only_index is not None:
+        units = [u for u in units if u.index == only_index]
+        if not units:
+            raise PlanError(f"only_index {only_index!r} does not match any PR unit in this plan")
+
+    # Resolve every unit's profile now, at compile time, rather than at
+    # dispatch. A unit whose files span two profiles is a plan defect, and a
+    # plan defect should surface while the author still has the plan open --
+    # not an hour into a run when `pr_cycle` reaches that stage.
+    if validate_profiles:
+        from reasona import config_file
+        from reasona.prompt_profile import ProfileConflict, resolve_unit_profile
+
+        project_cfg = config_file.load_project(workdir)
+        global_cfg = config_file.load_global()
+        conflicts: list[str] = []
+        for u in units:
+            try:
+                resolve_unit_profile(
+                    files=u.files, unit_profile=u.profile, unit_index=u.index,
+                    project_cfg=project_cfg, global_cfg=global_cfg,
+                )
+            except ProfileConflict as exc:
+                conflicts.append(str(exc))
+        if conflicts:
+            raise PlanError("\n\n".join(conflicts))
+
+    # Acceptance criteria are consumed by the DRIVER before merge, not by
+    # any orchestration engine's janitor (see reasona/acceptance.py on
+    # why), so they are written beside the other `.reasona/` runtime
+    # artifacts rather than embedded in a plan step.
+    if write_acceptance:
+        for u in units:
+            _write_acceptance_file(workdir, _stage_name(u.index), u.acceptance)
+
+    return units

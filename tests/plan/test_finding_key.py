@@ -1,0 +1,148 @@
+import json
+
+from reasona.plan.finding_key import append_cycle, audit_cycles, codedepth, make_key, recur, tokens
+
+PLAN = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Add a feature"
+---
+
+## PR 1: Add a feature
+
+**Items**:
+- [ ] do the thing
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+
+
+def _write_plan(tmp_path):
+    p = tmp_path / "plan.md"
+    p.write_text(PLAN, encoding="utf-8")
+    return p
+
+
+def test_a_repo_path_finding_gets_a_stable_repo_scoped_key(tmp_path):
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), "src/config.py:42", "missing null check")
+    assert k["scope"] == "repo"
+    assert k["key"] == "src/config.py:42"
+
+
+def test_a_plan_line_inside_a_pr_section_gets_a_pr_scoped_key(tmp_path):
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), f"{p}:9", "missing rollback detail")
+    assert k["scope"] == "pr"
+    assert k["key"].startswith("PR-1|")
+
+
+def test_a_finding_with_no_ref_at_all_gets_a_plan_level_key(tmp_path):
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), None, "no open decisions section present")
+    assert k["scope"] == "plan-level"
+    assert k["key"].startswith("plan-level|")
+
+
+def test_the_same_description_always_produces_the_same_key(tmp_path):
+    p = _write_plan(tmp_path)
+    a = make_key(str(p), None, "no open decisions section present")
+    b = make_key(str(p), None, "no open decisions section present")
+    assert a["key"] == b["key"]
+
+
+def test_korean_josa_variants_of_one_finding_tokenize_to_the_same_stem():
+    a = tokens("섹션이 누락되었습니다")
+    b = tokens("섹션은 누락되었습니다")
+    assert a == b
+
+
+def test_append_cycle_always_records_tokens(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    res = append_cycle(
+        str(p), str(cycles), cycle=0, phase="review", verdict="FAIL",
+        findings=[{"desc": "no open decisions section present", "reviewer": 0}],
+    )
+    assert res["appended"] == 1
+    line = json.loads(cycles.read_text(encoding="utf-8").splitlines()[0])
+    assert line["blocking"][0]["tokens"]
+
+
+def test_append_cycle_is_append_not_overwrite(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "finding one about scope"}])
+    append_cycle(str(p), str(cycles), 1, "review", "PASS", [{"desc": "finding two about rollback"}])
+    lines = cycles.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+
+
+def test_a_desc_that_tokenizes_to_nothing_is_reported_unkeyable(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    res = append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "a a a"}])
+    assert res.get("unkeyable")
+
+
+def test_a_finding_re_raised_on_a_later_cycle_is_a_recurrence(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    r = recur(str(p), str(cycles), None, "no open decisions section present")
+    assert r["recurrence"] >= 1
+    assert r["escalate_candidate"] is True
+
+
+def test_a_brand_new_finding_is_not_a_recurrence(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    r = recur(str(p), str(cycles), None, "the rollback plan is unrealistic given the risk")
+    assert r["recurrence"] == 0
+    assert r["escalate_candidate"] is False
+
+
+def test_audit_is_clean_on_appended_records(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    rep = audit_cycles(str(cycles))
+    assert rep["verdict"] == "CLEAN"
+
+
+def test_audit_flags_a_hand_written_record_missing_tokens(tmp_path):
+    cycles = tmp_path / "cycles.jsonl"
+    cycles.write_text(json.dumps({"cycle": 0, "phase": "review", "blocking": [{"key": "plan-level|x", "desc": "x"}]}) + "\n", encoding="utf-8")
+    rep = audit_cycles(str(cycles))
+    assert rep["verdict"] == "DEGRADED"
+    assert rep["missing_tokens"]
+
+
+def test_audit_skips_a_missing_file_rather_than_raising(tmp_path):
+    rep = audit_cycles(str(tmp_path / "nope.jsonl"))
+    assert rep["verdict"] == "SKIP"
+
+
+def test_codedepth_exempts_cycle_zero_from_the_drilling_streak(tmp_path):
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 0, "phase": "review", "blocking": [{"key": "src/a.py:1"}, {"key": "src/b.py:1"}]}) + "\n")
+    rep = codedepth(str(cycles))
+    assert rep["boundary_reached"] is False
+
+
+def test_codedepth_reaches_boundary_after_two_consecutive_fresh_repo_cycles(tmp_path):
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "blocking": [{"key": "src/a.py:1"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 2, "phase": "review", "blocking": [{"key": "src/b.py:1"}]}) + "\n")
+    rep = codedepth(str(cycles))
+    assert rep["boundary_reached"] is True
+    assert rep["boundary_first_hit_cycle"] == 2

@@ -1,0 +1,399 @@
+"""Run a single external CLI process with a wall-clock timeout.
+
+In-process port of dev-ralf's `tools/run.py`. dev-ralf ships that as a
+standalone script because its orchestrator is an LLM that can only touch
+processes through Bash. reasona's driver is already Python, so this is a
+plain function call -- there is no reason to add a wrapper process on top of
+the process this already needs to run.
+
+Output model: the raw child output goes ONLY to `outfile`. Nothing is ever
+written to this process's own stdout/stderr -- unlike dev-ralf's `--live`,
+this project has no orchestrator watching a terminal, so there is nothing
+that flag would serve, only an extra branch to test.
+
+Exit codes: the child's own exit code is returned as-is, except:
+  124 -- wall-clock timeout expired (coreutils convention, matches dev-ralf)
+  127 -- the executable could not be found (`FileNotFoundError`), reported as
+         a return code so a missing CLI is a normal failure branch for the
+         caller instead of an uncaught exception.
+
+Done marker: `=== REASONA-AGENT DONE <rc> ===`, not dev-ralf's
+`=== DEV-RALF DONE <rc> ===`. Both tools can leave logs in the same
+repository, and a shared marker would make it impossible to tell which tool
+wrote a given line.
+"""
+from __future__ import annotations
+
+import codecs
+import enum
+import fcntl
+import json
+import os
+import re
+import select
+import signal
+import struct
+import subprocess
+import termios
+import time
+
+#: Public so a provider's result extraction (PR 2) can strip the marker line
+#: without duplicating the literal -- a second copy of this string would be
+#: exactly the kind of two-authorities-for-one-fact drift `squash.RECORD_ONLY`
+#: exists to avoid for a different fact.
+DONE_MARKER_PREFIX = "=== REASONA-AGENT DONE"
+_DONE_MARKER = DONE_MARKER_PREFIX + " {rc} ==="
+
+# A read()-boundary-safe grace period: a child that exits without closing a
+# pipe it leaked to a grandchild never produces EOF, so waiting for EOF alone
+# would hang for the rest of the timeout even though the child is long gone.
+_EXIT_GRACE = 2.0
+
+# Matches ANSI CSI sequences, OSC strings, carriage returns, and BEL.
+# Applied to DECODED TEXT, never to raw bytes -- see TextSink for why.
+_ANSI_RE = re.compile(
+    r"\x1b\[[0-9;]*[A-Za-z]"  # CSI sequences  e.g. ESC[0m  ESC[2J
+    r"|\x1b\][^\x07]*\x07"  # OSC strings    e.g. ESC]0;title BEL
+    r"|\x1b[()][A-Z0-9]"  # Charset shifts
+    r"|\r"  # carriage return (PTY uses CRLF)
+    r"|\x07"  # BEL
+)
+
+# A tail that MIGHT be the start of an escape sequence the next read
+# completes. Held back rather than emitted, so a sequence split across reads
+# is still stripped instead of leaking half of itself into the log.
+_PARTIAL_ESC_RE = re.compile(r"\x1b(?:\[[0-9;]*|\][^\x07]*|[()][A-Z0-9]?)?$")
+
+
+class Mode(str, enum.Enum):
+    """Which channel the child's output is captured through.
+
+    the former framework's own adapters never open a PTY (`openpty`/`import pty` appear
+    zero times across its installed adapter set) -- every one of them redirects
+    stdout to a log file. PTY exists only for tools that buffer everything
+    until they detect a terminal; providers request it explicitly (PR 2), the
+    runner never chooses on its own.
+    """
+
+    PIPE = "pipe"
+    PTY = "pty"
+
+
+class TextSink:
+    """Turns byte reads into text without splitting characters or ANSI sequences.
+
+    The obvious form -- `chunk.decode("utf-8", errors="replace")` per
+    `os.read()` -- corrupts any multi-byte character that straddles a read
+    boundary, and every read is a boundary. Measured on 340,000 characters of
+    Korean through a PTY: 1642 U+FFFD replacement characters, roughly one
+    corrupted character per 207 -- this repository's output is mostly Korean,
+    so porting the per-chunk decode would inherit that corruption.
+
+    An incremental decoder holds a partial sequence until the bytes that
+    finish it arrive. Line buffering would fix the same thing, but at the
+    cost of the live view: a tool that prints a progress line with no newline
+    would stop streaming entirely. This keeps byte-level streaming and still
+    never emits half a character.
+
+    ANSI stripping moves to the decoded text for the same reason, with
+    `_PARTIAL_ESC_RE` holding back a tail that could still turn into a
+    sequence.
+    """
+
+    def __init__(self, *, strip_ansi: bool) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._strip = strip_ansi
+        self._carry = ""
+
+    def feed(self, chunk: bytes, *, final: bool = False) -> str:
+        text = self._carry + self._decoder.decode(chunk, final)
+        self._carry = ""
+        if not self._strip:
+            return text
+        if not final:
+            m = _PARTIAL_ESC_RE.search(text)
+            if m:
+                self._carry, text = text[m.start() :], text[: m.start()]
+        return _ANSI_RE.sub("", text)
+
+    def close(self) -> str:
+        """Anything still held back, emitted verbatim."""
+        return self.feed(b"", final=True)
+
+
+def run(
+    cmd: list[str],
+    *,
+    cwd: str,
+    timeout: int,
+    outfile: str,
+    mode: Mode = Mode.PIPE,
+    merge_logs: bool = False,
+    env: dict[str, str] | None = None,
+) -> int:
+    """Run `cmd`, writing its output to `outfile`, and return its exit code.
+
+    mode=PIPE (default) -- capture stdout via a pipe; PTY-only corruption
+                            does not apply.
+    mode=PTY             -- run under a PTY with an explicit window size,
+                             stripping ANSI control sequences before they
+                             reach `outfile`.
+    merge_logs=True (PIPE only) -- also capture stderr and interleave each
+                             line into `outfile` as a `{"type":"log",...}`
+                             JSON line, so a line-oriented JSON renderer can
+                             surface progress logs without corrupting result
+                             parsing. Each fd is buffered independently so a
+                             long stdout JSON line is never split by an
+                             interleaved stderr line. Ignored under PTY.
+    env=None (default) -- inherit this process's own environment, same as a
+                             bare `subprocess.Popen`. Pass a dict (e.g.
+                             `reasona.agent.env.filtered_env()`) to run
+                             the child under a different one instead -- PR 4
+                             uses this to strip variables that would confuse
+                             a nested agent CLI about which session it is.
+    """
+    try:
+        if mode is Mode.PTY:
+            rc = _run_pty(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+        elif merge_logs:
+            rc = _run_pipe_merged(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+        else:
+            rc = _run_pipe(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+    except FileNotFoundError:
+        with open(outfile, "a") as fout:
+            fout.write(f"\n{_DONE_MARKER.format(rc=127)}\n")
+        return 127
+    return rc
+
+
+def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> int:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=None,  # inherit -- not captured, not interleaved
+        stdin=subprocess.PIPE,
+        env=env,
+        # New session => child is its own process-group leader, so a timeout's
+        # killpg(child.pid) reaps the whole tree, including grandchildren
+        # (e.g. a test server the child spawned), not just the direct child.
+        start_new_session=True,
+    )
+    proc.stdin.close()
+
+    sink = TextSink(strip_ansi=False)
+    deadline = time.monotonic() + timeout
+    fd = proc.stdout.fileno()
+    os.set_blocking(fd, False)
+    exited_at: float | None = None
+    rc: int | None = None
+
+    with open(outfile, "w") as fout:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_tree(proc.pid)
+                proc.wait()
+                rc = 124
+                break
+
+            if exited_at is None and proc.poll() is not None:
+                exited_at = time.monotonic()
+            if exited_at is not None and time.monotonic() - exited_at > _EXIT_GRACE:
+                rc = proc.returncode
+                break
+
+            wait_for = min(remaining, 1.0)
+            if exited_at is not None:
+                wait_for = min(wait_for, 0.2)
+            ready, _, _ = select.select([fd], [], [], wait_for)
+            if ready:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    proc.wait()
+                    rc = proc.returncode
+                    break
+                fout.write(sink.feed(chunk))
+                fout.flush()
+
+        tail = sink.close()
+        if tail:
+            fout.write(tail)
+        fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
+
+    return rc
+
+
+def _run_pipe_merged(
+    cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None
+) -> int:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE,
+        env=env,
+        start_new_session=True,
+    )
+    proc.stdin.close()
+
+    deadline = time.monotonic() + timeout
+    out_fd = proc.stdout.fileno()
+    err_fd = proc.stderr.fileno()
+    os.set_blocking(out_fd, False)
+    os.set_blocking(err_fd, False)
+    exited_at: float | None = None
+    rc: int | None = None
+
+    buffers: dict[int, bytes] = {out_fd: b"", err_fd: b""}
+    open_fds = {out_fd, err_fd}
+
+    with open(outfile, "w") as fout:
+
+        def emit_line(fd: int, line: bytes) -> None:
+            if fd == out_fd:
+                fout.write(line.decode("utf-8", errors="replace") + "\n")
+            else:
+                msg = line.decode("utf-8", errors="replace")
+                fout.write(
+                    json.dumps({"type": "log", "text": msg}, ensure_ascii=False, separators=(",", ":"))
+                    + "\n"
+                )
+            fout.flush()
+
+        while open_fds:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                _kill_tree(proc.pid)
+                proc.wait()
+                rc = 124
+                break
+
+            if exited_at is None and proc.poll() is not None:
+                exited_at = time.monotonic()
+            if exited_at is not None and time.monotonic() - exited_at > _EXIT_GRACE:
+                for fd in list(open_fds):
+                    if buffers[fd]:
+                        emit_line(fd, buffers[fd])
+                        buffers[fd] = b""
+                rc = proc.returncode
+                break
+
+            wait_for = min(remaining, 1.0)
+            if exited_at is not None:
+                wait_for = min(wait_for, 0.2)
+            ready, _, _ = select.select(list(open_fds), [], [], wait_for)
+            for fd in ready:
+                try:
+                    chunk = os.read(fd, 65536)
+                except (BlockingIOError, OSError):
+                    open_fds.discard(fd)
+                    continue
+
+                if not chunk:
+                    if buffers[fd]:
+                        emit_line(fd, buffers[fd])
+                        buffers[fd] = b""
+                    open_fds.discard(fd)
+                    continue
+
+                buffers[fd] += chunk
+                while b"\n" in buffers[fd]:
+                    line, buffers[fd] = buffers[fd].split(b"\n", 1)
+                    emit_line(fd, line)
+
+        if rc is None:
+            proc.wait()
+            rc = proc.returncode
+        fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
+
+    return rc
+
+
+def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> int:
+    import pty
+
+    master_fd, slave_fd = pty.openpty()
+    # A fresh openpty() reports 0x0. A tool that asks the terminal how wide it
+    # is then falls back to 0 or 80 and hard-wraps its output, and a wrapped
+    # log cannot be unwrapped by whatever parses it later.
+    try:
+        fcntl.ioctl(slave_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
+    except OSError:
+        pass
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=slave_fd,
+        stderr=slave_fd,
+        stdin=subprocess.DEVNULL,
+        close_fds=True,
+        env=env,
+        start_new_session=True,
+    )
+    os.close(slave_fd)
+
+    sink = TextSink(strip_ansi=True)
+    deadline = time.monotonic() + timeout
+    rc: int | None = None
+
+    with open(outfile, "w") as fout:
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _kill_tree(proc.pid)
+                    proc.wait()
+                    rc = 124
+                    break
+
+                try:
+                    ready, _, _ = select.select([master_fd], [], [], min(remaining, 1.0))
+                except (OSError, ValueError):
+                    break
+
+                if ready:
+                    try:
+                        chunk = os.read(master_fd, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    fout.write(sink.feed(chunk))
+                    fout.flush()
+
+            if rc is None:
+                proc.wait()
+                rc = proc.returncode
+        finally:
+            try:
+                os.close(master_fd)
+            except OSError:
+                pass
+            fout.write(sink.close())
+            fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
+
+    return rc
+
+
+def _kill_tree(pid: int) -> None:
+    """Send SIGTERM to the process group, then SIGKILL after 2s."""
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            return
+
+    time.sleep(2)
+
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass

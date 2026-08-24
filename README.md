@@ -1,0 +1,283 @@
+# reasona
+
+Deterministic plan-to-PR pipeline. Agent dispatch runs on a self-implemented
+provider layer (`reasona/agent/`) that shells out to each CLI tool
+(`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`) directly -- see
+`docs/ARCHITECTURE.md` for the full design and its history (this project ran
+on the former framework, an external orchestration substrate, through PR 8 of
+`docs/plans/01-native-agent-provider.md`; PR 9 removed that dependency).
+The differentiated layer built here is the finding contract:
+disposition/severity separation, an INCONCLUSIVE channel distinct from code
+findings, evidence-carrying MUST_FIX findings, deterministic recheck
+routing, and one bounded model-escalation attempt before a PR fails on a
+recurring defect.
+
+`reasona` is the successor to `dev-ralf` (Claude Code skill, LLM
+scheduler). `reasona make-plan` -- formerly a separate project,
+`reasona-plan` (`plan-ralf` successor), merged into this one -- is the
+upstream PRD/plan-authoring layer `run-plan` consumes: it turns a
+human-authored DRAFT plan document into a finished, `reference/
+plan-format.md`-compliant PRD via a dev↔review(s)↔final-audit loop, before
+`run-plan` ever touches it. See `docs/ARCHITECTURE.md` Appendix A for why/how
+the two were merged.
+
+## Quick start (use reasona on a new target repo)
+
+**Setup, once per machine:**
+```bash
+uv pip install -e .                                # this repo
+mkdir -p ~/.reasona
+cp -r .reasona/prompts ~/.reasona/prompts
+cp    .reasona/reasona.yaml ~/.reasona/
+```
+
+**Setup, once per target repo:** nothing -- no seed file, no config, is
+required before the first dispatch. Each CLI tool a role's `.reasona/
+reasona.yaml` (or `~/.reasona/reasona.yaml`) resolves to must itself be
+installed and authenticated (`claude`, `codex`, etc.), the same as running
+it by hand.
+
+**Run a plan** (per unit: its own worktree → cycle-0 → review → scan →
+ship_gate verdict -- stops there, no PR):
+```bash
+reasona run-plan docs/plans/<plan>.md --workdir .
+```
+
+**PR creation and merge are opt-in, not automatic.** `--ship` opens a real
+PR (issue creation, structural title/body validation+repair, then CI/bot
+watching with an auto-fix loop -- ports of dev-ralf's `/gh-pr`/`/gh-review`,
+see `docs/ARCHITECTURE.md` §3.12/§3.13) and `--merge` squash-merges it once
+that settles -- both outward-facing, hard-to-undo actions on the target
+repo's real GitHub state, so ask for them explicitly:
+```bash
+reasona run-plan docs/plans/<plan>.md --workdir . --ship    # + opens a PR, watches CI/bots
+reasona run-plan docs/plans/<plan>.md --workdir . --merge   # + squash-merges it
+```
+
+**Interrupted partway (network failure, killed process)? Just run the exact
+same command again:**
+```bash
+reasona run-plan docs/plans/<plan>.md --workdir .
+```
+A progress ledger (`.reasona/log/dev/<plan>/`) skips cycle-0 per unit if it
+already ran (reusing that unit's own worktree), resumes any PR unit's
+review/scan cycle from where it stopped (not from cycle 1), and skips any
+PR unit that already shipped -- all automatically, no flags needed.
+`--from-pr <index>`/`--skip-dev` are manual overrides for when the ledger
+itself is unavailable; `--restart` clears it and reruns everything from
+scratch (use only when the plan itself changed).
+
+Details, global vs. per-repo config, and everything else: `docs/INSTALL.md`.
+Design rationale for every decision below: `docs/ARCHITECTURE.md`.
+
+## Status
+
+Working V0, live end-to-end verified (per-unit worktree → cycle-0 → review
+→ scan → ship → gh-pr → gh-review → squash-merge, real agents and cost).
+
+```bash
+uv run --extra test pytest tests/
+```
+
+## Layout
+
+```
+docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its earlier-architecture history
+docs/INSTALL.md             setup, configuration, running
+.reasona/reasona.yaml        this repo's own model_config layer, under `dev-models:`
+.reasona/prompts/rust-dev/     this repo's own prompt profile
+reasona/
+  agent/                     self-implemented agent dispatch
+    runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
+    providers/                   one module per CLI tool -- pure argv construction + result extraction
+    dispatch.py                  single entry point: build argv, run, return exit code + diagnostics
+    role_prompt.py               cycle-0 / fix-cycle task-body generators for the dev role
+    budget.py                    declared per-effort turn budgets
+    env.py                       env-var filtering for a spawned agent process
+    worktree_guard.py            reverts a read-only role's worktree mutation, classifies it ERROR
+  plan_compile.py             plan document -> validated PR units (dev's cycle-0 step, `only_index` for one unit)
+  orchestrate.py              runs a whole plan: per-unit worktree + cycle-0 dispatch, dependency order, per-unit profile
+  worktree.py                  one git worktree per PR unit, dev-0 through squash-merge/cleanup
+  pr_cycle.py                 develop -> review -> bug+compliance scan driver
+  acceptance.py                 executable acceptance criteria
+  ship_gate.py                    pre-merge verdict: review AND acceptance, called from final_phase, own bounded dev-fix loop
+  final_phase.py                   gh check -> final phase (sync<->conflict-fix -> final_audit -> ship_gate<->acceptance-fix, re-verified as a round) -> gh-pr -> gh-review -> squash-merge
+  gh_pr.py                          /gh-pr port -- issue, branch rename, PR create, structural validate/repair
+  gh_review_watch.py                /gh-review's watcher, ported near-verbatim -- CI/compliance/bugbot GraphQL snapshot + classify
+  gh_review.py                      /gh-review's auto-fix loop -- dispatch dev, one push per cycle, budget-bounded
+  cycles_log.py / cycles_query.py    per-cycle measurement log + queries
+  plan_report.py               plan-level teardown: promised-but-absent names + undeclared file scope (reports, never blocks)
+  memory.py                        repo-scoped priors generated from cycles.jsonl
+  prompt_profile.py            per-unit profile resolution, two-layer prompt lookup
+  model_config.py / config_file.py   per-role model priority chain + 2-layer config cascade
+  finding_adapter.py           text + KV contract parsers
+  cycle_gate.py                  recheck routing, escalation, budget, convergence
+  ci_gate.py                       local CI gate -- ci.fast after every dev fix (revert on failure), ci.full before /gh-pr
+  open_decisions.py                the Open Decisions Gate -- refuses an undecided plan entry before any dispatch
+  squash.py                        squash message builder + guard
+  ledger.py                         per-plan, per-unit resume state
+  plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
+    orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
+    roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
+    model_config.py                   plan's own dev/review[]/final_audit resolver, separate defaults/env namespace
+    reference/                        packaged plan-format.md + prompts/rust-plan/*.md
+tests/                      pytest, ~800 cases (tests/plan/ mirrors reasona/plan/)
+```
+
+## CLI
+
+```bash
+reasona compile-plan plan.md --workdir <target-repo>
+```
+
+Parses and validates the plan (manifest structure, profile conflicts,
+acceptance criteria) and writes each PR unit's acceptance-criteria file --
+`-o <path>` additionally dumps the parsed units as YAML for manual
+inspection. Role flags (`--dev`, `--review`, `--recheck`, `--bugbot`,
+`--compliance`, `--final-audit`) are accepted for a stable CLI surface but
+no longer change anything here; the real model resolution happens per
+dispatch, in `run-plan`.
+
+`--review` is repeatable (`--review claude:opus:high --review codex:o1:max`)
+to run multiple independent reviewers, merged via `finding_adapter.merge()`;
+appending `,ocr` to any one of them (e.g. `--review claude:opus:high,ocr`)
+also dispatches the OCR co-reviewer once alongside them. `run-plan --job K`
+(default 4, matching dev-ralf's own default) runs up to `K` independent PR
+units concurrently; `--job 1` forces the original strictly-sequential
+behavior.
+
+## Prompt profiles
+
+review/recheck/bugbot/compliance/final_audit prompts are project- and
+language-specific `.md` files under a named **profile**, resolved through
+exactly two layers:
+
+```
+<workdir>/.reasona/prompts/<profile>/<role>.md   project-local
+~/.reasona/prompts/<profile>/<role>.md           global
+```
+
+Precedence is per file, not per profile directory. A repo with neither
+layer for a role gets `None` and the cycle aborts rather than silently
+falling back to a packaged default. This repo commits its own
+`.reasona/prompts/rust-dev/` as the checked-in example to copy from.
+
+**Mixed-language repos** resolve the profile per PR unit, from the `files:`
+it declares:
+
+```yaml
+# <repo>/.reasona/reasona.yaml
+dev-profile: rust-dev
+dev-profile-map:
+  "crates/**": rust
+  "services/**/*.py": python
+```
+
+Resolution order: unit's own `profile:` > `dev-profile-map:` glob match >
+`dev-profile:` > `"rust-dev"`. A unit whose files match two profiles is
+refused at compile time — split it or set `profile:` explicitly.
+
+## Local CI gate (opt-in)
+
+```yaml
+# <repo>/.reasona/reasona.yaml
+ci:
+  fast: "cargo check --workspace --all-targets"   # after every dev fix -- revert on failure
+  full: "make ci"                                  # once, right before /gh-pr creates anything
+```
+
+Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes for a repo that
+doesn't set this. `fast` catches a broken fix locally, in seconds, instead of only via GitHub's
+own CI after the PR is already public; `full` refuses to open a PR at all when it fails.
+
+## Open decisions
+
+A plan's `## Open decisions (human)` section (plan-ralf's own output format) must have every entry
+marked `decided: <choice>` before `run-plan` dispatches a single agent — even choosing the printed
+default is a decision that must be recorded. `run-plan` refuses to start, listing every undecided
+entry, otherwise.
+
+## Running a plan
+
+```bash
+reasona run-plan docs/plans/<plan>.md --workdir .
+```
+
+`run-plan` validates the plan and dispatches cycle-0 for the first unit
+itself before `orchestrate.py` takes over: resolves each unit's profile,
+orders by `depends_on`, skips a unit whose dependency didn't ship (rather
+than attempting it), and gives every unit its own git worktree from before
+cycle-0 even runs. Progress is recorded in a ledger (`reasona/
+ledger.py`) as each unit ships, so a re-run after an interruption resumes
+at the first not-yet-shipped unit automatically -- no flags needed for the
+common case. `--ship`/`--merge` opt IN to PR creation and squash-merge
+(both off by default -- see the PR caveat above); `--from-pr`/`--skip-dev`
+manually override the ledger, and `--restart` clears it. Design rationale
+for each of these choices, plus how a role is dispatched
+(`reasona/agent/dispatch.py`, no batch engine or server), the
+quality-budget shape, and the generated-memory design: all in
+`docs/ARCHITECTURE.md` (§3.5.3, §3.7, §3.11, "Memory").
+
+## Authoring a plan (`make-plan`)
+
+`run-plan` above consumes a *finished* plan document. `make-plan` is how you
+get one: a human writes the ideation + skeleton DRAFT (the PRs, their intent,
+rough decomposition), and `make-plan` does the mechanical assurance part --
+a one-time pass merges overlapping PRs and maximizes inter-PR parallelism,
+then it loops **dev** (revise the plan) ↔ **review** (one or more independent
+critics) until every reviewer PASSes, then a **final holistic full-plan
+review** catches anything the incremental cycles missed. It enforces the
+bundled plan-format rule every cycle and reports the finished plan's PR
+execution order (parallel waves) and its open human decisions ranked by
+importance.
+
+```bash
+reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
+  --dev claude:opus:high \
+  --review claude:opus:high --review codex:gpt-5.6-sol \
+  --final-audit claude:opus:high \
+  --max-cycles 8
+```
+
+**Interrupted partway? Run the exact same command again** -- a progress
+state (`<target-repo>/.reasona/log/plan/<plan-name>/state.json`) resumes at
+the exact `(cycle, phase)` it stopped at, never restarting from the draft.
+`--restart` clears that state and reruns everything from scratch (use only
+when the draft itself changed). The finalized plan is **not staged/
+committed** -- authoring the plan is the deliverable; the human (or a later
+`run-plan`) owns committing it.
+
+`--review` is repeatable -- each adds one independent reviewer, merged by
+`orchestrate.review_all()`. When more than one reviewer is given AND
+`--workdir` is a git repository, each reviewer dispatches inside its own
+throwaway git worktree (removed after the dispatch completes). Role flags
+follow `flag > env var (REASONA_PLAN_*) > project config > global config >
+default`, the same priority chain `run-plan` uses, resolved against
+`plan-models:` in `.reasona/reasona.yaml` (`run-plan`'s own roles use
+`dev-models:` -- see Config file below). **Independence matters**: keep at
+least one reviewer on a different vendor than `--dev`; a same-vendor run
+prints a one-line WARNING rather than failing.
+
+Role prompts (`review`/`consolidate`/`dev_fix`/`final_review`) resolve
+through the same two-layer-then-packaged chain `run-plan`'s own prompts use,
+under a separate default profile (`rust-plan`, not `run-plan`'s own
+`rust-dev`) so the two tools' same-named `review` role never collide:
+
+```
+<workdir>/.reasona/prompts/<profile>/<role>.md         project-local
+~/.reasona/prompts/<profile>/<role>.md                 global
+reasona/plan/reference/prompts/<profile>/<role>.md packaged default
+```
+
+`make-plan`'s internal role labels are `dev` and `plan_reviewer` (NOT
+`reviewer` -- that name is `run-plan`'s own review role; see
+`docs/ARCHITECTURE.md` Appendix A for why sharing it would be unsafe).
+Config file:
+
+```yaml
+# <target-repo>/.reasona/reasona.yaml
+plan-models:
+  dev: claude:opus:high
+  review: claude:opus:high
+  final_audit: claude:opus:high
+```

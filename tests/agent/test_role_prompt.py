@@ -1,0 +1,152 @@
+from reasona import role_preamble
+from reasona.agent import role_prompt
+from reasona.finding_adapter import Disposition, Finding, Severity
+
+
+def _finding(**overrides):
+    base = dict(
+        disposition=Disposition.MUST_FIX,
+        severity=Severity.CRITICAL,
+        path="src/lib.rs",
+        line=42,
+        symbol="parse_input",
+        contract="must reject empty input",
+        scenario="calling parse_input('') panics",
+        fix="return an Err instead of panicking",
+        note=None,
+    )
+    base.update(overrides)
+    return Finding(**base)
+
+
+# ---- cycle-0 dev prompt ----------------------------------------------------
+
+
+def test_dev_prompt_carries_worktree_plan_title_and_checklist():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="3",
+        pr_title="native provider conversion",
+        plan_file="/repo/docs/plans/01-native-agent-provider.md",
+        plan_path_relative="docs/plans/01-native-agent-provider.md",
+        worktree_path="/repo/.worktrees/pr-3",
+        checklist="- [ ] do the thing\n- [ ] do another thing",
+    )
+    assert "/repo/.worktrees/pr-3" in prompt
+    assert "/repo/docs/plans/01-native-agent-provider.md" in prompt
+    assert "docs/plans/01-native-agent-provider.md" in prompt
+    assert "native provider conversion" in prompt
+    assert "do the thing" in prompt
+    assert "do another thing" in prompt
+
+
+def test_dev_prompt_opens_with_the_dev_preamble_verbatim():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x",
+    )
+    assert prompt.startswith(role_preamble.preamble("dev"))
+
+
+def test_dev_prompt_never_claims_commit_bodies_are_the_squash_message():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x",
+    )
+    assert "commit bodies ARE the squash message" not in prompt
+    assert "are the squash message" not in prompt.lower()
+
+
+def test_dev_prompt_ci_command_is_filled_from_config():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x", ci_command="cargo check --workspace",
+    )
+    assert "cargo check --workspace" in prompt
+
+
+def test_dev_prompt_unconfigured_ci_never_leaks_the_word_none():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x", ci_command=None,
+    )
+    assert "None" not in prompt
+    assert "[CI gate]:" in prompt
+
+
+def test_dev_prompt_carries_no_task_server_or_owned_files_language():
+    prompt = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x",
+    )
+    assert "8052" not in prompt
+    assert "tasks/" not in prompt
+    assert "owned_files" not in prompt
+    assert "curl" not in prompt
+
+
+def test_dev_prompt_addendum_appends_when_given_and_is_absent_otherwise():
+    without = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x",
+    )
+    with_addendum = role_prompt.build_dev_prompt(
+        pr_index="1", pr_title="t", plan_file="p", plan_path_relative="p",
+        worktree_path="/w", checklist="- [ ] x", addendum="Profile note: use tabs.",
+    )
+    assert "Profile note: use tabs." not in without
+    assert "Profile note: use tabs." in with_addendum
+    assert with_addendum.startswith(without[:50])
+
+
+# ---- load_addendum ----------------------------------------------------------
+
+
+def test_load_addendum_returns_empty_string_when_path_is_none():
+    assert role_prompt.load_addendum(None) == ""
+
+
+def test_load_addendum_returns_empty_string_when_file_is_missing(tmp_path):
+    assert role_prompt.load_addendum(tmp_path / "nope.md") == ""
+
+
+def test_load_addendum_returns_file_contents_when_present(tmp_path):
+    p = tmp_path / "addendum.md"
+    p.write_text("Use 4-space indentation.\n")
+    assert role_prompt.load_addendum(p) == "Use 4-space indentation."
+
+
+# ---- fix-cycle prompt --------------------------------------------------------
+
+
+def test_fix_prompt_carries_contract_scenario_and_fix_verbatim():
+    findings = [_finding(contract="C1: verbatim text", scenario="S1: verbatim", fix="F1: verbatim")]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    assert "C1: verbatim text" in prompt
+    assert "S1: verbatim" in prompt
+    assert "F1: verbatim" in prompt
+
+
+def test_fix_prompt_opens_with_the_dev_preamble_verbatim():
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    assert prompt.startswith(role_preamble.preamble("dev"))
+
+
+def test_fix_prompt_with_no_findings_builds_no_stray_bullet():
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[])
+    assert "- [" not in prompt
+
+
+def test_fix_prompt_ci_command_is_filled_from_config():
+    prompt = role_prompt.build_fix_prompt(
+        pr_title="t", findings=[_finding()], ci_command="make ci",
+    )
+    assert "make ci" in prompt
+
+
+def test_fix_prompt_addendum_appends_when_given():
+    without = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    with_addendum = role_prompt.build_fix_prompt(
+        pr_title="t", findings=[_finding()], addendum="Extra rule.",
+    )
+    assert "Extra rule." not in without
+    assert "Extra rule." in with_addendum

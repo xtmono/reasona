@@ -1,0 +1,293 @@
+from reasona.plan.check_plan import check
+
+
+def _plan(pr_units_yaml: str, sections: str, open_decisions: str = "") -> str:
+    return f"""---
+plan: sample
+index_family: arabic
+pr_units:
+{pr_units_yaml}
+---
+
+{sections}
+{open_decisions}
+"""
+
+
+def _pr(index: int, title: str, deps: list[int] | None = None, files: list[str] | None = None) -> str:
+    deps = deps or []
+    files = files or []
+    return (
+        f"  - index: {index}\n"
+        f'    title: "{title}"\n'
+        "    type: feat\n"
+        f"    depends_on: {deps!r}\n"
+        f"    files: {files!r}\n"
+    )
+
+
+def _section(index: int, title: str, extra_items: str = "") -> str:
+    return f"""## PR {index}: {title}
+
+**Items**:
+- [ ] do the thing
+{extra_items}
+
+**Design / cross-PR notes**: some notes
+
+**Tests (positive + negative)**: some tests
+
+**Rollback**: revert commit
+
+"""
+
+
+def test_a_well_formed_single_pr_plan_passes(tmp_path):
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert r["violations"] == []
+    assert r["pr_count"] == 1
+
+
+def test_no_frontmatter_manifest_fails(tmp_path):
+    p = tmp_path / "plan.md"
+    p.write_text("# prose only\n", encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "FAIL"
+    assert "no YAML frontmatter manifest" in r["violations"][0]
+
+
+def test_empty_rollback_subsection_is_a_violation(tmp_path):
+    body = """## PR 1: Add a feature
+
+**Items**:
+- [ ] do the thing
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**
+
+"""
+    text = _plan(_pr(1, "Add a feature"), body)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "FAIL"
+    assert any("Rollback" in v and "empty" in v for v in r["violations"])
+
+
+def test_missing_items_checklist_entry_is_a_violation(tmp_path):
+    body = """## PR 1: Add a feature
+
+**Items**: none listed yet
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+
+"""
+    text = _plan(_pr(1, "Add a feature"), body)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("no `- [ ]`" in v for v in r["violations"])
+
+
+def test_title_over_60_chars_is_a_violation(tmp_path):
+    long_title = "A" * 61
+    text = _plan(_pr(1, long_title), _section(1, long_title))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any(">60 chars" in v for v in r["violations"])
+
+
+def test_title_with_trailing_period_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature."), _section(1, "Add a feature."))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("trailing period" in v for v in r["violations"])
+
+
+def test_manifest_title_mismatched_with_heading_title_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature"), _section(1, "A totally different heading"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("manifest title != heading title" in v for v in r["violations"])
+
+
+def test_self_dependency_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature", deps=[1]), _section(1, "Add a feature"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("depends_on itself" in v for v in r["violations"])
+
+
+def test_depends_on_a_nonexistent_index_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature", deps=[9]), _section(1, "Add a feature"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("not an intra-plan index" in v for v in r["violations"])
+
+
+def test_a_two_cycle_dependency_graph_is_detected_and_empties_the_dag(tmp_path):
+    units = _pr(1, "First", deps=[2]) + _pr(2, "Second", deps=[1])
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("cycle" in v for v in r["violations"])
+    assert r["dag"]["waves"] == []
+    assert r["dag"]["longest_chain"] == []
+
+
+def test_absolute_files_path_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature", files=["/etc/passwd"]), _section(1, "Add a feature"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("not repo-relative" in v for v in r["violations"])
+
+
+def test_a_fully_parallel_two_pr_plan_is_one_wave(tmp_path):
+    units = _pr(1, "First") + _pr(2, "Second")
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert r["dag"]["wave_count"] == 1
+    assert sorted(r["dag"]["waves"][0]) == ["1", "2"]
+
+
+def test_a_dependent_pair_produces_two_waves_and_a_longest_chain(tmp_path):
+    units = _pr(1, "First") + _pr(2, "Second", deps=[1])
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["dag"]["wave_count"] == 2
+    assert r["dag"]["longest_chain"] == ["1", "2"]
+
+
+def test_shared_source_file_with_no_edge_is_an_advisory_not_a_violation(tmp_path):
+    units = _pr(1, "First", files=["src/x.py"]) + _pr(2, "Second", files=["src/x.py"])
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert any("share source" in a for a in r["advisories"])
+
+
+def test_shared_source_file_with_an_explicit_edge_produces_no_advisory(tmp_path):
+    units = _pr(1, "First", files=["src/x.py"]) + _pr(2, "Second", deps=[1], files=["src/x.py"])
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert not any("share source" in a for a in r["advisories"])
+
+
+def test_shared_non_source_file_is_a_run_concurrently_advisory(tmp_path):
+    units = _pr(1, "First", files=["docs/readme.md"]) + _pr(2, "Second", files=["docs/readme.md"])
+    sections = _section(1, "First") + _section(2, "Second")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("run CONCURRENTLY" in a for a in r["advisories"])
+
+
+def test_a_single_pr_plan_is_not_a_false_orphan(tmp_path):
+    text = _plan(_pr(1, "Only one"), _section(1, "Only one"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert not any("orphan" in a.lower() or "no depends_on" in a for a in r["advisories"])
+
+
+def test_a_pr_with_no_depends_on_edge_in_a_multi_pr_plan_is_flagged_orphan(tmp_path):
+    units = _pr(1, "First") + _pr(2, "Second", deps=[1]) + _pr(3, "Third")
+    sections = _section(1, "First") + _section(2, "Second") + _section(3, "Third")
+    text = _plan(units, sections)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("PRs with no depends_on in either direction" in a and "3" in a for a in r["advisories"])
+
+
+def test_open_decisions_entry_without_key_tag_is_a_violation(tmp_path):
+    od = "\n## Open decisions (human)\n\n- Should we do X or Y?\n  - Options: X, Y\n  - Default: X\n"
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("no `[key: ...]` tag" in v for v in r["violations"])
+
+
+def test_open_decisions_written_as_a_markdown_table_is_a_violation(tmp_path):
+    od = "\n## Open decisions (human)\n\n| decision | options |\n| --- | --- |\n| X or Y | X, Y |\n"
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("table row(s) at column 0" in v for v in r["violations"])
+
+
+def test_an_indented_table_under_an_entry_is_a_continuation_not_a_violation(tmp_path):
+    od = (
+        "\n## Open decisions (human)\n\n"
+        "- [key: rejection-delta] Does X inherit Y's contract?\n"
+        "  | option | note |\n"
+        "  | --- | --- |\n"
+        "  | i | accept |\n"
+        "  - decided: (i)\n"
+    )
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert not any("table row(s)" in v for v in r["violations"])
+    assert r["open_decisions"]["entries"] == 1
+    assert r["open_decisions"]["decided"] == 1
+
+
+def test_a_well_formed_entry_is_counted_and_carries_its_key(tmp_path):
+    od = "\n## Open decisions (human)\n\n- [key: plan-level|foo-bar] A real open question.\n  - Default: foo\n"
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["open_decisions"]["entries"] == 1
+    assert r["open_decisions"]["keys"] == ["[key: plan-level|foo-bar]"]
+    assert r["open_decisions"]["undecided"] != []
+
+
+def test_an_escalated_entry_is_counted_in_escalated_not_just_entries(tmp_path):
+    od = (
+        "\n## Open decisions (human)\n\n"
+        "- [key: plan-level|foo-bar] A stuck finding.\n"
+        "  - escalated: recurred 2 cycles\n"
+    )
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["open_decisions"]["escalated"] == 1

@@ -1,0 +1,241 @@
+---
+name: plan-format
+description: Detail plans / PRDs under docs/plans/ must be dev-ralf-parseable (YAML manifest + per-PR prose) AND complete. Covers both authoring a new plan (e.g. from an architecture doc) and editing an existing one.
+paths:
+  - "docs/plans/*.md"
+  - "docs/plans/**/*.md"
+  - "**/docs/plans/*.md"
+  - "**/docs/plans/**/*.md"
+---
+
+# Plan / PRD format & authoring (dev-ralf-parseable)
+
+Files under `docs/plans/` are development PRDs consumed by **dev-ralf**. Whether you are **authoring** a
+new one (e.g. deriving a detail plan from an architecture/design doc) or **editing** an existing one,
+the result MUST be both:
+
+1. **Machine-parseable** — a YAML frontmatter manifest gives dev-ralf's scheduler the PR DAG
+   deterministically (~zero tokens) while dev agents read the prose; and
+2. **Complete** — every shippable unit in the source (feature, contract, metric, test, risk, rollback,
+   runbook) is covered by some PR. Silent scope loss is the #1 failure mode of plan authoring.
+
+Authoring the plan **directly here is the supported path** — you do NOT need a separate generator tool,
+and you should NOT try to derive a detail plan from an architecture doc with `make-prd` (that path
+under-extracts and silently drops whole features). Use **`make-prd`** for ONE thing only: reformatting
+an **already-written, free-form** PRD into the strict format below.
+
+## Required structure
+
+1. **Top — YAML frontmatter manifest** (authoritative; the scheduler parses ONLY this for structure):
+
+   ```yaml
+   ---
+   plan: <kebab-name>
+   index_family: arabic            # one of: arabic | latin | roman | dotted  (use ONE)
+   pr_units:
+     - index: 1
+       title: "<imperative, ≤60 chars, no trailing period>"
+       type: feat                  # CC type: feat|fix|docs|refactor|chore|test|ci|deps|perf|build|style|revert
+       depends_on: []              # other indices that must merge first
+       files: [crates/.../x.rs]    # repo-relative paths this PR creates/edits
+       acceptance:                 # OPTIONAL -- executable acceptance criteria, dev-ralf's ship gate runs these
+         - id: AC-1-1
+           cmd: "cargo test -p mycrate parse_config_compat"
+           expect: exit0            # exit0 | exit_nonzero | stdout_matches (+ pattern:)
+   ---
+   ```
+
+   Optional — a unit with none passes dev-ralf's ship gate with a warning, never a refusal (why:
+   dev-ralf `reference/rationale.md` → *Executable acceptance criteria*). `dev-ralf/tools/acceptance.py`
+   is the single authority on an entry's validity — this format documents the shape, not the validation.
+
+2. **Body — one prose section per PR**, in the shape the ROLE-INVARIANTS block pins:
+
+   ```markdown
+   ## PR 1: <title, identical to the manifest entry>
+
+   **Items**:
+   - [ ] …
+
+   **Design / cross-PR notes**: …
+
+   **Tests (positive + negative)**: …
+
+   **Rollback**: …
+   ```
+
+3. **Last — `## Open decisions (human)`**, the final `##` section, collecting every unresolved external
+   decision / cross-artifact conflict / unknown-fact TBD. Its form is pinned in the ROLE-INVARIANTS block
+   below; this item shows the shape and explains why that form is a machine contract rather than a style
+   preference.
+
+   ```markdown
+   ## Open decisions (human)
+
+   - [key: rejection-delta] Does the category axis inherit the join axis's rejection contract?
+     - Options: (i) accept the tightening · (ii) WARN instead of a hard error · (iii) drop the contract
+     - Default if unresolved: (i)
+     - decided: (i) — 0 cross-category pairs among the 28 dispatched, so nothing breaks today
+   ```
+
+   Both this skill's format gate and `/dev-ralf`'s Open Decisions Gate parse the section with
+   `tools/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule in the block earns
+   its place: a section written as a **table** reports **zero** entries, because the rows are invisible to
+   the parser and every decision in them goes uncounted — `check_plan.py` rejects column-0 table rows for
+   exactly that reason. `[key: …]` exists because the escalation-drop string-matches that tag. `decided:`
+   exists because a silently-unmarked default is not a decision, and `/dev-ralf` refuses to start while any
+   entry lacks it. A **"resolved" subsection** is banned because a decided entry keeping its place is what
+   makes the section a complete ledger — open and closed alike — whereas a sibling list re-creates the
+   "which list does this belong in" judgment the bullet rule exists to remove.
+
+## Invariants (don't break on edits)
+
+This block is the **single authority** for the invariants. `roles.md` does not restate it — the
+orchestrator extracts the fence below and pastes it into every role prompt, so a rule changed here
+reaches the roles without a second edit.
+
+<!-- BEGIN ROLE-INVARIANTS -->
+```
+PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
+- Top: YAML frontmatter manifest — `plan:` (kebab), `index_family:` (ONE of arabic|latin|roman|dotted),
+  `pr_units:` list of { index, title (imperative, ≤60 chars, no trailing period), type (feat|fix|docs|
+  refactor|chore|test|ci|deps|perf|build|style|revert), depends_on: [intra-plan indices], files: [repo-relative],
+  acceptance: [OPTIONAL — {id, cmd, expect: exit0|exit_nonzero|stdout_matches, pattern?}] }.
+  Indices are UNIQUE and use ONE index_family.
+- Body: one prose section per PR headed EXACTLY `## PR <index>: <title>` — 1:1 with the manifest in BOTH
+  directions; index+title match exactly. Each section has: **Items** (`- [ ]` checklist) / **Design / cross-PR
+  notes** / **Tests** (positive + negative) / a **Rollback** note.
+- depends_on references only existing intra-plan indices; the graph is ACYCLIC. Cross-plan prerequisites stay
+  in prose, never in depends_on.
+- `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is dev-ralf's parallelism
+  basis: PRs with disjoint files run concurrently, so under-declaring risks two PRs editing one file. When two
+  PRs might share a file, either widen `files` or add an explicit depends_on to serialize them.
+- Adding/removing/reordering a PR updates BOTH the manifest entry AND its prose section.
+- `## Open decisions (human)` is the LAST `##` section. Every entry is a column-0 `-` bullet carrying
+  `[key: <slug>]`. Continuation lines are indented two spaces and belong to the entry above; a column-0 line
+  that is NOT a bullet ENDS the entry. A markdown table row is NOT an entry and goes uncounted — indent a
+  table two spaces to make it one entry's continuation. Resolve an entry by adding `decided: <choice>` to it
+  IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the decision, even when the
+  choice equals the printed default.
+- SINGLE AUTHORITY — every fact the plan states has exactly ONE location that defines it; everywhere
+  else refers to that location. Test: if this fact changes, how many places must I edit? >1 is a defect.
+  * A count or scope claim in prose is a COPY of the table it summarises ("these three below", "the table below is exhaustive",
+    "only these", "without omission"). It survives the row added later. Say "the table below is exhaustive" instead, or mark the
+    figure non-normative.
+  * A completeness table ENUMERATES; it never groups (e.g. `actor_*`, `context.*`, wildcard notation). Group notation cannot
+    be diffed against the set it claims to cover, so anything inside it is invisible to the check the table
+    exists to perform. Where the plan claims exhaustiveness, pin it as a post-condition so it is executed.
+  * Verify by CONCEPT, not by the sentence you just edited — re-grepping the phrasing you just rewrote
+    always returns zero, because that is the phrasing you removed.
+  * A reference must point at a definition that still exists. A pointer to a renamed or deleted section
+    is the same defect seen from the other end.
+  * The examples above are SHAPES, not strings. A plan is often written in a language other than English,
+    so they will not match it literally — match the construction: a determiner or quantifier standing in
+    for an enumeration defined elsewhere, a group token standing in for its members.
+  * Consolidation is the fix, not synchronisation: when two locations define one fact, delete one.
+```
+<!-- END ROLE-INVARIANTS -->
+
+Why `files` is a superset rather than an exact list: the dev agent is NOT hard-limited to it (it may touch
+more), so a superset is what keeps the parallelism DAG safe. dev-ralf has a merge-time backstop — its
+§5.6.1.1 up-to-date gate — but that fires late; declaring well avoids it. When unsure, over-list or add an
+explicit `depends_on`.
+
+
+## Drift discipline — write a plan that survives other plans merging
+
+A plan is a **requirements document**, not a pre-computed implementation ledger. Concrete implementation
+decisions belong to the dev stage that executes it.
+
+**Why this is an invariant and not a style note.** Several plans are in flight at once, and each one's PRs
+merge while the others are still being authored. Every statement a plan makes about *today's* tree is
+therefore falsifiable by an unrelated merge — and a reviewer is right to check it, so a plan full of such
+statements forces a fix cycle on every merge, and only one plan can exist at a time. Parallel planning dies
+not because reviewers are strict but because the document made hundreds of claims with a shelf life.
+
+The test: **does this sentence become false when somebody else merges?** If yes, it must not be pinned.
+
+| ✗ Drifts | ✓ Stable |
+| --- | --- |
+| `Before exclusion 249 lines → After exclusion 247 lines` | `After this PR <command> → 0 matches` |
+| `crates/target-plan/src/config_loader.rs:256` | `config_loader.rs`'s `MIN_SUPPORTED_SCHEMA` |
+| a hand-copied 36-pair `files` intersection matrix | the `files`/`depends_on` in the manifest |
+
+1. **Acceptance as post-conditions, never baselines.** A zero-count assertion holds no matter what else
+   merged; a population count holds only on the tree that was measured.
+2. **Cite path + symbol, not `path:line`.** A line number moves when anything above it changes.
+3. **Never hand-copy what the manifest determines** — pair intersections, shared-file degrees, cliques,
+   wave tables, critical-path depth. Argue scheduling in words ("PR 6 must follow PR 5 because it edits the
+   file PR 5 deletes"), not with a matrix that must be re-synced on every `files` edit.
+4. **Mark sizing figures non-normative** where a magnitude is genuinely needed to judge review size:
+   `~150 files (for scale sense; remeasure at startup; variance is not a defect)`.
+
+What still blocks: `files` omitting a file the PR must edit; a cited path or symbol that does not exist; a
+runtime-semantics claim the named code contradicts; uncovered scope; an unresolved decision. Those are
+contract statements, not snapshots — and `files` in particular is the only declaration keeping two
+concurrent PRs off one file.
+
+## Single authority — one definition, one place
+
+The rule is stated once, in the ROLE-INVARIANTS block above (`SINGLE AUTHORITY`). This section does not
+restate it — restating it here is the very defect it names. What follows is the evidence for why it is an
+invariant rather than a style preference, and the illustrations a reviewer needs to recognise a violation.
+
+**Why this is an invariant and not a style note.** A fact written twice is corrected once. The second copy
+does not announce itself — it stays true-looking until somebody reads it against the first, by which point
+both have been edited and neither is obviously the original. This is structural: it scales with the number
+of copies, not with the author's care.
+
+**Measured on plan 48**, which took 20 dev↔review cycles. Two tables enumerated the same set; corrections
+landed in one and not the other for four consecutive cycles, and **those four cycles produced no
+requirements defect at all** — only statements disagreeing with the table they summarised. Deleting one
+table closed the class in one pass, and immediately exposed a misclassification the duplication had hidden.
+The same plan supplies the other two figures: four **required** fields sat inside wildcard rows for four
+cycles while the census read as exhaustive (extracting the set mechanically found 36 where the grouped
+prose implied about twenty), and three separate "0 remaining" reports were false because each re-grepped
+the phrasing it had just rewritten.
+
+| ✗ Second copy | ✓ Single authority |
+| --- | --- |
+| "these three below are not omissions, they are the contract" above a table | "the table below is exhaustive" |
+| "finding leaf count is nine" in prose | "finding leaf count is determined by the table below" |
+| a completeness row reading `actor_*` · `context.*` | every member named, one row each |
+
+The rows above are illustrations, and the block's `SHAPES, not strings` clause governs how to read them.
+Concretely: plans in this repository's own projects are written in Korean, so no example here will match
+one literally.
+
+## Authoring a detail plan from a source (architecture/design doc) — get it right in one pass
+
+This is where plans silently go wrong: a single skim-and-decompose drops whole features even when they
+are spelled out in the source. Do it **exhaustively**, in this order:
+
+1. **Read the source FULLY** + the project conventions (`AGENTS.md` / `agent/agent-guide.md`, and the
+   `docs/` contracts the plan must respect). Do not work from a skim.
+2. **Inventory (the completeness baseline).** Extract an EXHAUSTIVE list of every shippable unit the
+   source mentions: features/subsystems, contracts (traits/schemas/endpoints), **metrics**,
+   **acceptance tests** (positive + negative), **risks**, **rollback paths**, **runbooks**. Write this
+   list down — it is what you check coverage against in step 5. (Resilience features, test corpora, and
+   rollout runbooks are the ones most often dropped — list them explicitly.)
+3. **Decompose into PRs:**
+   - **Atomic & green** — each PR is independently reviewable, mergeable, and leaves CI green.
+   - **Right-sized** — one focused unit; split mega-changes, don't bundle unrelated work.
+   - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
+   - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
+   - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under dev-ralf, so maximize disjoint ones.
+   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs; if two PRs might share a file, **declare the `depends_on`** so they serialize instead of racing under K>1.
+   - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
+4. **Reconcile with already-shipped code.** For schema/contracts that already exist in the repo,
+   **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct crates/modules
+   per the project's layering** (read the code; don't guess from the architecture doc, which may
+   describe the target shape, not the current one). State these "already shipped → reuse" caveats in
+   the relevant PR's Design notes.
+5. **Coverage check (the critical guard).** Confirm **every inventory item from step 2 maps to ≥1 PR.**
+   List anything uncovered — an uncovered resilience feature, test corpus, metric, or runbook is a
+   silent scope loss. **Loop back to step 3 until nothing is uncovered.**
+6. **Verify parseability.** Run `parse_plan.py <file>` → `has_manifest: true` and the `pr_units` count
+   equals the number of PRs you authored. Then run the **Invariants** checklist above.
+
+> To reformat an EXISTING free-form PRD (already decomposed into PRs) into this format, use the
+> **`make-prd`** skill — it preserves the existing PRs and only restructures them. Authoring from an
+> architecture doc, by contrast, is the work above and belongs here.

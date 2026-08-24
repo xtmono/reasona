@@ -1,0 +1,92 @@
+"""`state.json` persistence -- SKILL.md "State & recovery".
+
+Durable truth, in priority order (SKILL.md): ① the plan file itself
+(the dev's edits are committed to disk each cycle) ② this state ③
+`cycles.jsonl` (finding_key's convergence substrate) ④ `draft.orig.md`.
+This module owns only ②: `cycle`/`phase`/`verdict`/`consolidated`, plus
+per-role PRIOR RESULT text (SKILL.md's session reuse is replaced by
+threading that text into the next prompt -- see `legacy_dispatch.py`),
+and `escalated_keys` (the set the escalation-drop string-matches against).
+
+A corrupt/missing file is treated as "no state yet" -- reasona's own
+`ledger.py` convention -- never raised as an error, since a resumed run
+must still be able to proceed (worst case: it re-derives from `cycles.jsonl`
+and the plan file, both of which are more durable than this snapshot).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class State:
+    plan_file: str
+    repo_root: str
+    plan_name: str
+    max_cycles: int
+    cycle: int = 0
+    phase: str = "review"  # "review" | "final"
+    verdict: str = ""
+    consolidated: bool = False
+    consolidate_changes: str = ""
+    # index-aligned with the resolved `reviewers` list; each entry is
+    # {"verdict": "PASS"|"FAIL", "blocking": [str, ...]} or None (no prior
+    # cycle yet -- cycle 0 review prompts skip confirm+regression mode).
+    reviewer_prior: list[dict | None] = field(default_factory=list)
+    final_pass: int = 0
+    final_last_verdict: str | None = None
+    final_last_blocking: list[str] = field(default_factory=list)
+    dev_last_changes: str = ""
+    # the raw `key` string (no `[key: ]` wrapper) of every finding already
+    # escalated to `## Open decisions (human)` -- SKILL.md "Escalation drop
+    # (A)": a re-raised escalated key demotes to NON_BLOCKING.
+    escalated_keys: list[str] = field(default_factory=list)
+    # accumulated (never overwritten) across the WHOLE run -- SKILL.md
+    # Report's "Unaddressed NON_BLOCKING (F)" lists everything never folded
+    # in over the run's lifetime, not just the latest cycle's suggestions.
+    # Also carries code-scope-demoted findings (item F's other half).
+    unaddressed_non_blocking: list[str] = field(default_factory=list)
+    # every distinct BLOCKING item raised across the whole run (post
+    # escalation-drop dedup, pre code-scope demotion) -- the denominator
+    # SKILL.md's escalation-overflow warning uses ("escalated > ~1/3 of all
+    # BLOCKING raised across the run"), never `open_decisions.entries`.
+    total_blocking_raised: int = 0
+    # whichever phase most recently produced BLOCKING -- report.py's
+    # INCOMPLETE section reads this instead of `final_last_blocking` alone,
+    # which is empty when a run exhausts `max_cycles` in the review phase.
+    last_blocking: list[str] = field(default_factory=list)
+    # SKILL.md "boundary_reached ...": "Fires once per run" -- once the
+    # code-detail treadmill boundary has fired one deferral entry, never
+    # fire another for the rest of the run.
+    codedepth_deferred: bool = False
+
+
+def load(path: str | Path) -> State | None:
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return State(**data)
+    except TypeError:
+        return None
+
+
+def save(st: State, path: str | Path) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(asdict(st), indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def clear(path: str | Path) -> None:
+    Path(path).unlink(missing_ok=True)

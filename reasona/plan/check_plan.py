@@ -1,0 +1,400 @@
+"""Deterministic format-structure validator — port of plan-ralf's `tools/check_plan.py`.
+
+Zero-LLM structural checks against `reference/plan-format.md`:
+  1. YAML frontmatter manifest present (plan / index_family / pr_units).
+  2. manifest `pr_units` <-> `## PR <index>: <title>` prose sections are 1:1
+     in BOTH directions; per-unit title matches the heading exactly.
+  3. titles <= 60 chars, no trailing period, non-empty.
+  4. single `index_family`; indices unique.
+  5. `depends_on` references only existing intra-plan indices; no self-loop;
+     the graph is acyclic.
+  6. each PR section carries Items (`- [ ]`) / Design / Tests / Rollback,
+     and none of the four is an empty header.
+  7. `files` entries are repo-relative (no absolute path / `..` parent
+     escape).
+
+Alongside `violations` (which set the verdict) the report carries
+`advisories` and a `dag` block. Advisories NEVER fail a plan — they name
+shapes that are legal but cost the downstream pipeline (reasona)
+parallelism, so `orchestrate`'s consolidate/dev-fix pass gets a
+pre-computed candidate list instead of re-deriving it by judgment.
+`dag` reports the parallel-wave decomposition and one longest chain —
+`report.py`'s "PR execution order" reads this instead of recomputing it.
+
+Structure only (repo-independent). Markdown lint is a separate, repo-scoped
+concern handled by `format_gate.gate()`.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+
+from reasona.plan.parse_plan import parse
+
+_SECTION_MARKERS = {
+    "Items": re.compile(r"\*\*Items\*\*"),
+    "Design": re.compile(r"\*\*Design"),
+    "Tests": re.compile(r"\*\*Tests"),
+    "Rollback": re.compile(r"\*\*Rollback"),
+}
+_CHECKBOX = re.compile(r"-\s+\[\s?\]")
+
+# What reasona's implicit DAG edge fires on. Kept in sync with that
+# rule: sharing a docs/config file no longer serializes two PRs, so an
+# advisory about one would be misleading rather than useful.
+_SOURCE_EXT = (
+    ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
+    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
+)
+
+# `## Open decisions (human)` -- a NON-PR section (the `## PR <n>:` 1:1
+# check never sees it). Its entries are the substrate of the
+# escalation-drop, which string-matches an `escalated: ... [key: <key>]`
+# tag, so every entry must carry a machine-parseable `[key: ...]`.
+_OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
+_OD_ENTRY = re.compile(r"^-\s+\S")
+_KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
+_ESCALATED = re.compile(r"escalated:", re.I)
+_DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
+_OD_TABLE_ROW = re.compile(r"^\|.*\|\s*$")
+
+
+def _open_decisions(lines: list[str]) -> dict:
+    """Parse the Open-decisions section: entry count, escalated count, key tags.
+
+    An entry is a column-0 `- ` bullet; it owns the blank/indented lines
+    that follow. A column-0 line that is NOT a bullet ends the entry and
+    belongs to no entry.
+    """
+    start = None
+    for i, ln in enumerate(lines):
+        if _OD_HEADING.match(ln.strip()):
+            start = i + 1
+            break
+    if start is None:
+        return {"present": False, "entries": 0, "escalated": 0, "keys": [], "escalated_keys": [],
+                 "decided": 0, "undecided": [], "violations": []}
+
+    end = len(lines)
+    for j in range(start, len(lines)):
+        if lines[j].startswith("## "):
+            end = j
+            break
+
+    blocks: list[list[str]] = []
+    cur: list[str] | None = None
+    for ln in lines[start:end]:
+        if _OD_ENTRY.match(ln):
+            if cur is not None:
+                blocks.append(cur)
+            cur = [ln]
+        elif cur is not None and (not ln.strip() or ln.startswith(("  ", "\t"))):
+            cur.append(ln)
+        elif cur is not None:
+            blocks.append(cur)
+            cur = None
+    if cur is not None:
+        blocks.append(cur)
+
+    # Column-0 table rows are not entries and never attach to one. A table
+    # INDENTED under an entry is fine -- it is that entry's continuation.
+    table_rows = sum(1 for ln in lines[start:end] if _OD_TABLE_ROW.match(ln))
+
+    v: list[str] = []
+    keys: list[str] = []
+    escalated_keys: list[str] = []
+    escalated = 0
+    decided = 0
+    undecided: list[str] = []
+    if table_rows:
+        v.append(
+            f"Open decisions: {table_rows} markdown table row(s) at column 0 -- a "
+            "table is NOT an entry, so every decision written as one is invisible "
+            "to this gate and to reasona's Open Decisions Gate. Rewrite each "
+            "decision as a column-0 `-` bullet carrying `[key: ...]` and "
+            "`decided: <choice>` (indent a table two spaces to keep it as an "
+            "entry's continuation)"
+        )
+    for blk in blocks:
+        text = "\n".join(blk)
+        m = _KEY_TAG.search(text)
+        if not m:
+            v.append(
+                f"Open decisions: entry {blk[0].strip()[:48]!r} carries no "
+                "`[key: ...]` tag -- the escalation-drop string-matches that tag"
+            )
+        else:
+            keys.append(m.group(0))
+        is_escalated = bool(_ESCALATED.search(text))
+        if is_escalated:
+            escalated += 1
+            if m:
+                escalated_keys.append(m.group(0))
+        if _DECIDED.search(text):
+            decided += 1
+        else:
+            undecided.append(text)
+    return {"present": True, "entries": len(blocks), "escalated": escalated,
+             "keys": keys, "escalated_keys": escalated_keys,
+             "decided": decided, "undecided": undecided, "violations": v}
+
+
+def _headings(path: str) -> list[tuple[str, str]]:
+    """Every `## PR <index>: <title>` heading in file order -> (index, title)."""
+    out = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            m = re.match(r"^##\s+PR\s+(?P<idx>\S+):\s*(?P<title>.+?)\s*$", line)
+            if m:
+                out.append((m.group("idx"), m.group("title")))
+    return out
+
+
+def _subsection_bodies(body: str) -> dict[str, str]:
+    """Split a `## PR <n>:` section into its four required subsections.
+
+    A marker line opens a subsection and the NEXT marker line closes it, so
+    the returned text is what actually sits under each header.
+    """
+    lines = body.splitlines()
+    opens: list[tuple[int, str, int]] = []
+    for i, ln in enumerate(lines):
+        for name, pat in _SECTION_MARKERS.items():
+            m = pat.search(ln)
+            if not m:
+                continue
+            bold = re.match(r"\*\*.*?\*\*", ln[m.start():])
+            opens.append((i, name, m.start() + bold.end() if bold else m.end()))
+            break
+    out: dict[str, str] = {}
+    for j, (i, name, col) in enumerate(opens):
+        end = opens[j + 1][0] if j + 1 < len(opens) else len(lines)
+        chunk = [lines[i][col:]] + lines[i + 1 : end]
+        out.setdefault(name, "\n".join(chunk))
+    return out
+
+
+def _reachable(graph: dict[str, list[str]]) -> dict[str, set[str]]:
+    """Transitive closure -- `i` -> every index reachable from it via depends_on."""
+    memo: dict[str, set[str]] = {}
+
+    def walk(n: str, seen: set[str]) -> set[str]:
+        if n in memo:
+            return memo[n]
+        if n in seen:
+            return set()
+        seen.add(n)
+        acc: set[str] = set()
+        for m in graph.get(n, []):
+            if m in graph:
+                acc.add(m)
+                acc |= walk(m, seen)
+        seen.discard(n)
+        memo[n] = acc
+        return acc
+
+    return {n: walk(n, set()) for n in graph}
+
+
+def _waves(graph: dict[str, list[str]]) -> list[list[str]]:
+    """Kahn levelling -- wave k holds every PR whose predecessors all sit below k."""
+    depth: dict[str, int] = {}
+    remaining = dict(graph)
+    while remaining:
+        ready = [n for n, deps in remaining.items() if all(d in depth or d not in graph for d in deps)]
+        if not ready:
+            break
+        for n in ready:
+            depth[n] = max([depth[d] + 1 for d in remaining[n] if d in depth] or [0])
+            remaining.pop(n)
+    if not depth:
+        return []
+    out: list[list[str]] = [[] for _ in range(max(depth.values()) + 1)]
+    for n, d in depth.items():
+        out[d].append(n)
+    return [sorted(w) for w in out]
+
+
+def _longest_chain(graph: dict[str, list[str]]) -> list[str]:
+    """One longest depends_on chain, deepest-first order reversed to run order."""
+    memo: dict[str, list[str]] = {}
+
+    def walk(n: str, seen: set[str]) -> list[str]:
+        if n in memo:
+            return memo[n]
+        if n in seen:
+            return []
+        seen.add(n)
+        best: list[str] = []
+        for d in graph.get(n, []):
+            if d in graph:
+                cand = walk(d, seen)
+                if len(cand) > len(best):
+                    best = cand
+        seen.discard(n)
+        memo[n] = best + [n]
+        return memo[n]
+
+    chains = [walk(n, set()) for n in graph]
+    return max(chains, key=len) if chains else []
+
+
+def _has_cycle(graph: dict[str, list[str]]) -> bool:
+    WHITE, GRAY, BLACK = 0, 1, 2
+    color = {n: WHITE for n in graph}
+
+    def visit(n: str) -> bool:
+        color[n] = GRAY
+        for m in graph.get(n, []):
+            if m not in color:
+                continue
+            if color[m] == GRAY:
+                return True
+            if color[m] == WHITE and visit(m):
+                return True
+        color[n] = BLACK
+        return False
+
+    return any(color[n] == WHITE and visit(n) for n in graph)
+
+
+def check(path: str) -> dict:
+    v: list[str] = []
+    d = parse(path)
+
+    if not d.get("has_manifest"):
+        return {"verdict": "FAIL", "violations": [
+            "no YAML frontmatter manifest (plan-format.md requires plan/index_family/pr_units)"]}
+
+    if not d.get("index_family"):
+        v.append("frontmatter missing `index_family`")
+
+    units = d.get("pr_units") or []
+    if not units:
+        v.append("manifest `pr_units` is empty")
+
+    manifest_idx = [u["pr_index"] for u in units]
+    if len(manifest_idx) != len(set(manifest_idx)):
+        dup = [i for i in manifest_idx if manifest_idx.count(i) > 1]
+        v.append(f"duplicate manifest indices: {sorted(set(dup))}")
+
+    headings = _headings(path)
+    head_idx = [h[0] for h in headings]
+    head_title = dict(headings)
+    man_title = {u["pr_index"]: (u.get("pr_title") or "") for u in units}
+
+    only_manifest = [i for i in manifest_idx if i not in head_idx]
+    only_heading = [i for i in head_idx if i not in manifest_idx]
+    if only_manifest:
+        v.append(f"manifest units with no `## PR <index>:` section: {only_manifest}")
+    if only_heading:
+        v.append(f"`## PR <index>:` sections with no manifest entry: {only_heading}")
+    if len(head_idx) != len(set(head_idx)):
+        v.append("duplicate `## PR <index>:` headings")
+
+    for i in manifest_idx:
+        if i in head_title and man_title.get(i, "") != head_title[i]:
+            v.append(f"PR {i}: manifest title != heading title ({man_title.get(i)!r} vs {head_title[i]!r})")
+
+    for u in units:
+        t = (u.get("pr_title") or "").strip()
+        idx = u["pr_index"]
+        if not t:
+            v.append(f"PR {idx}: empty title")
+        if len(t) > 60:
+            v.append(f"PR {idx}: title >60 chars ({len(t)})")
+        if t.endswith("."):
+            v.append(f"PR {idx}: title has trailing period")
+
+    for u in units:
+        for p in (u.get("pr_files") or []):
+            if p.startswith("/") or p.startswith("~") or ".." in p.split("/"):
+                v.append(f"PR {u['pr_index']}: files entry not repo-relative: {p!r}")
+
+    idx_set = set(manifest_idx)
+    graph: dict[str, list[str]] = {}
+    for u in units:
+        i = u["pr_index"]
+        deps = u.get("pr_depends_on") or []
+        graph[i] = list(deps)
+        for dep in deps:
+            if dep == i:
+                v.append(f"PR {i}: depends_on itself")
+            elif dep not in idx_set:
+                v.append(f"PR {i}: depends_on `{dep}` not an intra-plan index")
+    if _has_cycle(graph):
+        v.append("depends_on graph has a cycle")
+
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError as e:
+        return {"verdict": "FAIL", "violations": [f"cannot read file: {e}"]}
+    for u in units:
+        sl = u.get("section_lines")
+        if not sl:
+            continue
+        start, end = sl
+        body = "\n".join(lines[start - 1 : end])
+        for name, pat in _SECTION_MARKERS.items():
+            if not pat.search(body):
+                v.append(f"PR {u['pr_index']}: missing **{name}** subsection")
+        if not _CHECKBOX.search(body):
+            v.append(f"PR {u['pr_index']}: Items has no `- [ ]` checklist entry")
+        for name, text in _subsection_bodies(body).items():
+            if not text.strip():
+                v.append(f"PR {u['pr_index']}: **{name}** subsection is empty")
+
+    od = _open_decisions(lines)
+    v.extend(od.pop("violations"))
+
+    adv: list[str] = []
+    files_of = {u["pr_index"]: set(u.get("pr_files") or []) for u in units}
+    reach = _reachable(graph)
+    for a, b in itertools.combinations(sorted(idx_set), 2):
+        if b in reach.get(a, set()) or a in reach.get(b, set()):
+            continue
+        fa, fb = files_of.get(a, set()), files_of.get(b, set())
+        src = {p for p in fa & fb if p.endswith(_SOURCE_EXT)}
+        other = (fa & fb) - src
+        if src:
+            adv.append(
+                f"PR {a} and PR {b} share source {sorted(src)} with no depends_on "
+                "edge either way -- reasona serializes them implicitly; re-scope "
+                "the file boundary to run them concurrently, or declare the edge to "
+                "make the ordering explicit"
+            )
+        elif other:
+            adv.append(
+                f"PR {a} and PR {b} share non-source {sorted(other)} -- they run "
+                "CONCURRENTLY (the implicit rule covers source paths only); if one "
+                "must land first, declare a depends_on edge"
+            )
+
+    if len(units) > 1:
+        has_edge = set()
+        for i, deps in graph.items():
+            if deps:
+                has_edge.add(i)
+            has_edge.update(deps)
+        orphans = sorted(idx_set - has_edge)
+        if orphans:
+            adv.append(f"PRs with no depends_on in either direction: {orphans}")
+
+    waves = [] if _has_cycle(graph) else _waves(graph)
+    dag = {
+        "waves": waves,
+        "wave_count": len(waves),
+        "max_width": max((len(w) for w in waves), default=0),
+        "longest_chain": [] if _has_cycle(graph) else _longest_chain(graph),
+    }
+
+    return {
+        "verdict": "PASS" if not v else "FAIL",
+        "violations": v,
+        "advisories": adv,
+        "dag": dag,
+        "pr_count": len(units),
+        "index_family": d.get("index_family"),
+        "open_decisions": od,
+    }

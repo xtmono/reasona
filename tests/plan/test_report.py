@@ -1,0 +1,242 @@
+import argparse
+
+from reasona.plan import orchestrate, report
+
+VALID_PLAN = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Add a feature"
+    type: feat
+    depends_on: []
+    files: [src/x.py]
+---
+
+## PR 1: Add a feature
+
+**Items**:
+- [ ] do the thing
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+
+REVIEW_PASS = """=== plan-ralf-review RESULT ===
+VERDICT: PASS
+BLOCKING:
+NON_BLOCKING:
+=== END ==="""
+
+DEV_PASS = """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed it
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+=== END ==="""
+
+
+def review_fail(desc: str) -> str:
+    return f"""=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- {desc}
+NON_BLOCKING:
+=== END ==="""
+
+
+def _no_lint(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+
+
+def test_a_converged_run_reports_outcome_pr_count_and_per_reviewer_verdict(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda *, role, **kw: REVIEW_PASS if role == "plan_reviewer" else DEV_PASS)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+    text = report.render(result)
+    assert "outcome: CONVERGED" in text
+    assert "PR count: 1" in text
+    assert "per-reviewer final verdicts: reviewer 0: PASS" in text
+
+
+def test_a_converged_run_reports_the_consolidation_summary(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        if label == "consolidate":
+            return """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: PR count 2 -> 1; merged PR 2 into PR 1
+CONFLICT: none
+ESCALATED: none
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+    text = report.render(result)
+    assert "consolidation: PR count 2 -> 1" in text
+
+
+def test_an_incomplete_run_reports_remaining_blocking_and_a_rerun_command_with_flags(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        if role == "plan_reviewer" and label == "final":
+            return review_fail("still missing something")
+        if role == "plan_reviewer":
+            return REVIEW_PASS
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(
+        str(plan), workdir=tmp_path, max_cycles=1,
+        review_flags=["claude:opus:high"], final_audit_flag="codex:gpt-5.6-sol",
+    )
+    text = report.render(result)
+    assert "outcome: INCOMPLETE: max cycles" in text
+    assert "still missing something" in text  # remaining BLOCKING is populated (final phase's own findings)
+    assert "re-run: reasona make-plan" in text
+    assert "--review claude:opus:high" in text
+    assert "--final-audit codex:gpt-5.6-sol" in text
+    assert "--max-cycles 1" in text
+
+
+def test_the_rerun_hint_names_a_subcommand_the_cli_actually_has(tmp_path):
+    """The hint printed the dead `reasona-plan run` for the whole life of the
+    merge commit that removed that CLI (docs/ARCHITECTURE.md Appendix A),
+    because the assertion above pinned the literal string instead of
+    comparing it to the parser. This compares it: prog name, subcommand, and
+    every flag the hint can emit are all read back out of
+    `cli.build_parser()`, so renaming any of them fails here rather than
+    shipping an uncopyable command to the operator.
+    """
+    from reasona import cli
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(plan, tmp_path)
+    # Every optional flag populated, so the loop below sees each one the
+    # hint is capable of emitting -- not just the unconditional --max-cycles.
+    result = orchestrate.RunResult(
+        outcome="INCOMPLETE", cycles=1, paths=paths,
+        dev_flag="claude:opus:high", review_flags=["claude:opus:high", "codex:gpt-5.6-sol"],
+        final_audit_flag="claude:opus:high", max_cycles=8,
+    )
+    hint = report._rerun_command(result, paths)
+
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    prog, subcommand, *rest = hint.split()
+
+    assert prog == parser.prog
+    assert subcommand in sub.choices, f"{subcommand!r} is not a reasona subcommand"
+    known_flags = {opt for a in sub.choices[subcommand]._actions for opt in a.option_strings}
+    assert known_flags, "make-plan's own parser exposes no options -- this test is looking at the wrong one"
+    for token in rest:
+        if token.startswith("--"):
+            assert token in known_flags, f"the re-run hint emits {token!r}, which `{subcommand}` does not accept"
+
+
+def test_an_abort_reports_the_reason(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text("\n\n", encoding="utf-8")
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+    text = report.render(result)
+    assert "outcome: ABORT" in text
+    assert "too empty" in text
+
+
+def test_open_decisions_are_ranked_escalated_first():
+    plan_text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: plan-level|reach-question] Should PR 1 also cover the config migration?
+- [key: plan-level|stuck-question] What should the retry policy be?
+  - escalated: recurred 3 cycles
+"""
+
+    entries = report._open_decision_entries(plan_text)
+    assert len(entries) == 2
+    ranked_escalated_first = sorted(entries, key=lambda e: not e["escalated"])
+    assert ranked_escalated_first[0]["escalated"] is True
+
+
+def test_open_decision_entries_capture_options_default_and_decided():
+    plan_text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: plan-level|rejection-delta] Does the category axis inherit the join axis's rejection contract?
+  - Options: (i) accept the tightening (ii) WARN instead of a hard error (iii) drop the contract
+  - Default if unresolved: (i)
+  - decided: (i) -- nothing breaks today
+"""
+    entries = report._open_decision_entries(plan_text)
+    assert len(entries) == 1
+    e = entries[0]
+    assert "accept the tightening" in e["options"]
+    assert e["default"] == "(i)"
+    assert e["decided"].startswith("(i)")
+
+
+def test_an_undecided_entry_is_rendered_with_a_warning_note(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + """
+## Open decisions (human)
+
+- [key: plan-level|undecided-thing] Something still open.
+  - Default if unresolved: X
+""",
+        encoding="utf-8",
+    )
+    _no_lint(monkeypatch)
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda *, role, **kw: REVIEW_PASS if role == "plan_reviewer" else DEV_PASS)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+    text = report.render(result)
+    assert "NOT decided" in text
+    assert "refuses to start" in text
+
+
+def test_escalation_overflow_is_measured_against_total_blocking_raised_not_open_decision_count(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + """
+## Open decisions (human)
+
+- [key: plan-level|a] one
+  - escalated: recurred
+- [key: plan-level|b] two
+  - escalated: recurred
+- [key: plan-level|c] three
+  - escalated: recurred
+""",
+        encoding="utf-8",
+    )
+    _no_lint(monkeypatch)
+
+    from reasona.plan import state as state_mod
+
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    st = state_mod.State(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=8)
+    # exactly 3 escalations -- below the flat ">3" threshold, so only the
+    # ratio-to-total-raised clause is exercised here: with a large enough
+    # BLOCKING volume, 3 escalations should NOT read as overflow.
+    st.total_blocking_raised = 1000
+    state_mod.save(st, paths.state_path)
+
+    result = orchestrate.RunResult(outcome="CONVERGED", cycles=3, final_verdict="PASS", paths=paths)
+    text = report.render(result)
+    assert "needs human RE-WORK" not in text
+    assert "3 escalated of" in text

@@ -1,0 +1,648 @@
+"""The dev<->review(s) convergence loop -- port of plan-ralf's SKILL.md
+"The loop" + "Convergence & escalation policy" + "State & recovery".
+
+Every role dispatch goes through the module-level `dispatch_role()`
+function so tests can `monkeypatch.setattr(orchestrate, "dispatch_role",
+fake)` and exercise the pure state-machine logic without any real agent
+CLI installed or running -- the same pattern reasona's own
+`pr_cycle.py`/`final_phase.py` tests use against injected `run_role_fn`s.
+
+Escalation policy (SKILL.md table), and where each is detected here:
+
+| Mode                          | Detected by                                          |
+|--------------------------------|------------------------------------------------------|
+| Repeated finding (recurrence)  | `finding_key.recur` -- `_tag_recurrence()`            |
+| Reviewer conflict              | the DEV itself -- `DevResult.conflict`/`.escalated`   |
+| Final<->reviewer oscillation   | `finding_key.recur` too -- it does not filter by      |
+|                                 | `phase`, so a key that FAILed in review and then in   |
+|                                 | final scans the same way as same-phase recurrence.    |
+|                                 | Requires review_all() and final_review() to log with  |
+|                                 | the SAME key derivation (both include `ref` -- see    |
+|                                 | the "A-1" note on `final_review()`).                  |
+| Code-detail treadmill          | `finding_key.codedepth` -- `_collapse_codedepth()`.    |
+|                                 | Requires code-scope-demoted findings to still be       |
+|                                 | LOGGED (see the "A-2" note on `review_all()`) -- a     |
+|                                 | demoted finding is invisible to convergence, not to    |
+|                                 | the treadmill detector.                                |
+
+Escalation drop (SKILL.md policy A) reads the UNION of two sources -- the
+plan file's own `## Open decisions (human)` `[key: ...]` tags (the durable
+truth per SKILL.md "State & recovery": "the plan file itself... its
+`## Open decisions (human)` section also carries the escalated keys") AND
+`state.escalated_keys` (this run's own record, populated from the dev's
+self-reported `ESCALATED:` field). Reading the plan file directly means a
+lost/corrupt `state.json` does not resurrect an already-escalated finding,
+and a dev that writes the Open-decisions entry but forgets the `ESCALATED:`
+field (a real, observed failure mode) does not either -- see
+`_plan_escalated_keys()`.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from reasona.agent import dispatch as agent_dispatch
+from reasona.plan import check_plan, finding_key, format_gate, model_config, roles, state as state_mod
+from reasona.plan.model_config import ResolvedModel
+from reasona.plan.roles import DevResult, Finding, ReviewResult
+
+ROLE_TIMEOUT = 1800
+MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
+
+
+class AbortRun(Exception):
+    """A hard blocker (SKILL.md "Errors" table) -- caught in `run()`."""
+
+
+@dataclass
+class RunPaths:
+    plan_file: Path
+    repo_root: Path
+    workdir: Path  # the target repo `--workdir` pointed at -- config_file/prompt_profile resolution root
+    plan_name: str
+    rundir: Path
+    logdir: Path
+    draft_orig: Path
+    cycles_path: Path
+    state_path: Path
+    is_git_repo: bool
+
+
+@dataclass
+class RunResult:
+    outcome: str  # "CONVERGED" | "INCOMPLETE" | "ABORT"
+    cycles: int
+    reason: str = ""
+    final_verdict: str | None = None
+    remaining_blocking: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    paths: RunPaths | None = None
+    # the flags this run actually used -- report.py's re-run command echoes
+    # them so INCOMPLETE/ABORT is actionable without the operator having to
+    # remember what they originally typed.
+    dev_flag: str | None = None
+    review_flags: list[str] | None = None
+    final_audit_flag: str | None = None
+    max_cycles: int = 8
+
+    @property
+    def passed(self) -> bool:
+        return self.outcome == "CONVERGED"
+
+
+def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
+    """`<workdir>/.reasona/log/plan/<plan_name>/` -- not `.tmp/plan-ralf/
+    <plan_name>/` (renamed from that), and not the flatter `.reasona/plan/
+    <plan_name>/` this once was either. `.reasona/log/` is reasona's
+    own name (that project's `docs/ARCHITECTURE.md` §3.18) for the single
+    boundary everything anchored to the top-level repo -- never copied
+    into a git worktree -- lives under; a repo that runs both reasona
+    and reasona-plan against the same `--workdir` (e.g.
+    `target-repo`, once both tools' runtime config started
+    sharing `.reasona/`) needs the two tools' runtime state to
+    never collide even though they share that same root -- the tool-name
+    segment under it is the disambiguator: reasona keeps its own under
+    `.reasona/log/dev/<plan>/<pr>/` (that project's own `reasona/
+    ledger.py`), this project's own state has no PR-unit sublevel to begin
+    with (the whole plan document is one dev<->review unit, not decomposed
+    per PR the way reasona's execution is), so it stops one level
+    shallower.
+    """
+    plan_file = Path(plan_file).resolve()
+    workdir = Path(workdir).resolve()
+    repo_root = _git_toplevel(plan_file.parent) or plan_file.parent
+    is_git_repo = _git_toplevel(repo_root) == repo_root
+    plan_name = plan_file.stem
+    base = workdir / ".reasona" / "log"
+    rundir = base / "plan" / plan_name
+    logdir = rundir / "logs"
+    return RunPaths(
+        plan_file=plan_file, repo_root=repo_root, workdir=workdir, plan_name=plan_name,
+        rundir=rundir, logdir=logdir, draft_orig=rundir / "draft.orig.md",
+        cycles_path=rundir / "cycles.jsonl", state_path=rundir / "state.json",
+        is_git_repo=is_git_repo,
+    )
+
+
+def _git_toplevel(start: Path) -> Path | None:
+    proc = subprocess.run(
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    out = proc.stdout.strip()
+    return Path(out) if proc.returncode == 0 and out else None
+
+
+def clear_run(paths: RunPaths) -> None:
+    """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md` -- never
+    the plan file itself, which is the durable artifact."""
+    state_mod.clear(paths.state_path)
+    paths.cycles_path.unlink(missing_ok=True)
+    paths.draft_orig.unlink(missing_ok=True)
+
+
+def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, result_path: Path, paths: RunPaths, cycle: int, cwd: Path | None = None) -> str:
+    """Real dispatch via `reasona.agent.dispatch` (PR 7,
+    docs/plans/01-native-agent-provider.md), then read the artifact file the
+    prompt told the role to write -- see that module's own docstring for
+    why the artifact file, not the dispatch return value, is the role's
+    real output.
+
+    `cwd` overrides the dispatch's working directory (a per-reviewer git
+    worktree under concurrent `review_all()` dispatch -- see
+    `_make_reviewer_worktree()`); defaults to `paths.repo_root` for every
+    other (non-concurrent) role.
+
+    `timeout=ROLE_TIMEOUT` is passed explicitly rather than left to
+    `reasona.agent.dispatch`'s own dev-vs-review default: that default
+    keys off `reasona.role_preamble.DEV_ROLES` (`{"backend"}`), a
+    vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
+    never part of, and this module's pre-existing flat 1800s policy for
+    every role is preserved as-is rather than silently narrowed to 900s.
+
+    Retry is `reasona.agent.dispatch`'s own policy now
+    (`run_role_with_retry`, default 0 -- `## Open decisions (human)` ->
+    `retry-policy` has not decided whether or how far to retry). This
+    module no longer carries its own separate 1-retry-on-missing-artifact
+    rule -- two different retry counts for the identical failure mode was
+    exactly the drift PR 7 closes. If the artifact still does not exist,
+    the dispatch's own exit code and stderr tail are returned as the
+    "result" text instead of an empty string, so
+    `parse_review_result`/`parse_dev_result`'s unparseable fallback at
+    least carries WHY (timeout vs missing binary vs a role that silently
+    wrote nothing) rather than a bare, unexplained FAIL.
+    """
+    dispatch_cwd = cwd or paths.repo_root
+    log_path = paths.logdir / f"{label}-c{cycle}.log"
+    dr = agent_dispatch.run_role_with_retry(
+        role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
+        log_path=log_path, timeout=ROLE_TIMEOUT,
+    )
+    if result_path.exists():
+        return result_path.read_text(encoding="utf-8")
+    return f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
+
+
+def setup(paths: RunPaths) -> None:
+    paths.rundir.mkdir(parents=True, exist_ok=True)
+    paths.logdir.mkdir(parents=True, exist_ok=True)
+    if not paths.draft_orig.exists():
+        shutil.copy(paths.plan_file, paths.draft_orig)
+
+
+# ---------------------------------------------------------------------------
+# Per-reviewer worktree isolation (B-4) -- concurrent `review_all()` only.
+# ---------------------------------------------------------------------------
+
+
+def _make_reviewer_worktree(paths: RunPaths, index: int) -> Path | None:
+    """One throwaway git worktree per concurrently-dispatched reviewer.
+
+    Reviewers here are read-only, so a worktree is not needed for content
+    safety -- only to give each concurrent dispatch its own directory to
+    run in (`reasona.agent.runner` spawns the CLI with `cwd=wt`
+    directly; nothing detached is left behind to reap the way the former framework's
+    server/watchdog pair used to require, so this is no longer required
+    for that reason either -- kept anyway because concurrent reviewers
+    still ought not share a working directory).
+
+    Returns `None` on any failure (not a git repo, `git worktree` refuses,
+    etc.) -- the caller falls back to running reviewers sequentially rather
+    than trusting an un-isolated concurrent dispatch.
+
+    **No seed file to copy in anymore.** `dispatch_role()` runs the agent
+    CLI directly with `cwd=wt`; PR 7 (docs/plans/01-native-agent-provider.md)
+    means nothing it spawns reads any `.reasona/`-rooted execution-substrate
+    seed file, so the copy step this worktree used to need before its first
+    dispatch could even start an agent is gone.
+    `review_prompt()`'s own `prompt_profile.resolve()` call always resolves
+    against `paths.workdir`, never `wt`, so prompt/model config resolution
+    was already unaffected by which directory the dispatch itself runs in.
+    """
+    wt = paths.rundir / "review-worktrees" / f"review-{index}"
+    if wt.exists():
+        shutil.rmtree(wt, ignore_errors=True)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["git", "-C", str(paths.repo_root), "worktree", "add", "--detach", "--force", str(wt)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return wt
+
+
+def _remove_reviewer_worktree(paths: RunPaths, wt: Path) -> None:
+    subprocess.run(
+        ["git", "-C", str(paths.repo_root), "worktree", "remove", "--force", str(wt)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    shutil.rmtree(wt, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# Role wrappers -- each builds its prompt (roles.py), dispatches, and parses.
+# ---------------------------------------------------------------------------
+
+
+def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
+    result_path = paths.logdir / "consolidate.result.txt"
+    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), result_path=str(result_path), workdir=paths.workdir)
+    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
+    dr = roles.parse_dev_result(text)
+    if dr.result != "PASS":
+        # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
+        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
+        dr = roles.parse_dev_result(text)
+    return dr
+
+
+def dev_fix(*, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], from_final_review: bool = False) -> DevResult:
+    result_path = paths.logdir / f"dev-c{cycle}.result.txt"
+    prompt = roles.dev_fix_prompt(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), cycle=cycle,
+        blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
+    )
+    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle)
+    return roles.parse_dev_result(text)
+
+
+_LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s*[—-]\s*(?P<rest>.+)$")
+
+
+def _parse_finding(line: str, reviewer_idx: int | None) -> Finding:
+    tag = None
+    if line.upper().startswith("REGRESSION:"):
+        tag = "REGRESSION"
+        line = line.split(":", 1)[1].strip()
+    m = _LINE_REF.match(line)
+    if m and any(c in m.group("ref") for c in ("/", ".", ":")):
+        return Finding(ref=m.group("ref"), desc=m.group("rest"), reviewer=reviewer_idx, tag=tag)
+    return Finding(ref=None, desc=line, reviewer=reviewer_idx, tag=tag)
+
+
+def _advisory_findings(paths: RunPaths) -> list[Finding]:
+    """SKILL.md FORMAT_GATE: advisories are "candidates for the next
+    DEV_FIX", never a violation -- appended to the dev's blocking list
+    tagged ADVISORY (never counted toward the verdict, never logged to
+    `cycles.jsonl`) so the dev has the chance to fold in a free re-scope
+    without a human having to read the Report first."""
+    rep = check_plan.check(str(paths.plan_file))
+    return [Finding(ref=None, desc=a, tag="ADVISORY") for a in rep.get("advisories", [])]
+
+
+@dataclass
+class ReviewAllResult:
+    verdict: str
+    blocking: list[Finding]
+    demoted: list[Finding]
+    reviewer_results: list[ReviewResult]
+    codedepth: dict
+    warnings: list[str] = field(default_factory=list)
+
+
+def review_all(
+    *, paths: RunPaths, reviewers: list[ResolvedModel], cycle: int,
+    prior: list[dict | None] | None, escalated_keys: set[str], dev_changes: str | None,
+) -> ReviewAllResult:
+    prior = prior or [None] * len(reviewers)
+    use_worktrees = len(reviewers) > 1 and paths.is_git_repo
+
+    def _one(i: int, model: ResolvedModel) -> ReviewResult:
+        p = prior[i] if i < len(prior) else None
+        prior_result = ReviewResult(verdict=p["verdict"], blocking=p["blocking"]) if p else None
+        result_path = paths.logdir / f"review-{i}-c{cycle}.result.txt"
+        prompt = roles.review_prompt(
+            plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), cycle=cycle,
+            result_path=str(result_path), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
+        )
+        wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
+        try:
+            text = dispatch_role(role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, result_path=result_path, paths=paths, cycle=cycle, cwd=wt)
+        finally:
+            if wt is not None:
+                _remove_reviewer_worktree(paths, wt)
+        return roles.parse_review_result(text)
+
+    max_workers = len(reviewers) if use_worktrees else 1
+    with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
+        results = list(ex.map(lambda iv: _one(iv[0], iv[1]), enumerate(reviewers)))
+
+    raw: list[Finding] = []
+    for i, r in enumerate(results):
+        if r.verdict != "PASS":
+            raw.extend(_parse_finding(line, i) for line in r.blocking)
+
+    # Escalation drop (A) -- string-match against the plan file's own
+    # `[key: ...]` tags UNIONED with this run's self-reported keys; a
+    # re-raised escalated key is dropped BEFORE it ever reaches the
+    # verdict, the log, or code-scope demotion.
+    after_drop: list[Finding] = []
+    seen_keys: set[str] = set()
+    for f in raw:
+        k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
+        f.key = k["key"]
+        if f.key in escalated_keys or f.key in seen_keys:
+            continue
+        seen_keys.add(f.key)
+        after_drop.append(f)
+
+    # Code-scope demotion (P): computed for the VERDICT/dev-fix set only.
+    # `after_drop` (not `kept`) is what gets LOGGED below -- a demoted
+    # repo-scoped finding must still be visible to `finding_key.codedepth`,
+    # which reads `cycles.jsonl` to detect the code-detail treadmill; a
+    # detector that only ever sees post-demotion (i.e. never repo-scoped at
+    # cycle>=1) logs can never observe the pattern it exists to catch.
+    kept: list[Finding] = []
+    demoted: list[Finding] = []
+    for f in after_drop:
+        if cycle >= 1 and f.key and finding_key._scope_of(f.key) == "repo" and f.tag != "REGRESSION":
+            demoted.append(f)
+        else:
+            kept.append(f)
+
+    verdict = "PASS" if not kept else "FAIL"
+    log_res = finding_key.append_cycle(
+        str(paths.plan_file), str(paths.cycles_path), cycle, "review", verdict,
+        [{"ref": f.ref, "desc": f.desc, "reviewer": f.reviewer} for f in after_drop],
+    )
+    warnings = [log_res["warning"]] if log_res.get("unkeyable") else []
+    cd = finding_key.codedepth(str(paths.cycles_path))
+    return ReviewAllResult(verdict=verdict, blocking=kept, demoted=demoted, reviewer_results=results, codedepth=cd, warnings=warnings)
+
+
+def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
+    result_path = paths.logdir / f"final-p{pass_number}.result.txt"
+    prompt = roles.final_review_prompt(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), pass_number=pass_number,
+        result_path=str(result_path), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
+    )
+    text = dispatch_role(role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path, paths=paths, cycle=pass_number)
+    r = roles.parse_review_result(text)
+    # A-1: log with `ref` extracted, the SAME key derivation `_tag_recurrence()`
+    # uses when it looks these findings up next -- logging `{"desc": b}` alone
+    # (no `ref`) makes `make_key()` resolve a `repo`-scoped finding as
+    # `plan-level` at log time, so `recur()`'s scope check never matches it
+    # again and final<->reviewer oscillation can never be detected.
+    findings = [_parse_finding(b, None) for b in r.blocking]
+    log_res = finding_key.append_cycle(
+        str(paths.plan_file), str(paths.cycles_path), pass_number, "final", r.verdict,
+        [{"ref": f.ref, "desc": f.desc} for f in findings],
+    )
+    warnings = [log_res["warning"]] if log_res.get("unkeyable") else []
+    return r, warnings
+
+
+# ---------------------------------------------------------------------------
+# Convergence & escalation policy helpers
+# ---------------------------------------------------------------------------
+
+
+_KEY_TAG = re.compile(r"\[key:\s*([^\]]+)\]")
+
+
+def _plan_escalated_keys(paths: RunPaths) -> set[str]:
+    """The plan file's OWN `## Open decisions (human)` `[key: ...]` tags --
+    the durable half of escalation drop (SKILL.md "State & recovery" ①).
+    Read fresh every cycle rather than trusted from `state.json` alone, so
+    a lost/corrupt state file does not resurrect an already-escalated
+    finding, and a dev that writes the Open-decisions entry but forgets the
+    `ESCALATED:` RESULT field (state.escalated_keys's only other source)
+    does not either."""
+    # N-1: scoped to `escalated: ... [key: ...]` entries only -- an
+    # Open-decisions entry without the `escalated:` tag is a plain human
+    # decision, not an escalation-drop candidate, even though it carries
+    # its own `[key: ...]` for other purposes.
+    rep = check_plan.check(str(paths.plan_file))
+    keys: set[str] = set()
+    for raw in (rep.get("open_decisions") or {}).get("escalated_keys", []):
+        m = _KEY_TAG.search(raw)
+        if m:
+            keys.add(m.group(1).strip())
+    return keys
+
+
+def _effective_escalated_keys(paths: RunPaths, st: state_mod.State) -> set[str]:
+    return set(st.escalated_keys) | _plan_escalated_keys(paths)
+
+
+def _tag_recurrence(paths: RunPaths, findings: list[Finding], escalated_keys: set[str]) -> list[Finding]:
+    """Compute (or recompute -- idempotent, deterministic) each finding's
+    key, then tag ESCALATE candidates. Recomputing here rather than trusting
+    a caller-set `f.key` keeps this function correct regardless of which
+    phase produced `findings` (`review_all` already sets `.key`; the final
+    phase's raw strings do not)."""
+    for f in findings:
+        k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
+        f.key = k["key"]
+        if f.key in escalated_keys or f.tag:
+            continue
+        rec = finding_key.recur(str(paths.plan_file), str(paths.cycles_path), f.ref, f.desc)
+        if rec["escalate_candidate"]:
+            f.tag = "ESCALATE"
+    return findings
+
+
+def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
+    """SKILL.md: at `boundary_reached`, collapse ALL remaining repo-scoped
+    BLOCKING into ONE deferral entry instead of fixing each individually."""
+    repo_findings = [f for f in findings if f.key and finding_key._scope_of(f.key) == "repo"]
+    if not repo_findings:
+        return findings
+    other = [f for f in findings if f not in repo_findings]
+    other.append(Finding(
+        ref=None,
+        desc="plan<->code reconciliation depth boundary reached -- residual code-level findings deferred to reasona's per-PR review",
+        tag="ESCALATE",
+    ))
+    return other
+
+
+def _record_escalations(st: state_mod.State, escalated_field: str) -> None:
+    for m in _KEY_TAG.finditer(escalated_field or ""):
+        key = m.group(1).strip()
+        if key not in st.escalated_keys:
+            st.escalated_keys.append(key)
+
+
+def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int) -> dict:
+    """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE: 3
+    per cycle) -- and, within EACH attempt, retry a dev RESULT FAIL once
+    before giving up (SKILL.md "Errors": "Dev returns RESULT FAIL ->
+    re-dispatch once; still FAIL -> ABORT" applies to every dev dispatch,
+    format-only fixes included). Raises `AbortRun` directly rather than
+    returning a boolean -- both failure modes (dev can't apply a fix; the
+    gate still fails after `max_attempts`) are hard blockers with no
+    further recovery inside this function."""
+    report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+    attempts = 0
+    while report["verdict"] != "PASS" and attempts < max_attempts:
+        blocking = [Finding(ref=None, desc=v) for v in report.get("violations", [])]
+        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking)
+        if dr.result != "PASS":
+            dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking)
+            if dr.result != "PASS":
+                raise AbortRun(f"dev could not apply the format-only fix (CHANGES: {dr.changes})")
+        report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+        attempts += 1
+    if report["verdict"] != "PASS":
+        raise AbortRun("format gate still failing after 3 format-only fixes: " + "; ".join(report.get("violations", [])))
+    return report
+
+
+def _dev_fix_and_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], *, from_final_review: bool = False) -> DevResult:
+    dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review)
+    if dr.result != "PASS":
+        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review)
+        if dr.result != "PASS":
+            raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
+    _drive_format_gate(paths, dev_model, cycle, max_attempts=MAX_FORMAT_ONLY_FIXES)
+    return dr
+
+
+def _is_draft_too_empty(plan_file: Path) -> bool:
+    text = plan_file.read_text(encoding="utf-8")
+    return not text.strip() or ("## PR" not in text and "pr_units" not in text)
+
+
+def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: ResolvedModel) -> None:
+    """SKILL.md "Consolidation on resume": `cycle` outranks a disagreeing
+    `consolidated` flag -- a non-zero cycle is positive evidence the pass
+    already completed and only the flag write was lost."""
+    if st.consolidated:
+        return
+    if st.cycle > 0:
+        st.consolidated = True
+        return
+    dr = consolidate(paths=paths, dev_model=dev_model)
+    if dr.result != "PASS":
+        raise AbortRun(f"consolidation pass could not be applied (CHANGES: {dr.changes})")
+    _drive_format_gate(paths, dev_model, 0, max_attempts=MAX_FORMAT_ONLY_FIXES)
+    st.consolidated = True
+    st.consolidate_changes = dr.changes
+
+
+def _findings_to_desc_lines(findings: list[Finding]) -> list[str]:
+    return [f"{f.ref} — {f.desc}" if f.ref else f.desc for f in findings]
+
+
+def run(
+    plan_file: str | Path, *, workdir: str | Path,
+    dev_flag: str | None = None, review_flags: list[str] | None = None, final_audit_flag: str | None = None,
+    max_cycles: int = 8, restart: bool = False,
+) -> RunResult:
+    result_kwargs = dict(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, max_cycles=max_cycles)
+
+    plan_path_check = Path(plan_file)
+    if not plan_path_check.is_file():
+        return RunResult(outcome="ABORT", cycles=0, reason=f"plan file not found: {plan_path_check}", **result_kwargs)
+
+    resolved = model_config.resolve_all(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, workdir=workdir)
+    dev_model, reviewers, final_model = resolved["dev"], resolved["review_all"], resolved["final_audit"]
+
+    paths = paths_for(plan_file, workdir)
+    if restart:
+        clear_run(paths)
+    setup(paths)
+
+    if _is_draft_too_empty(paths.plan_file):
+        return RunResult(outcome="ABORT", cycles=0, reason="draft too empty to review (no PRs and no discernible intent)", warnings=resolved["warnings"], paths=paths, **result_kwargs)
+
+    st = state_mod.load(paths.state_path) or state_mod.State(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=max_cycles,
+    )
+    st.max_cycles = max_cycles  # a resumed run's --max-cycles always wins over whatever was persisted
+    if not st.reviewer_prior:
+        st.reviewer_prior = [None] * len(reviewers)
+    run_warnings = list(resolved["warnings"])
+
+    try:
+        # Setup: one format-only fix before the first REVIEW_ALL, only when
+        # the draft itself starts non-compliant (SKILL.md "Setup (once)").
+        if st.cycle == 0 and not st.consolidated:
+            report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+            if report["verdict"] != "PASS":
+                dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[Finding(ref=None, desc=v) for v in report.get("violations", [])])
+
+        _maybe_consolidate(paths, st, dev_model)
+        state_mod.save(st, paths.state_path)
+
+        while st.cycle < st.max_cycles:
+            if st.phase == "review":
+                escalated_keys = _effective_escalated_keys(paths, st)
+                review = review_all(
+                    paths=paths, reviewers=reviewers, cycle=st.cycle,
+                    prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
+                )
+                run_warnings.extend(review.warnings)
+                st.reviewer_prior = [{"verdict": r.verdict, "blocking": r.blocking} for r in review.reviewer_results]
+                st.total_blocking_raised += len(review.blocking) + len(review.demoted)
+                # B-6/F: accumulate, never overwrite -- reviewer NON_BLOCKING
+                # suggestions AND code-scope-demoted findings both belong in
+                # the Report's "Unaddressed NON_BLOCKING" section.
+                new_non_blocking = {item for r in review.reviewer_results for item in r.non_blocking}
+                new_non_blocking |= {f"{f.ref} — {f.desc} (code-scope demoted)" if f.ref else f"{f.desc} (code-scope demoted)" for f in review.demoted}
+                st.unaddressed_non_blocking = sorted(set(st.unaddressed_non_blocking) | new_non_blocking)
+                st.verdict = review.verdict
+                if review.verdict == "PASS":
+                    st.phase = "final"
+                    state_mod.save(st, paths.state_path)
+                    continue
+
+                blocking = _tag_recurrence(paths, review.blocking, escalated_keys)
+                if review.codedepth.get("boundary_reached") and not st.codedepth_deferred:
+                    # demoted repo-scope findings were dropped from `blocking`
+                    # already (`kept` excludes them) -- feed them back in so
+                    # the collapse below actually has repo-scope findings to
+                    # fold into the single deferral entry (A-2).
+                    blocking = _collapse_codedepth(blocking + review.demoted)
+                    st.codedepth_deferred = True
+                st.last_blocking = _findings_to_desc_lines(blocking)
+                blocking_with_advisories = blocking + _advisory_findings(paths)
+                dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories)
+                _record_escalations(st, dr.escalated)
+                st.dev_last_changes = dr.changes
+                st.cycle += 1
+                state_mod.save(st, paths.state_path)
+            else:  # phase == "final"
+                st.final_pass += 1
+                prior = ReviewResult(verdict=st.final_last_verdict, blocking=st.final_last_blocking) if st.final_last_verdict else None
+                fr, final_warnings = final_review(paths=paths, final_model=final_model, pass_number=st.final_pass, prior=prior, dev_changes=st.dev_last_changes or None)
+                run_warnings.extend(final_warnings)
+                st.final_last_verdict = fr.verdict
+                st.final_last_blocking = fr.blocking
+                st.verdict = fr.verdict
+                if fr.verdict == "PASS":
+                    state_mod.save(st, paths.state_path)
+                    return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
+
+                escalated_keys = _effective_escalated_keys(paths, st)
+                parsed = [_parse_finding(b, None) for b in fr.blocking]
+                st.total_blocking_raised += len(parsed)
+                blocking = _tag_recurrence(paths, parsed, escalated_keys)
+                st.last_blocking = _findings_to_desc_lines(blocking)
+                blocking_with_advisories = blocking + _advisory_findings(paths)
+                dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, from_final_review=True)
+                _record_escalations(st, dr.escalated)
+                st.dev_last_changes = dr.changes
+                st.cycle += 1
+                if dr.scope == "substantive":
+                    st.phase = "review"
+                # mechanical (or n/a) -> stays "final": re-invoke on the
+                # SAME pass counter's own confirm+regression mode, skipping
+                # the review phase entirely (SKILL.md FINAL_REVIEW).
+                state_mod.save(st, paths.state_path)
+
+        return RunResult(
+            outcome="INCOMPLETE", cycles=st.cycle, final_verdict=st.verdict or None,
+            remaining_blocking=st.last_blocking, reason=f"max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}",
+            warnings=run_warnings, paths=paths, **result_kwargs,
+        )
+    except AbortRun as e:
+        state_mod.save(st, paths.state_path)
+        return RunResult(outcome="ABORT", cycles=st.cycle, reason=str(e), remaining_blocking=st.last_blocking, warnings=run_warnings, paths=paths, **result_kwargs)

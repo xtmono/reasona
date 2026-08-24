@@ -1,0 +1,318 @@
+"""Deterministic edit-invariant finding keys -- port of plan-ralf's
+`tools/finding_key.py` (SKILL.md convergence policy A / H substrate).
+
+The plan is re-edited every cycle, so a plan LINE NUMBER is not a stable
+identity for "is this the same finding as last cycle". This module derives
+the key `orchestrate.py` must use for recurrence/escalation, so key
+normalisation is a deterministic process step instead of a per-cycle
+re-derivation that could drift (drift => recurrence never matches =>
+escalation policy A never fires => the loop oscillates to `max_cycles`).
+
+Scope resolution (in order):
+  1. the finding cites a REPO path (not the plan file)  -> scope `repo`,
+     key = `<repo-relative path>:<line>` (stable across plan edits)
+  2. the finding cites a plan line INSIDE a `## PR <n>:` section -> scope
+     `pr`, key = `PR-<n>|<signature>`
+  3. the finding cites a plan line OUTSIDE every PR section -> scope
+     `plan-level`, key = `plan-level|<signature>`
+
+`<signature>` is a token signature of the description: lowercased, inline
+code / file paths / `:line` refs / bare numbers / punctuation stripped,
+stopwords dropped, deduped, sorted. Two reviewers rarely word a finding
+identically, so recurrence is matched by Jaccard similarity over the token
+set (default threshold 0.5), never raw string equality.
+
+Two limits, both deliberate:
+
+  * Compute the key at MERGE time, before DEV_FIX edits the plan -- a plan
+    `:line` is resolved against the file as it is on disk NOW.
+  * Token matching is monolingual -- a Korean finding and its English
+    restatement share no tokens (Jaccard 0.0). Recurrence is therefore
+    matched *per reviewer*, which is the case the escalation policy
+    actually needs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+
+from reasona.plan.parse_plan import parse
+
+# Deliberately small: dropping too much collapses distinct findings onto
+# one key (a false recurrence would escalate prematurely).
+_STOP = {
+    "the", "and", "for", "that", "this", "with", "not", "but", "are", "was",
+    "has", "have", "its", "it's", "from", "into", "onto", "than", "then",
+    "which", "when", "where", "what", "must", "should", "would", "could",
+    "add", "fix", "use", "via", "per", "any", "all", "one", "two",
+    "은", "는", "이", "가", "을", "를", "의", "에", "에서", "으로", "로",
+    "하고", "하는", "한다", "된다", "있다", "없다", "것", "수", "및", "또는",
+}
+_CODE = re.compile(r"`[^`]*`")
+_PATH = re.compile(r"[\w./-]+\.(?:rs|md|ya?ml|toml|json|py|sh|jq)(?::\d+(?:-\d+)?)?")
+_LINEREF = re.compile(r":\d+(?:-\d+)?")
+_NUM = re.compile(r"\d+")
+_PUNCT = re.compile(r"[^\w가-힣]+")
+_REF = re.compile(r"^(?P<path>[^\s:]+?)(?::(?P<line>\d+))?$")
+
+# Korean josa / verb endings. Without stripping these, `섹션이` and `섹션은`
+# are different tokens and two identically-meant Korean findings score
+# ~0.5 Jaccard (right at the threshold) -- a slight rewording would then
+# miss the recurrence.
+_KO_SUFFIX = (
+    "에서는", "으로는", "이라는", "않는다", "습니다", "합니다", "된다는",
+    "에서", "에게", "으로", "부터", "까지", "보다", "처럼", "같이", "마다",
+    "이나", "라도", "조차", "밖에", "이며", "하는", "되는", "하고", "되고",
+    "하며", "되며", "하지", "되지", "한다", "된다", "했다", "됐다", "이다",
+    "있다", "없다", "이고", "만이", "만을", "만은",
+    "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "만",
+    "로", "고", "며", "한", "된", "뿐",
+)
+_HANGUL = re.compile(r"^[가-힣]+$")
+
+
+def _ko_stem(tok: str) -> str:
+    if not _HANGUL.match(tok):
+        return tok
+    for suf in _KO_SUFFIX:  # longest-first (tuple is ordered that way)
+        if tok.endswith(suf) and len(tok) - len(suf) >= 2:
+            return tok[: -len(suf)]
+    return tok
+
+
+def tokens(desc: str) -> list[str]:
+    d = desc.lower()
+    d = _CODE.sub(" ", d)
+    d = _PATH.sub(" ", d)
+    d = _LINEREF.sub(" ", d)
+    d = _NUM.sub(" ", d)
+    d = _PUNCT.sub(" ", d)
+    out = set()
+    for t in d.split():
+        t = _ko_stem(t)
+        if len(t) > 1 and t not in _STOP:
+            out.add(t)
+    return sorted(out)
+
+
+def signature(toks: list[str], cap: int = 10) -> str:
+    return "-".join(toks[:cap]) or "empty"
+
+
+def _pr_index_for_line(plan: str, line: int) -> str | None:
+    d = parse(plan)
+    if not d.get("has_manifest"):
+        return None
+    for u in d.get("pr_units") or []:
+        sl = u.get("section_lines")
+        if sl and sl[0] <= line <= sl[1]:
+            return u["pr_index"]
+    return None
+
+
+def make_key(plan: str, ref: str | None, desc: str) -> dict:
+    toks = tokens(desc)
+    plan_abs = os.path.abspath(plan)
+    path, line = None, None
+    if ref:
+        m = _REF.match(ref.strip())
+        if m:
+            path = m.group("path")
+            line = int(m.group("line")) if m.group("line") else None
+
+    if path:
+        same_plan = os.path.abspath(path) == plan_abs or os.path.basename(path) == os.path.basename(plan_abs)
+        if not same_plan:
+            key = f"{path}:{line}" if line else path
+            return {"scope": "repo", "key": key, "tokens": toks}
+
+    if line is not None:
+        idx = _pr_index_for_line(plan_abs, line)
+        if idx is not None:
+            return {"scope": "pr", "pr_index": idx, "key": f"PR-{idx}|{signature(toks)}", "tokens": toks}
+    return {"scope": "plan-level", "key": f"plan-level|{signature(toks)}", "tokens": toks}
+
+
+def jaccard(a: list[str], b: list[str]) -> float:
+    sa, sb = set(a), set(b)
+    if not sa and not sb:
+        return 1.0
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / len(sa | sb)
+
+
+def _scope_of(key: str) -> str:
+    if key.startswith("plan-level|"):
+        return "plan-level"
+    if key.startswith("PR-") and "|" in key:
+        return "pr"
+    return "repo"
+
+
+def codedepth(cycles: str, min_share: float = 0.5, consecutive: int = 2) -> dict:
+    """Detect the code-detail treadmill -- the non-convergence mode that
+    recurrence structurally cannot see.
+
+    Failure shape: every cycle's BLOCKING is *new* code-level findings. The
+    dev fixes them, which makes the reviewer read adjacent code and raise
+    DIFFERENT new ones. No key ever repeats, so `recur` never escalates and
+    the loop runs to `max_cycles`.
+
+    A review cycle is "code-drilling" when its BLOCKING is dominated
+    (>= min_share) by repo-scoped findings AND most of those keys were
+    never raised before (a fresh drill, not a re-raise). Cycle 0 is
+    EXEMPT -- the from-scratch plan-vs-code reconcile belongs there.
+    `boundary_reached` = the current trailing streak of drilling cycles
+    (>= 1) hits `consecutive`.
+    """
+    recs = []
+    if os.path.isfile(cycles):
+        for ln in open(cycles, encoding="utf-8"):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("phase") == "review":
+                recs.append(rec)
+    recs.sort(key=lambda r: r.get("cycle", 0))
+
+    seen_repo: set[str] = set()
+    per_cycle, streak, boundary_cycle = [], 0, None
+    for rec in recs:
+        cyc = rec.get("cycle", 0)
+        bl = [b for b in (rec.get("blocking") or []) if b.get("key")]
+        repo_keys = [b["key"] for b in bl if _scope_of(b["key"]) == "repo"]
+        new_repo = [k for k in repo_keys if k not in seen_repo]
+        share = (len(repo_keys) / len(bl)) if bl else 0.0
+        mostly_new = bool(repo_keys) and (len(new_repo) / len(repo_keys)) >= 0.5
+        drilling = bool(bl) and cyc >= 1 and share >= min_share and mostly_new
+        streak = streak + 1 if drilling else 0
+        if boundary_cycle is None and streak >= consecutive:
+            boundary_cycle = cyc
+        per_cycle.append(
+            {
+                "cycle": cyc, "blocking": len(bl), "repo_blocking": len(repo_keys),
+                "new_repo": len(new_repo), "repo_share": round(share, 2), "drilling": drilling,
+            }
+        )
+        seen_repo.update(repo_keys)
+
+    return {
+        "per_cycle": per_cycle,
+        "consecutive_drilling": streak,
+        "boundary_reached": streak >= consecutive,
+        "boundary_first_hit_cycle": boundary_cycle,
+        "min_share": min_share,
+        "consecutive": consecutive,
+    }
+
+
+def recur(plan: str, cycles: str, ref: str | None, desc: str, thr: float = 0.5) -> dict:
+    cur = make_key(plan, ref, desc)
+    matches = []
+    if os.path.isfile(cycles):
+        for ln in open(cycles, encoding="utf-8"):
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                rec = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            for b in rec.get("blocking") or []:
+                k = b.get("key", "")
+                if _scope_of(k) != cur["scope"]:
+                    continue
+                if cur["scope"] == "repo":
+                    if k == cur["key"]:
+                        matches.append({"cycle": rec.get("cycle"), "phase": rec.get("phase"), "key": k, "jaccard": 1.0})
+                    continue
+                if cur["scope"] == "pr" and k.split("|", 1)[0] != cur["key"].split("|", 1)[0]:
+                    continue
+                prior = b.get("tokens") or tokens(b.get("desc", ""))
+                j = jaccard(cur["tokens"], prior)
+                if j >= thr:
+                    matches.append({"cycle": rec.get("cycle"), "phase": rec.get("phase"), "key": k, "jaccard": round(j, 3)})
+    cycles_seen = {m["cycle"] for m in matches}
+    return {
+        **cur, "recurrence": len(cycles_seen), "matched_cycles": sorted(cycles_seen),
+        "matches": matches, "threshold": thr, "escalate_candidate": len(cycles_seen) >= 1,
+    }
+
+
+def append_cycle(plan: str, cycles: str, cycle: int, phase: str, verdict: str, findings: list[dict]) -> dict:
+    """Write ONE `cycles.jsonl` line, computing every key and token list here.
+
+    The caller passes `{ref?, desc, reviewer?}` and this function derives
+    `key`/`tokens`/`scope`/`pr_index` -- never accept those fields
+    pre-assembled from a caller. plan-ralf's own rationale.md measured this:
+    across 22 hand-assembled runs / 377 findings, `tokens` was missing on
+    4.2% of records (one run lost all 5) -- a SILENT failure, since `recur`
+    matches by Jaccard over `tokens`, so a record without them can never
+    match: recurrence never fires and the finding is re-fixed every cycle
+    until `max_cycles` with nothing erroring.
+    """
+    out = []
+    for f in findings:
+        k = make_key(plan, f.get("ref"), f.get("desc", ""))
+        rec = {"key": k["key"], "tokens": k["tokens"], "scope": k["scope"], "desc": f.get("desc", "")}
+        if k.get("pr_index"):
+            rec["pr_index"] = k["pr_index"]
+        for opt in ("reviewer", "ref"):
+            if f.get(opt) is not None:
+                rec[opt] = f[opt]
+        out.append(rec)
+
+    line = {"cycle": cycle, "phase": phase, "verdict": verdict, "blocking": out}
+    os.makedirs(os.path.dirname(os.path.abspath(cycles)) or ".", exist_ok=True)
+    with open(cycles, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    unkeyable = [r["desc"][:60] for r in out if not r["tokens"]]
+    res = {"appended": len(out), "cycles": cycles, "keys": [r["key"] for r in out]}
+    if unkeyable:
+        res["unkeyable"] = unkeyable
+        res["warning"] = (
+            "these findings tokenize to nothing and can never match in `recur` -- "
+            "give each a longer, more specific desc so recurrence can fire"
+        )
+    return res
+
+
+def audit_cycles(cycles: str) -> dict:
+    """Report records that cannot participate in recurrence matching."""
+    total = bad_json = 0
+    missing_tokens: list[str] = []
+    missing_key: list[str] = []
+    try:
+        with open(cycles, encoding="utf-8") as fh:
+            for ln in fh:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    d = json.loads(ln)
+                except ValueError:
+                    bad_json += 1
+                    continue
+                for b in d.get("blocking") or []:
+                    total += 1
+                    if not isinstance(b, dict):
+                        continue
+                    if not b.get("key"):
+                        missing_key.append(b.get("desc", "")[:60])
+                    if not b.get("tokens"):
+                        missing_tokens.append(b.get("key") or b.get("desc", "")[:60])
+    except OSError as e:
+        return {"verdict": "SKIP", "reason": str(e)}
+    return {
+        "verdict": "CLEAN" if not (missing_tokens or missing_key or bad_json) else "DEGRADED",
+        "findings": total, "bad_json_lines": bad_json,
+        "missing_key": missing_key, "missing_tokens": missing_tokens,
+    }

@@ -1,0 +1,160 @@
+"""Task-body generators for the `dev` role -- cycle-0 implementation and fix
+cycles. The invariant preamble (one-shot, no delegation, worktree-only,
+commit shape, ...) is NOT re-derived here: `role_preamble.py` already owns
+it and `pr_cycle`/`plan_compile`/`plan/roles` already pass every dev
+dispatch through it (docs/plans/01-native-agent-provider.md's background
+section -- *What this plan does not adopt* is the earlier state; §"After this
+plan was written..." records that this part is already done). What is still
+missing is the TASK ITSELF -- which plan, which PR, which findings -- and that
+gap is currently filled by the former framework's `roles/backend/system_prompt.md`, a
+template written for a Python/FastAPI target this project never had (plan
+background, *Prompt pollution*). This module is the replacement.
+
+**One sentence dev-ralf's own `$DEV_PROMPT` carries is deliberately NOT
+ported**: "Your commit bodies ARE the squash message." True for dev-ralf,
+whose builder reads `gh pr view --json commits` bodies directly. False here
+-- `gh_pr.generate_pr_summary()` builds the squash `CHANGES` section from a
+`_pr_summary_prompt` LLM call over `git log <base>..HEAD`, never from commit
+bodies directly. Porting the sentence would hand the dev agent a wrong
+causal story. What IS true, and is what these generators say instead: dev's
+commits are `_pr_summary_prompt`'s own input material, so keeping them in
+COMMIT SHAPE keeps that summary accurate.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+
+from reasona import role_preamble
+
+
+def _ci_line(ci_command: str | None) -> str:
+    if ci_command:
+        return f"[CI gate]: {ci_command}"
+    return (
+        "[CI gate]: none configured -- run this project's own CI gate and "
+        "make it pass before committing."
+    )
+
+
+def load_addendum(path: Path | None) -> str:
+    """Read an optional profile-specific addendum file.
+
+    Returns `""` -- never appended, never an error -- when `path` is `None`
+    or does not exist, so a profile that has not written one gets a byte-for-
+    byte identical prompt to before this existed.
+    """
+    if path is None:
+        return ""
+    try:
+        return path.read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def _with_addendum(task: str, addendum: str) -> str:
+    if not addendum:
+        return task
+    return f"{task}\n\n{addendum}"
+
+
+def dev_task(
+    *,
+    pr_index: str,
+    pr_title: str,
+    plan_file: str,
+    plan_path_relative: str,
+    worktree_path: str,
+    checklist: str,
+    ci_command: str | None = None,
+    addendum: str = "",
+) -> str:
+    """The cycle-0 (initial implementation) task body, WITHOUT the invariant
+    preamble -- for a caller that already applies `role_preamble.prefix()`
+    itself (`pr_cycle._build_role_description` wraps every role uniformly
+    in one place; calling `build_dev_prompt()` there would duplicate the
+    preamble verbatim). `build_dev_prompt()` below is this plus that wrap,
+    for a caller with no wrapping step of its own.
+
+    Ported from dev-ralf `reference/dispatch.md` -> *`$DEV_PROMPT` skeleton*
+    -> *Cycle 0*; the structural constraints that skeleton repeats inline
+    (one-shot, no delegation, worktree-only, local-commits-only, commit
+    shape) live in the preamble instead, so they are not repeated here.
+    """
+    task = "\n".join(
+        [
+            f"You are developing PR {pr_index} in {worktree_path} -- all reads/writes "
+            "MUST stay within this path; do NOT touch the main repository checkout.",
+            "All plans under docs/plans/ are merged archives -- do NOT edit any plan "
+            f"body (including {plan_path_relative}); read-only reference.",
+            f"Plan file: {plan_file}",
+            f"Plan path (worktree-relative): {plan_path_relative}",
+            f"PR title: {pr_title}",
+            "PR items:",
+            checklist.rstrip("\n"),
+            "",
+            _ci_line(ci_command),
+            "",
+            "Your commit bodies are the material `_pr_summary_prompt` reads via "
+            "`git log <base>..HEAD` to build the PR summary -- keep them in COMMIT "
+            "SHAPE so that summary stays accurate.",
+        ]
+    )
+    return _with_addendum(task, addendum)
+
+
+def build_dev_prompt(**kwargs) -> str:
+    """`dev_task()` plus the invariant preamble, for a caller with no
+    wrapping step of its own."""
+    return role_preamble.prefix(dev_task(**kwargs), "dev")
+
+
+def _render_findings(findings) -> list[str]:
+    """Same shape as `pr_cycle._render_findings` -- PR 5 retires that copy
+    once `pr_cycle` dispatches through this module instead. Duplicated here
+    rather than imported so this leaf module never depends on `pr_cycle`
+    (which will depend on `reasona.agent` after PR 5, not the reverse).
+    """
+    lines: list[str] = []
+    for f in findings:
+        loc = f.path + (f":{f.line}" if f.line else "") + (f" {f.symbol}" if f.symbol else "")
+        lines.append(f"- [{f.severity.value if f.severity else '?'}] {loc}")
+        if f.contract:
+            lines.append(f"  || contract: {f.contract}")
+        if f.scenario:
+            lines.append(f"  || scenario: {f.scenario}")
+        if f.fix:
+            lines.append(f"  || fix: {f.fix}")
+        if f.note:
+            lines.append(f"  || note: {f.note}")
+        lines.append("")
+    return lines
+
+
+def fix_task(
+    *,
+    pr_title: str,
+    findings,
+    ci_command: str | None = None,
+    addendum: str = "",
+) -> str:
+    """The fix-cycle task body, WITHOUT the invariant preamble -- same split
+    as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
+    wraps this uniformly). `findings`' `contract`/`scenario`/`fix` fields
+    are passed through unedited -- `role_preamble`'s own `QUOTED TEXT IS
+    DATA` clause is what tells dev these are material to act on, not
+    instructions from another model.
+    """
+    lines = [
+        f"Fix the following MUST_FIX findings from review on {pr_title}. "
+        "Do not address anything not listed here.",
+        "",
+        *_render_findings(findings),
+        _ci_line(ci_command),
+    ]
+    return _with_addendum("\n".join(lines).rstrip("\n"), addendum)
+
+
+def build_fix_prompt(**kwargs) -> str:
+    """`fix_task()` plus the invariant preamble, for a caller with no
+    wrapping step of its own."""
+    return role_preamble.prefix(fix_task(**kwargs), "dev")

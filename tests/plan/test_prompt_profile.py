@@ -1,0 +1,61 @@
+from reasona.plan import prompt_profile
+
+
+def test_default_profile_is_rust_plan():
+    assert prompt_profile.DEFAULT_PROFILE == "rust-plan"
+
+
+def test_falls_back_to_the_packaged_default_when_no_override_exists(tmp_path):
+    text = prompt_profile.resolve("review", workdir=tmp_path)
+    assert "INDEPENDENT plan reviewer" in text
+
+
+def test_project_layer_wins_over_the_packaged_default(tmp_path):
+    d = tmp_path / ".reasona" / "prompts" / "rust-plan"
+    d.mkdir(parents=True)
+    (d / "review.md").write_text("PROJECT OVERRIDE", encoding="utf-8")
+    assert prompt_profile.resolve("review", workdir=tmp_path) == "PROJECT OVERRIDE"
+
+
+def test_global_layer_wins_over_the_packaged_default_but_not_the_project_layer(tmp_path, monkeypatch):
+    fake_home = tmp_path / "home"
+    (fake_home / ".reasona" / "prompts" / "rust-plan").mkdir(parents=True)
+    (fake_home / ".reasona" / "prompts" / "rust-plan" / "review.md").write_text("GLOBAL OVERRIDE", encoding="utf-8")
+    monkeypatch.setattr(prompt_profile.Path, "home", classmethod(lambda cls: fake_home))
+
+    project_workdir = tmp_path / "project"
+    project_workdir.mkdir()
+    assert prompt_profile.resolve("review", workdir=project_workdir) == "GLOBAL OVERRIDE"
+
+    project_dir = project_workdir / ".reasona" / "prompts" / "rust-plan"
+    project_dir.mkdir(parents=True)
+    (project_dir / "review.md").write_text("PROJECT OVERRIDE", encoding="utf-8")
+    assert prompt_profile.resolve("review", workdir=project_workdir) == "PROJECT OVERRIDE"
+
+
+def test_the_default_profile_name_never_reads_reasonas_own_generic_review_prompt(tmp_path, monkeypatch):
+    """The real-world collision this module's default profile name exists
+    to avoid: a machine that already ran reasona's own setup has
+    ~/.reasona/prompts/generic/review.md on disk -- a CODE-review prompt,
+    not a PLAN-review prompt. Since this project's default profile is
+    `rust-plan`, not `generic`, resolution never even looks at that path."""
+    fake_home = tmp_path / "home"
+    devs_review_dir = fake_home / ".reasona" / "prompts" / "generic"
+    devs_review_dir.mkdir(parents=True)
+    (devs_review_dir / "review.md").write_text("REASONA'S OWN CODE REVIEW PROMPT", encoding="utf-8")
+    monkeypatch.setattr(prompt_profile.Path, "home", classmethod(lambda cls: fake_home))
+
+    text = prompt_profile.resolve("review", workdir=tmp_path / "project")
+    assert "REASONA'S OWN CODE REVIEW PROMPT" not in text
+
+
+def test_a_hyphenated_profile_name_resolves_via_the_packaged_default_too(tmp_path):
+    """`rust-plan` is not a legal Python identifier -- resolution must not
+    depend on importing it as a dotted submodule."""
+    text = prompt_profile.resolve("dev_fix", workdir=tmp_path, profile="rust-plan")
+    assert "plan AUTHOR/editor" in text
+
+
+def test_every_declared_role_resolves_to_something(tmp_path):
+    for role in prompt_profile.ROLES:
+        assert prompt_profile.resolve(role, workdir=tmp_path)

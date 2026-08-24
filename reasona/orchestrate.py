@@ -63,7 +63,7 @@ from reasona.plan_compile import (
 )
 from reasona.cycle_gate import FixBudget, RecurrenceTracker
 from reasona.final_phase import TailResult
-from reasona.pr_cycle import CycleResult, run_pr_cycle
+from reasona.pr_cycle import CycleResult, ModelUnavailableAbort, run_pr_cycle
 from reasona.prompt_profile import (
     ProfileConflict,
     resolve_profile_name,
@@ -580,18 +580,39 @@ def _process_unit(
             # sync and final_audit have both settled -- see
             # final_phase.run_final_phase() on why it can no longer be
             # evaluated up front here.
-            tail = final_stage_fn(
-                workdir=unit_workdir, repo_workdir=workdir, stage_name=up.stage_name,
-                pr_title=f"{up.title}", unit_type=up.unit.unit_type, unit=up.unit,
-                profile=up.profile, resolved=resolved,
-                rundir=log_base / up.stage_name,
-                cycle_verdict=cycle.verdict, ship_gate_fn=ship_gate_fn,
-                budget=cycle.budget or FixBudget(),
-                recurrence=cycle.recurrence or RecurrenceTracker(),
-                base=base, merge=merge,
-                plan_name=plan_name if resume else None,
-                gh_review_max_wait_seconds=gh_review_max_wait_seconds,
-            )
+            try:
+                tail = final_stage_fn(
+                    workdir=unit_workdir, repo_workdir=workdir, stage_name=up.stage_name,
+                    pr_title=f"{up.title}", unit_type=up.unit.unit_type, unit=up.unit,
+                    profile=up.profile, resolved=resolved,
+                    rundir=log_base / up.stage_name,
+                    cycle_verdict=cycle.verdict, ship_gate_fn=ship_gate_fn,
+                    budget=cycle.budget or FixBudget(),
+                    recurrence=cycle.recurrence or RecurrenceTracker(),
+                    base=base, merge=merge,
+                    plan_name=plan_name if resume else None,
+                    gh_review_max_wait_seconds=gh_review_max_wait_seconds,
+                )
+            except ModelUnavailableAbort as exc:
+                # PR 4's hard blocker, surfaced from a dispatch somewhere
+                # inside the final stage (sync/final_audit/ship-fix).
+                # `run_pr_cycle()` already converts this into an ordinary
+                # ABORT `CycleResult` for its OWN review/scan dispatches
+                # (`_dispatch_cycle()` above never raises it), but nothing
+                # inside `final_phase.py` catches it for ITS OWN dispatches
+                # -- uncaught, it would propagate out of this unit's future,
+                # through `fut.result()` in `_run_units_concurrently()`, and
+                # take the whole concurrent run down with it, losing every
+                # OTHER unit's already-collected outcome along the way.
+                # Caught here, once, at the same "outside code-quality
+                # judgment" outcome every other environment failure in this
+                # function already reports -- `ledger.mark_unit_terminal()`
+                # below still runs for it, same as any other blocked unit.
+                outcome = UnitOutcome(
+                    unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
+                    reason=f"final stage: {exc.reason}", cycle_result=cycle,
+                )
+                break
             if tail.status == final_phase_mod.NEEDS_REVIEW:
                 # `run_sync_cycle()` resolved a SUBSTANTIVE conflict this
                 # unit's own review/scan never saw (worker.md's mechanical/

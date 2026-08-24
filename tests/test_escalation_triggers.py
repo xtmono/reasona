@@ -41,7 +41,6 @@ def test_two_independent_reviewers_agreeing_escalates_on_the_first_cycle(tmp_pat
         ResolvedModel("review", "opus", "claude", "high", "flag"),
         ResolvedModel("review", "o1", "codex", "high", "flag"),
     ]
-    resolved["review_ocr_requested"] = False
 
     fix_models = []
 
@@ -137,6 +136,41 @@ def test_scope_exceeded_escalates_when_the_full_route_follows_a_fix(tmp_path, ru
     assert fix_models[1] == "opus"    # cycle 2: FULL route after a fix -- scope_exceeded escalates
 
 
+def test_escalated_and_non_escalated_dev_fixes_carry_distinct_labels(tmp_path, rust_dev_prompts, monkeypatch):
+    """The tracker-collision bug this closes: `_run_dev_fix()` always
+    dispatched under the bare `role="backend"` with no `label` at all, so
+    the DEFAULT dev model's fix (cycle 1) and the ESCALATED dev model's fix
+    (cycle 2, a completely different model) shared one
+    `agent_dispatch.DispatchTracker` streak key -- an empty dispatch from
+    one and an empty dispatch from the other would add up to the same
+    streak despite neither model ever failing twice on its own. Reuses the
+    `scope_exceeded` scenario above (non-escalated fix on cycle 1,
+    escalated on cycle 2) to assert the label differs between the two.
+    """
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "FULL")
+
+    fix_labels = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        if role == "backend":
+            fix_labels.append(label)
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=parse_text_contract("VERDICT: PASS\n"),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if cycle == 1 else MUST_FIX_TEXT.replace("foo", "bar")
+        return RoleRunResult(role="reviewer", cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    assert len(fix_labels) >= 2
+    assert fix_labels[0] == "backend"             # cycle 1: default dev model
+    assert fix_labels[1] == "backend-escalated"    # cycle 2: escalated dev model
+    assert fix_labels[0] != fix_labels[1]
+
+
 def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigger(tmp_path, rust_dev_prompts):
     """worker.md: when `--dev-escalation` is configured down to match
     `--dev`, the tier-collision guard skips the ESCALATED dispatch -- but
@@ -152,7 +186,6 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
         ResolvedModel("review", "opus", "claude", "high", "flag"),
         ResolvedModel("review", "o1", "codex", "high", "flag"),
     ]
-    resolved["review_ocr_requested"] = False
 
     fix_calls = []
 

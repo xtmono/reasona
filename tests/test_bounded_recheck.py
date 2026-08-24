@@ -189,7 +189,7 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         seen["prompt"] = prompt
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
@@ -219,7 +219,7 @@ def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         seen["role"] = role
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="no output")
 
@@ -262,6 +262,239 @@ def test_a_missing_output_file_records_why_not_just_that(tmp_path, monkeypatch):
     assert "turn budget" in r.error_detail
 
 
+# --- PR 5: PR 4's classification consumed at the dispatch boundary --------
+
+def test_model_unavailable_classification_raises_with_role_model_and_marker(tmp_path, monkeypatch):
+    """A marker match (`DispatchKind.MODEL_UNAVAILABLE`) is the hard
+    blocker `worker.md` names: `run_role()` never returns an ordinary
+    `RoleRunResult` for it -- it raises `ModelUnavailableAbort` naming the
+    role, the resolved `agent:model:effort`, and the marker verbatim, so
+    the unit's caller (`run_pr_cycle`) can abort at once instead of routing
+    it through `cycle_gate` like an ordinary ERROR."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+    import pytest
+
+    monkeypatch.setattr(
+        agent_dispatch, "run_role",
+        lambda **k: agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="usage limit",
+            ),
+        ),
+    )
+
+    with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
+        pc.run_role(
+            workdir=tmp_path, role="reviewer", title="t", prompt="p",
+            model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
+        )
+
+    reason = exc_info.value.reason
+    assert "usage limit" in reason
+    assert "reviewer" in reason
+    assert "claude:sonnet:medium" not in reason  # sanity: not the recheck model
+    assert "claude:opus:high" in reason  # the resolved review agent:model:effort
+    assert exc_info.value.model is _RESOLVED["review"]
+    assert exc_info.value.result.review_result.role_status.value == "ERROR"
+
+
+def test_model_unavailable_from_a_second_consecutive_empty_dispatch_names_the_count(tmp_path, monkeypatch):
+    """No literal marker text this time -- the trigger is the second
+    consecutive empty/unparseable dispatch on the same role. This drives
+    the REAL `agent_dispatch.run_role()` classification arithmetic (only
+    the low-level process runner is faked, writing an essentially-empty
+    log both times) with the SAME `DispatchTracker` passed into TWO
+    `pc.run_role()` calls -- proving `run_role()` actually threads a
+    caller-supplied tracker through to `agent_dispatch.run_role(tracker=...,
+    tracker_key=...)` rather than merely accepting a pre-built
+    `DispatchClassification` a test injected directly (which is true
+    regardless of whether the tracker plumbing works at all)."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+    import pytest
+
+    def fake_run_process(cmd, *, cwd, timeout, outfile, mode, merge_logs=False, env=None):
+        Path(outfile).write_text("x")  # <= ESSENTIALLY_EMPTY_LOG_BYTES -- "essentially empty"
+        return 0
+
+    monkeypatch.setattr(agent_dispatch, "run_process", fake_run_process)
+
+    tracker = agent_dispatch.DispatchTracker()
+
+    first = pc.run_role(
+        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1, tracker=tracker,
+    )
+    assert first.review_result.role_status.value == "ERROR"  # 1st empty -- TRANSIENT, not the hard blocker
+
+    with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
+        pc.run_role(
+            workdir=tmp_path, role="reviewer", title="t", prompt="p",
+            model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=2, tracker=tracker,
+        )
+
+    assert "2" in exc_info.value.reason
+    assert "consecutive" in exc_info.value.reason
+
+
+def test_run_pr_cycle_shares_one_dispatch_tracker_across_the_units_whole_life(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The bug this closes: `run_pr_cycle()`'s default `run_role_fn`
+    (`run_role`) used to call `agent_dispatch.run_role()` with no `tracker`
+    at all, so `agent_dispatch.run_role()` built a THROWAWAY one on every
+    single call (`agent/dispatch.py`: `tracker = tracker if tracker is not
+    None else DispatchTracker()`) -- the per-role consecutive-empty streak
+    could never advance past 1, and `MODEL_UNAVAILABLE`'s "second
+    consecutive empty" trigger was unreachable from the real dispatch path
+    no matter how many empty dispatches actually happened. This test never
+    overrides `run_role_fn` (every other test in this file substitutes its
+    own stub, which bypasses this wiring entirely) and asserts every
+    dispatch the cycle makes -- review, bugbot, compliance -- receives the
+    IDENTICAL tracker object.
+    """
+    from reasona.agent import dispatch as agent_dispatch
+
+    seen_trackers = []
+
+    def fake_run(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None):
+        seen_trackers.append(tracker)
+        marker = "to the file `"
+        start = prompt.index(marker) + len(marker)
+        out_path = prompt[start:prompt.index("`", start)]
+        Path(out_path).write_text(PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev",
+    )
+
+    assert result.verdict == "PASS"
+    assert len(seen_trackers) >= 3  # review + bugbot + compliance, at least
+    assert seen_trackers[0] is not None
+    assert all(t is seen_trackers[0] for t in seen_trackers)
+
+
+def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stages(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Regression: `_dispatch_reviewer_set()` is the ONE loop both the FULL
+    review fan-out (`review_all`) and the BOUNDED recheck fan-out
+    (`recheck_all`) call, so a review cycle's first reviewer and a LATER
+    recheck cycle's first reviewer both dispatch (and, when either reports
+    incomplete evidence, both correct) under the bare label
+    `"reviewer"`/`"reviewer-evidence-correction-1"` even though `review`
+    and `recheck` are two INDEPENDENTLY resolved models (opus vs sonnet
+    here). Sharing one `DispatchTracker` streak across the two would let an
+    empty correction dispatch from one and an empty one from the other add
+    up to a false `MODEL_UNAVAILABLE`. `run_pr_cycle()`'s default
+    `run_role_fn` wiring folds the dispatched model's own identity into the
+    streak key, so the two correction dispatches below -- same bare label,
+    different models -- must resolve to two DIFFERENT tracker keys.
+    """
+    from reasona.agent import dispatch as agent_dispatch
+
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
+
+    # No || evidence fields at all -- `finding_adapter`'s v1-fallback rule
+    # flags this `contract_incomplete=True`, which is what triggers a
+    # correction dispatch in the first place.
+    incomplete_must_fix = "MUST_FIX:\n- [HIGH] src/a.rs:10 foo\n\nVERDICT: FAIL\n"
+
+    seen = []  # (role, out_path stem, tracker_key)
+    state = {"reviewer_incomplete_count": 0}
+
+    def fake_run(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None):
+        marker = "to the file `"
+        start = prompt.index(marker) + len(marker)
+        out_path = Path(prompt[start:prompt.index("`", start)])
+        seen.append((role, out_path.stem, tracker_key))
+        base = out_path.stem.rpartition("-c")[0]
+        # The FIRST bare "reviewer" dispatch (the FULL review's own, opus)
+        # and the SECOND (the BOUNDED recheck's own, sonnet -- `_safe_
+        # recheck_route` is mocked to BOUNDED above, so cycle 2 onward
+        # always takes that path) each report an incomplete MUST_FIX,
+        # triggering exactly one correction dispatch apiece; every bare
+        # "reviewer" dispatch after that answers clean so the run converges
+        # instead of escalating/failing indefinitely. Only the bare
+        # "reviewer" dispatch's OWN report drives this -- the correction
+        # dispatch's own reply (base == "reviewer-evidence-correction-1")
+        # always answers PASS, its content is irrelevant to this test.
+        if base == "reviewer" and state["reviewer_incomplete_count"] < 2:
+            state["reviewer_incomplete_count"] += 1
+            text = incomplete_must_fix
+        else:
+            text = PASS_TEXT
+        out_path.write_text(text)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev",
+    )
+
+    assert result.verdict != "ABORT"  # no false MODEL_UNAVAILABLE from the collision this closes
+    correction_keys = [k for _role, _stem, k in seen if k and "evidence-correction" in k]
+    assert len(correction_keys) == 2  # one from the FULL review, one from the BOUNDED recheck
+    assert len(set(correction_keys)) == 2  # opus's and sonnet's correction dispatches, distinct
+
+
+def test_transient_classification_keeps_the_existing_error_route(tmp_path, monkeypatch):
+    """A TRANSIENT classification (or a test double with no classification
+    at all, `classification=None`) is NOT the hard blocker -- `run_role()`
+    never raises for it, and it falls straight through to the pre-existing
+    missing-output `RoleStatus.ERROR` path, unchanged, so `cycle_gate`
+    still owns the retry/abort decision for it."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+
+    monkeypatch.setattr(
+        agent_dispatch, "run_role",
+        lambda **k: agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="no output",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.TRANSIENT, consecutive_empty=1,
+            ),
+        ),
+    )
+
+    r = pc.run_role(
+        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
+    )
+
+    assert r.review_result.role_status.value == "ERROR"
+
+
+def test_a_marker_inside_the_dispatched_prompt_is_ignored_before_output_exists(tmp_path, monkeypatch):
+    """Negative path: with no `classification` at all (a bare `DispatchResult`,
+    the shape every OTHER test double in this file already constructs),
+    `run_role()` behaves exactly as it did before PR 4/PR 5 -- the missing
+    output file is an ordinary ERROR, never treated as model-unavailable."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+
+    monkeypatch.setattr(
+        agent_dispatch, "run_role",
+        lambda **k: agent_dispatch.DispatchResult(returncode=1, stderr_tail="rate limit exceeded"),
+    )
+
+    r = pc.run_role(
+        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
+    )
+
+    assert r.review_result.role_status.value == "ERROR"
+    assert "exit=1" in r.error_detail
+
+
 def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_path, monkeypatch):
     """Real incident (project-e plan 49 PR2, 2026-08-22): the old `legacy run`'s
     post-agent merge-back step could fail AFTER the agent already wrote a
@@ -273,7 +506,7 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
         out_path = prompt[start:prompt.index("`", start)]
@@ -297,7 +530,7 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         out_path = tmp_path / "run" / "dev-c1.raw.txt"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(PASS_TEXT)
@@ -334,7 +567,7 @@ def test_a_read_only_role_that_mutates_a_tracked_file_is_reverted_and_errored(tm
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         (workdir / "a.txt").write_text("mutated by a reviewer\n")
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
@@ -361,7 +594,7 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
         out_path = prompt[start:prompt.index("`", start)]
@@ -386,7 +619,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None):
         import subprocess
 
         (workdir / "b.txt").write_text("added by dev\n")

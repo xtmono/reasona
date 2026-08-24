@@ -1,9 +1,13 @@
 """Multi-reviewer + OCR co-reviewer dispatch in `pr_cycle.run_pr_cycle`'s
 FULL-route review cycle -- items 2 and 4 of the dev-ralf parity gap
 (docs/ARCHITECTURE.md). Both share the same mechanism: dispatch every
-requested reviewer (plus OCR when requested) sequentially, merge their
-`ReviewResult`s via `finding_adapter.merge()`, and evaluate the merged
-result exactly as a single reviewer's result was evaluated before.
+requested reviewer sequentially -- an `ocr` reviewer is just an ordinary
+`review_all` element whose adapter happens to be `"ocr"`, from a `,ocr`
+marker the operator wrote (`model_spec.AGENT_NAMES` includes `"ocr"`; there
+is no separate co-reviewer path or `review_ocr_requested` flag anymore,
+PR 5) -- merge their `ReviewResult`s via `finding_adapter.merge()`, and
+evaluate the merged result exactly as a single reviewer's result was
+evaluated before.
 """
 
 from pathlib import Path
@@ -76,7 +80,6 @@ def test_multiple_reviewers_all_pass_merges_to_pass(tmp_path, rust_dev_prompts):
         ResolvedModel("review", "opus", "claude", "high", "flag"),
         ResolvedModel("review", "o1", "codex", "high", "flag"),
     ]
-    resolved["review_ocr_requested"] = False
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),
         "reviewer_2": parse_text_contract(PASS_TEXT),
@@ -105,7 +108,6 @@ def test_any_reviewer_must_fix_blocks_the_merged_verdict(tmp_path, rust_dev_prom
         ResolvedModel("review", "opus", "claude", "high", "flag"),
         ResolvedModel("review", "o1", "codex", "high", "flag"),
     ]
-    resolved["review_ocr_requested"] = False
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),
         "reviewer_2": parse_text_contract(MUST_FIX_TEXT),
@@ -121,16 +123,65 @@ def test_any_reviewer_must_fix_blocks_the_merged_verdict(tmp_path, rust_dev_prom
     assert len(fix_calls) >= 1
 
 
-def test_ocr_marker_dispatches_the_ocr_reviewer_once(tmp_path, rust_dev_prompts):
-    # `ResolvedModel` no longer carries an `ocr` field (e705296 moved
-    # `,ocr`-marker parsing off `model_config.resolve_all()` entirely) --
-    # `pr_cycle.run_pr_cycle`'s own OCR co-reviewer branch still reads the
-    # `review_ocr_requested` dict key directly, unchanged, so that key is
-    # still the correct lever to drive this test through the SAME dispatch
-    # code (`pr_cycle.py`'s `if resolved.get("review_ocr_requested"):`).
+def test_evidence_correction_dispatches_use_distinct_labels_per_reviewer(tmp_path, rust_dev_prompts):
+    """The tracker-collision bug this closes: `_dispatch_reviewer_set()`
+    dispatches every `review_all` element under the bare `role="reviewer"`,
+    so two independently-resolved reviewer models (here claude and codex)
+    both reporting an incomplete-evidence MUST_FIX used to make BOTH their
+    evidence-correction dispatches carry the SAME label
+    (`"reviewer-evidence-correction-1"`), which is also the
+    `agent_dispatch.DispatchTracker` key -- an empty correction dispatch
+    from claude and an empty one from a completely different codex model
+    would then add up to one shared streak. Each reviewer's own label
+    (`"reviewer"`/`"reviewer_2"`) must now flow into its correction
+    dispatch's label, keeping the two on separate streaks (and separate
+    raw-output/log files).
+    """
     resolved = dict(_RESOLVED_BASE)
-    resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag")]
-    resolved["review_ocr_requested"] = True
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    incomplete_must_fix = (
+        "MUST_FIX:\n"
+        "- [HIGH] src/a.rs:10 foo\n"
+        "  || note: incomplete, no contract/scenario/fix\n"
+        "\nVERDICT: FAIL\n"
+    )
+    fn, calls = _recording_role_fn({
+        "reviewer": parse_text_contract(incomplete_must_fix),
+        "reviewer_2": parse_text_contract(incomplete_must_fix),
+    })
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    correction_labels = [label for _role, label, _adapter in calls if label and "evidence-correction" in label]
+    assert "reviewer-evidence-correction-1" in correction_labels
+    assert "reviewer_2-evidence-correction-1" in correction_labels
+    # every correction dispatch this run made keeps its own reviewer's
+    # label as the prefix -- none collapse onto a shared bare "reviewer" key
+    assert all(
+        label.startswith("reviewer-evidence-correction-") or label.startswith("reviewer_2-evidence-correction-")
+        for label in correction_labels
+    )
+
+
+def test_ocr_element_in_review_all_dispatches_the_ocr_reviewer_once(tmp_path, rust_dev_prompts):
+    """`claude:opus:high,ocr` resolves (`model_config.resolve_spec_list`) to
+    two `review_all` entries -- an ordinary claude one and one whose
+    `adapter` is `"ocr"`. Both dispatch through the SAME loop; the `ocr`
+    one keeps its own `ocr_reviewer` role/label (`finding_adapter` needs the
+    role name to pick its JSON parser over the `||` text contract), and both
+    results merge -- exactly what the old hardcoded co-reviewer path
+    produced for the same inputs.
+    """
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "claude-opus-4-6", "ocr", "", "flag"),
+    ]
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),
         "ocr_reviewer": parse_text_contract(PASS_TEXT),
@@ -142,15 +193,64 @@ def test_ocr_marker_dispatches_the_ocr_reviewer_once(tmp_path, rust_dev_prompts)
         profile="rust-dev", run_role_fn=fn,
     )
     assert result.verdict == "PASS"
-    ocr_calls = [c for c in calls if c[0] == "ocr_reviewer"]
+    review_calls = [c for c in calls if c[1] in ("reviewer", "ocr_reviewer")]
+    assert [c[1] for c in review_calls] == ["reviewer", "ocr_reviewer"]
+    ocr_calls = [c for c in calls if c[1] == "ocr_reviewer"]
     assert len(ocr_calls) == 1
     assert ocr_calls[0][2] == "ocr"
 
 
-def test_no_ocr_marker_does_not_dispatch_ocr(tmp_path, rust_dev_prompts):
+def test_cycles_log_records_the_resolved_model_for_the_ocr_row_not_default(tmp_path, rust_dev_prompts):
+    """The old hardcoded co-reviewer wrote the literal `model: "default"`
+    into `cycles.jsonl`. The real resolved model must land there instead --
+    it already does, automatically, once the ocr reviewer is just another
+    `review_all` element carrying its own resolved `ResolvedModel`.
+    """
+    from reasona import cycles_log
+
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "claude-opus-4-6", "ocr", "", "flag"),
+    ]
+    fn, _ = _recording_role_fn({
+        "reviewer": parse_text_contract(PASS_TEXT),
+        "ocr_reviewer": parse_text_contract(PASS_TEXT),
+        "bugbot": parse_text_contract(PASS_TEXT),
+        "compliance": parse_text_contract(PASS_TEXT),
+    })
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    rows = cycles_log.read_records(tmp_path)
+    ocr_rows = [r for r in rows if r.get("role") == "ocr_reviewer"]
+    assert len(ocr_rows) == 1
+    assert ocr_rows[0]["model"] == "claude-opus-4-6"
+    assert ocr_rows[0]["model"] != "default"
+
+
+def test_review_all_with_only_ocr_dispatches_exactly_one_reviewer(tmp_path, rust_dev_prompts):
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [ResolvedModel("review", "claude-opus-4-6", "ocr", "", "flag")]
+    fn, calls = _recording_role_fn({
+        "ocr_reviewer": parse_text_contract(PASS_TEXT),
+        "bugbot": parse_text_contract(PASS_TEXT),
+        "compliance": parse_text_contract(PASS_TEXT),
+    })
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    ocr_calls = [c for c in calls if c[1] == "ocr_reviewer"]
+    assert len(ocr_calls) == 1
+    assert not any(c[1] == "reviewer" for c in calls)
+
+
+def test_no_ocr_entry_does_not_dispatch_ocr(tmp_path, rust_dev_prompts):
     resolved = dict(_RESOLVED_BASE)
     resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag")]
-    resolved["review_ocr_requested"] = False
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),
         "bugbot": parse_text_contract(PASS_TEXT),
@@ -160,25 +260,26 @@ def test_no_ocr_marker_does_not_dispatch_ocr(tmp_path, rust_dev_prompts):
         workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
         profile="rust-dev", run_role_fn=fn,
     )
-    assert not any(c[0] == "ocr_reviewer" for c in calls)
+    assert not any(c[1] == "ocr_reviewer" for c in calls)
 
 
-def test_bounded_route_never_fans_out_to_multiple_reviewers_or_ocr(tmp_path, rust_dev_prompts, monkeypatch):
+def test_bounded_route_never_fans_out_to_multiple_review_all_reviewers(tmp_path, rust_dev_prompts, monkeypatch):
     """The cheap bounded re-check exists to re-confirm a small,
     already-identified finding set, not to re-open full independent
-    review -- so it stays single-reviewer even when `review_all` carries
-    several and `,ocr` was requested.
+    review -- so it dispatches from `recheck_all`, not `review_all`, and
+    stays single-reviewer here since `recheck_all` is not configured
+    (defaults to the one `resolved["recheck"]`) even though `review_all`
+    itself carries two reviewers including an `ocr` one.
     """
     monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
     resolved = dict(_RESOLVED_BASE)
     resolved["review_all"] = [
         ResolvedModel("review", "opus", "claude", "high", "flag"),
-        ResolvedModel("review", "o1", "codex", "high", "flag"),
+        ResolvedModel("review", "claude-opus-4-6", "ocr", "", "flag"),
     ]
-    resolved["review_ocr_requested"] = True
     script = [
-        parse_text_contract(MUST_FIX_TEXT),  # review c1 (reviewer #1 only -- fan-out still happens on c1)
-        parse_text_contract(MUST_FIX_TEXT),  # review c1 (reviewer #2)
+        parse_text_contract(MUST_FIX_TEXT),  # review c1 (reviewer #1 -- fan-out still happens on c1)
+        parse_text_contract(MUST_FIX_TEXT),  # review c1 (ocr_reviewer)
         pr_cycle.ReviewResult(role_status=pr_cycle.RoleStatus.COMPLETE),  # dev fix
         parse_text_contract(PASS_TEXT),      # recheck c2 -- must be the ONLY c2 review-role call
         parse_text_contract(PASS_TEXT),      # bugbot
@@ -197,6 +298,96 @@ def test_bounded_route_never_fans_out_to_multiple_reviewers_or_ocr(tmp_path, rus
         profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
     )
     assert result.verdict == "PASS"
-    cycle2_reviewer_calls = [c for c in calls if c[0] == 2 and c[1] == "reviewer"]
-    assert len(cycle2_reviewer_calls) == 1
+    cycle2_review_calls = [c for c in calls if c[0] == 2 and c[1] in ("reviewer", "ocr_reviewer")]
+    assert len(cycle2_review_calls) == 1
+    assert cycle2_review_calls[0][1] == "reviewer"
     assert not any(c[1] == "ocr_reviewer" for c in calls if c[0] == 2)
+
+
+def test_bounded_recheck_dispatches_every_recheck_all_element_and_merges(tmp_path, rust_dev_prompts, monkeypatch):
+    """`recheck_all` gets the same list treatment `review_all` already had
+    (`multi-roles`, decided (ii)) -- two configured recheck reviewers
+    dispatch twice on a BOUNDED cycle and merge into one verdict, the same
+    "several roles, one merged verdict" shape review's own fan-out uses.
+    """
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
+    resolved = dict(_RESOLVED_BASE)
+    resolved["recheck_all"] = [
+        ResolvedModel("recheck", "sonnet", "claude", "medium", "flag"),
+        ResolvedModel("recheck", "o1", "codex", "medium", "flag"),
+    ]
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1
+        pr_cycle.ReviewResult(role_status=pr_cycle.RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),      # recheck c2 [reviewer]
+        parse_text_contract(PASS_TEXT),      # recheck c2 [reviewer_2]
+        parse_text_contract(PASS_TEXT),      # bugbot
+        parse_text_contract(PASS_TEXT),      # compliance
+    ]
+    calls = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        calls.append((cycle, role, label, model.adapter))
+        idx = len(calls) - 1
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    assert result.verdict == "PASS"
+    cycle2_recheck_calls = [c for c in calls if c[0] == 2 and c[2] in ("reviewer", "reviewer_2")]
+    assert [c[2] for c in cycle2_recheck_calls] == ["reviewer", "reviewer_2"]
+    assert [c[3] for c in cycle2_recheck_calls] == ["claude", "codex"]
+
+
+def test_bounded_cycle_with_fewer_dispatches_than_review_all_is_recorded_as_smaller(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """A merged verdict over two `review_all` reviewers and the same verdict
+    over the single default recheck reviewer are not the same evidence --
+    `cycles.jsonl` must record that this BOUNDED cycle's dispatched set (1)
+    is smaller than the resolved `review_all` set (2), not read back as an
+    ordinary complete cycle.
+    """
+    from reasona import cycles_log
+
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
+    resolved = dict(_RESOLVED_BASE)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1 [reviewer]
+        parse_text_contract(MUST_FIX_TEXT),  # review c1 [reviewer_2]
+        pr_cycle.ReviewResult(role_status=pr_cycle.RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),      # recheck c2 -- only one dispatched
+        parse_text_contract(PASS_TEXT),      # bugbot
+        parse_text_contract(PASS_TEXT),      # compliance
+    ]
+    calls = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        calls.append((cycle, role, label))
+        idx = len(calls) - 1
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    rows = cycles_log.read_records(tmp_path)
+    smaller = [
+        r for r in rows
+        if r.get("kind") == "decision" and r.get("action") == "reviewer_set_smaller" and r.get("cycle") == 2
+    ]
+    assert len(smaller) == 1
+    assert "1/2" in smaller[0]["reason"]
+    # cycle 1 dispatched the FULL configured set (2/2) -- never flagged smaller
+    assert not any(
+        r.get("kind") == "decision" and r.get("action") == "reviewer_set_smaller" and r.get("cycle") == 1
+        for r in rows
+    )

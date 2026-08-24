@@ -51,6 +51,7 @@ from pathlib import Path
 from reasona import _shell, ci_gate, config_file, final_phase, ledger
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
+from reasona.pr_cycle import ModelUnavailableAbort
 
 MAX_PR_REPAIR_ATTEMPTS = 3
 
@@ -228,13 +229,20 @@ def generate_pr_summary(
     keeps this dispatch's raw-output filename and `cycles_log` entry
     distinct from any other `"backend"` dispatch in the same cycle.
 
-    Returns `None` -- never raises -- on any dispatch failure or unparsable
-    output; `run_gh_pr()` falls back to `build_pr_body()`'s deterministic
-    plan-section dump in that case, so a flaky/exhausted model never blocks
-    PR creation outright. The optional `title` key in the returned dict (see
-    `_parse_pr_summary()`) similarly falls back to `build_pr_title()` when
-    absent or structurally invalid -- `validate_pr_meta()`/`repair_pr()`
-    catch that the same way they already catch any other title violation.
+    Returns `None` -- never raises -- on any ORDINARY dispatch failure or
+    unparsable output; `run_gh_pr()` falls back to `build_pr_body()`'s
+    deterministic plan-section dump in that case, so a flaky/exhausted
+    model never blocks PR creation outright. The optional `title` key in
+    the returned dict (see `_parse_pr_summary()`) similarly falls back to
+    `build_pr_title()` when absent or structurally invalid --
+    `validate_pr_meta()`/`repair_pr()` catch that the same way they already
+    catch any other title violation.
+
+    `ModelUnavailableAbort` (PR 4's hard blocker) is the one exception this
+    still lets through -- swallowing it here would turn "the configured
+    model is confirmed unavailable, stop" into "PR body generation had a
+    hiccup, fall back to the template", silently hiding the exact condition
+    that exception exists to make loud.
     """
     if run_role_fn is None:
         from reasona.pr_cycle import run_role as run_role_fn
@@ -245,6 +253,8 @@ def generate_pr_summary(
             prompt=_pr_summary_prompt(unit=unit, plan_name=plan_name, cc_types=_CC_TYPES),
             model=model, rundir=Path(rundir), cycle=1,
         )
+    except ModelUnavailableAbort:
+        raise
     except Exception:
         return None
     if result.error_detail or not result.raw_output_path.is_file():

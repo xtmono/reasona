@@ -140,6 +140,79 @@ def test_role_error_status_aborts_immediately(tmp_path, rust_dev_prompts):
     assert result.stage == "review"
 
 
+def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, rust_dev_prompts):
+    """PR 4's `MODEL_UNAVAILABLE` classification (a marker match, or a
+    second consecutive empty dispatch) is a hard blocker -- the unit aborts
+    immediately, names the role/model/marker, and dispatches nothing else,
+    not even the SAME cycle's remaining fan-out reviewer."""
+    from reasona.pr_cycle import ModelUnavailableAbort
+
+    resolved = dict(_RESOLVED)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    calls = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        key = label or role
+        calls.append(key)
+        if key == "reviewer":
+            raise ModelUnavailableAbort(
+                RoleRunResult(
+                    role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                    raw_output_path=Path("/dev/null"),
+                ),
+                reason=f"model unavailable for role 'reviewer' ({model.adapter}:{model.model}:{model.effort}): usage limit",
+                model=model,
+            )
+        return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "ABORT"
+    assert result.stage == "review"
+    assert "usage limit" in result.reason
+    assert "reviewer" in result.reason
+    # the SAME cycle's second fan-out reviewer never dispatched, and
+    # nothing downstream (dev fix, scan) did either -- one call, total
+    assert calls == ["reviewer"]
+
+
+def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, rust_dev_prompts):
+    """The same hard blocker mid-scan-stage: review passes clean, then
+    bugbot's dispatch is classified model-unavailable -- compliance (the
+    scan stage's other role) must never dispatch afterward."""
+    from reasona.pr_cycle import ModelUnavailableAbort
+
+    calls = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        calls.append(role)
+        if role == "bugbot":
+            raise ModelUnavailableAbort(
+                RoleRunResult(
+                    role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                    raw_output_path=Path("/dev/null"),
+                ),
+                reason=f"model unavailable for role 'bugbot' ({model.adapter}:{model.model}:{model.effort}): quota",
+                model=model,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "ABORT"
+    assert result.stage == "scan"
+    assert "quota" in result.reason
+    assert "bugbot" in result.reason
+    assert "compliance" not in calls
+
+
 def test_scan_stage_runs_bugbot_and_compliance_in_kv_shape(tmp_path, rust_dev_prompts):
     kv_pass = (
         "=== ext-bugbot RESULT ===\nVERDICT: PASS\nBLOCKING_JSON=[]\nNON_BLOCKING_JSON=[]\n=== END ===\n"
@@ -383,3 +456,61 @@ def test_ci_fast_unconfigured_never_touches_git(tmp_path, rust_dev_prompts):
         profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
     )
     assert result.verdict == "PASS"
+
+
+# --- PR 5 fix: `ModelUnavailableAbort` crossing into `orchestrate.py` ------
+
+def test_orchestrate_converts_a_final_stage_model_unavailable_abort_to_a_blocked_outcome(tmp_path):
+    """`pr_cycle.run_role()` (via `final_phase.py`'s own `run_role_fn=run_role`
+    default) can raise `ModelUnavailableAbort` from a dispatch INSIDE the
+    final stage (sync/final_audit/ship-fix), not just from `run_pr_cycle()`'s
+    own review/scan dispatches -- `run_pr_cycle()` already converts its OWN
+    occurrences into an ordinary ABORT `CycleResult`, but nothing inside
+    `final_phase.py` catches this for ITS dispatches. Left unhandled it would
+    propagate straight out of `orchestrate._process_unit()`, through
+    `run_plan()`, crashing the whole plan run instead of reporting exactly
+    ONE unit as `blocked` the way every other environment failure in this
+    pipeline already does."""
+    from reasona import orchestrate
+    from reasona.pr_cycle import CycleResult, ModelUnavailableAbort
+
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("dev-profile: rust-dev\n")
+
+    plan = (
+        "---\n"
+        "plan: single\n"
+        "pr_units:\n"
+        "  - index: 1\n"
+        "    title: \"only unit\"\n"
+        "    files: [src/a.rs]\n"
+        "---\n\n"
+        "## PR 1: only unit\n\n"
+        "- [ ] do it\n"
+    )
+
+    def cycle_fn(**kw):
+        return CycleResult(verdict="PASS", stage="scan", reason="clean")
+
+    def final_stage_fn(**kw):
+        raise ModelUnavailableAbort(
+            None, reason="model unavailable for role 'backend' (claude:sonnet:high): usage limit",
+            model=_RESOLVED["dev"],
+        )
+
+    result = orchestrate.run_plan(
+        workdir=repo, plan_name="testplan", plan_text=plan, resolved=_RESOLVED,
+        rundir=tmp_path / "run", ship=True,
+        run_pr_cycle_fn=cycle_fn, final_stage_fn=final_stage_fn,
+        ensure_worktree_fn=lambda workdir, plan_name, stage_name, *, base: (
+            workdir, f"reasona/{plan_name}/{stage_name}",
+        ),
+        remove_worktree_fn=lambda workdir, plan_name, stage_name: None,
+        dispatch_cycle0_fn=lambda **kw: (True, "ok"),
+    )
+
+    assert len(result.outcomes) == 1
+    outcome = result.outcomes[0]
+    assert outcome.status == "blocked"
+    assert "usage limit" in outcome.reason

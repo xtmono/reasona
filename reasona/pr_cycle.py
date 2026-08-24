@@ -84,6 +84,28 @@ class RoleRunResult:
     error_detail: str | None = None
 
 
+class ModelUnavailableAbort(Exception):
+    """Raised by `run_role()` when a dispatch's `DispatchClassification`
+    (`reasona.agent.dispatch`) comes back `MODEL_UNAVAILABLE` -- a
+    marker match, or the second consecutive empty/unparseable dispatch on
+    the same role. Unwinds every loop and helper in `run_pr_cycle()` in
+    one throw, so nothing gets re-dispatched anywhere in the unit once a
+    model/tool is confirmed unavailable -- not the next fan-out reviewer
+    in this same cycle, not the next review cycle, not the scan stage.
+
+    `reason` names the role, the resolved `agent:model:effort`, and the
+    verbatim marker (worker.md's own contract for this hard blocker); a
+    plain TRANSIENT dispatch never raises this and keeps going through
+    `RoleStatus.ERROR` -> `cycle_gate.evaluate()` exactly as before.
+    """
+
+    def __init__(self, result: RoleRunResult, *, reason: str, model: ResolvedModel):
+        super().__init__(reason)
+        self.result = result
+        self.reason = reason
+        self.model = model
+
+
 @dataclass
 class CycleResult:
     verdict: str  # "PASS" | "PASS_WITH_NOTES" | "FAIL" | "ABORT" | "INCONCLUSIVE"
@@ -147,6 +169,8 @@ def run_role(
     scope: str = "large",
     label: str | None = None,
     files: list[str] | None = None,
+    tracker: agent_dispatch.DispatchTracker | None = None,
+    tracker_key: str | None = None,
 ) -> RoleRunResult:
     """Dispatch one role once via this project's own agent dispatcher
     (`reasona.agent.dispatch`), replacing `legacy run` on a one-step
@@ -193,6 +217,38 @@ def run_role(
     was dropped from this signature entirely in PR 9
     (docs/plans/01-native-agent-provider.md), once every caller stopped
     passing it.
+
+    `tracker`, when given, is the caller's own long-lived
+    `agent_dispatch.DispatchTracker` -- passed straight through to
+    `agent_dispatch.run_role(tracker=..., tracker_key=...)` so the per-role
+    consecutive-empty streak `DispatchKind.MODEL_UNAVAILABLE`'s "second
+    consecutive empty" trigger needs actually survives across dispatches.
+    `run_pr_cycle()` holds ONE tracker for a unit's whole life and binds it
+    onto every dispatch it makes (see that function's own docstring);
+    omitting `tracker` here (the default) is what makes
+    `agent_dispatch.run_role()` build a throwaway one-shot tracker instead,
+    so a caller that only ever makes a single dispatch of a given role
+    (`gh_pr`/`gh_review`, a bare unit test) keeps today's behavior -- every
+    dispatch reads as a first offense, and `MODEL_UNAVAILABLE` can still
+    fire from a marker match, just never from the streak.
+
+    `tracker_key`, when given, REPLACES `file_key` (`label or role`) as the
+    streak identity `agent_dispatch.run_role()` records against -- it never
+    touches `raw_output_path`/`log_path`/`RoleRunResult.role`, which stay
+    keyed by `file_key` exactly as before. This split matters because
+    `file_key` alone is not a reliable identity: `_dispatch_reviewer_set()`
+    is the ONE loop both the FULL review fan-out (`review_all`) and the
+    BOUNDED recheck fan-out (`recheck_all`) call, so a review cycle's first
+    reviewer and a LATER recheck cycle's first reviewer both dispatch under
+    the bare label `"reviewer"` even though they are two independently
+    resolved models (`resolved["review"]` vs `resolved["recheck"]`) --
+    sharing one streak would let an empty dispatch from one and an empty
+    dispatch from the other add up to a false `MODEL_UNAVAILABLE`, with the
+    abort blaming whichever model happened to run second. `run_pr_cycle()`
+    folds the dispatched `model`'s own identity into `tracker_key` for
+    exactly this reason (see that function's own docstring); omitting it
+    here (the default) falls back to `file_key`, unchanged for every other
+    caller.
     """
     del scope, title, files
     # ABSOLUTE, always. The agent runs inside a per-task git worktree, so a
@@ -215,6 +271,7 @@ def run_role(
         role=role,
         prompt=_build_role_description(prompt, raw_output_path, role),
         model=model, workdir=workdir, log_path=log_path,
+        tracker=tracker, tracker_key=(tracker_key or file_key),
     )
 
     if guard_before is not None:
@@ -226,6 +283,33 @@ def run_role(
                 raw_output_path=raw_output_path,
                 error_detail=guard_result.detail,
             )
+
+    # PR 4's classification (`reasona.agent.dispatch.classify_dispatch`)
+    # is the hard blocker -- a marker match or a second consecutive empty
+    # dispatch on this role -- checked BEFORE the ordinary missing-output
+    # path below so it is never mistaken for an ordinary TRANSIENT ERROR
+    # that `cycle_gate` would retry within the stage budget. A TRANSIENT
+    # classification (or no classification at all, e.g. a test double)
+    # falls straight through to that existing path unchanged.
+    if dispatch.classification is not None and (
+        dispatch.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE
+    ):
+        marker = dispatch.classification.marker or (
+            f"{dispatch.classification.consecutive_empty} consecutive empty/unparseable dispatches"
+        )
+        reason = (
+            f"model unavailable for role {role!r} ({model.adapter}:{model.model}:{model.effort}): "
+            f"{marker}"
+        )
+        raise ModelUnavailableAbort(
+            RoleRunResult(
+                role=file_key, cycle=cycle,
+                review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                raw_output_path=raw_output_path,
+                error_detail=reason,
+            ),
+            reason=reason, model=model,
+        )
 
     if not raw_output_path.is_file():
         return RoleRunResult(
@@ -363,6 +447,116 @@ def _build_recheck_prompt(recheck_profile_prompt: str, findings) -> str:
     )
 
 
+def _dispatch_reviewer_set(
+    *,
+    workdir: Path,
+    pr_title: str,
+    prompt: str,
+    models: list[ResolvedModel],
+    title_suffix: str,
+    rundir: Path,
+    cycle: int,
+    run_role_fn,
+) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
+    """Dispatch every element of `models` sequentially against the SAME
+    `prompt` -- the one loop both the FULL review fan-out (`review_all`)
+    and the BOUNDED recheck fan-out (`recheck_all`) use (`multi-roles`,
+    decided (ii)); a single-element list degenerates to today's one
+    dispatch automatically.
+
+    An element whose `adapter` is `"ocr"` keeps its own `ocr_reviewer`
+    role/label -- `finding_adapter` branches on the role to read ocr's
+    JSON output instead of the `||` text contract, and `cycles.jsonl` rows
+    recorded under that name have to stay comparable with the ones the old
+    hardcoded OCR co-reviewer wrote. Every other element is numbered
+    `reviewer`/`reviewer_2`/... in the order it appears in `models`, same
+    as before this function existed. Multiple `ocr` elements (unlikely,
+    but the grammar does not forbid it) get the same treatment:
+    `ocr_reviewer`/`ocr_reviewer_2`/....
+
+    Evidence correction (`_correct_incomplete_evidence`) runs for every
+    NON-ocr element right after its own dispatch, same as the FULL review
+    loop always did -- ocr never got that round even under the old
+    special-cased path (it returns JSON, not the `||` text contract), so
+    this keeps that exactly unchanged rather than extending it. Passes this
+    element's own per-reviewer `label` through as that call's `label` too
+    -- two independently-resolved reviewers both dispatch under the bare
+    `role="reviewer"`, so without the distinct label their correction
+    dispatches would collide on both the raw-output/log file path (this
+    function's own two reviewers, same cycle) and -- since a FULL review
+    cycle's first reviewer and a BOUNDED recheck cycle's first reviewer
+    ALSO share this same bare label -- the file path could theoretically
+    collide across the two fan-outs too, except a bounded cycle's number is
+    always strictly greater than the full cycle it followed, so the
+    `-c{cycle}` suffix already keeps those apart; only the
+    `DispatchTracker` streak KEY needed a separate fix for that half, see
+    `run_pr_cycle()`'s own `tracker_key` wiring below.
+
+    Returns `(dispatched, correction_results)` -- `dispatched` pairs each
+    `RoleRunResult` with the `ResolvedModel` it ran under (for `_log()`ing
+    the REAL resolved model, never a literal `"default"`); `correction_results`
+    are the evidence-correction dispatches, kept separate so the caller
+    decides where they land in `role_results`.
+    """
+    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+    correction_results: list[RoleRunResult] = []
+    review_idx = 0
+    ocr_idx = 0
+    for model in models:
+        is_ocr = model.adapter == "ocr"
+        if is_ocr:
+            ocr_idx += 1
+            role = "ocr_reviewer"
+            label = "ocr_reviewer" if ocr_idx == 1 else f"ocr_reviewer_{ocr_idx}"
+        else:
+            review_idx += 1
+            role = "reviewer"
+            label = "reviewer" if review_idx == 1 else f"reviewer_{review_idx}"
+        r = run_role_fn(
+            workdir=workdir, role=role, label=label,
+            title=f"{pr_title} -- {title_suffix} c{cycle}" + (f" [{label}]" if label != "reviewer" else ""),
+            prompt=prompt, model=model, rundir=rundir, cycle=cycle,
+        )
+        dispatched.append((r, model))
+        if not is_ocr:
+            correction_results.extend(_correct_incomplete_evidence(
+                workdir=workdir, pr_title=pr_title, role="reviewer",
+                findings=r.review_result.must_fix, model=model,
+                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                label=label,
+            ))
+    return dispatched, correction_results
+
+
+def _record_reviewer_set(
+    *,
+    workdir: Path,
+    log_workdir: Path,
+    stage_name: str,
+    cycle: int,
+    dispatched_count: int,
+    resolved_count: int,
+) -> None:
+    """`cycles.jsonl` cannot otherwise tell a merged verdict over every
+    configured `review_all` reviewer apart from one over a BOUNDED cycle's
+    smaller `recheck_all` fan-out -- both look like an ordinary "review"
+    dispatch row per reviewer. Only the SMALLER case is worth a dedicated
+    row: it is the one a later reader could otherwise mistake for a
+    complete cycle, and it is expected on every BOUNDED cycle by design
+    (`recheck_all` is usually shorter than `review_all`), not an anomaly.
+    """
+    if dispatched_count >= resolved_count:
+        return
+    cycles_log.record_decision(
+        workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="review", cycle=cycle,
+        action="reviewer_set_smaller",
+        reason=(
+            f"dispatched {dispatched_count}/{resolved_count} resolved reviewers this cycle -- "
+            "not the full configured review_all set"
+        ),
+    )
+
+
 def _build_evidence_correction_prompt(finding: Finding) -> str:
     """worker.md -> *Incomplete evidence*: a MUST_FIX missing contract/
     scenario/fix is never silently downgraded to ADVISORY -- instead the
@@ -409,6 +603,7 @@ def _correct_incomplete_evidence(
     rundir: Path,
     cycle: int,
     run_role_fn,
+    label: str | None = None,
 ) -> list[RoleRunResult]:
     """worker.md -> *Incomplete evidence*: once per MUST_FIX finding missing
     contract/scenario/fix, re-query before this cycle's findings ever reach
@@ -426,7 +621,24 @@ def _correct_incomplete_evidence(
     module docstring on why session reuse is out of scope) -- so this is a
     FRESH dispatch on the same model instead -- the closest available
     approximation, not a literal session resume.
+
+    `label`, when given, replaces the bare `role` as the prefix for this
+    call's own dispatch label (`{label}-evidence-correction-{idx}`) --
+    that label is also the `agent_dispatch.DispatchTracker` key
+    (`run_role()`'s `file_key = label or role`). `_dispatch_reviewer_set()`
+    dispatches every `review_all`/`recheck_all` element under the SAME bare
+    `role="reviewer"` but a DISTINCT per-element label
+    (`"reviewer"`/`"reviewer_2"`/...) -- passing that label through here is
+    what keeps two independently-resolved reviewer models' correction
+    dispatches on two SEPARATE streaks (and two separate raw-output/log
+    files) instead of accidentally sharing one `"reviewer-evidence-
+    correction-1"` key, which let an empty dispatch from one model and an
+    empty dispatch from a completely different one add up to the same
+    `MODEL_UNAVAILABLE` streak. Defaults to `role` for every other caller
+    (bugbot/compliance), which dispatch at most once per cycle and have no
+    such collision to avoid.
     """
+    label_prefix = label or role
     dispatches: list[RoleRunResult] = []
     idx = 0
     for finding in findings:
@@ -434,7 +646,7 @@ def _correct_incomplete_evidence(
             continue
         idx += 1
         result = run_role_fn(
-            workdir=workdir, role=role, label=f"{role}-evidence-correction-{idx}",
+            workdir=workdir, role=role, label=f"{label_prefix}-evidence-correction-{idx}",
             title=f"{pr_title} -- evidence correction c{cycle} [{idx}]",
             prompt=_build_evidence_correction_prompt(finding),
             model=model, rundir=rundir, cycle=cycle,
@@ -568,13 +780,24 @@ def _run_dev_fix(
     the caller's own `_safe_recheck_route()` diff against the (now
     reverted) HEAD already reports "nothing changed" on its own, which is
     the correct downstream signal.
+    `label` distinguishes a plain fix dispatch from an escalated one
+    (`"backend"` vs `"backend-escalated"`) -- both otherwise dispatch under
+    the bare `role="backend"`, and without a distinct label they would
+    share one `agent_dispatch.DispatchTracker` streak key across cycles.
+    An empty dispatch from the DEFAULT dev model in one cycle and an empty
+    dispatch from a completely different ESCALATED model in a later cycle
+    are not the same model failing twice -- collapsing them onto one key
+    would let that pair alone declare `MODEL_UNAVAILABLE` and misattribute
+    it to whichever model happened to run second.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
         effort=dev_model.effort, source="cycle_gate:escalated",
     )
     result = run_role_fn(
-        workdir=workdir, role="backend", title=f"{pr_title} -- fix c{cycle}",
+        workdir=workdir, role="backend",
+        label="backend" if escalated_model is None else "backend-escalated",
+        title=f"{pr_title} -- fix c{cycle}",
         prompt=_build_fix_prompt(pr_title, findings, ci_command=ci_fast_command), model=model, rundir=rundir, cycle=cycle,
         files=files,
     )
@@ -710,6 +933,49 @@ def run_pr_cycle(
     rundir = Path(rundir)
     stage_name = stage_name or _slug(pr_title)
 
+    # PR 4's `MODEL_UNAVAILABLE` classification only fires from a marker
+    # match OR the SECOND CONSECUTIVE empty/unparseable dispatch on the
+    # same role -- the latter needs a `DispatchTracker` that survives
+    # across every dispatch this unit makes, not a fresh one per call
+    # (`agent_dispatch.run_role()` builds a throwaway one when `tracker` is
+    # omitted, so the streak could never advance past 1 and the "second
+    # consecutive empty" trigger was unreachable on the real dispatch path).
+    # Bound here, once, for the unit's whole review+scan life -- and ONLY
+    # onto the real production `run_role`: a caller that already
+    # substitutes its own `run_role_fn` (every test in this project) owns
+    # its own dispatch behavior and never declared a `tracker` parameter.
+    #
+    # The streak KEY is `label or role` folded together with the dispatched
+    # model's own `agent:model:effort` identity (`run_role()`'s own
+    # `tracker_key` docstring), not the bare `label or role` alone --
+    # `_dispatch_reviewer_set()` is the ONE loop both the FULL review
+    # fan-out (`review_all`) and the BOUNDED recheck fan-out (`recheck_all`)
+    # call, so a review cycle's first reviewer and a LATER recheck cycle's
+    # first reviewer both dispatch under the bare label "reviewer" even
+    # though they are two independently resolved models (`resolved
+    # ["review"]` vs `resolved["recheck"]`). Keying purely by `label`/
+    # `role` (as an earlier version of this wiring did) let an empty
+    # dispatch from one and an empty dispatch from the other add up to one
+    # shared streak and a false `MODEL_UNAVAILABLE`, blaming whichever
+    # model happened to run second. The model identity is folded in HERE,
+    # not by changing what `label` itself is -- every file name,
+    # `RoleRunResult.role`, and `cycles.jsonl` row still keys off the bare
+    # `label`/`role` exactly as before; only the streak identity changes.
+    if run_role_fn is run_role:
+        _tracker = agent_dispatch.DispatchTracker()
+
+        def run_role_fn(
+            *, workdir, role, title, prompt, model, rundir, cycle,
+            scope="large", label=None, files=None,
+        ):
+            key = label or role
+            return run_role(
+                workdir=workdir, role=role, title=title, prompt=prompt, model=model,
+                rundir=rundir, cycle=cycle, scope=scope, label=label, files=files,
+                tracker=_tracker,
+                tracker_key=f"{key}:{model.adapter}:{model.model}:{model.effort}",
+            )
+
     # B-5: resolved ONCE per cycle, not per fix dispatch -- a plain read of
     # two small YAML files, cheap enough that re-resolving it per dispatch
     # would only be waste, not a correctness concern either way.
@@ -792,6 +1058,21 @@ def run_pr_cycle(
 
     resuming_into_scan = bool(progress) and progress.get("phase") == "scan"
 
+    # The operator's own configured review fan-out size -- constant for the
+    # unit's whole life, unlike `dispatched`'s per-cycle count below.
+    # `_record_reviewer_set()` compares every review-stage cycle's actual
+    # dispatch count against THIS, so a BOUNDED cycle's smaller
+    # `recheck_all` fan-out is distinguishable in `cycles.jsonl` from a
+    # FULL cycle's complete `review_all` one.
+    resolved_review_count = len(resolved.get("review_all") or [resolved["review"]])
+    # Which stage a `ModelUnavailableAbort` interrupted -- the exception
+    # itself carries no stage, since `run_role()` (where it is raised) has
+    # no notion of review vs. scan. Flipped to "scan" once the review loop
+    # below finishes cleanly; read only by the `except` clause at the end
+    # of this `try`.
+    stage_at_abort = "review"
+    review_cycles_used = 0
+
     def _snapshot(*, phase: str, review_cycle: int, route: str, pending_confirm: list[Finding],
                   scan_cycle: int, scope_suffix: str) -> None:
         _checkpoint(
@@ -832,65 +1113,59 @@ def run_pr_cycle(
             convergent: set[str] = set()
             scope_exceeded = False
             if bounded:
-                # The cheap bounded re-check never fans out to multiple
-                # reviewers or the OCR co-reviewer -- it exists specifically
-                # to re-confirm a small, already-identified set of findings
-                # cheaply, not to re-open full independent review.
-                model = resolved["recheck"]
-                result = run_role_fn(
-                    workdir=workdir, role="reviewer",
-                    title=f"{pr_title} -- recheck c{cycle}",
+                # The cheap bounded re-check exists to re-confirm a small,
+                # already-identified set of findings cheaply, not to re-open
+                # full independent review -- `recheck_all` (>=1, `multi-roles`
+                # decided (ii)) is normally shorter than `review_all`, and a
+                # single configured recheck reviewer degenerates to today's
+                # one dispatch automatically.
+                rechecks = resolved.get("recheck_all") or [resolved["recheck"]]
+                dispatched, correction_results = _dispatch_reviewer_set(
+                    workdir=workdir, pr_title=pr_title,
                     prompt=_build_recheck_prompt(recheck_profile_prompt, pending_confirm),
-                    model=model, rundir=rundir, cycle=cycle,
-        )
-                role_results.append(result)
-                _log("review", cycle, result, model)
-                role_results.extend(_correct_incomplete_evidence(
-                    workdir=workdir, pr_title=pr_title, role="reviewer",
-                    findings=result.review_result.must_fix, model=model,
+                    models=rechecks, title_suffix="recheck",
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                ))
+                )
+                role_results.extend(correction_results)
+                for r, m in dispatched:
+                    role_results.append(r)
+                    _log("review", cycle, r, m)
+                _record_reviewer_set(
+                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, cycle=cycle,
+                    dispatched_count=len(dispatched), resolved_count=resolved_review_count,
+                )
+                result = RoleRunResult(
+                    role="review", cycle=cycle,
+                    review_result=merge(*(r.review_result for r, _ in dispatched)),
+                    raw_output_path=dispatched[0][0].raw_output_path,
+                )
             else:
                 # FULL route: every reviewer in `resolved["review_all"]`
                 # (>=1, `--review` is dev-ralf's one repeatable role flag)
                 # dispatches against the SAME prompt, sequentially -- the
                 # same "several roles, one merged verdict" shape the scan
                 # cycle already uses for bugbot+compliance, just applied to
-                # independent reviewers instead of distinct roles. The OCR
-                # co-reviewer (`,ocr` marker on any dispatched reviewer,
-                # see model_config.ResolvedModel.ocr) joins the same fan-out
-                # as one more dispatch, per adapters/ocr.py's own design
-                # ("run OCR as an ADDITIONAL reviewer beside the primary
-                # one, merging both verdicts through finding_adapter.merge").
+                # independent reviewers instead of distinct roles. An `ocr`
+                # reviewer (an ordinary `review_all` element whose adapter is
+                # `"ocr"`, from a `,ocr` marker the operator wrote) joins the
+                # same fan-out as one more dispatch, per adapters/ocr.py's own
+                # design ("run OCR as an ADDITIONAL reviewer beside the
+                # primary one, merging both verdicts through
+                # finding_adapter.merge") -- no special case needed for it.
                 reviewers = resolved.get("review_all") or [resolved["review"]]
-                dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
-                for idx, reviewer_model in enumerate(reviewers):
-                    label = "reviewer" if idx == 0 else f"reviewer_{idx + 1}"
-                    r = run_role_fn(
-                        workdir=workdir, role="reviewer", label=label,
-                        title=f"{pr_title} -- review c{cycle}" + (f" [{label}]" if idx else ""),
-                        prompt=review_profile_prompt, model=reviewer_model, rundir=rundir, cycle=cycle,
-                        )
-                    dispatched.append((r, reviewer_model))
-                    role_results.extend(_correct_incomplete_evidence(
-                        workdir=workdir, pr_title=pr_title, role="reviewer",
-                        findings=r.review_result.must_fix, model=reviewer_model,
-                        rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                    ))
-                if resolved.get("review_ocr_requested"):
-                    ocr_model = ResolvedModel(
-                        role="ocr_reviewer", model="default", adapter="ocr",
-                        effort="high", source="review:,ocr",
-                    )
-                    r = run_role_fn(
-                        workdir=workdir, role="ocr_reviewer", label="ocr_reviewer",
-                        title=f"{pr_title} -- review c{cycle} [ocr_reviewer]",
-                        prompt=review_profile_prompt, model=ocr_model, rundir=rundir, cycle=cycle,
-                        )
-                    dispatched.append((r, ocr_model))
+                dispatched, correction_results = _dispatch_reviewer_set(
+                    workdir=workdir, pr_title=pr_title, prompt=review_profile_prompt,
+                    models=reviewers, title_suffix="review",
+                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                )
+                role_results.extend(correction_results)
                 for r, m in dispatched:
                     role_results.append(r)
                     _log("review", cycle, r, m)
+                _record_reviewer_set(
+                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, cycle=cycle,
+                    dispatched_count=len(dispatched), resolved_count=resolved_review_count,
+                )
                 merged_result = merge(*(r.review_result for r, _ in dispatched))
                 result = RoleRunResult(
                     role="review", cycle=cycle, review_result=merged_result,
@@ -970,6 +1245,7 @@ def run_pr_cycle(
                       scan_cycle=0, scope_suffix="")
 
         review_cycles_used = progress["review_cycle"] if resuming_into_scan else cycle
+        stage_at_abort = "scan"
         if not resuming_into_scan:
             # Review just reached "pass" -- checkpoint the phase boundary so an
             # interruption between here and the scan loop's first dispatch
@@ -1115,6 +1391,21 @@ def run_pr_cycle(
             verdict="PASS", stage="scan", reason="review + bug/compliance scan clean",
             review_cycles=review_cycles_used, scan_cycles=cycle, role_results=role_results,
             budget=budget, recurrence=recurrence,
+        )
+    except ModelUnavailableAbort as exc:
+        # The hard blocker (PR 4's classification): unwound straight out of
+        # whichever dispatch raised it -- the fan-out loop it interrupted,
+        # `_correct_incomplete_evidence`'s own loop, or `_run_dev_fix` --
+        # without ever reaching another `run_role_fn()` call. Logged here,
+        # once, since every raising site skipped its own `_log()` call on
+        # the way out.
+        role_results.append(exc.result)
+        _log(stage_at_abort, exc.result.cycle, exc.result, exc.model)
+        return CycleResult(
+            verdict="ABORT", stage=stage_at_abort, reason=exc.reason,
+            review_cycles=(review_cycles_used if stage_at_abort == "scan" else exc.result.cycle),
+            scan_cycles=(exc.result.cycle if stage_at_abort == "scan" else 0),
+            role_results=role_results,
         )
     finally:
         # Regenerated from the records this cycle just appended, so the NEXT

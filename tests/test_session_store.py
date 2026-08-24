@@ -1,0 +1,228 @@
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import pytest
+
+from reasona import session_store
+
+PLAN = "testplan"
+
+
+def _save(tmp_path, stage_name="pr-1", role="review", index=1, session_id="sess-1"):
+    session_store.save_session(
+        tmp_path, PLAN, stage_name, role, index, session_id,
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+
+def test_session_is_none_by_default(tmp_path):
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_session_roundtrips_for_the_same_key(tmp_path):
+    _save(tmp_path)
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)
+    assert entry["session_id"] == "sess-1"
+    assert entry["tool"] == "claude"
+    assert entry["model"] == "claude:sonnet:high"
+    assert entry["warmed_at"] == "2026-08-25T00:00:00Z"
+
+
+def test_two_reviewer_indices_on_one_role_keep_separate_ids(tmp_path):
+    _save(tmp_path, role="review", index=1, session_id="sess-1")
+    _save(tmp_path, role="review", index=2, session_id="sess-2")
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)["session_id"] == "sess-1"
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 2)["session_id"] == "sess-2"
+
+
+def test_two_roles_on_one_unit_keep_separate_ids(tmp_path):
+    _save(tmp_path, role="review", index=1, session_id="sess-review")
+    _save(tmp_path, role="dev", index=1, session_id="sess-dev")
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)["session_id"] == "sess-review"
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "dev", 1)["session_id"] == "sess-dev"
+
+
+def test_two_units_keep_separate_ids(tmp_path):
+    _save(tmp_path, stage_name="pr-1", session_id="sess-pr1")
+    _save(tmp_path, stage_name="pr-2", session_id="sess-pr2")
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)["session_id"] == "sess-pr1"
+    assert session_store.load_session(tmp_path, PLAN, "pr-2", "review", 1)["session_id"] == "sess-pr2"
+
+
+def test_a_resaved_key_overwrites_rather_than_merges(tmp_path):
+    _save(tmp_path, session_id="sess-old")
+    _save(tmp_path, session_id="sess-new")
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)["session_id"] == "sess-new"
+
+
+def test_concurrent_saves_of_different_keys_all_survive(tmp_path):
+    """Regression for the read-modify-write race on a single shared
+    `sessions.json`: PR 5 warms every reviewer/recheck index of a unit
+    concurrently, so four `save_session()` calls for four different
+    indices can land at the same instant. Before the per-key-file split,
+    this reproduced 40/40 trials with three of the four entries silently
+    dropped."""
+    indices = range(1, 9)
+    with ThreadPoolExecutor(max_workers=len(indices)) as pool:
+        futures = [
+            pool.submit(_save, tmp_path, "pr-1", "review", i, f"sess-{i}")
+            for i in indices
+        ]
+        for future in as_completed(futures):
+            future.result()
+
+    for i in indices:
+        entry = session_store.load_session(tmp_path, PLAN, "pr-1", "review", i)
+        assert entry is not None, f"index {i} lost its entry"
+        assert entry["session_id"] == f"sess-{i}"
+
+
+def test_store_path_is_resolved_under_the_target_repository_regardless_of_cwd(tmp_path):
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    cwd = os.getcwd()
+    os.chdir(elsewhere)
+    try:
+        session_store.save_session(
+            str(workdir), PLAN, "pr-1", "review", 1, "sess-1",
+            tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z",
+        )
+    finally:
+        os.chdir(cwd)
+
+    expected = workdir / ".reasona" / "log" / "dev" / PLAN / "pr-1" / "sessions" / "review-1.json"
+    assert expected.is_file()
+    assert session_store.load_session(workdir, PLAN, "pr-1", "review", 1)["session_id"] == "sess-1"
+
+
+def test_session_entry_path_is_namespaced_by_plan_then_stage_then_key(tmp_path):
+    assert session_store.session_entry_path(tmp_path, "my-plan", "pr-3", "review", 2) == (
+        tmp_path / ".reasona" / "log" / "dev" / "my-plan" / "pr-3" / "sessions" / "review-2.json"
+    )
+
+
+def test_clear_removes_exactly_one_units_entries(tmp_path):
+    _save(tmp_path, stage_name="pr-1", session_id="sess-pr1")
+    _save(tmp_path, stage_name="pr-2", session_id="sess-pr2")
+
+    session_store.clear(tmp_path, PLAN, ["pr-1"])
+
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+    assert session_store.load_session(tmp_path, PLAN, "pr-2", "review", 1)["session_id"] == "sess-pr2"
+
+
+def test_clear_does_not_touch_a_different_plan(tmp_path):
+    session_store.save_session(
+        tmp_path, "plan-a", "pr-1", "review", 1, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+    session_store.clear(tmp_path, PLAN, ["pr-1"])  # a different (unrelated) plan
+
+    assert session_store.load_session(tmp_path, "plan-a", "pr-1", "review", 1)["session_id"] == "sess-1"
+
+
+def test_clear_on_a_never_written_store_does_not_raise(tmp_path):
+    session_store.clear(tmp_path, PLAN, ["pr-1", "pr-2"])  # nothing to clear -- must not raise
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the directory mode this test relies on")
+def test_clear_that_removes_nothing_raises_rather_than_reporting_success(tmp_path):
+    """`clear()` tolerates only the never-warmed unit. A removal that
+    actually fails must surface: a `--restart` whose clear silently kept
+    its entries would resume the very conversations the restart exists to
+    discard, and the caller would have no way to know."""
+    _save(tmp_path, stage_name="pr-1", session_id="sess-pr1")
+    sessions = session_store.session_dir(tmp_path, PLAN, "pr-1")
+    sessions.chmod(0o500)  # readable and listable, but its entries cannot be unlinked
+    try:
+        with pytest.raises(PermissionError):
+            session_store.clear(tmp_path, PLAN, ["pr-1"])
+        assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1)["session_id"] == "sess-pr1"
+    finally:
+        sessions.chmod(0o700)
+
+
+def test_a_missing_store_reads_as_absent(tmp_path):
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_a_corrupt_entry_reads_as_absent(tmp_path):
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    path.parent.mkdir(parents=True)
+    path.write_text("{not valid json")
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_an_undecodable_entry_reads_as_absent(tmp_path):
+    """On-disk corruption (or a hand-edit saved in a non-UTF-8 encoding)
+    fails in `read_text()`, before `json.loads()` runs, so it raises
+    `UnicodeDecodeError` rather than `JSONDecodeError`. It is the same
+    "warm fresh" case as any other unreadable entry and must not escape
+    to the caller as an exception."""
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'\xff\xfe{"session_id": "sess-1"}')
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_a_wrong_shape_entry_reads_as_absent(tmp_path):
+    """A structurally corrupt entry (valid JSON, but not an object -- a
+    hand-edit or a future format change) must not be handed back verbatim:
+    a bare string has no `["session_id"]` and would raise in the caller
+    instead of triggering a fresh warmup."""
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps("sess-1"))
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_an_entry_missing_session_id_reads_as_absent(tmp_path):
+    """A dict entry missing the `session_id` key entirely (a hand-edit that
+    dropped the line, or a future format change) still passes the bare
+    `isinstance(data, dict)` check -- handed back verbatim it would raise
+    `KeyError` in the caller instead of triggering a fresh warmup."""
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"tool": "claude", "model": "m", "warmed_at": "x"}))
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_an_entry_with_a_null_session_id_reads_as_absent(tmp_path):
+    """`{"session_id": null}` must not hand the caller `None` disguised as
+    a real id -- that would look like a successful lookup and skip the
+    warmup a real session never had."""
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"session_id": None}))
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 1) is None
+
+
+def test_a_read_for_an_unknown_key_returns_none_not_a_default(tmp_path):
+    _save(tmp_path, role="review", index=1)
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "review", 2) is None
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "scan", 1) is None
+    assert session_store.load_session(tmp_path, PLAN, "pr-9", "review", 1) is None
+
+
+def test_no_prompt_or_role_output_present_anywhere_in_the_file(tmp_path):
+    session_store.save_session(
+        tmp_path, PLAN, "pr-1", "review", 1, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    path = session_store.session_entry_path(tmp_path, PLAN, "pr-1", "review", 1)
+    raw = path.read_text()
+    data = json.loads(raw)
+    assert set(data) == {"session_id", "tool", "model", "warmed_at"}
+    assert "prompt" not in raw.lower()
+    assert "output" not in raw.lower()
+
+
+def test_no_stray_temp_files_survive_a_save(tmp_path):
+    _save(tmp_path)
+    names = {p.name for p in session_store.session_dir(tmp_path, PLAN, "pr-1").iterdir()}
+    assert names == {"review-1.json"}

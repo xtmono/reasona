@@ -1,0 +1,200 @@
+"""Per-plan, per-unit, per-role, per-reviewer-index session-id store -- lets
+a warmed provider session (`reasona/agent/warmup.py`) be resumed on
+every later dispatch of that role instead of being warmed again on each
+cycle, and lets a resumed run (a plain re-run of the same command) reuse
+the session a killed or restarted process already paid for.
+
+**Anchored the same way `ledger.py` is, for the same reason.** Both must
+survive a driver restart, so both live under
+`<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/` -- the target
+repository the run operates on, never the installed package's own
+location. Nothing here computes that root independently; `_unit_dir()`
+below is the same path shape as `ledger.unit_dir()`.
+
+**A separate module and a separate file, not more fields on
+`ledger.json`.** The two have different lifetimes and different owners.
+`ledger.json` is per-unit progress the scheduler writes at terminal
+transitions; a session id is written once at warmup and read on every
+cycle after, and belongs to a role (and, for a fanned-out role, one
+reviewer among several) rather than to the unit's own progress. The plan
+half has its own `state.py` and no ledger at all, and both halves need a
+session store, which is what settles it as its own module.
+
+**The key is `(plan_name, stage_name, role, index)`, not
+`(plan_name, stage_name, role)`.** Several reviewers can run one role
+(`review`, `recheck`) at once, each its own conversation -- the sources
+give each of them "its own session id and tmpfile namespace" -- so the
+index is part of the key from the start rather than bolted on once a
+second reviewer shows up.
+
+**One file per key, not one shared `sessions.json` for the whole unit.**
+PR 5 warms every reviewer/recheck index of a unit concurrently (the
+existing fan-out already runs them in one process,
+`reasona/pr_cycle.py`'s `ThreadPoolExecutor`), so `save_session()` for
+two different keys of the same unit can run at the same instant. A single
+shared file would need a read-modify-write per save, and two concurrent
+read-modify-writes on the same file race: each reads before the other's
+write lands, so the last `write_text()` wins and silently drops every
+other saver's entry -- reproduced directly with four concurrent indices
+losing three of their four ids. Splitting storage to
+`<stage_name>/sessions/<role>-<index>.json` removes the shared state
+entirely: two different keys are two different files, so two concurrent
+savers never touch the same inode and there is nothing left to race.
+(Two saves of the *same* key racing is not a case this store needs to
+arbitrate -- one role/index pair has exactly one warmup per unit.)
+
+**Each entry file is written atomically.** `_write_entry()` writes to a
+temp file in the same directory and `os.replace()`s it over the real
+path, so a crash mid-write leaves either the old entry or the new one,
+never a truncated file -- and, since every key already has its own file,
+a torn write can now only ever cost that one key's entry, not the whole
+unit's session table.
+
+**What gets stored, and why nothing else does.** Just the session id and
+enough provenance to make sense of the file by hand: the tool, the
+resolved model, and when it was warmed. Never the prompt and never the
+role's output -- those already live in that unit's own
+`<role>-c<cycle>.raw.txt`, and duplicating them here would make this file
+exactly the thing a reviewer has to re-read to trust, instead of a small
+lookup table.
+
+**A missing or structurally corrupt entry reads as absent, never
+raises.** A lost session costs one extra warmup; treating a read failure
+as fatal would cost the whole run for a file that only ever holds a cache
+of something re-derivable. "Corrupt" covers every way the file can fail
+to yield a usable entry: bytes that are not valid UTF-8 (which fail in
+`read_text()`, before `json.loads()` is ever reached), text that is not
+valid JSON, JSON that parses but is not an object (e.g. a bare string
+from a hand-edit or a future format change), and an object that IS valid
+JSON but has no usable `session_id` -- the key missing entirely (a
+hand-edit that dropped the line) or present as `null`/an empty string.
+That last case matters as much as the others: a `dict` with no
+`session_id` still passes `isinstance(data, dict)`, and handing it back
+verbatim would raise `KeyError` in the caller, while `{"session_id":
+null}` would hand back `None` disguised as a real id instead of
+triggering a fresh warmup. In every case `load_session()` returns `None`
+rather than raising or handing the caller something that fails on
+`entry["session_id"]` or resumes a session that was never actually
+warmed. The module never writes such a file itself -- `json.dumps()`
+emits ASCII by default and `save_session()` always writes a non-empty
+string -- so the case this absorbs is external corruption, not its own
+output.
+
+**`clear()` exists for `--restart`.** Without an explicit clear, a
+restarted run would resume conversations that remember a plan revision
+the restart exists to discard. It takes a list of stage names for the
+same reason `ledger.clear()` does: `cli.py`'s restart path already calls
+`ledger.clear(workdir, plan_name, [u.stage_name for u in units])` once
+per run, and this is meant to sit right next to it.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+from pathlib import Path
+
+
+def _unit_dir(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
+    return Path(workdir) / ".reasona" / "log" / "dev" / plan_name / stage_name
+
+
+def session_dir(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
+    """`<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/` --
+    alongside that unit's `ledger.json`, so `ls` on a unit's directory
+    still shows everything that happened in it. One file per `(role,
+    index)` key lives under here; see the module docstring for why."""
+    return _unit_dir(workdir, plan_name, stage_name) / "sessions"
+
+
+def session_entry_path(
+    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int,
+) -> Path:
+    return session_dir(workdir, plan_name, stage_name) / f"{role}-{index}.json"
+
+
+def _read_entry(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (UnicodeDecodeError, json.JSONDecodeError, OSError):
+        # `UnicodeDecodeError` comes from `read_text()` and fires before
+        # `json.loads()` runs at all, so it needs naming separately from
+        # `JSONDecodeError` -- an entry file holding non-UTF-8 bytes is
+        # corruption to absorb, not an error to propagate into the caller.
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("session_id"), str) or not data["session_id"]:
+        return None
+    return data
+
+
+def _write_entry(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".tmp-session-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(data, indent=2, sort_keys=True))
+        os.replace(tmp_name, path)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+
+def save_session(
+    workdir: str | Path,
+    plan_name: str,
+    stage_name: str,
+    role: str,
+    index: int,
+    session_id: str,
+    *,
+    tool: str,
+    model: str,
+    warmed_at: str,
+) -> None:
+    """Record the session id warmed for `(role, index)` in this unit,
+    overwriting any earlier entry for the same key -- a fresh warmup after
+    an explicit `clear()` is expected to replace, not merge with, whatever
+    was there before. Writes only the one file this key owns, so a
+    concurrent `save_session()` for a different `(role, index)` in the
+    same unit never contends with this one."""
+    path = session_entry_path(workdir, plan_name, stage_name, role, index)
+    _write_entry(path, {
+        "session_id": session_id,
+        "tool": tool,
+        "model": model,
+        "warmed_at": warmed_at,
+    })
+
+
+def load_session(
+    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int,
+) -> dict | None:
+    """The stored entry for `(role, index)` in this unit, or `None` when
+    there is none yet, the file is missing, or the file is unreadable or
+    corrupt in any way -- undecodable bytes, invalid JSON, JSON that is
+    not an object, and an object with no usable `session_id` alike. Every
+    one of those is "warm fresh", never a caller-visible error."""
+    return _read_entry(session_entry_path(workdir, plan_name, stage_name, role, index))
+
+
+def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
+    """Wipe every listed unit's session entries for this plan -- `--restart`
+    uses this, alongside `ledger.clear()`, so a restarted run warms fresh
+    sessions instead of resuming conversations about a superseded plan
+    revision. A unit not in `stage_names` is left untouched.
+
+    A unit that was never warmed has no `sessions/` directory, and that is
+    an ordinary case rather than a failure, so `FileNotFoundError` alone is
+    tolerated. Every other removal failure (a permission error, say) is
+    raised: it means the caller asked for a clear and did not get one, and
+    a `--restart` that silently kept its old sessions would resume the very
+    conversations the restart exists to discard."""
+    for name in stage_names:
+        try:
+            shutil.rmtree(session_dir(workdir, plan_name, name))
+        except FileNotFoundError:
+            pass

@@ -75,6 +75,13 @@ Design rationale for every decision below: `docs/ARCHITECTURE.md`.
 Working V0, live end-to-end verified (per-unit worktree → cycle-0 → review
 → scan → ship → gh-pr → gh-review → squash-merge, real agents and cost).
 
+A role's conversation now persists across cycles: a warmup dispatch runs
+once before that role's first cycle to mint a session
+(`reasona/agent/warmup.py`), and every later cycle resumes it instead
+of starting fresh (`reasona/session_store.py` persists the id). See
+`docs/INSTALL.md` for the per-tool table and `docs/ARCHITECTURE.md` for
+the decision history.
+
 ```bash
 uv run --extra test pytest tests/
 ```
@@ -91,6 +98,7 @@ reasona/
     runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
     providers/                   one module per CLI tool -- pure argv construction + result extraction
     dispatch.py                  single entry point: build argv, run, return exit code + diagnostics
+    warmup.py                    one-time per-role dispatch that mints a resumable session before its first cycle
     role_prompt.py               cycle-0 / fix-cycle task-body generators for the dev role
     env.py                       env-var filtering for a spawned agent process
     worktree_guard.py            reverts a step's worktree mutation (reset --hard + clean -fd), classifies the whole step INCONCLUSIVE
@@ -115,6 +123,7 @@ reasona/
   open_decisions.py                the Open Decisions Gate -- refuses an undecided plan entry before any dispatch
   squash.py                        squash message builder + guard
   ledger.py                         per-plan, per-unit resume state
+  session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
   plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py

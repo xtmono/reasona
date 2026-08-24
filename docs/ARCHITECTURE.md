@@ -1693,6 +1693,7 @@ single module owning this layout:
 
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/plan.yaml     this unit's compiled cycle-0 plan
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/ledger.json   dev-dispatched flag + progress + terminal outcome + PR-url/issue-number hints
+    <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/<role>-<index>.json   one warmed session id per (role, index), reused across cycles
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/<role>-c<cycle>.raw.txt  raw per-role output, same as before
 
 **Cycle-0 dispatch is tracked per unit, not once for the whole plan.** `dev_already_dispatched()`/
@@ -3714,6 +3715,46 @@ wrote this section, lists `--model` and `--provider` among its flags and no
 effort/thinking/reasoning flag of any kind -- confirming the `docs/INSTALL.md` §2.1 effort table's
 `ocr` row (no effort parameter) against the tool itself rather than the port source's own
 transcription of it.
+
+## 3.39 Session reuse — the decision history, and why `ONE-SHOT` still holds
+
+§3.38's table (`session-reuse` row) already records the outcome; this section is the fuller record
+the plan that implemented it asked for, since the outcome alone loses the reasoning that made it
+worth doing and the reasoning behind the one thing that visibly did NOT change.
+
+**Decision history.** Plan 01 (`docs/plans/01-native-agent-provider.md`, `## Open decisions (human)`,
+`session-reuse`) originally answered (i) — "leave it out of this scope and keep single-shot", on the
+grounds that this project reassembles the whole context into the prompt on every cycle, so (its own
+words) "there is no live session to reuse". `docs/plans/01-1-model-spec-parser.md` (§*Plan 01's
+decisions*) is where that answer was revised: "**`session-reuse`: (i) → (iii).**" — plan 01's own
+option (iii), "include it in this plan", reinterpreted as "yes, do it", with the actual work (provider
+session flags, a warmup stage, somewhere to persist the ids) explicitly handed to a sibling plan
+rather than done there. `docs/plans/01-2-session-reuse.md` is that sibling, and is what implemented
+it — the provider `build_command`/`build_warmup_command` pairs (`docs/INSTALL.md` §2.1.1 has the
+per-tool table), `reasona/agent/warmup.py`, `reasona/session_store.py`, and
+`agent.dispatch.resolve_session()`.
+
+**The evidence.** Appendix A.1.1 above cites plan-ralf's own measurement of the cost of NOT reusing a
+session, back when this project's plan half (`reasona/plan/`) was still `reasona-plan`, running
+on the former framework's batch dispatch: "a fresh final review timed out; the same final **resumed** returned
+PASS in 213s." At the
+time, the fix was to restate context as prompt text instead of resuming a session, because the former framework's
+`legacy run` had no session to resume at all. Once this project's own provider layer replaced
+the former framework (§3.37) and each provider could carry a real `--resume`/`--conversation`/`exec resume`
+flag, that same measurement became the argument FOR paying the warmup cost rather than continuing to
+restate context every cycle — the 213s-vs-timeout gap is the same gap `docs/plans/01-2-session-reuse.md`
+cites as its own motivating evidence.
+
+**Why `ONE-SHOT` in `role_preamble`'s COMMON block is unchanged.** A reader who knows both facts at
+once — sessions are now resumed across cycles, AND every role-shaped prompt still opens with "ONE-SHOT.
+This session cannot be woken again. Anything you leave unfinished gets no second turn." — may read
+that as a contradiction. It is not: the clause bounds ONE DISPATCH (one turn, one process lifetime),
+never the underlying conversation. A resumed session is still a fresh one-shot PROCESS per cycle —
+it must finish its own turn, cannot delegate, and cannot wait for a later wakeup, exactly as before;
+what differs is only that the process resuming that session's provider flag (`--resume`, `--session`,
+`exec resume`, ...) starts with the model's own memory of its prior turns already loaded, the same way
+a human picking up a saved conversation still has to finish whatever they say in one sitting. Nothing
+in `role_preamble.py` changed for this plan, and nothing needed to.
 
 ## 4. Directory structure
 

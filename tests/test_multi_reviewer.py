@@ -122,8 +122,14 @@ def test_any_reviewer_must_fix_blocks_the_merged_verdict(tmp_path, rust_dev_prom
 
 
 def test_ocr_marker_dispatches_the_ocr_reviewer_once(tmp_path, rust_dev_prompts):
+    # `ResolvedModel` no longer carries an `ocr` field (e705296 moved
+    # `,ocr`-marker parsing off `model_config.resolve_all()` entirely) --
+    # `pr_cycle.run_pr_cycle`'s own OCR co-reviewer branch still reads the
+    # `review_ocr_requested` dict key directly, unchanged, so that key is
+    # still the correct lever to drive this test through the SAME dispatch
+    # code (`pr_cycle.py`'s `if resolved.get("review_ocr_requested"):`).
     resolved = dict(_RESOLVED_BASE)
-    resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag", ocr=True)]
+    resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag")]
     resolved["review_ocr_requested"] = True
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),
@@ -143,7 +149,7 @@ def test_ocr_marker_dispatches_the_ocr_reviewer_once(tmp_path, rust_dev_prompts)
 
 def test_no_ocr_marker_does_not_dispatch_ocr(tmp_path, rust_dev_prompts):
     resolved = dict(_RESOLVED_BASE)
-    resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag", ocr=False)]
+    resolved["review_all"] = [ResolvedModel("review", "sonnet", "claude", "high", "flag")]
     resolved["review_ocr_requested"] = False
     fn, calls = _recording_role_fn({
         "reviewer": parse_text_contract(PASS_TEXT),

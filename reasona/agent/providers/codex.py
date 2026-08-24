@@ -20,9 +20,57 @@ import json
 
 from reasona.agent.runner import Mode
 
-from .base import ExecSpec, Provider
+from .base import ExecSpec, Provider, redact_json_lines
 
 BINARY = "codex"
+
+#: `item` types whose payload the ROLE authored or pulled in: its own
+#: message, its reasoning, the commands it ran and their output, the patches
+#: it applied, and the tool calls it made. An `error` item is the tool's own
+#: report and is never redacted -- that is the one this scan exists to read.
+_ROLE_ITEM_TYPES = (
+    "agent_message",
+    "reasoning",
+    "command_execution",
+    "file_change",
+    "patch_apply",
+    "mcp_tool_call",
+    "todo_list",
+    "web_search",
+)
+
+#: Payload keys carried by those items, across the shapes codex uses for
+#: them: `text` for a message or a reasoning block, `command` and its
+#: `aggregated_output`/`output` for a shell call (source code a role grepped
+#: can quote a marker word), `arguments`/`result` for a tool call,
+#: `changes`/`diff` for a patch, `query` for a `web_search` item, and
+#: `items` for a `todo_list` item -- a role's own todo text ("add rate
+#: limit handling") is exactly the kind of self-quoted marker word this
+#: redaction exists to strip, and without this key it survives untouched.
+_ROLE_AUTHORED_ITEM_KEYS = (
+    "text",
+    "command",
+    "aggregated_output",
+    "output",
+    "arguments",
+    "result",
+    "changes",
+    "diff",
+    "query",
+    "items",
+)
+
+
+def _redact_event(event: dict) -> dict:
+    """One JSONL event with the role's own words removed and the tool's own
+    left intact.
+    """
+    item = event.get("item")
+    if not isinstance(item, dict) or item.get("type") not in _ROLE_ITEM_TYPES:
+        return event
+    kept = dict(event)
+    kept["item"] = {k: v for k, v in item.items() if k not in _ROLE_AUTHORED_ITEM_KEYS}
+    return kept
 
 
 class CodexProvider(Provider):
@@ -63,3 +111,6 @@ class CodexProvider(Provider):
                 if item.get("type") == "agent_message":
                     result = item.get("text") or result
         return result
+
+    def diagnostic_text(self, raw_output: str) -> str:
+        return redact_json_lines(raw_output, _redact_event)

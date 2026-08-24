@@ -1,10 +1,11 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from reasona.agent import dispatch
 from reasona.agent.env import filtered_env
-from reasona.agent.runner import Mode
+from reasona.agent.runner import DONE_MARKER_PREFIX, Mode
 from reasona.model_config import ResolvedModel
 
 
@@ -138,6 +139,8 @@ def test_missing_output_file_is_reported_as_an_error_not_a_silent_success(tmp_pa
     )
     assert not result.ok
     assert "no output" in result.stderr_tail
+    assert result.classification.kind == dispatch.DispatchKind.TRANSIENT
+    assert result.classification.consecutive_empty == 1
 
 
 def test_nonzero_exit_still_returns_a_normal_result_with_the_log_tail(tmp_path):
@@ -171,6 +174,22 @@ def test_default_retry_count_is_zero():
     assert dispatch.DEFAULT_MAX_RETRIES == 0
 
 
+def test_an_unopted_in_caller_runs_exactly_once_on_failure(tmp_path):
+    calls = {"n": 0}
+
+    class _AlwaysFails:
+        def __call__(self, cmd, **kwargs):
+            calls["n"] += 1
+            Path(kwargs["outfile"]).write_text("fail\n")
+            return 1
+
+    dispatch.run_role_with_retry(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
+    )
+    assert calls["n"] == 1
+
+
 def test_retry_never_changes_the_model_across_attempts(tmp_path):
     seen_models = []
 
@@ -183,7 +202,7 @@ def test_retry_never_changes_the_model_across_attempts(tmp_path):
     spy = _ModelSpy()
     model = _model(model="opus", adapter="claude", effort="high")
     result = dispatch.run_role_with_retry(
-        max_retries=2,
+        max_retries=2, sleep_fn=lambda seconds: None,
         role="reviewer", prompt="hi", model=model,
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
     )
@@ -203,9 +222,512 @@ def test_retry_stops_as_soon_as_a_dispatch_succeeds(tmp_path):
             return 0 if calls["n"] == 2 else 1
 
     result = dispatch.run_role_with_retry(
-        max_retries=5,
+        max_retries=5, sleep_fn=lambda seconds: None,
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_EventuallyOk(),
     )
     assert result.ok
     assert calls["n"] == 2
+
+
+# ---- retry backoff ---------------------------------------------------------
+
+
+def test_backoff_runs_between_attempts_not_before_or_after(tmp_path):
+    events = []
+
+    class _AlwaysFails:
+        def __call__(self, cmd, **kwargs):
+            events.append("dispatch")
+            Path(kwargs["outfile"]).write_text("fail\n")
+            return 1
+
+    dispatch.run_role_with_retry(
+        max_retries=2, sleep_fn=lambda seconds: events.append(("sleep", seconds)),
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
+    )
+    assert events == [
+        "dispatch", ("sleep", dispatch.RETRY_BACKOFF_SECONDS),
+        "dispatch", ("sleep", dispatch.RETRY_BACKOFF_SECONDS),
+        "dispatch",
+    ]
+
+
+def test_no_retry_means_no_backoff(tmp_path):
+    slept = []
+    spy = _Spy(rc=0)
+    dispatch.run_role_with_retry(
+        max_retries=0, sleep_fn=lambda seconds: slept.append(seconds),
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    assert slept == []
+
+
+# ---- dispatch classification ------------------------------------------------
+
+
+_HEALTHY_LOG = (
+    "Role report\n"
+    "This dispatch completed its assignment and wrote its findings to the "
+    "expected output file without incident, well past the empty-log floor.\n"
+    f"\n{DONE_MARKER_PREFIX} 0 ===\n"
+)
+
+_MARKER_TEXTS = [
+    "out_of_credits",
+    '"overageStatus":"rejected"',
+    "overageDisabledReason",
+    "usage limit",
+    "rate limit",
+    "quota",
+]
+
+
+def test_classify_a_normal_dispatch_as_completed(tmp_path):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(_HEALTHY_LOG)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize("marker_text", _MARKER_TEXTS)
+def test_classify_each_named_marker_as_model_unavailable_verbatim(tmp_path, marker_text):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"tool error: {marker_text} -- dispatch aborted\n{DONE_MARKER_PREFIX} 1 ===\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == marker_text
+
+
+def test_classify_auth_401_and_403_as_model_unavailable(tmp_path):
+    for code, log_name in (("401", "a.log"), ("403", "b.log")):
+        log_path = tmp_path / log_name
+        log_path.write_text(f"HTTP {code} from upstream\n{DONE_MARKER_PREFIX} 1 ===\n")
+        classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+        assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+        assert classification.marker == f"HTTP {code}"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "HTTP 401 from upstream",
+        "HTTP/1.1 401 from upstream",
+        "status 401 returned",
+        "status code 401 returned",
+        "401 Unauthorized",
+        "401 Forbidden",
+    ],
+)
+def test_classify_401_with_real_http_auth_context_as_model_unavailable(tmp_path, message):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"{message}\n{DONE_MARKER_PREFIX} 1 ===\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker in message
+
+
+@pytest.mark.parametrize(
+    "harmless_line",
+    [
+        # claude/codex's own `usage` field, surfaced verbatim to a
+        # plain-transcript provider's scan (or surviving JSON-provider
+        # redaction, which drops role-authored TEXT, never numeric
+        # metadata) -- a dispatch that happened to use exactly 401 output
+        # tokens or 403 input tokens must never be misread as an auth
+        # failure.
+        '"usage":{"input_tokens":12,"output_tokens":401}',
+        '"usage":{"input_tokens":403,"output_tokens":12}',
+        # a grep/rg-style match line
+        "dispatch.py:401: def run_role(",
+        "dispatch.py:403: def run_role_with_retry(",
+        # a Python traceback frame
+        '  File "dispatch.py", line 403, in run_role',
+        # a diff hunk header
+        "@@ -401,6 +403,8 @@ def run_role():",
+    ],
+)
+def test_classify_a_bare_401_or_403_integer_is_not_model_unavailable(tmp_path, harmless_line):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(
+        "Role report\n"
+        "This dispatch completed its assignment without incident.\n"
+        f"{harmless_line}\n"
+        f"{DONE_MARKER_PREFIX} 0 ===\n"
+    )
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_quota_inside_an_ordinary_word_is_not_model_unavailable(tmp_path):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(
+        "Role report\n"
+        "This dispatch completed its assignment without incident.\n"
+        "A blockquotation of the relevant RFC section follows below.\n"
+        f"{DONE_MARKER_PREFIX} 0 ===\n"
+    )
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_a_first_essentially_empty_log_as_transient_with_count_one(tmp_path):
+    # An essentially-empty log feeds the SAME per-role streak as a missing
+    # log -- this is the path a real dispatch actually produces (`runner.run`
+    # always creates `outfile`), so it is what makes the streak reachable in
+    # practice rather than only via the defensive missing-file branch.
+    tracker = dispatch.DispatchTracker()
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"\n{DONE_MARKER_PREFIX} 0 ===\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, tracker=tracker)
+    assert classification.kind == dispatch.DispatchKind.TRANSIENT
+    assert classification.consecutive_empty == 1
+
+
+def test_classify_a_second_consecutive_essentially_empty_log_as_model_unavailable_with_count_two(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"\n{DONE_MARKER_PREFIX} 0 ===\n")
+    dispatch.classify_dispatch(role="reviewer", log_path=log_path, tracker=tracker)
+    second = dispatch.classify_dispatch(role="reviewer", log_path=log_path, tracker=tracker)
+    assert second.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert second.consecutive_empty == 2
+
+
+def test_classify_a_first_empty_dispatch_as_transient_with_count_one(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    classification = dispatch.classify_dispatch(
+        role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker,
+    )
+    assert classification.kind == dispatch.DispatchKind.TRANSIENT
+    assert classification.consecutive_empty == 1
+
+
+def test_classify_a_second_consecutive_empty_dispatch_as_model_unavailable_with_count_two(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+    second = dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+    assert second.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert second.consecutive_empty == 2
+
+
+def test_classify_counter_is_keyed_per_role(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+    other_role = dispatch.classify_dispatch(role="dev", log_path=tmp_path / "missing.log", tracker=tracker)
+    assert other_role.kind == dispatch.DispatchKind.TRANSIENT
+    assert other_role.consecutive_empty == 1
+
+
+def test_classify_different_tracker_keys_under_the_same_role_do_not_share_a_streak(tmp_path):
+    # `pr_cycle.py`'s multi-reviewer FULL route dispatches several
+    # concurrently-configured reviewers all under `role="reviewer"` but a
+    # distinct `label` each (`"reviewer"`, `"reviewer_2"`, ...) -- the
+    # SAME shape its own ledger keys by (`file_key = label or role`,
+    # `pr_cycle.py:205`). Without `tracker_key`, an empty dispatch from
+    # one reviewer's model plus an empty dispatch from a wholly different
+    # one would together trip the 2nd-consecutive-empty trigger even
+    # though neither model individually failed twice.
+    tracker = dispatch.DispatchTracker()
+    first = dispatch.classify_dispatch(
+        role="reviewer", tracker_key="reviewer", log_path=tmp_path / "missing.log", tracker=tracker,
+    )
+    second = dispatch.classify_dispatch(
+        role="reviewer", tracker_key="reviewer_2", log_path=tmp_path / "missing.log", tracker=tracker,
+    )
+    assert first.kind == dispatch.DispatchKind.TRANSIENT
+    assert first.consecutive_empty == 1
+    assert second.kind == dispatch.DispatchKind.TRANSIENT
+    assert second.consecutive_empty == 1
+
+    # A SECOND empty dispatch under the SAME `tracker_key` -- not the same
+    # bare `role` -- is what actually reaches MODEL_UNAVAILABLE.
+    third = dispatch.classify_dispatch(
+        role="reviewer", tracker_key="reviewer", log_path=tmp_path / "missing.log", tracker=tracker,
+    )
+    assert third.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert third.consecutive_empty == 2
+
+
+def test_run_role_tracker_key_defaults_to_the_bare_role(tmp_path):
+    # Omitting `tracker_key` (today's only call shape -- this PR wires up
+    # no long-lived tracker of its own) keeps recording under the bare
+    # `role`, exactly as before this fix.
+    tracker = dispatch.DispatchTracker()
+
+    class _AlwaysEmpty:
+        def __call__(self, cmd, **kwargs):
+            Path(kwargs["outfile"]).write_text(f"\n{DONE_MARKER_PREFIX} 1 ===\n")
+            return 1
+
+    dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysEmpty(), tracker=tracker,
+    )
+    second = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c1.log", run_process_fn=_AlwaysEmpty(), tracker=tracker,
+    )
+    assert second.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert second.classification.consecutive_empty == 2
+
+
+def test_classify_a_role_that_answers_resets_its_own_count(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+
+    healthy = tmp_path / "healthy.log"
+    healthy.write_text(_HEALTHY_LOG)
+    answered = dispatch.classify_dispatch(role="reviewer", log_path=healthy, tracker=tracker)
+    assert answered.kind == dispatch.DispatchKind.COMPLETED
+    assert answered.consecutive_empty == 0
+
+    again = dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+    assert again.kind == dispatch.DispatchKind.TRANSIENT
+    assert again.consecutive_empty == 1
+
+
+def test_classify_marker_match_preserves_the_logs_own_casing(tmp_path):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"RATE LIMIT exceeded, aborting\n{DONE_MARKER_PREFIX} 1 ===\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "RATE LIMIT"
+
+
+def test_marker_match_does_not_touch_the_empty_streak_counter(tmp_path):
+    # A marker match (worker.md's credit/quota/auth row) and the
+    # empty-dispatch streak (worker.md's 2nd-consecutive-empty row) are
+    # different triggers -- a log with real content plus a marker word is
+    # not "empty" for the streak's purposes, so it must neither advance
+    # nor reset that counter. The streak here still reaches 2 across
+    # dispatches 1 and 3, proving dispatch 2 (a marker match) left it
+    # untouched rather than resetting it back to 0.
+    tracker = dispatch.DispatchTracker()
+    missing = tmp_path / "missing.log"
+    dispatch.classify_dispatch(role="reviewer", log_path=missing, tracker=tracker)
+
+    marker_log = tmp_path / "marker.log"
+    marker_log.write_text(f"tool error: quota exceeded, aborting the dispatch entirely\n{DONE_MARKER_PREFIX} 1 ===\n")
+    marker_classification = dispatch.classify_dispatch(role="reviewer", log_path=marker_log, tracker=tracker)
+    assert marker_classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert marker_classification.marker == "quota"
+    assert marker_classification.consecutive_empty == 0
+
+    third = dispatch.classify_dispatch(role="reviewer", log_path=missing, tracker=tracker)
+    assert third.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert third.consecutive_empty == 2
+
+
+# A reviewer's OWN finding text legitimately says "the endpoint enforces no
+# rate limit". Inside claude's `--output-format stream-json` that text
+# reaches the SAME raw log this module scans (not a separate artifact file
+# this module never opens), and it reaches it through THREE different event
+# shapes -- each covered by its own test below, because the fix that only
+# handled the first one regressed twice on the other two.
+_REPORT_TEXT = (
+    "MUST_FIX:\n"
+    "- [MEDIUM] api/routes.py:12 rate_limit_missing\n"
+    "  || contract: the endpoint enforces no rate limit\n"
+    "  || scenario: a client can call it without bound\n"
+    "  || fix: add a rate limit middleware\n\n"
+    "VERDICT: FAIL\n"
+)
+
+
+def _write_stream(log_path, events, rc=0):
+    log_path.write_text(
+        "\n".join(json.dumps(e) for e in events) + f"\n{DONE_MARKER_PREFIX} {rc} ===\n"
+    )
+    return log_path
+
+
+def test_classify_excludes_a_report_echoed_as_both_assistant_text_and_result(tmp_path):
+    # Shape 1: claude writes the final answer TWICE -- once as the
+    # `assistant` text block that produced it, once again in the terminal
+    # `result` event. Removing a single positional occurrence leaves the
+    # other one in the scan's view.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": _REPORT_TEXT}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": _REPORT_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_excludes_a_report_written_through_a_write_tool_call(tmp_path):
+    # Shape 2: the findings prose goes out as a `Write` tool call's
+    # `input.content`, and the final answer is only a short summary --
+    # so `extract_result()` never sees the report text at all.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "toolu_1", "name": "Write",
+            "input": {"file_path": "/tmp/review.md", "content": _REPORT_TEXT},
+        }]}},
+        {"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "toolu_1", "content": "File created successfully.",
+        }]}},
+        {"type": "result", "subtype": "success", "result": "Wrote the review to /tmp/review.md."},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_excludes_source_code_a_role_read_through_a_tool_result(tmp_path):
+    # Shape 3: the marker word is in neither the role's answer nor its
+    # tool call, but in a file the role READ -- ordinary source code that
+    # happens to say `quota`, returned as a `tool_result` block. Nothing
+    # about it is a dispatch-level failure.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "toolu_2", "name": "Read",
+            "input": {"file_path": "billing/limits.py"},
+        }]}},
+        {"type": "user", "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "toolu_2",
+            "content": "if usage > project.quota:\n    raise Denied('over budget')",
+        }]}},
+        {"type": "result", "subtype": "success", "result": "Read billing/limits.py; no findings."},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_still_catches_a_marker_in_a_system_event(tmp_path):
+    # The three exclusions above must not swallow a REAL tool-level
+    # marker that appears in an event the role did not author.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "error", "error": "usage limit reached for this account"},
+        {"type": "result", "subtype": "success", "result": "Reviewed the diff, no findings."},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "usage limit"
+
+
+def test_classify_still_catches_a_marker_in_a_failed_result_event(tmp_path):
+    # An aborted run reports its own reason in the SAME `result` field a
+    # successful run echoes the answer in -- `is_error` is what separates
+    # the two, so the exclusion must be conditional on it.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "init"},
+        {"type": "result", "subtype": "error_during_execution", "is_error": True,
+         "result": "Claude AI usage limit reached|1735689600"},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "usage limit"
+
+
+def test_classify_still_catches_a_marker_in_non_json_output(tmp_path):
+    # A tool that dies before emitting well-formed events writes plain
+    # text to the same log. An unparseable line is kept in the scan
+    # target precisely so this case stays visible.
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(
+        json.dumps({"type": "system", "subtype": "init"})
+        + "\nfatal: request failed with HTTP 403 (authentication rejected)\n"
+        + f"{DONE_MARKER_PREFIX} 1 ===\n"
+    )
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "HTTP 403"
+
+
+@pytest.mark.parametrize("adapter", ["agy", "cursor", "ocr", "omp", "opencode"])
+def test_classify_scans_the_whole_log_of_a_plain_transcript_provider(tmp_path, adapter):
+    # These providers write a plain transcript, so their ENTIRE log is
+    # diagnostic surface and nothing is excluded from the scan. The
+    # earlier fix derived the exclusion by subtracting `extract_result()`,
+    # which for these providers returns essentially the whole log --
+    # emptying the scan target and disabling marker detection outright.
+    log_path = tmp_path / f"{adapter}-c0.log"
+    log_path.write_text(
+        f"{adapter}: starting session\n"
+        "ERROR: out_of_credits -- your account balance is exhausted, aborting\n"
+        f"{DONE_MARKER_PREFIX} 1 ===\n"
+    )
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "out_of_credits"
+
+
+def test_classify_excludes_a_codex_agent_message_but_keeps_an_error_item(tmp_path):
+    log_path = _write_stream(tmp_path / "own.log", [
+        {"type": "thread.started", "thread_id": "t1"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": _REPORT_TEXT}},
+        {"type": "turn.completed"},
+    ])
+    own = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert own.kind == dispatch.DispatchKind.COMPLETED
+
+    error_log = _write_stream(tmp_path / "err.log", [
+        {"type": "item.completed", "item": {"type": "error", "message": "rate limit exceeded"}},
+    ], rc=1)
+    tool_error = dispatch.classify_dispatch(role="reviewer", log_path=error_log, adapter="codex")
+    assert tool_error.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert tool_error.marker == "rate limit"
+
+
+def test_classify_with_an_unknown_adapter_falls_back_to_the_whole_log(tmp_path):
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(f"tool error: out_of_credits, aborting\n{DONE_MARKER_PREFIX} 1 ===\n")
+    classification = dispatch.classify_dispatch(
+        role="reviewer", log_path=log_path, adapter="not-a-real-tool",
+    )
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "out_of_credits"
+
+
+def test_classify_with_no_adapter_given_scans_the_whole_log(tmp_path):
+    # `adapter=None` (the default) means "no provider context" -- the scan
+    # target is the untouched log, matching `run_role()`'s own behaviour
+    # before this fix for any caller that predates passing `adapter`.
+    log_path = tmp_path / "r-c0.log"
+    log_path.write_text(json.dumps({"type": "result", "result": "quota"}) + f"\n{DONE_MARKER_PREFIX} 0 ===\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path)
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "quota"
+
+
+def test_run_role_attaches_classification_and_nonzero_exit_with_content_is_still_completed(tmp_path):
+    spy = _Spy(rc=1, outfile_text=_HEALTHY_LOG)
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    assert not result.ok
+    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_run_role_with_retry_does_not_consult_classification_to_decide_disposition(tmp_path):
+    # Every attempt here is an essentially-empty log -- by the 3rd attempt
+    # (2nd consecutive on this role's shared tracker) that is
+    # MODEL_UNAVAILABLE by classification, yet `run_role_with_retry` still
+    # runs all `max_retries` attempts regardless -- disposition belongs to
+    # the caller (PR 5, PR 6), never to this module.
+    calls = {"n": 0}
+
+    class _AlwaysEmpty:
+        def __call__(self, cmd, **kwargs):
+            calls["n"] += 1
+            Path(kwargs["outfile"]).write_text(f"\n{DONE_MARKER_PREFIX} 1 ===\n")
+            return 1
+
+    result = dispatch.run_role_with_retry(
+        max_retries=2, sleep_fn=lambda seconds: None, tracker=dispatch.DispatchTracker(),
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysEmpty(),
+    )
+    assert calls["n"] == 3
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert result.classification.consecutive_empty == 3

@@ -9,21 +9,26 @@ colliding with a previous dispatch's leftover one); PR 9
 none of them needed it anymore.
 
 The role's real output is still a file, exactly as before -- this module's
-own `DispatchResult` carries only the process's exit code and a diagnostic
-tail, never the role's answer. What a dispatched role WRITES as its actual
-output continues to be whatever the caller's prompt (built by
-`reasona.agent.role_prompt`, PR 3) asked it to write; this module has
-no opinion on that file's location or contents.
+own `DispatchResult` carries only the process's exit code, a diagnostic
+tail, and a `DispatchClassification` of the raw log, never the role's
+answer. What a dispatched role WRITES as its actual output continues to be
+whatever the caller's prompt (built by `reasona.agent.role_prompt`,
+PR 3) asked it to write; this module has no opinion on that file's location
+or contents, and its classification never reads it either.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+import time
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
 from reasona import role_preamble
 from reasona.agent import budget as budget_mod
 from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
+from reasona.agent.providers.base import UnknownProviderError
 from reasona.agent.runner import run as run_process
 from reasona.model_config import ResolvedModel
 
@@ -55,10 +60,280 @@ DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 #: later, because none was ever added.
 DEFAULT_MAX_RETRIES = 0
 
+#: `worker.md:129`: "short backoff between" repeated attempts on the same
+#: role/diff. A module constant, not a per-call argument -- no caller has
+#: a reason to dispatch against a rate limit any faster or slower than
+#: another, and `run_role_with_retry()` is the only place that loops.
+RETRY_BACKOFF_SECONDS = 2.0
+
 
 def role_dispatch_timeout(role: str) -> int:
     """The per-role dispatch timeout `run_role()` uses when none is given."""
     return DEV_ROLE_DISPATCH_TIMEOUT_SECONDS if role in DEV_SHAPED_ROLES else ROLE_DISPATCH_TIMEOUT_SECONDS
+
+
+class DispatchKind(str, Enum):
+    """The source's three-way split for a dispatch outcome (`worker.md`'s
+    own failure-contract table), collapsed to what this module -- which
+    only ever sees the raw process result and its log, never a role's
+    parsed RESULT block -- can actually determine on its own:
+
+    - a healthy dispatch, whatever its exit code (`finding_adapter`'s
+      RESULT-block parse, PR 5/PR 6, decides pass/fail from here);
+    - a missing or essentially-empty log, the first time on this role --
+      one-off, `role_status: INCONCLUSIVE`'s own trigger, never a finding;
+    - an exhaustion/auth marker (immediate, independent of the streak
+      below), OR a second consecutive missing/essentially-empty dispatch
+      on the same role -- the source's HARD BLOCKER: never routes through
+      retry/escalation.
+
+    Classifying is all this module does. Nothing here halts a run or
+    swaps a model -- that disposition belongs to the caller (PR 5, PR 6).
+    """
+
+    COMPLETED = "COMPLETED"
+    TRANSIENT = "TRANSIENT"
+    MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
+
+
+def _http_status_pattern(code: str) -> re.Pattern[str]:
+    """`code` (401/403), but only with real HTTP/auth context around it --
+    never a bare integer.
+
+    A word-bounded `\\b401\\b`/`\\b403\\b` alone matches ANY standalone 401
+    or 403, and those numbers show up constantly outside an auth failure:
+    claude's own `usage.output_tokens`/`usage.input_tokens` field (a
+    dispatch that happened to use exactly 401 tokens), a `grep`-style
+    `file.py:401:` line, a Python traceback `line 403,`, a diff hunk
+    header `@@ -401,6 +403,8 @@` -- all present verbatim in a role's own
+    tool output on `_scan_target()`'s provider-narrowed view for a
+    plain-transcript provider, or in numeric metadata a JSON-line
+    provider's redaction never touches (it drops role-authored TEXT, not
+    numeric fields). `MODEL_UNAVAILABLE` is a hard blocker that never
+    routes through retry (see `DispatchKind`'s own docstring), so a false
+    match here halts an otherwise-healthy run. Requiring one of the forms
+    an actual HTTP/auth failure is reported in -- `HTTP 401`,
+    `HTTP/1.1 401`, `status 401`, `status code 401`, `401 Unauthorized`,
+    `401 Forbidden` -- closes that without narrowing the exhaustion
+    markers above, which are already specific strings.
+    """
+    return re.compile(
+        rf"http/?\d?(?:\.\d)?\s+{code}\b"
+        rf"|\bstatus(?:\s+code)?\s*:?\s*{code}\b"
+        rf"|\b{code}\s+(?:unauthorized|forbidden)\b",
+        re.IGNORECASE,
+    )
+
+
+#: The exhaustion/auth markers `worker.md` names, verbatim, scanned
+#: case-insensitively against the raw log `run_role()` already writes.
+#: That log carries the role's own words too -- its report artifact is a
+#: separate file this module has no path to, but the transcript of the
+#: role writing it is right here -- so the scan runs against
+#: `_scan_target()`'s provider-narrowed view of the log rather than the
+#: whole of it. `401`/`403` require actual HTTP/auth context (see
+#: `_http_status_pattern()`) so a bare integer -- a token count, a line
+#: number, a diff hunk boundary -- never false-positives.
+_MARKER_PATTERNS = [
+    re.compile(re.escape(marker), re.IGNORECASE)
+    for marker in (
+        "out_of_credits",
+        '"overageStatus":"rejected"',
+        "overageDisabledReason",
+        "usage limit",
+        "rate limit",
+    )
+] + [
+    # Word-bounded so it never matches inside an ordinary word like
+    # "quotation" -- the other markers above are either multi-word
+    # phrases or distinctive enough not to need this.
+    re.compile(r"\bquota\b", re.IGNORECASE),
+    _http_status_pattern("401"),
+    _http_status_pattern("403"),
+]
+
+#: A log at or under this size can hold nothing but the done-marker line
+#: `runner.run()` always appends on its way out (`=== REASONA-AGENT DONE
+#: <rc> ===`, ~30 bytes) plus a little whitespace -- anything a role
+#: actually attempted writing exceeds it by a wide margin. Not zero,
+#: because the marker line itself is never absent (`runner.run()` opens
+#: `outfile` before doing anything else and writes the marker on every
+#: exit path). Fed into the SAME per-role streak as a missing log
+#: (`_empty_kind()`) rather than an immediate hard blocker on its own:
+#: this is the path a real dispatch actually produces -- `runner.run()`
+#: always creates `outfile` -- so it is what makes the streak's own
+#: 2nd-consecutive-empty trigger reachable in practice.
+ESSENTIALLY_EMPTY_LOG_BYTES = 100
+
+
+@dataclass
+class DispatchTracker:
+    """Per-role consecutive-TRANSIENT count, keyed by whatever string the
+    caller records under -- `run_role()`/`classify_dispatch()` default to
+    the bare `role` string, but a caller passing `tracker_key` (see those
+    functions) can key it the same way `pr_cycle.run_role()` keys its own
+    ledger: `file_key = label or role` (`pr_cycle.py:205`), not bare
+    `role` alone. That distinction matters once a caller holds one
+    long-lived tracker across a run -- the multi-reviewer FULL route
+    (`pr_cycle.py:868-873`) dispatches several concurrent reviewers all
+    under `role="reviewer"` but a distinct `label` each
+    (`"reviewer"`/`"reviewer_2"`/...), so keying by bare `role` would let
+    an empty dispatch from one reviewer's model and an empty dispatch
+    from a completely different one add up to the same streak, and a
+    healthy answer from any one of them reset it for all the others.
+
+    `run_role()`/`run_role_with_retry()` default to a fresh tracker per
+    call when none is given, which makes the per-role counter a no-op --
+    correct for this PR, which adds no call site that keeps one alive
+    across dispatches. A caller wiring up the real streak (PR 5, PR 6)
+    holds one instance for the life of a run, passes it on every call,
+    and passes `tracker_key=label or role` to match its own ledger.
+    """
+
+    consecutive_empty: dict[str, int] = field(default_factory=dict)
+
+    def record(self, key: str, *, empty: bool) -> int:
+        """Update `key`'s consecutive-empty count and return the new value.
+
+        A dispatch that is not empty resets the count to 0 -- the
+        source's own "a role that answers" case; nothing about a prior
+        streak survives it.
+        """
+        if empty:
+            self.consecutive_empty[key] = self.consecutive_empty.get(key, 0) + 1
+        else:
+            self.consecutive_empty[key] = 0
+        return self.consecutive_empty[key]
+
+
+@dataclass
+class DispatchClassification:
+    """What kind of outcome one dispatch was, plus the evidence for it."""
+
+    kind: DispatchKind
+    #: The exhaustion/auth marker's own matched text, verbatim, only when
+    #: `kind` is `MODEL_UNAVAILABLE` via the marker scan -- `worker.md`
+    #: requires the surfaced error to be the tool's own words. `None` for
+    #: every other trigger (missing output, an essentially-empty log,
+    #: two consecutive empties): there is no literal text to quote there.
+    marker: str | None = None
+    #: `role`'s consecutive-empty count AFTER this dispatch, from the
+    #: tracker this classification was computed against. 0 for a
+    #: COMPLETED dispatch (the streak it just reset).
+    consecutive_empty: int = 0
+
+
+def _scan_markers(log_text: str) -> str | None:
+    for pattern in _MARKER_PATTERNS:
+        match = pattern.search(log_text)
+        if match:
+            return match.group(0)
+    return None
+
+
+def _scan_target(log_text: str, adapter: str | None) -> str:
+    """The part of `log_text` the marker scan may read, per its provider.
+
+    The claude adapter's `--output-format stream-json` (and every other
+    provider's own JSONL/PTY transcript) writes the ENTIRE session to
+    `log_path`, not just tool-level diagnostics -- a reviewer's own
+    finding text quoting "rate limit" or "quota" as PART OF WHAT IT FOUND
+    reaches this same file and would otherwise be indistinguishable from
+    the tool itself reporting exhaustion.
+
+    Which half is which is a question only the provider can answer, so it
+    answers it: `Provider.diagnostic_text()` returns the tool-level
+    surface and nothing else. Deliberately NOT done by subtracting
+    `extract_result()`'s return value from the log -- for every
+    plain-transcript provider that return value is essentially the whole
+    log, so subtracting it leaves nothing to scan at all, and for a
+    JSON-line provider it is only ONE of the several places the role's
+    own words appear.
+
+    `adapter` is `None` for a bare `classify_dispatch()` call with no
+    provider context; that and an unknown adapter name both fall back to
+    scanning the untouched log, never raising.
+    """
+    if adapter is None:
+        return log_text
+    try:
+        provider = registry.get(adapter)
+    except UnknownProviderError:
+        return log_text
+    return provider.diagnostic_text(log_text)
+
+
+def _empty_kind(count: int) -> DispatchKind:
+    """`worker.md`'s own second trigger: a role's empty/unparseable
+    streak is TRANSIENT on the first dispatch and MODEL_UNAVAILABLE from
+    the second consecutive one on -- shared by every path that feeds the
+    same streak (a missing log, an essentially-empty one).
+    """
+    return DispatchKind.MODEL_UNAVAILABLE if count >= 2 else DispatchKind.TRANSIENT
+
+
+def _classify_log_text(
+    log_text: str, *, tracker_key: str, adapter: str | None, tracker: DispatchTracker,
+) -> DispatchClassification:
+    """The shared classification core, given `log_path`'s content already
+    read once -- `classify_dispatch()` reads it for a standalone caller;
+    `run_role()` reuses the read it already did for the log tail rather
+    than opening the same file twice.
+    """
+    marker = _scan_markers(_scan_target(log_text, adapter))
+    if marker is not None:
+        # An exhaustion/auth marker is its own immediate, independent
+        # signal (`worker.md`'s credit/quota/auth row) -- distinct from
+        # the empty/unparseable streak below, so it neither advances nor
+        # resets that counter. A log carrying a marker also has real
+        # content, so it was never "empty" in that row's own sense.
+        return DispatchClassification(DispatchKind.MODEL_UNAVAILABLE, marker=marker)
+
+    if len(log_text.strip().encode("utf-8")) <= ESSENTIALLY_EMPTY_LOG_BYTES:
+        count = tracker.record(tracker_key, empty=True)
+        return DispatchClassification(_empty_kind(count), consecutive_empty=count)
+
+    count = tracker.record(tracker_key, empty=False)
+    return DispatchClassification(DispatchKind.COMPLETED, consecutive_empty=count)
+
+
+def classify_dispatch(
+    *,
+    role: str,
+    log_path: Path,
+    adapter: str | None = None,
+    tracker: DispatchTracker | None = None,
+    tracker_key: str | None = None,
+) -> DispatchClassification:
+    """Classify one dispatch from its raw log alone -- no RESULT-block
+    parse, no knowledge of the role's own output artifact (which
+    `pr_cycle.py` reads from a wholly separate `raw_output_path`, not
+    this log).
+
+    `adapter`, when given (the resolved model's `adapter` string, e.g.
+    `"claude"`), excludes the role's own extracted answer from the
+    marker scan; see `_scan_target()`. `tracker` carries the per-role
+    consecutive-empty streak across calls; omitting it (the default)
+    scopes the streak to this one call, so every missing/empty dispatch
+    reads as a first offense. `tracker_key`, when given, is what the
+    streak is actually recorded under instead of the bare `role` --
+    `pr_cycle.py`'s own ledger keys a dispatch by `label or role`
+    (`pr_cycle.py:205`), not `role` alone, which matters the moment two
+    differently-labeled dispatches share one `role` (the multi-reviewer
+    FULL route's `"reviewer"`/`"reviewer_2"`/... under `role="reviewer"`,
+    `pr_cycle.py:868-873`); omitting it keeps today's exact behavior
+    (bare `role`), correct for this PR, which wires up no long-lived
+    tracker of its own.
+    """
+    tracker = tracker if tracker is not None else DispatchTracker()
+    key = tracker_key or role
+
+    if not log_path.is_file():
+        count = tracker.record(key, empty=True)
+        return DispatchClassification(_empty_kind(count), consecutive_empty=count)
+
+    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    return _classify_log_text(log_text, tracker_key=key, adapter=adapter, tracker=tracker)
 
 
 @dataclass
@@ -67,10 +342,17 @@ class DispatchResult:
     `legacy_dispatch.DispatchResult`'s own shape and its own reason for
     being this small: the role's actual output is a file the caller already
     knows the path to, never this object.
+
+    `classification` defaults to `None`, not a required field, so the
+    handful of call sites elsewhere in this project that already construct
+    a `DispatchResult` directly in tests (outside this module's own) keep
+    working unchanged -- this PR adds no call site of its own, per its own
+    rollback note.
     """
 
     returncode: int
     stderr_tail: str
+    classification: DispatchClassification | None = None
 
     @property
     def ok(self) -> bool:
@@ -98,12 +380,21 @@ def run_role(
     log_path: Path,
     timeout: int | None = None,
     run_process_fn=None,
+    tracker: DispatchTracker | None = None,
+    tracker_key: str | None = None,
 ) -> DispatchResult:
     """Dispatch one role once, via this project's own CLI provider + runner.
 
     `run_process_fn`, when given, replaces `reasona.agent.runner.run` --
     tests use this the same way `pr_cycle`/`gh_pr` already accept a
     `run_role_fn` override, rather than mocking `subprocess` directly.
+
+    `tracker`, when given, is the caller's own long-lived `DispatchTracker`
+    so the per-role consecutive-empty streak survives across dispatches.
+    `tracker_key`, when given, is what that streak is recorded under
+    instead of the bare `role`; see `classify_dispatch()`'s own docstring
+    for why that distinction matters once a caller dispatches several
+    differently-labeled roles under one `role` string.
     """
     run = run_process_fn or run_process
 
@@ -133,23 +424,34 @@ def run_role(
         env=env_mod.filtered_env(),
     )
 
+    tracker = tracker if tracker is not None else DispatchTracker()
+    key = tracker_key or role
+
     if not log_path.is_file():
         # Defensive: `runner.run` always opens `outfile` for writing before
         # it does anything else, so this should be unreachable in practice.
         # Kept as an explicit check anyway -- a dispatch that produced
         # nothing must be a reported failure, never a quiet success.
+        count = tracker.record(key, empty=True)
         return DispatchResult(
             returncode=1,
             stderr_tail=f"no output at {log_path.name}: dispatch produced no log file",
+            classification=DispatchClassification(_empty_kind(count), consecutive_empty=count),
         )
 
-    tail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
-    return DispatchResult(returncode=rc, stderr_tail=tail)
+    # One read serves both the diagnostic tail and the classification --
+    # `classify_dispatch()` still does its own read for a standalone
+    # caller that has no `run_role()` result to reuse.
+    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    classification = _classify_log_text(log_text, tracker_key=key, adapter=model.adapter, tracker=tracker)
+    tail = log_text.strip()[-400:]
+    return DispatchResult(returncode=rc, stderr_tail=tail, classification=classification)
 
 
 def run_role_with_retry(
     *,
     max_retries: int = DEFAULT_MAX_RETRIES,
+    sleep_fn=time.sleep,
     **kwargs,
 ) -> DispatchResult:
     """`run_role()`, retried up to `max_retries` times on a non-zero exit.
@@ -159,10 +461,17 @@ def run_role_with_retry(
     anywhere in this function, so a caller cannot accidentally wire one in
     either. Default `max_retries=0` until `## Open decisions (human)` ->
     `retry-policy` decides whether, and how far, to retry at all.
+
+    A `RETRY_BACKOFF_SECONDS` pause runs between attempts, never before the
+    first or after the last -- re-running immediately meets a rate limit
+    with the same rate limit (`worker.md:129`). `sleep_fn`, like
+    `run_process_fn`, is an injection point for tests rather than a caller
+    knob; no caller has a reason to tune the delay itself.
     """
     result = run_role(**kwargs)
     attempt = 0
     while not result.ok and attempt < max_retries:
         attempt += 1
+        sleep_fn(RETRY_BACKOFF_SECONDS)
         result = run_role(**kwargs)
     return result

@@ -194,8 +194,131 @@ def test_extract_result_on_broken_json_returns_empty_string_not_an_exception(nam
     assert registry.get(name).extract_result("{not json at all") == ""
 
 
+# ---- diagnostic surface for PR 4's marker scan -----------------------------
+
+
+@pytest.mark.parametrize("name", ["agy", "cursor", "opencode", "omp", "ocr"])
+def test_plain_transcript_providers_expose_their_whole_log_as_diagnostic(name):
+    # No structure in such a log separates the tool's own words from the
+    # role's, and losing a genuine exhaustion marker is the worse of the
+    # two failures -- so the default is to keep everything.
+    raw = "starting\nERROR: out_of_credits\nthe answer\n=== REASONA-AGENT DONE 1 ==="
+    assert registry.get(name).diagnostic_text(raw) == raw
+
+
+def test_claude_diagnostic_text_drops_role_content_and_keeps_system_events():
+    raw = "\n".join([
+        json.dumps({"type": "system", "subtype": "init", "cwd": "/repo"}),
+        json.dumps({"type": "assistant", "message": {
+            "model": "opus", "stop_reason": "tool_use",
+            "content": [
+                {"type": "text", "text": "quota looks unbounded here"},
+                {"type": "tool_use", "id": "t1", "name": "Write",
+                 "input": {"content": "rate limit missing"}},
+            ],
+        }}),
+        json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "usage limit"},
+        ]}}),
+        json.dumps({"type": "result", "subtype": "success", "result": "out_of_credits"}),
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    out = registry.get("claude").diagnostic_text(raw)
+    for role_authored in ("quota", "rate limit", "usage limit", "out_of_credits"):
+        assert role_authored not in out
+    # The scaffolding around them survives -- this is not a blanket drop.
+    assert "system" in out and "/repo" in out
+    assert "Write" in out and "stop_reason" in out
+    assert "=== REASONA-AGENT DONE 0 ===" in out
+
+
+def test_claude_diagnostic_text_keeps_a_failed_results_own_reason():
+    raw = json.dumps({
+        "type": "result", "subtype": "error_during_execution",
+        "is_error": True, "result": "Claude AI usage limit reached",
+    })
+    assert "usage limit" in registry.get("claude").diagnostic_text(raw)
+
+
+def test_codex_diagnostic_text_drops_agent_text_and_command_output():
+    raw = "\n".join([
+        json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "quota"}}),
+        json.dumps({"type": "item.completed", "item": {
+            "type": "command_execution", "command": "grep -rn rate limit .",
+            "aggregated_output": "billing.py: if usage > project.quota:",
+        }}),
+        json.dumps({"type": "item.completed", "item": {"type": "error", "message": "out_of_credits"}}),
+    ])
+    out = registry.get("codex").diagnostic_text(raw)
+    assert "quota" not in out
+    assert "rate limit" not in out
+    assert "out_of_credits" in out
+
+
+def test_codex_diagnostic_text_drops_todo_list_and_web_search_payloads():
+    # `todo_list`'s `items` and `web_search`'s `query` are both named in
+    # `_ROLE_ITEM_TYPES` but were missing from `_ROLE_AUTHORED_ITEM_KEYS`,
+    # so redaction for these two item types removed zero keys -- a dev
+    # role's own todo text ("add rate limit handling") or search query
+    # survived untouched and could be misread as a tool-level marker.
+    raw = "\n".join([
+        json.dumps({"type": "item.completed", "item": {
+            "type": "todo_list",
+            "items": [{"text": "Add rate limit handling to the client", "completed": False}],
+        }}),
+        json.dumps({"type": "item.completed", "item": {
+            "type": "web_search", "query": "how to raise our quota with the 401 provider",
+        }}),
+        json.dumps({"type": "item.completed", "item": {"type": "error", "message": "out_of_credits"}}),
+    ])
+    out = registry.get("codex").diagnostic_text(raw)
+    assert "rate limit" not in out
+    assert "quota" not in out
+    assert "401" not in out
+    assert "out_of_credits" in out
+
+
+@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp", "ocr"])
+def test_diagnostic_text_never_raises_on_empty_or_malformed_output(name):
+    provider = registry.get(name)
+    assert provider.diagnostic_text("") == ""
+    assert "{not json at all" in provider.diagnostic_text("{not json at all")
+
+
 def test_opencode_extract_result_on_broken_json_falls_back_to_the_raw_text():
     # opencode's answer is plain text, not JSON -- only the interleaved
     # `--merge-logs` lines are JSON, so a non-JSON line is kept verbatim
     # rather than treated as a parse failure.
     assert registry.get("opencode").extract_result("{not json at all") == "{not json at all"
+
+
+# ---- regression: the diagnostic rewrite must not mangle compact JSON ------
+
+
+def test_redact_json_lines_preserves_compact_json_markers(tmp_path):
+    # `redact_json_lines()` re-renders a kept event via `json.dumps()` --
+    # its DEFAULT separators insert a space after every colon, which a real
+    # CLI (Node's `JSON.stringify`, Rust's `serde_json`) never emits.
+    # `"overageStatus":"rejected"`, one of `worker.md`'s own verbatim
+    # markers, is exactly the kind of string that space silently destroys.
+    # These lines are hand-written COMPACT JSON, not built via `json.dumps`
+    # (which would already insert the same space and hide the regression).
+    from reasona.agent import dispatch
+    from reasona.agent.runner import DONE_MARKER_PREFIX
+
+    marker = '"overageStatus":"rejected"'
+    lines = {
+        # "system" is not a role-authored event type for claude, so
+        # `_redact_event` returns it unchanged -- still kept, still
+        # re-serialized.
+        "claude": '{"type":"system","subtype":"error","error":{"overageStatus":"rejected","code":"billing_blocked"}}',
+        # "error" is not in codex's `_ROLE_ITEM_TYPES`, so the whole event
+        # is kept unchanged.
+        "codex": '{"type":"item.completed","item":{"type":"error","overageStatus":"rejected"}}',
+    }
+    for adapter, line in lines.items():
+        log_path = tmp_path / f"{adapter}.log"
+        log_path.write_text(f"{line}\n{DONE_MARKER_PREFIX} 1 ===\n")
+        classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
+        assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE, adapter
+        assert classification.marker == marker, adapter

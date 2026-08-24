@@ -65,20 +65,12 @@ file, but not recommended — defaults if absent:
 | `final_audit` | `claude:opus:high` | |
 | `dev_escalation` | `claude:opus:high` | |
 
-**`effort` also sets the turn budget** (`reasona/agent/budget.py`, for
-providers that accept one -- currently `claude`'s `--max-turns`):
-
-| effort | turn budget |
-|---|---|
-| `max` | 200 |
-| `high` | 100 |
-| `medium` | 60 |
-| `normal` | 50 |
-| `low` | 30 |
-
-The review prompt writes its report only as its last action, so a budget
-that runs out mid-exploration loses the whole result (ERROR), not a
-truncated one. **Keep `review` and `final_audit` at `high` or above.**
+**`effort` is passed straight through to the target tool** (e.g. `claude
+--effort <effort>`, `omp --thinking <effort>`) and sets only that tool's own
+reasoning strength — this project applies no turn budget on top of it. The
+one limit a dispatch runs under is the wall clock: a dev-shaped role gets
+3600 seconds and every other role gets 900 seconds, and a timeout reports
+exit 124.
 
 ### 2.2 `prompts/<profile>/*.md` — role prompts
 

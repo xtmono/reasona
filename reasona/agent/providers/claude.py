@@ -24,14 +24,9 @@ No session flags (`--session-id`/`--resume`) are built here -- every
 dispatch in this project is single-shot (see the plan's background section,
 *What this plan does not adopt*).
 
-**`max_turns`, via `extra`, maps to `claude`'s own `--max-turns` flag.**
-the former framework's turn-budget formula (`legacy_dispatch.py`'s own module
-docstring: `max_turns = effort_base_turns[effort] * scope_multipliers[scope]`)
-was itself only ever a `claude`-adapter concept -- no other adapter in that
-formula's own account computed one. PR 4's `budget.py` declares the value;
-this is the one provider with a real flag to carry it, so it is the one
-provider that reads the kwarg. Every other provider ignores it via its own
-`**extra`.
+No turn-cap flag is built here either -- this project applies no turn budget
+on any provider; the only limit a dispatch runs under is the wall clock
+(`run.py --timeout <T>`), same as both port sources.
 """
 from __future__ import annotations
 
@@ -148,9 +143,6 @@ class ClaudeProvider(Provider):
             cmd += ["--model", model]
         if effort:
             cmd += ["--effort", effort]
-        max_turns = extra.get("max_turns")
-        if max_turns:
-            cmd += ["--max-turns", str(max_turns)]
         cmd.append(prompt)
         return cmd
 

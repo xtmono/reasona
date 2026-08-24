@@ -92,7 +92,6 @@ reasona/
     providers/                   one module per CLI tool -- pure argv construction + result extraction
     dispatch.py                  single entry point: build argv, run, return exit code + diagnostics
     role_prompt.py               cycle-0 / fix-cycle task-body generators for the dev role
-    budget.py                    declared per-effort turn budgets
     env.py                       env-var filtering for a spawned agent process
     worktree_guard.py            reverts a read-only role's worktree mutation, classifies it ERROR
   plan_compile.py             plan document -> validated PR units (dev's cycle-0 step, `only_index` for one unit)

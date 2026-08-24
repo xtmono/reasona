@@ -43,18 +43,49 @@ def test_review_shaped_role_gets_the_short_timeout():
     assert dispatch.role_dispatch_timeout("compliance") == dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS
 
 
-# ---- turn budget in argv -----------------------------------------------------
+# ---- no turn budget in argv --------------------------------------------------
 
 
-def test_turn_budget_is_reflected_in_argv_for_a_provider_that_supports_it(tmp_path):
+def test_no_turn_budget_is_placed_in_argv_for_a_provider_that_once_carried_one(tmp_path):
     spy = _Spy()
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
     )
     cmd = spy.calls[0]["cmd"]
-    assert "--max-turns" in cmd
-    assert cmd[cmd.index("--max-turns") + 1] == "100"  # budget.turn_budget("high")
+    assert "--max-turns" not in cmd
+
+
+@pytest.mark.parametrize("effort", ["xhigh", "auto"])
+def test_an_effort_value_outside_the_old_five_key_table_still_carries_no_turn_cap(tmp_path, effort):
+    """`omp --thinking` accepts values (`xhigh`, `auto`, ...) the deleted
+    `budget.py` table did not recognize, so it used to silently hand such a
+    dispatch a 50-turn cap instead of the deeper reasoning the operator
+    asked for. With the turn budget gone entirely, `effort` reaches `omp`
+    unmodified and no cap is placed on the dispatch at all."""
+    spy = _Spy()
+    dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(adapter="omp", effort=effort),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    cmd = spy.calls[0]["cmd"]
+    assert "--max-turns" not in cmd
+    assert "--thinking" in cmd
+    assert cmd[cmd.index("--thinking") + 1] == effort
+
+
+def test_no_module_under_reasona_references_the_deleted_turn_budget():
+    """Regression guard for the removal itself: the ship gate for this PR
+    greps `reasona/` for these two literals and requires no match --
+    covered here too so a reintroduced turn-budget reference fails inside
+    the test suite, not just at ship time."""
+    root = Path(__file__).resolve().parents[2] / "reasona"
+    offenders = []
+    for path in root.rglob("*.py"):
+        text = path.read_text()
+        if "turn_budget" in text or "--max-turns" in text:
+            offenders.append(str(path))
+    assert offenders == []
 
 
 # ---- prompt argv vs file -----------------------------------------------------

@@ -178,11 +178,11 @@ def test_cycles_log_is_written_for_every_dispatch_and_decision(tmp_path, rust_de
 def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
     """The agent runs in a per-task worktree, so a relative path in its
     instructions resolves against THAT tree -- observed: it wrote into its own
-    worktree, spent its remaining turns hunting for the file the driver was
-    asking about, and died on `error_max_turns` while the driver reported
-    ERROR. (The turn budget itself is `reasona.agent.budget`'s concern,
-    covered by that module's own tests -- PR 5 only has to thread the role
-    through to the new dispatcher, not re-verify the budget table.)
+    worktree, spent its remaining time hunting for the file the driver was
+    asking about, and hit the wall-clock timeout while the driver reported
+    ERROR. (PR 5 only has to thread the role through to the new dispatcher,
+    not re-verify timeout classification, which is `agent.dispatch`'s own
+    concern, covered by that module's own tests.)
     """
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc

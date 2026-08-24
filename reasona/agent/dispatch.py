@@ -25,7 +25,6 @@ from enum import Enum
 from pathlib import Path
 
 from reasona import role_preamble
-from reasona.agent import budget as budget_mod
 from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import UnknownProviderError
@@ -409,7 +408,6 @@ def run_role(
         prompt=argv_prompt,
         model=model.model,
         effort=model.effort,
-        max_turns=budget_mod.turn_budget(model.effort),
         workdir=str(workdir),
         timeout_seconds=effective_timeout,
     )

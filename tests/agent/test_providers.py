@@ -3,7 +3,7 @@ import json
 import pytest
 
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import UnknownProviderError
+from reasona.agent.providers.base import SessionNotSupportedError, UnknownProviderError
 
 
 # ---- registry -----------------------------------------------------------
@@ -322,3 +322,169 @@ def test_redact_json_lines_preserves_compact_json_markers(tmp_path):
         classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
         assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE, adapter
         assert classification.marker == marker, adapter
+
+
+# ---- session support declaration -------------------------------------------
+
+
+def test_supports_session_is_false_only_for_ocr():
+    exempt = {n for n in registry.names() if not registry.get(n).supports_session}
+    assert exempt == {"ocr"}
+
+
+def test_warmup_required_is_false_only_for_claude_and_ocr():
+    # `claude` generates its id locally; `ocr` has no session concept at
+    # all -- neither goes through a warmup dispatch to obtain one.
+    exempt = {n for n in registry.names() if not registry.get(n).warmup_required}
+    assert exempt == {"claude", "ocr"}
+
+
+# ---- session flags: cycle argv, one form per tool --------------------------
+
+
+@pytest.mark.parametrize(
+    "name,flag",
+    [
+        ("agy", "--conversation"),
+        ("cursor", "--resume"),
+        ("opencode", "--session"),
+        ("omp", "--resume"),
+    ],
+)
+def test_cycle_argv_carries_session_in_its_own_flag(name, flag):
+    provider = registry.get(name)
+    bare = provider.build_command(prompt="hi")
+    resumed = provider.build_command(prompt="hi", session_id="sid-123")
+    assert flag not in bare
+    i = resumed.index(flag)
+    assert resumed[i + 1] == "sid-123"
+
+
+def test_codex_cycle_argv_uses_resume_subcommand_not_a_flag():
+    bare = registry.get("codex").build_command(prompt="hi", model="o1", effort="high")
+    resumed = registry.get("codex").build_command(
+        prompt="hi", model="o1", effort="high", session_id="thread-abc"
+    )
+    assert "resume" not in bare
+    assert bare[0:2] == ["codex", "exec"]
+    assert resumed[0:3] == ["codex", "exec", "resume"]
+    assert "thread-abc" in resumed
+    assert resumed.index("thread-abc") == len(resumed) - 2  # right before the prompt
+    assert resumed[-1] == "hi"
+
+
+def test_claude_emits_session_id_flag_on_creation_and_resume_flag_on_continuation():
+    provider = registry.get("claude")
+    created = provider.build_command(prompt="hi", session_id="sid-1", new_session=True)
+    continued = provider.build_command(prompt="hi", session_id="sid-1", new_session=False)
+    assert "--session-id" in created and "sid-1" in created
+    assert "--resume" not in created
+    assert "--resume" in continued and "sid-1" in continued
+    assert "--session-id" not in continued
+
+
+def test_claude_bare_argv_carries_no_session_flag_at_all():
+    cmd = registry.get("claude").build_command(prompt="hi")
+    assert "--session-id" not in cmd
+    assert "--resume" not in cmd
+
+
+# ---- session flags: negative paths ------------------------------------------
+
+
+def test_claude_never_emits_both_session_id_and_resume_in_one_argv():
+    for new_session in (True, False):
+        cmd = registry.get("claude").build_command(
+            prompt="hi", session_id="sid-1", new_session=new_session
+        )
+        assert not ({"--session-id", "--resume"} <= set(cmd))
+
+
+def test_ocr_rejects_a_session_id_instead_of_dropping_it():
+    with pytest.raises(SessionNotSupportedError):
+        registry.get("ocr").build_command(
+            prompt="ignored", workdir="/repo", timeout_seconds=120, session_id="sid-1"
+        )
+
+
+#: The exact tokens each provider inserts into `with_session`'s argv for a
+#: continuation with `session_id="sid-1"`, in insertion order -- used below
+#: to strip precisely those tokens and assert the remainder is
+#: byte-for-byte (and order-for-order) identical to the bare argv, rather
+#: than the weaker "still a subset" check a stray reordering or duplicate
+#: flag could slip past.
+_SESSION_TOKENS = {
+    "claude": ["--resume", "sid-1"],
+    "codex": ["resume", "sid-1"],
+    "agy": ["--conversation", "sid-1"],
+    "cursor": ["--resume", "sid-1"],
+    "opencode": ["--session", "sid-1"],
+    "omp": ["--resume", "sid-1"],
+}
+
+
+@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp"])
+def test_non_session_flags_are_unchanged_when_a_session_id_is_added(name):
+    # This unit adds arguments to an argv; it must not change any existing
+    # model/effort/approval-bypass/output-format flag, or their order.
+    provider = registry.get(name)
+    bare = provider.build_command(prompt="hi", model="m", effort="high")
+    with_session = provider.build_command(
+        prompt="hi", model="m", effort="high", session_id="sid-1"
+    )
+    stripped = list(with_session)
+    for token in _SESSION_TOKENS[name]:
+        stripped.remove(token)  # first occurrence only -- exactly one inserted token per name
+    assert stripped == bare
+
+
+# ---- warmup argv -------------------------------------------------------------
+
+
+def test_codex_warmup_argv_matches_a_first_cycle_dispatch_and_has_no_resume_or_dash_o():
+    cmd = registry.get("codex").build_warmup_command(prompt="warmup", model="o1")
+    assert "resume" not in cmd
+    assert "-o" not in cmd
+    assert cmd[-1] == "warmup"
+
+
+def test_agy_warmup_argv_carries_no_conversation_flag_but_does_stream_json():
+    # The cycle argv is plain text; only the warmup dispatch needs
+    # `--output-format stream-json` to put `conversation_id` on stdout for
+    # PR 2 to parse -- so a delegation to `build_command` (which never
+    # builds this flag) would silently produce an unparseable warmup.
+    cmd = registry.get("agy").build_warmup_command(prompt="warmup")
+    assert "--conversation" not in cmd
+    assert "warmup" in cmd
+    assert "--output-format" in cmd and "stream-json" in cmd
+
+
+def test_omp_warmup_argv_carries_no_resume_flag_but_does_mode_json():
+    # Same shape of bug as `agy` above: `--mode json` is what puts the
+    # leading `{"type":"session",...}` event on stdout for PR 2 to parse,
+    # and only the warmup dispatch needs it.
+    cmd = registry.get("omp").build_warmup_command(prompt="warmup")
+    assert "--resume" not in cmd
+    assert cmd[-1] == "warmup"
+    assert "--mode" in cmd and "json" in cmd
+
+
+def test_opencode_warmup_argv_carries_neither_session_nor_format_json():
+    cmd = registry.get("opencode").build_warmup_command(prompt="warmup", effort="high")
+    joined = " ".join(cmd)
+    assert "--session" not in cmd
+    assert "--format" not in joined
+    assert "json" not in cmd
+
+
+def test_cursor_warmup_argv_is_the_create_chat_command_not_a_prompt_dispatch():
+    cmd = registry.get("cursor").build_warmup_command()
+    assert cmd == ["agent", "create-chat"]
+
+
+@pytest.mark.parametrize("name", ["claude", "ocr"])
+def test_claude_and_ocr_have_no_warmup_dispatch(name):
+    # `claude` generates its id locally; `ocr` has no session concept at
+    # all -- neither goes through a warmup prompt dispatch.
+    with pytest.raises(NotImplementedError):
+        registry.get(name).build_warmup_command(prompt="warmup")

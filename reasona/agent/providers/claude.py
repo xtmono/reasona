@@ -20,9 +20,13 @@ results fed back to it, and the terminal `result` echo of its final answer)
 can be excluded from PR 4's marker scan STRUCTURALLY, leaving the CLI's own
 `system` and error events for the scan to read.
 
-No session flags (`--session-id`/`--resume`) are built here -- every
-dispatch in this project is single-shot (see the plan's background section,
-*What this plan does not adopt*).
+`claude` is the one provider whose session id this project generates itself
+(`docs/plans/01-2-session-reuse.md` PR 1/2) rather than reading it out of a
+warmup dispatch -- so it is also the one provider `build_command` gives a
+`new_session` switch to: `--session-id` creates the conversation on a unit's
+first dispatch of the role, `--resume` continues it on every dispatch after.
+The two never appear together; `new_session` only matters when `session_id`
+is also given, since the id is always generated before the flag is chosen.
 
 No turn-cap flag is built here either -- this project applies no turn budget
 on any provider; the only limit a dispatch runs under is the wall clock
@@ -121,6 +125,7 @@ def _redact_event(event: dict) -> dict:
 class ClaudeProvider(Provider):
     name = "claude"
     exec_spec = ExecSpec(mode=Mode.PIPE)
+    warmup_required = False
 
     def build_command(
         self,
@@ -129,6 +134,8 @@ class ClaudeProvider(Provider):
         prompt: str,
         model: str = "",
         effort: str = "",
+        session_id: str = "",
+        new_session: bool = False,
         **extra: object,
     ) -> list[str]:
         cmd = [
@@ -143,6 +150,8 @@ class ClaudeProvider(Provider):
             cmd += ["--model", model]
         if effort:
             cmd += ["--effort", effort]
+        if session_id:
+            cmd += ["--session-id", session_id] if new_session else ["--resume", session_id]
         cmd.append(prompt)
         return cmd
 

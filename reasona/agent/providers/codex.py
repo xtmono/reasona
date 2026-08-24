@@ -3,16 +3,19 @@
 dev-ralf's cycle invocation (`codex exec resume ... -o "$tmpfile"`) writes the
 final answer to a SEPARATE file from the streamed PTY output, because its
 warmup phase captured a `thread_id` to `resume` and dev-ralf's orchestrator
-needs to watch a live stream in a terminal. Neither applies here: this
-project's dispatch is single-shot (no `resume`, no `thread_id` to carry
-across calls -- see the plan's background section), and nothing here watches
-a terminal. dev-ralf's own WARMUP invocation is closer to what this project
-actually wants and already avoids the two-file split:
+needs to watch a live stream in a terminal. The two-file split does not
+apply here: nothing in this project watches a terminal, so `build_command`
+always streams JSONL to stdout over PIPE and never needs `-o` or a PTY, on a
+first dispatch or a resumed one alike. dev-ralf's own WARMUP invocation is
+what `build_warmup_command` below is ported from:
 
     codex exec --dangerously-bypass-approvals-and-sandbox ${model:+-m "$model"} --json "$prompt"
 
-`--json` streams JSONL to stdout, so this provider captures it over PIPE --
-one output file, like every other provider -- and never needs `-o` or a PTY.
+A resumed cycle dispatch (`docs/plans/01-2-session-reuse.md` PR 1) changes
+the subcommand rather than adding a flag: `exec resume <session_id> ...`,
+carrying `thread_id` captured from the warmup dispatch's
+`{"type":"thread.started","thread_id":"..."}` line (PR 2's job, not this
+one's).
 """
 from __future__ import annotations
 
@@ -84,15 +87,35 @@ class CodexProvider(Provider):
         prompt: str,
         model: str = "",
         effort: str = "",
+        session_id: str = "",
         **extra: object,
     ) -> list[str]:
-        cmd = [binary, "exec", "--dangerously-bypass-approvals-and-sandbox"]
+        cmd = [binary, "exec"]
+        if session_id:
+            cmd.append("resume")
+        cmd.append("--dangerously-bypass-approvals-and-sandbox")
         if model and model != "default":
             cmd += ["-m", model]
         if effort:
             cmd += ["-c", f"model_reasoning_effort={effort}"]
-        cmd += ["--json", prompt]
+        cmd.append("--json")
+        if session_id:
+            cmd.append(session_id)
+        cmd.append(prompt)
         return cmd
+
+    def build_warmup_command(
+        self,
+        *,
+        binary: str = BINARY,
+        prompt: str = "",
+        model: str = "",
+        effort: str = "",
+        **extra: object,
+    ) -> list[str]:
+        # Same shape as a first cycle dispatch -- no `resume`, no `-o` (this
+        # provider never builds one), one output file over PIPE either way.
+        return self.build_command(binary=binary, prompt=prompt, model=model, effort=effort)
 
     def extract_result(self, raw_output: str) -> str:
         result = ""

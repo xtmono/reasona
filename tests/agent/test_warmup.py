@@ -1,0 +1,295 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from reasona.agent import warmup
+from reasona.agent.runner import Mode
+from reasona.model_config import ResolvedModel
+
+
+def _model(*, adapter, model="m", effort="high", role="reviewer"):
+    return ResolvedModel(role=role, model=model, adapter=adapter, effort=effort, source="flag")
+
+
+class _Spy:
+    """Fake `runner.run` -- records every call, returns a scripted rc, and
+    writes `outfile` unless told not to (mirrors `test_dispatch.py`'s own
+    `_Spy`, the pattern this project already uses to test a dispatch
+    without spawning a real CLI)."""
+
+    def __init__(self, rc=0, write_outfile=True, outfile_text="ok\n"):
+        self.rc = rc
+        self.write_outfile = write_outfile
+        self.outfile_text = outfile_text
+        self.calls: list[dict] = []
+
+    def __call__(self, cmd, **kwargs):
+        self.calls.append({"cmd": cmd, **kwargs})
+        if self.write_outfile:
+            Path(kwargs["outfile"]).write_text(self.outfile_text)
+        return self.rc
+
+
+# ---- per-tool extraction: captured real warmup samples ---------------------
+
+
+def test_extract_codex_reads_thread_id_from_thread_started_line():
+    raw = "\n".join([
+        json.dumps({"type": "thread.started", "thread_id": "thread-abc123"}),
+        json.dumps({"type": "turn.completed"}),
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    assert warmup.extract_session_id("codex", raw) == "thread-abc123"
+
+
+def test_extract_agy_reads_conversation_id_from_init_event():
+    raw = "\n".join([
+        json.dumps({"event": "init", "conversation_id": "conv-987"}),
+        json.dumps({"event": "message", "text": "hi"}),
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    assert warmup.extract_session_id("agy", raw) == "conv-987"
+
+
+def test_extract_opencode_reads_session_id_from_merged_log_line():
+    raw = "\n".join([
+        json.dumps({"type": "log", "text": "starting up"}),
+        json.dumps({"type": "log", "text": "session.id=ses_abcXYZ123 step=1"}),
+        "ok",
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    assert warmup.extract_session_id("opencode", raw) == "ses_abcXYZ123"
+
+
+def test_extract_omp_reads_id_from_leading_session_event():
+    raw = "\n".join([
+        json.dumps({"type": "session", "id": "omp-sess-1"}),
+        "Working...",
+        "ready",
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    assert warmup.extract_session_id("omp", raw) == "omp-sess-1"
+
+
+def test_extract_cursor_reads_the_whole_create_chat_output():
+    raw = "chat-id-555\n=== REASONA-AGENT DONE 0 ==="
+    assert warmup.extract_session_id("cursor", raw) == "chat-id-555"
+
+
+# ---- per-tool extraction: negative paths ------------------------------------
+
+
+@pytest.mark.parametrize("tool", ["codex", "agy", "opencode", "omp"])
+def test_extract_returns_empty_string_when_no_id_present(tool):
+    raw = "\n".join(["just some ordinary output", "nothing id-shaped here", "=== REASONA-AGENT DONE 0 ==="])
+    assert warmup.extract_session_id(tool, raw) == ""
+
+
+def test_extract_cursor_returns_empty_string_only_when_output_is_truly_empty():
+    # cursor's id IS its whole output -- there is no "id-shaped" check to
+    # apply, so the only negative case is no output at all.
+    assert warmup.extract_session_id("cursor", "\n=== REASONA-AGENT DONE 0 ===\n") == ""
+
+
+@pytest.mark.parametrize("tool", ["codex", "agy", "omp"])
+def test_extract_returns_empty_string_on_truncated_or_malformed_json(tool):
+    raw = '{"type": "thread.started", "thread_id": "cut off mid'
+    assert warmup.extract_session_id(tool, raw) == ""
+
+
+def test_extract_omp_ignores_a_session_event_that_is_not_leading():
+    # The rule is the LEADING event specifically -- a session event that
+    # shows up after some other line is not this one.
+    raw = "\n".join([
+        json.dumps({"type": "status", "text": "starting"}),
+        json.dumps({"type": "session", "id": "omp-sess-1"}),
+    ])
+    assert warmup.extract_session_id("omp", raw) == ""
+
+
+def test_extract_omp_does_not_skip_a_malformed_leading_line_to_find_a_later_session_event():
+    # A malformed leading line fails outright -- it must not be treated as
+    # skippable noise that lets a well-formed session event further down
+    # the log stand in for "leading".
+    raw = "\n".join([
+        "{not valid json at all",
+        json.dumps({"type": "session", "id": "omp-sess-1"}),
+    ])
+    assert warmup.extract_session_id("omp", raw) == ""
+
+
+@pytest.mark.parametrize("tool", ["codex", "agy", "opencode", "omp", "cursor"])
+def test_extract_never_raises_on_empty_input(tool):
+    assert warmup.extract_session_id(tool, "") == ""
+
+
+# ---- warm(): claude generates locally, no process started ------------------
+
+
+def test_claude_warm_generates_a_local_id_with_no_process_started(tmp_path):
+    spy = _Spy()
+    outcome = warmup.warm(
+        model=_model(adapter="claude"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert outcome.ok
+    assert outcome.tool == "claude"
+    assert outcome.session_id
+    assert spy.calls == []  # no dispatch at all
+
+
+def test_claude_warm_generates_a_different_id_each_call(tmp_path):
+    ids = {
+        warmup.warm(
+            model=_model(adapter="claude"), workdir=tmp_path, log_path=tmp_path / f"warmup{i}.log",
+            run_process_fn=_Spy(),
+        ).session_id
+        for i in range(5)
+    }
+    assert len(ids) == 5
+
+
+# ---- warm(): cursor obtains its id from create-chat -------------------------
+
+
+def test_cursor_warm_returns_the_create_chat_id(tmp_path):
+    spy = _Spy(outfile_text="cursor-chat-id-1\n")
+    outcome = warmup.warm(
+        model=_model(adapter="cursor"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert outcome.ok
+    assert outcome.session_id == "cursor-chat-id-1"
+    assert spy.calls[0]["cmd"] == ["agent", "create-chat"]
+
+
+def test_cursor_warm_fails_on_a_nonzero_exit_instead_of_returning_the_error_text_as_an_id(tmp_path):
+    # `cursor`'s extractor has no id-shaped check of its own -- it returns
+    # whatever `agent create-chat` printed. A failed dispatch (not logged
+    # in, network error, ...) must not let that error text pass for a
+    # session id just because the returncode was never inspected.
+    spy = _Spy(rc=1, outfile_text="Error: not logged in. Run `agent login`.\n")
+    outcome = warmup.warm(
+        model=_model(adapter="cursor"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert outcome.ok is False
+    assert outcome.session_id == ""
+    assert "not logged in" in outcome.raw_tail
+    assert "1" in outcome.reason
+
+
+# ---- warm(): the 120s warmup timeout, not a role timeout --------------------
+
+
+def test_warm_uses_the_120s_warmup_timeout_not_a_role_timeout(tmp_path):
+    spy = _Spy(outfile_text=json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n")
+    warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert spy.calls[0]["timeout"] == 120
+    assert warmup.WARMUP_TIMEOUT_SECONDS == 120
+
+
+def test_warm_builds_the_warmup_argv_not_the_cycle_argv(tmp_path):
+    spy = _Spy(outfile_text=json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n")
+    warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    cmd = spy.calls[0]["cmd"]
+    assert "resume" not in cmd  # warmup argv, never a resumed cycle dispatch
+    assert "-o" not in cmd
+
+
+def test_opencode_warm_never_carries_session_flag(tmp_path):
+    spy = _Spy(outfile_text=json.dumps({"type": "log", "text": "session.id=ses_1"}) + "\n")
+    warmup.warm(
+        model=_model(adapter="opencode"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    cmd = spy.calls[0]["cmd"]
+    assert "--session" not in cmd
+
+
+def test_warm_uses_the_providers_own_exec_spec_mode_and_merge_logs(tmp_path):
+    spy = _Spy(outfile_text=json.dumps({"type": "log", "text": "session.id=ses_1"}) + "\n")
+    warmup.warm(
+        model=_model(adapter="opencode"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    call = spy.calls[0]
+    assert call["mode"] is Mode.PIPE
+    assert call["merge_logs"] is True
+
+
+# ---- warm(): ocr is a caller error, not a no-op -----------------------------
+
+
+def test_warming_ocr_is_rejected_as_a_caller_error(tmp_path):
+    spy = _Spy()
+    with pytest.raises(warmup.WarmupNotSupportedError):
+        warmup.warm(
+            model=_model(adapter="ocr"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+            run_process_fn=spy,
+        )
+    assert spy.calls == []  # nothing attempted
+
+
+# ---- warm(): failure paths ---------------------------------------------------
+
+
+def test_warm_failure_reports_the_raw_tail_not_an_empty_string(tmp_path):
+    spy = _Spy(outfile_text="nothing id-shaped here\n=== REASONA-AGENT DONE 0 ===\n")
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert not outcome.ok
+    assert outcome.raw_tail
+    assert "nothing id-shaped here" in outcome.raw_tail
+    assert outcome.tool == "codex"
+    assert outcome.spec == "codex:m:high"
+
+
+def test_warm_failure_on_truncated_output_reported_the_same_way(tmp_path):
+    spy = _Spy(outfile_text='{"type": "thread.started", "thread_id": "cut off mid')
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert not outcome.ok
+    assert outcome.raw_tail
+    assert outcome.reason
+
+
+def test_warm_never_retries_on_any_failure_path(tmp_path):
+    spy = _Spy(outfile_text="no id here")
+    warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert len(spy.calls) == 1
+
+
+def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path):
+    spy = _Spy(rc=124, outfile_text="\n=== REASONA-AGENT DONE 124 ===\n")
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert not outcome.ok
+    assert "120" in outcome.reason
+    assert "timed out" in outcome.reason
+    assert len(spy.calls) == 1  # no retry on a timeout either
+
+
+def test_warm_failure_never_retries_on_a_timeout(tmp_path):
+    spy = _Spy(rc=124, outfile_text="\n=== REASONA-AGENT DONE 124 ===\n")
+    warmup.warm(
+        model=_model(adapter="cursor"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=spy,
+    )
+    assert len(spy.calls) == 1

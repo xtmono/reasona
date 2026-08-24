@@ -2,8 +2,8 @@ import subprocess
 
 import pytest
 
-from reasona import orchestrate
-from reasona.model_config import ResolvedModel
+from reasona import config_file, orchestrate
+from reasona.model_config import ResolvedModel, resolve
 from reasona.orchestrate import (
     PlanRunResult,
     UnitPlan,
@@ -260,10 +260,14 @@ def _fake_dispatch_cycle0(**kw):
     return True, "ok"
 
 
+def _fake_warm_sessions(**kw):
+    return True, "ok"
+
+
 def _run(
     tmp_path, cycle_fn, ship_fn, plan=MIXED_PLAN, workdir_override=None,
     ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
-    dispatch_cycle0_fn=_fake_dispatch_cycle0,
+    dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
     **kw,
 ):
     return run_plan(
@@ -271,7 +275,7 @@ def _run(
         plan_name="testplan", plan_text=plan, resolved=_RESOLVED,
         rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
-        dispatch_cycle0_fn=dispatch_cycle0_fn,
+        dispatch_cycle0_fn=dispatch_cycle0_fn, warm_sessions_fn=warm_sessions_fn,
         **kw,
     )
 
@@ -287,7 +291,7 @@ def test_the_real_ship_gate_fn_is_called_without_unsupported_kwargs(tmp_path):
         workdir=_repo(tmp_path), plan_name="testplan", plan_text=MIXED_PLAN,
         resolved=_RESOLVED, rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn,
         ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
-        dispatch_cycle0_fn=_fake_dispatch_cycle0,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
     )
     assert result.passed
 
@@ -460,6 +464,34 @@ def test_resume_merge_mode_skips_review_scan_when_a_pr_already_exists(tmp_path):
     assert result.passed
     assert "pr-1" not in cycle_calls  # never re-dispatched review/scan for it
     assert "pr-2" in cycle_calls and "pr-3" in cycle_calls  # units with no known PR still run normally
+
+
+def test_resume_merge_mode_skips_the_session_warmup_too(tmp_path):
+    """A resume-merge unit never dispatches dev/review/scan at all -- its
+    reviewer/recheck/bugbot/compliance sessions must not be warmed either,
+    since nothing will ever use them."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.mark_pr_created(repo, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+
+    warm_calls = []
+
+    def warm_fn(**kw):
+        warm_calls.append(kw["stage_name"])
+        return True, "ok"
+
+    def tail_fn(**kw):
+        return _tail_ok(kw["stage_name"])
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True, resume=True,
+        final_stage_fn=tail_fn, warm_sessions_fn=warm_fn,
+    )
+    assert result.passed
+    assert "pr-1" not in warm_calls  # resume-merge -- never warmed
+    assert "pr-2" in warm_calls and "pr-3" in warm_calls  # units with no known PR still warm normally
 
 
 def test_a_substantive_sync_conflict_re_runs_review_before_the_final_stage_retries(tmp_path):
@@ -1177,3 +1209,176 @@ def test_a_fresh_run_never_calls_the_github_merged_pr_sweep(tmp_path, monkeypatc
     cycle_fn, ship_fn = _recorder()
     _run(tmp_path, cycle_fn, ship_fn, resume=False)
     assert fetch_calls == []
+
+
+# --- session warmup wiring (docs/plans/01-2-session-reuse.md PR 5) ----------
+
+def test_warm_sessions_fn_runs_before_cycle0_for_every_unit(tmp_path):
+    order = []
+
+    def warm_fn(**kw):
+        order.append(("warm", kw["stage_name"]))
+        return True, "ok"
+
+    def cycle0_fn(**kw):
+        order.append(("cycle0", kw["stage_name"]))
+        return True, "ok"
+
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, warm_sessions_fn=warm_fn, dispatch_cycle0_fn=cycle0_fn)
+
+    # MIXED_PLAN has 3 units, dispatched sequentially (job=1) -- each unit's
+    # own warm-before-cycle0 ordering must hold, unit by unit.
+    assert order == [
+        ("warm", "pr-1"), ("cycle0", "pr-1"),
+        ("warm", "pr-2"), ("cycle0", "pr-2"),
+        ("warm", "pr-3"), ("cycle0", "pr-3"),
+    ]
+
+
+def test_warm_sessions_fn_receives_the_units_own_worktree_repo_and_files(tmp_path):
+    captured = []
+
+    def warm_fn(**kw):
+        captured.append(kw)
+        return True, "ok"
+
+    def fake_ensure_worktree(workdir, plan_name, stage_name, *, base):
+        return workdir / "worktrees" / stage_name, f"reasona/{plan_name}/{stage_name}"
+
+    top_level = _repo(tmp_path)
+    cycle_fn, ship_fn = _recorder()
+    _run(
+        tmp_path, cycle_fn, ship_fn, workdir_override=top_level,
+        warm_sessions_fn=warm_fn, ensure_worktree_fn=fake_ensure_worktree,
+    )
+
+    assert [c["stage_name"] for c in captured] == ["pr-1", "pr-2", "pr-3"]
+    assert captured[0]["workdir"] == top_level / "worktrees" / "pr-1"
+    assert captured[0]["repo_workdir"] == top_level
+    assert captured[0]["files"] == ["crates/core/src/lib.rs"]
+
+
+def test_a_warmup_failure_blocks_the_unit_and_dispatches_nothing_else(tmp_path):
+    def fail_warm(**kw):
+        return False, "warmup failed for role 'review' (codex:o1:high): warmup exited 1"
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, warm_sessions_fn=fail_warm)
+
+    outcome = next(o for o in result.outcomes if o.stage_name == "pr-1")
+    assert outcome.status == "blocked"
+    assert "review" in outcome.reason
+    assert "codex:o1:high" in outcome.reason
+    # neither cycle-0 nor review/scan ever dispatched for the failed unit
+    assert cycle_fn.calls == []
+    # its dependents are skipped, not attempted, same as any other blocked unit
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-2"] == "skipped"
+    assert statuses["pr-3"] == "skipped"
+
+
+def test_restart_clears_a_units_stored_session_before_it_runs_again(tmp_path):
+    from reasona import session_store
+
+    repo = _repo(tmp_path)
+    session_store.save_session(
+        repo, "testplan", "pr-1", "review", 1, "stale-session-id",
+        tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=False)
+
+    assert session_store.load_session(repo, "testplan", "pr-1", "review", 1) is None
+
+
+def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
+    """Only `resume=False` (`cli.py`'s `--restart`) clears session state --
+    an ordinary resumed run must keep resuming whatever it already warmed."""
+    from reasona import session_store
+
+    repo = _repo(tmp_path)
+    session_store.save_session(
+        repo, "testplan", "pr-1", "review", 1, "kept-session-id",
+        tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=True)
+
+    stored = session_store.load_session(repo, "testplan", "pr-1", "review", 1)
+    assert stored is not None
+    assert stored["session_id"] == "kept-session-id"
+
+
+def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    captured = {}
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+        captured["session_id"] = session_id
+        captured["new_session"] = new_session
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+    assert captured["session_id"]
+    assert captured["new_session"] is True  # dev resolves to claude by default -> creates on this first dispatch
+
+    # A LATER dispatch of the dev role (e.g. a review-cycle fix) must resume
+    # the exact session cycle-0 just created, not mint a new one.
+    resolved_dev = resolve(
+        "dev", project_cfg=config_file.load_project(repo), global_cfg=config_file.load_global(),
+    )
+    resolution = orchestrate.resolve_unit_session(
+        model=resolved_dev, index=1, workdir=repo, repo_workdir=repo,
+        plan_name="testplan", stage_name="pr-1", rundir=tmp_path / "later-run",
+    )
+    assert resolution.new_session is False
+    assert resolution.session_id == captured["session_id"]
+
+
+def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatching(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona.agent import warmup
+
+    repo = _repo(tmp_path)
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    dispatched = []
+
+    def fake_run_role(**kw):
+        dispatched.append(kw)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    def fake_resolve_unit_session(**kw):
+        return warmup.WarmupOutcome(ok=False, tool="claude", spec="claude:sonnet:high", reason="warmup exited 1")
+
+    monkeypatch.setattr(orchestrate, "resolve_unit_session", fake_resolve_unit_session)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert not ok
+    assert "dev" in reason
+    assert "claude:sonnet:high" in reason
+    assert dispatched == []

@@ -46,12 +46,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, worktree
+from reasona import _shell, ci_gate, config_file, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
+from reasona.agent import warmup
 from reasona.model_config import ResolvedModel, resolve
 from reasona.plan_compile import (
     PRUnit,
@@ -63,7 +64,13 @@ from reasona.plan_compile import (
 )
 from reasona.cycle_gate import FixBudget, RecurrenceTracker
 from reasona.final_phase import TailResult
-from reasona.pr_cycle import CycleResult, ModelUnavailableAbort, run_pr_cycle
+from reasona.pr_cycle import (
+    CycleResult,
+    ModelUnavailableAbort,
+    resolve_unit_session,
+    run_pr_cycle,
+    warm_unit_sessions,
+)
 from reasona.prompt_profile import (
     ProfileConflict,
     resolve_profile_name,
@@ -329,6 +336,7 @@ def dispatch_unit_cycle0(
     workdir: Path,
     worktree_path: Path,
     plan_name: str,
+    stage_name: str,
     plan_text: str,
     only_index: str,
     dev_flag: str | None = None,
@@ -358,6 +366,14 @@ def dispatch_unit_cycle0(
     itself only ever carries `plan_text` (already-read content), so a
     caller that has no real path (a test, or a future non-file plan source)
     can omit it; the prompt then names the plan by `plan_name` instead.
+
+    `stage_name` (`_process_unit()`'s own `up.stage_name`) keys this
+    dispatch's session the same way `pr_cycle.run_role()` keys every LATER
+    dev dispatch (a review/scan fix cycle) -- this is the dev role's own
+    FIRST real dispatch, so it is also the one that either creates the
+    conversation (`claude`, never pre-warmed -- see
+    `pr_cycle._warmup_targets()`) or resumes the one
+    `warm_unit_sessions()` already established for every other tool.
 
     Returns `(ok, reason)`.
     """
@@ -397,9 +413,20 @@ def dispatch_unit_cycle0(
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "cycle0.prompt.txt").write_text(prompt, encoding="utf-8")
 
+    resolution = resolve_unit_session(
+        model=resolved_dev, index=1, workdir=worktree_path, repo_workdir=workdir,
+        plan_name=plan_name, stage_name=stage_name, rundir=log_dir,
+    )
+    if isinstance(resolution, warmup.WarmupOutcome):
+        return False, (
+            f"session warmup failed for role {resolved_dev.role!r} "
+            f"({resolution.spec}): {resolution.reason}"
+        )
+
     dispatch = agent_dispatch.run_role(
         role="backend", prompt=prompt, model=resolved_dev,
         workdir=worktree_path, log_path=log_dir / "cycle0.log",
+        session_id=resolution.session_id, new_session=resolution.new_session,
     )
     if dispatch.returncode != 0:
         return False, (
@@ -430,6 +457,7 @@ def _process_unit(
     run_pr_cycle_fn,
     ship_gate_fn,
     final_stage_fn,
+    warm_sessions_fn,
     plan_path: str | None = None,
 ) -> UnitOutcome:
     """Worktree -> (conditional) cycle-0 -> review/scan -> (conditional) ship
@@ -462,13 +490,50 @@ def _process_unit(
             )
         return outcome
 
+    # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
+    # passed all pre-ship gates -- that's why an open PR exists. SKIP
+    # develop/review/scan/gh-pr entirely; START at /gh-review"). A known
+    # `pr_url` in the ledger can only exist if `gh_pr.run_gh_pr()` already
+    # succeeded in an earlier run of this exact command -- meaning review,
+    # scan, and gh-pr all already passed on THIS unit's diff. Computed here,
+    # BEFORE the session warmup below, so a resume-merge unit -- which never
+    # dispatches dev/review/scan at all -- never pays for warming sessions
+    # none of its (skipped) dispatches will ever use.
+    known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if (resume and ship) else None
+
+    if not known_pr_url:
+        # `docs/plans/01-2-session-reuse.md` PR 5: every external role this
+        # unit will EVER dispatch (dev, every `review_all`/`recheck_all`
+        # element, bugbot, compliance -- never `final_audit`, `ocr`
+        # unchanged) gets its session warmed ONCE here, before cycle-0, in
+        # `unit_workdir` -- not `workdir` -- so a role warmed for THIS unit
+        # never hands another unit its diff as background (the plan's own
+        # cross-PR note). A warmup failure aborts the unit exactly like an
+        # unusable worktree: outside code-quality judgment, so `blocked`,
+        # never `failed`.
+        warm_ok, warm_reason = warm_sessions_fn(
+            workdir=unit_workdir, repo_workdir=workdir, plan_name=plan_name,
+            stage_name=up.stage_name, resolved=resolved, rundir=log_base / up.stage_name,
+            files=up.unit.files,
+        )
+        if not warm_ok:
+            outcome = UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
+                reason=f"session warmup: {warm_reason}",
+            )
+            if resume:
+                ledger.mark_unit_terminal(
+                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+                )
+            return outcome
+
     dev_needed = not skip_dev and not (
         resume and ledger.dev_already_dispatched(workdir, plan_name, up.stage_name)
     )
     if dev_needed:
         ok, reason = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
-            plan_text=plan_text, only_index=up.index,
+            stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
             dev_flag=dev_flag, policy_flags=policy_flags,
             plan_path=plan_path,
         )
@@ -534,24 +599,19 @@ def _process_unit(
             carried_budget=carried_budget,
         )
 
-    # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
-    # passed all pre-ship gates -- that's why an open PR exists. SKIP
-    # develop/review/scan/gh-pr entirely; START at /gh-review"). A known
-    # `pr_url` in the ledger can only exist if `gh_pr.run_gh_pr()` already
-    # succeeded in an earlier run of this exact command -- meaning review,
-    # scan, and gh-pr all already passed on THIS unit's diff. Re-running
-    # `_dispatch_cycle()` from scratch (the previous default -- every
-    # non-"shipped" resume, including a `--ship`-only unit whose PR merely
-    # sat open, or a `blocked` unit whose only problem was gh-review's own
-    # wall-clock or an unrelated infra hiccup) redid a full review+scan
-    # pass for no reason: the PR's own diff had not changed at all. This
-    # closes that gap for the case dev-ralf itself names explicitly; a
-    # `carried_budget=None` synthetic PASS is safe here because nothing
-    # downstream re-reads `review_cycles`/`scan_cycles` off a resume-merge
-    # cycle result -- `final_stage_fn`'s own pre-ship sync independently
-    # re-verifies the diff is still mergeable and still catches a
-    # substantive conflict if main moved since, same as any other run.
-    known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if (resume and ship) else None
+    # `known_pr_url` was already resolved above, before the session warmup --
+    # see that block's own comment for why. Re-running `_dispatch_cycle()`
+    # from scratch (the previous default -- every non-"shipped" resume,
+    # including a `--ship`-only unit whose PR merely sat open, or a
+    # `blocked` unit whose only problem was gh-review's own wall-clock or an
+    # unrelated infra hiccup) redid a full review+scan pass for no reason:
+    # the PR's own diff had not changed at all. This closes that gap for the
+    # case dev-ralf itself names explicitly; a `carried_budget=None`
+    # synthetic PASS is safe here because nothing downstream re-reads
+    # `review_cycles`/`scan_cycles` off a resume-merge cycle result --
+    # `final_stage_fn`'s own pre-ship sync independently re-verifies the
+    # diff is still mergeable and still catches a substantive conflict if
+    # main moved since, same as any other run.
     if known_pr_url:
         cycle = CycleResult(
             verdict="PASS", stage="review",
@@ -710,6 +770,7 @@ def _run_units_concurrently(
     run_pr_cycle_fn,
     ship_gate_fn,
     final_stage_fn,
+    warm_sessions_fn,
     known: set[str],
     merged_pr_titles: dict[str, tuple[int, str]],
     plan_path: str | None = None,
@@ -839,6 +900,7 @@ def _run_units_concurrently(
                         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
                         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
                         ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+                        warm_sessions_fn=warm_sessions_fn,
                         plan_path=plan_path,
                     )
                     in_flight[up.index] = (fut, unit_slot)
@@ -895,6 +957,7 @@ def run_plan(
     run_pr_cycle_fn=run_pr_cycle,
     ship_gate_fn=ship_gate.evaluate,
     final_stage_fn=final_phase_mod.run_final_stage,
+    warm_sessions_fn=warm_unit_sessions,
     plan_path: str | None = None,
 ) -> PlanRunResult:
     """dev-0 -> review -> scan -> ship, per unit, in dependency order, each
@@ -955,6 +1018,22 @@ def run_plan(
     if not units:
         return result
 
+    if not resume:
+        # `--restart` (`cli.py`'s `resume=not args.restart`) already clears
+        # `ledger.json` for these units before calling `run_plan()` --
+        # `session_store` gets the same treatment right here, so a
+        # restarted run warms fresh sessions instead of resuming
+        # conversations about a superseded plan revision
+        # (`session_store.clear()`'s own module docstring: "meant to sit
+        # right next to" `ledger.clear()`). Scoped to every unit THIS plan
+        # resolves to, before any `from_pr` slicing narrows what actually
+        # runs this invocation -- the same full scope `ledger.clear()`
+        # already uses. A no-op for a unit never warmed yet (`clear()`
+        # tolerates a missing `sessions/` directory), so this is safe to run
+        # unconditionally on `resume=False` rather than only when `cli.py`'s
+        # own `--restart` flag was the actual cause.
+        session_store.clear(workdir, plan_name, [u.stage_name for u in units])
+
     if from_pr is not None:
         positions = {u.index: i for i, u in enumerate(units)}
         if from_pr not in positions:
@@ -979,7 +1058,8 @@ def run_plan(
             gh_review_max_wait_seconds=gh_review_max_wait_seconds,
             ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
             dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn, known=known,
+            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+            warm_sessions_fn=warm_sessions_fn, known=known,
             merged_pr_titles=merged_pr_titles, plan_path=plan_path,
         )
         return result
@@ -1023,7 +1103,8 @@ def run_plan(
             gh_review_max_wait_seconds=gh_review_max_wait_seconds,
             ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
             dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn, plan_path=plan_path,
+            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+            warm_sessions_fn=warm_sessions_fn, plan_path=plan_path,
         )
         result.outcomes.append(outcome)
         by_index[up.index] = outcome

@@ -119,8 +119,19 @@ def record_dispatch(
     adapter: str,
     result: ReviewResult,
     error_detail: str | None = None,
+    session_id: str | None = None,
 ) -> None:
     """Append one role dispatch's outcome. Never raises.
+
+    `session_id` (`docs/plans/01-2-session-reuse.md` PR 5), when the
+    dispatch resumed or created a session, is recorded next to `model` --
+    two dispatches of one role that shared a conversation and two that did
+    not are different evidence, and a reader of this file otherwise has no
+    way to tell them apart. `None` for a dispatch that never touched a
+    session at all (a provider with no session support, `final_audit`, or
+    any caller predating PR 5) -- never an empty string standing in for
+    "no session", so a reader can tell "not applicable" apart from
+    "resolution somehow returned nothing".
 
     Called from `pr_cycle.run_pr_cycle()` after every `run_role_fn()`
     return, including dev fix dispatches (whose `ReviewResult` is normally
@@ -159,6 +170,7 @@ def record_dispatch(
             "role": role,
             "model": model,
             "adapter": adapter,
+            "session_id": session_id,
             "role_status": result.role_status.value,
             "gate": result.gate(),
             "must_fix_count": len(result.must_fix),

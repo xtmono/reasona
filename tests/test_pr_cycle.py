@@ -1,16 +1,44 @@
 import subprocess
 from pathlib import Path
 
+from reasona import session_store
+from reasona.agent import dispatch as agent_dispatch
+from reasona.agent import warmup
 from reasona.agent import worktree_guard
 from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS
 from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, _build_role_description, _is_docs_only, run_pr_cycle
+from reasona.pr_cycle import (
+    RoleRunResult,
+    _build_role_description,
+    _is_docs_only,
+    _number_reviewer_elements,
+    _session_index_for,
+    _warmup_targets,
+    resolve_unit_session,
+    run_pr_cycle,
+    run_role,
+    warm_unit_sessions,
+)
 
 _RESOLVED = {
     "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
     "review": ResolvedModel("review", "opus", "claude", "high", "default"),
     "bugbot": ResolvedModel("bugbot", "deepseek-v4-pro", "kilo", "high", "default"),
+    "recheck": ResolvedModel("recheck", "sonnet", "claude", "high", "default"),
+    "compliance": ResolvedModel("compliance", "sonnet", "claude", "high", "default"),
+    "dev_escalation": ResolvedModel("dev_escalation", "opus", "claude", "high", "default"),
+}
+
+# Every role on a REGISTERED provider (`kilo`, `_RESOLVED`'s own bugbot
+# adapter, is not) -- used by tests that exercise `run_pr_cycle()`'s real
+# (non-stubbed) `run_role_fn=run_role` path, where a dispatch's session
+# resolution genuinely looks the adapter up in `reasona.agent.providers.
+# registry`.
+_RESOLVED_ALL_CLAUDE = {
+    "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+    "review": ResolvedModel("review", "opus", "claude", "high", "default"),
+    "bugbot": ResolvedModel("bugbot", "sonnet", "claude", "high", "default"),
     "recheck": ResolvedModel("recheck", "sonnet", "claude", "high", "default"),
     "compliance": ResolvedModel("compliance", "sonnet", "claude", "high", "default"),
     "dev_escalation": ResolvedModel("dev_escalation", "opus", "claude", "high", "default"),
@@ -800,9 +828,287 @@ def test_orchestrate_converts_a_final_stage_model_unavailable_abort_to_a_blocked
         ),
         remove_worktree_fn=lambda workdir, plan_name, stage_name: None,
         dispatch_cycle0_fn=lambda **kw: (True, "ok"),
+        warm_sessions_fn=lambda **kw: (True, "ok"),
     )
 
     assert len(result.outcomes) == 1
     outcome = result.outcomes[0]
     assert outcome.status == "blocked"
     assert "usage limit" in outcome.reason
+
+
+# --- session reuse (docs/plans/01-2-session-reuse.md PR 5) ------------------
+
+
+def test_session_index_for_reviewer_and_recheck_labels():
+    # single-reviewer / non-fan-out roles are always index 1
+    assert _session_index_for(None, "backend") == 1
+    assert _session_index_for("backend-escalated", "backend") == 1
+    assert _session_index_for(None, "bugbot") == 1
+    # `_dispatch_reviewer_set()`'s own numbering
+    assert _session_index_for("reviewer", "reviewer") == 1
+    assert _session_index_for("reviewer_2", "reviewer") == 2
+    assert _session_index_for("ocr_reviewer", "reviewer") == 1
+    assert _session_index_for("ocr_reviewer_3", "reviewer") == 3
+    # an evidence-correction dispatch resolves to its PARENT reviewer's index
+    assert _session_index_for("reviewer_3-evidence-correction-1", "reviewer") == 3
+
+
+def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_worktree(tmp_path):
+    unit_workdir = tmp_path / "unit"
+    repo_workdir = tmp_path / "repo"
+    unit_workdir.mkdir()
+    repo_workdir.mkdir()
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+
+    resolution = resolve_unit_session(
+        model=model, index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    assert resolution.session_id
+    assert resolution.new_session is True
+    stored = session_store.load_session(repo_workdir, "plan", "pr-1", "dev", 1)
+    assert stored is not None
+    assert stored["session_id"] == resolution.session_id
+    # never written under the unit's own worktree -- that gets deleted on ship
+    assert not (unit_workdir / ".reasona").exists()
+
+    second = resolve_unit_session(
+        model=model, index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    assert second.session_id == resolution.session_id
+    assert second.new_session is False
+
+
+def test_resolve_unit_session_final_audit_never_touches_the_store(tmp_path):
+    model = ResolvedModel("final_audit", "opus", "claude", "high", "default")
+    resolution = resolve_unit_session(
+        model=model, index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    assert resolution.session_id == ""
+    assert not session_store.session_dir(tmp_path / "repo", "plan", "pr-1").exists()
+
+
+def test_resolve_unit_session_ocr_never_touches_the_store(tmp_path):
+    model = ResolvedModel("review", "n/a", "ocr", "high", "default")
+    resolution = resolve_unit_session(
+        model=model, index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    assert resolution.session_id == ""
+    assert not session_store.session_dir(tmp_path / "repo", "plan", "pr-1").exists()
+
+
+def _resolved_for_warmup(**overrides):
+    base = {
+        "dev": ResolvedModel("dev", "m", "claude", "high", "default"),
+        "review": ResolvedModel("review", "m", "codex", "high", "default"),
+        "recheck": ResolvedModel("recheck", "m", "codex", "high", "default"),
+        "bugbot": ResolvedModel("bugbot", "m", "codex", "high", "default"),
+        "compliance": ResolvedModel("compliance", "m", "codex", "high", "default"),
+    }
+    base.update(overrides)
+    return base
+
+
+def test_warmup_targets_excludes_dev_claude_and_ocr_reviewers():
+    """`claude` (`warmup_required = False`) and `ocr` (`supports_session =
+    False`) have nothing a THROWAWAY warmup dispatch could establish ahead
+    of time -- pre-resolving either would consume `resolve_session()`'s
+    one-time create-vs-continue decision on a call whose result is then
+    discarded, so their real first dispatch never appears in this batch."""
+    resolved = _resolved_for_warmup(
+        review_all=[
+            ResolvedModel("review", "m", "codex", "high", "default"),
+            ResolvedModel("review", "m", "ocr", "high", "default"),
+        ],
+    )
+    targets = _warmup_targets(resolved, files=None)
+    adapters = [m.adapter for _, m in targets]
+    assert "claude" not in adapters  # dev
+    assert "ocr" not in adapters
+    assert adapters.count("codex") == 4  # 1 review_all element + recheck + bugbot + compliance
+
+
+def test_warmup_targets_numbers_review_all_the_same_way_dispatch_does_when_ocr_leads():
+    """Regression: `[ocr, codex, opencode]` used to warm `codex` (the
+    second LIST element) under index 2 -- a bare positional
+    `enumerate(..., start=1)` counted the leading `ocr` too -- while
+    `_dispatch_reviewer_set()` dispatches `codex` as index 1 (`ocr` counts
+    against its own separate `ocr_idx`, never `review_idx`). That off-by-one
+    handed `opencode` (dispatched as index 2) the session `codex`'s own
+    warmup had actually minted. `_warmup_targets()` must number a
+    `review_all`/`recheck_all` fan-out through the SAME
+    `_number_reviewer_elements()` + `_session_index_for()` pair
+    `_dispatch_reviewer_set()` itself resolves a real dispatch's index
+    through, so the two can never diverge again."""
+    review_all = [
+        ResolvedModel("review", "m", "ocr", "high", "default"),
+        ResolvedModel("review", "m", "codex", "high", "default"),
+        ResolvedModel("review", "m", "opencode", "high", "default"),
+    ]
+    resolved = _resolved_for_warmup(review_all=review_all)
+
+    targets = _warmup_targets(resolved, files=None)
+    warmed_index_by_adapter = {m.adapter: i for i, m in targets if m.role == "review"}
+
+    dispatch_index_by_adapter = {
+        model.adapter: _session_index_for(label, role)
+        for role, label, model, is_ocr in _number_reviewer_elements(review_all)
+        if not is_ocr
+    }
+
+    assert warmed_index_by_adapter == dispatch_index_by_adapter
+    assert warmed_index_by_adapter == {"codex": 1, "opencode": 2}
+
+
+def test_warmup_targets_skips_bugbot_for_a_docs_only_unit():
+    resolved = _resolved_for_warmup()
+    targets = _warmup_targets(resolved, files=["README.md"])
+    assert all(m.role != "bugbot" for _, m in targets)
+    targets_with_code = _warmup_targets(resolved, files=["src/a.rs"])
+    assert any(m.role == "bugbot" for _, m in targets_with_code)
+
+
+def test_warmup_targets_numbers_review_all_and_recheck_all_independently_by_index():
+    resolved = _resolved_for_warmup(
+        review_all=[
+            ResolvedModel("review", "m1", "codex", "high", "default"),
+            ResolvedModel("review", "m2", "codex", "high", "default"),
+        ],
+        recheck_all=[ResolvedModel("recheck", "m3", "codex", "high", "default")],
+    )
+    targets = _warmup_targets(resolved, files=None)
+    review_targets = [(i, m) for i, m in targets if m.role == "review"]
+    recheck_targets = [(i, m) for i, m in targets if m.role == "recheck"]
+    assert [i for i, _ in review_targets] == [1, 2]
+    assert [i for i, _ in recheck_targets] == [1]
+
+
+def test_warm_unit_sessions_warms_every_target_concurrently(tmp_path):
+    """Sequential warmups of N reviewers would serialize N times the
+    warmup budget for no reason -- every target must be IN FLIGHT at once,
+    proven here by a barrier that only releases once every target has
+    actually started (a sequential caller would deadlock this test)."""
+    import threading
+
+    resolved = _resolved_for_warmup(
+        review_all=[
+            ResolvedModel("review", "m1", "codex", "high", "default"),
+            ResolvedModel("review", "m2", "codex", "high", "default"),
+        ],
+    )
+    targets = _warmup_targets(resolved, files=None)
+    barrier = threading.Barrier(len(targets), timeout=5)
+    calls = []
+
+    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        calls.append((role, index))
+        barrier.wait()
+        return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
+
+    ok, reason = warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=resolved, rundir=tmp_path / "run",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+    assert ok, reason
+    assert len(calls) == len(targets)
+
+
+def test_warm_unit_sessions_names_the_failing_role_and_resolved_spec(tmp_path):
+    resolved = _resolved_for_warmup()
+
+    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        if role == "review":
+            return warmup.WarmupOutcome(
+                ok=False, tool="codex", spec="codex:m:high", reason="warmup exited 1",
+            )
+        return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
+
+    ok, reason = warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=resolved, rundir=tmp_path / "run",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+    assert not ok
+    assert "review" in reason
+    assert "codex:m:high" in reason
+    assert "warmup exited 1" in reason
+
+
+def test_warm_unit_sessions_reports_a_raised_exception_as_a_blocked_result(tmp_path):
+    """A warmup thread's own bug (e.g. an unregistered adapter reaching
+    `registry.get()`) must not crash the whole run -- `fut.result()`
+    re-raises whatever the thread raised, and this must be caught the same
+    way an unusable worktree already is, converted into an ordinary
+    `(False, reason)` failure."""
+    resolved = _resolved_for_warmup()
+
+    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        if role == "review":
+            raise RuntimeError("boom")
+        return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
+
+    ok, reason = warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=resolved, rundir=tmp_path / "run",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+    assert not ok
+    assert "review" in reason
+    assert "boom" in reason
+
+
+def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, monkeypatch):
+    """A plain dev cycle-0-shaped dispatch and a LATER dev fix dispatch --
+    both dispatched via `run_role()` under `role="backend"` -- must resume
+    the SAME `model.role == "dev"` session rather than each minting its
+    own."""
+    captured = []
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        captured.append((session_id, new_session))
+        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
+        raw_output_path.write_text(PASS_TEXT)
+        log_path.write_text("done")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
+    )
+    run_role(cycle=1, **common)
+    run_role(cycle=2, **common)
+
+    assert len(captured) == 2
+    (sid1, new1), (sid2, new2) = captured
+    assert sid1 and sid1 == sid2
+    assert new1 is True
+    assert new2 is False
+
+
+def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, rust_dev_prompts, monkeypatch):
+    from reasona import cycles_log
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
+        raw_output_path.write_text(PASS_TEXT)
+        log_path.write_text("done")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED_ALL_CLAUDE,
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+    )
+    records = cycles_log.read_records(tmp_path)
+    reviewer_rows = [r for r in records if r.get("role") == "reviewer"]
+    assert reviewer_rows
+    assert all(r.get("session_id") for r in reviewer_rows)

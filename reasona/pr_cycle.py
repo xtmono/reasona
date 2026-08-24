@@ -48,7 +48,9 @@ from pathlib import Path
 from reasona import ci_gate, config_file, cycles_log, ledger, memory, role_preamble
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
+from reasona.agent import warmup
 from reasona.agent import worktree_guard
+from reasona.agent.providers import registry
 from reasona.cycle_gate import (
     ConvergenceTracker,
     FixBudget,
@@ -89,6 +91,13 @@ class RoleRunResult:
     # guard-caused INCONCLUSIVE apart from one the role's own output
     # produced, without inspecting `error_detail` text.
     guard_tripped: bool = False
+    # The session id this dispatch resumed or created, when session
+    # resolution engaged at all (`run_role()`'s own `plan_name`/`stage_name`
+    # gate) -- carried here, not re-derived from `session_store` at logging
+    # time, so `_log()` records exactly what THIS dispatch actually used.
+    # `""` for a dispatch with no session context (no `plan_name`, a
+    # provider with no session support, `final_audit`).
+    session_id: str = ""
 
 
 class ModelUnavailableAbort(Exception):
@@ -173,6 +182,197 @@ def _build_role_description(prompt: str, raw_output_path: Path, role: str = "rev
     )
 
 
+#: Derives a review/recheck fan-out element's session INDEX from its
+#: dispatch label -- `"reviewer"`/`"reviewer_2"`/... and
+#: `"ocr_reviewer"`/`"ocr_reviewer_2"`/... (`_dispatch_reviewer_set()`'s own
+#: numbering), matched at the START of the label so an evidence-correction
+#: dispatch's compound label (`"reviewer_2-evidence-correction-1"`,
+#: `_correct_incomplete_evidence()`'s own naming) still resolves to the
+#: PARENT reviewer's index rather than falling through to the default.
+#: `bugbot`/`compliance`/`backend`/`backend-escalated` labels never match
+#: this pattern at all, which is correct -- none of those roles fan out, so
+#: every dispatch of them is legitimately index 1.
+_REVIEWER_SESSION_INDEX_RE = re.compile(r"^(?:ocr_)?reviewer(?:_(\d+))?(?:-|$)")
+
+
+def _session_index_for(label: str | None, role: str) -> int:
+    match = _REVIEWER_SESSION_INDEX_RE.match(label or role)
+    if not match or not match.group(1):
+        return 1
+    return int(match.group(1))
+
+
+def resolve_unit_session(
+    *,
+    model: ResolvedModel,
+    index: int,
+    workdir: Path,
+    repo_workdir: Path,
+    plan_name: str,
+    stage_name: str,
+    rundir: Path,
+    resolve_session_fn=agent_dispatch.resolve_session,
+) -> agent_dispatch.SessionResolution | warmup.WarmupOutcome:
+    """The one place `run_role()`, `warm_unit_sessions()`, and
+    `orchestrate.dispatch_unit_cycle0()` all go through to resolve
+    (warm-or-reuse) one role/index's session for exactly one dispatch.
+
+    Session storage is anchored to `repo_workdir` -- the TOP-LEVEL repo,
+    matching `reasona.ledger`'s own convention (`session_store.py`'s own
+    module docstring: "anchored the same way `ledger.py` is") -- never
+    `workdir` (this unit's own git worktree), which
+    `reasona.worktree.remove_unit_worktree()` deletes outright on a
+    successful ship. The warmup dispatch ITSELF still has to run inside
+    `workdir` though (the plan's own cross-PR note: "a session warmed in one
+    unit's worktree has that unit's tree as its context"), so `warm_fn`
+    closes over `workdir` and runs the real `warmup.warm()` against it
+    regardless of the `workdir` value `resolve_session()` itself forwards
+    (that forwarded value is always `repo_workdir`, the storage anchor, not
+    a real dispatch directory).
+
+    `model.role` -- not a caller-supplied `role`/`label` string -- is the
+    session-store role key: every `review_all` element resolves with
+    `role="review"` and every `recheck_all` element with `role="recheck"`
+    regardless of the bare `"reviewer"` dispatch role/label
+    `_dispatch_reviewer_set()` gives both, so a review fan-out and a
+    BOUNDED recheck fan-out never collide even though they share dispatch
+    labels; a plain vs. escalated dev fix both resolve `role="dev"` (only
+    the model STRING changes on escalation, never `ResolvedModel.role`), so
+    an escalated fix correctly resumes the very session cycle-0 created.
+    """
+    dispatch_workdir = Path(workdir)
+
+    def _warm_in_unit_worktree(*, model, workdir, log_path):
+        del workdir  # `resolve_session()`'s own anchor is `repo_workdir`; the real warmup dispatch belongs in THIS unit's own worktree instead.
+        return warmup.warm(model=model, workdir=dispatch_workdir, log_path=log_path)
+
+    return resolve_session_fn(
+        model=model, role=model.role, workdir=Path(repo_workdir),
+        plan_name=plan_name, stage_name=stage_name,
+        log_path=Path(rundir) / f"warmup-{model.role}-{index}.log",
+        index=index, warm_fn=_warm_in_unit_worktree,
+    )
+
+
+def _warmup_targets(
+    resolved: dict[str, ResolvedModel], files: list[str] | None,
+) -> list[tuple[int, ResolvedModel]]:
+    """Every external role/index this unit should warm before cycle 0 --
+    `dev`, each `review_all`/`recheck_all` element by its own index,
+    `bugbot` (unless the unit is docs-only, matching `_is_docs_only()`'s own
+    skip in the scan stage), and `compliance`. `final_audit` is never in
+    this list at all (the plan's own rule: never warmed, always a fresh
+    session -- `resolve_unit_session()` is never called for it anywhere in
+    this project).
+
+    Filtered to `provider.warmup_required` targets only: a provider with
+    `warmup_required = False` (`claude`; also `ocr`, via its own
+    `supports_session = False`) has no THROWAWAY warmup dispatch to run
+    ahead of time -- `warmup.warm()` either mints a local id instantly
+    (`claude`) or never gets called at all (`ocr`, `resolve_session()`'s own
+    exemption). Pre-resolving one of these anyway would consume
+    `resolve_session()`'s ONE-TIME create-vs-continue decision
+    (`SessionResolution.new_session`) on a call whose result is then
+    discarded -- the REAL first dispatch of that role would then
+    incorrectly `--resume` a `claude` conversation that was never actually
+    created. Leaving these roles OUT of this batch means their real first
+    dispatch (cycle-0 for `dev`, the first real review/scan dispatch for
+    everything else) is the one and only call that ever resolves their
+    session, so `new_session` lands on the dispatch that actually needs it.
+
+    Each `review_all`/`recheck_all` element's INDEX comes from
+    `_number_reviewer_elements()` -- the SAME numbering
+    `_dispatch_reviewer_set()` dispatches under -- via
+    `_session_index_for()`, never a bare positional `enumerate()`. A
+    positional count is wrong the moment `ocr` is mixed into the list: `ocr`
+    counts against its own separate counter at dispatch time
+    (`_dispatch_reviewer_set()`'s `ocr_idx`), so a list like
+    `[ocr, codex, opencode]` dispatches `codex` as index 1 and `opencode` as
+    index 2, not 2 and 3.
+    """
+    targets: list[tuple[int, ResolvedModel]] = [(1, resolved["dev"])]
+    for role, label, m, _is_ocr in _number_reviewer_elements(
+        resolved.get("review_all") or [resolved["review"]],
+    ):
+        targets.append((_session_index_for(label, role), m))
+    for role, label, m, _is_ocr in _number_reviewer_elements(
+        resolved.get("recheck_all") or [resolved["recheck"]],
+    ):
+        targets.append((_session_index_for(label, role), m))
+    if not _is_docs_only(files):
+        targets.append((1, resolved["bugbot"]))
+    targets.append((1, resolved["compliance"]))
+    return [(i, m) for i, m in targets if registry.get(m.adapter).warmup_required]
+
+
+def warm_unit_sessions(
+    *,
+    workdir: Path,
+    repo_workdir: Path,
+    plan_name: str,
+    stage_name: str,
+    resolved: dict[str, ResolvedModel],
+    rundir: Path,
+    files: list[str] | None = None,
+    resolve_session_fn=agent_dispatch.resolve_session,
+) -> tuple[bool, str]:
+    """Warm every external role's session for this unit, ONCE, before its
+    cycle-0 dispatch -- `orchestrate._process_unit()`'s own call, right
+    after the unit's worktree is ready and before `dispatch_cycle0_fn`.
+
+    Every target dispatches CONCURRENTLY (a thread pool, one thread per
+    target) -- the plan's own reasoning: "sequential warmups of N reviewers
+    would serialize N times 120s of setup for no reason." A caller
+    resuming a unit whose sessions are already stored pays almost nothing
+    for this call: `resolve_unit_session()` finds the existing entry and
+    returns without ever invoking `warmup.warm()` again, for every target.
+
+    Returns `(True, "ok")` once every target resolved (warmed fresh or
+    reused); `(False, reason)` naming the FIRST target, in DECLARATION
+    order (never completion order -- same rule `_dispatch_reviewer_set()`
+    follows for its own abort), whose warmup failed. The whole batch still
+    runs to completion before this returns -- a sibling that already paid
+    for its own warmup dispatch keeps that result on disk even when this
+    call reports failure, so a retry of THIS unit does not re-pay for it.
+    """
+    targets = _warmup_targets(resolved, files)
+    rundir = Path(rundir)
+    rundir.mkdir(parents=True, exist_ok=True)
+    if not targets:
+        return True, "ok"
+
+    def _warm_one(entry: tuple[int, ResolvedModel]):
+        index, model = entry
+        return resolve_unit_session(
+            model=model, index=index, workdir=workdir, repo_workdir=repo_workdir,
+            plan_name=plan_name, stage_name=stage_name, rundir=rundir,
+            resolve_session_fn=resolve_session_fn,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(targets)) as executor:
+        entries = [(target, executor.submit(_warm_one, target)) for target in targets]
+        wait_futures([fut for _, fut in entries])
+
+    for (index, model), fut in entries:
+        try:
+            result = fut.result()
+        except Exception as exc:  # noqa: BLE001 -- a warmup thread's own bug
+            # must not crash the whole run; report it the same way an
+            # unusable worktree already does (`ensure_worktree_fn`'s
+            # `RuntimeError`, above) -- a blocked unit, never an uncaught
+            # exception escaping `run_plan()`.
+            return False, (
+                f"warmup failed for role {model.role!r} index {index} "
+                f"({model.adapter}:{model.model}:{model.effort}): {exc!r}"
+            )
+        if isinstance(result, warmup.WarmupOutcome) and not result.ok:
+            return False, (
+                f"warmup failed for role {model.role!r} index {index} "
+                f"({result.spec}): {result.reason}"
+            )
+    return True, "ok"
+
+
 def run_role(
     *,
     workdir: Path,
@@ -187,6 +387,11 @@ def run_role(
     files: list[str] | None = None,
     tracker: agent_dispatch.DispatchTracker | None = None,
     tracker_key: str | None = None,
+    plan_name: str | None = None,
+    stage_name: str | None = None,
+    repo_workdir: Path | None = None,
+    session_index: int = 1,
+    resolve_session_fn=agent_dispatch.resolve_session,
 ) -> RoleRunResult:
     """Dispatch one role once via this project's own agent dispatcher
     (`reasona.agent.dispatch`), replacing `legacy run` on a one-step
@@ -292,11 +497,51 @@ def run_role(
     if raw_output_path.exists():
         raw_output_path.unlink()
 
+    # Session resolution (`docs/plans/01-2-session-reuse.md` PR 5) only
+    # engages with a `(plan_name, stage_name)` to key the store by --
+    # `final_phase.py`'s own callers (`sync`/`ship-fix`/`final_audit`) never
+    # pass either, so this stays a no-op there and every dispatch keeps
+    # today's exact behavior (no session flag reaches the provider at all).
+    # `resolve_unit_session()` warms almost never in practice here -- the
+    # dedicated pre-cycle-0 batch (`warm_unit_sessions()`) already warmed
+    # every role this project pre-warms, so this call ordinarily just finds
+    # the stored entry. It still HANDLES a fresh warmup itself (a role this
+    # project deliberately never pre-warms, `claude`/`ocr`, or a caller with
+    # no warmup phase of its own) rather than assuming one already ran.
+    session_id, new_session = "", False
+    if plan_name and stage_name:
+        resolution = resolve_unit_session(
+            model=model, index=session_index, workdir=workdir,
+            repo_workdir=repo_workdir if repo_workdir is not None else workdir,
+            plan_name=plan_name, stage_name=stage_name, rundir=rundir,
+            resolve_session_fn=resolve_session_fn,
+        )
+        if isinstance(resolution, warmup.WarmupOutcome):
+            # Reuses the SAME hard blocker a dispatch's own MODEL_UNAVAILABLE
+            # classification raises below -- a role that cannot even start a
+            # conversation is exactly as untrustworthy as one that stopped
+            # answering mid-run, and `run_pr_cycle()`/`_dispatch_reviewer_set()`
+            # already know how to unwind and report this exception.
+            reason = (
+                f"session warmup failed for role {model.role!r} "
+                f"({resolution.spec}): {resolution.reason}"
+            )
+            raise ModelUnavailableAbort(
+                RoleRunResult(
+                    role=file_key, cycle=cycle,
+                    review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                    raw_output_path=raw_output_path, error_detail=reason,
+                ),
+                reason=reason, model=model,
+            )
+        session_id, new_session = resolution.session_id, resolution.new_session
+
     dispatch = agent_dispatch.run_role(
         role=role,
         prompt=_build_role_description(prompt, raw_output_path, role),
         model=model, workdir=workdir, log_path=log_path,
         tracker=tracker, tracker_key=(tracker_key or file_key),
+        session_id=session_id, new_session=new_session,
     )
 
     # PR 4's classification (`reasona.agent.dispatch.classify_dispatch`)
@@ -321,7 +566,7 @@ def run_role(
                 role=file_key, cycle=cycle,
                 review_result=ReviewResult(role_status=RoleStatus.ERROR),
                 raw_output_path=raw_output_path,
-                error_detail=reason,
+                error_detail=reason, session_id=session_id,
             ),
             reason=reason, model=model,
         )
@@ -336,6 +581,7 @@ def run_role(
                 f"dispatch exit={dispatch.returncode} "
                 f"stderr={dispatch.stderr_tail[:200]!r}"
             ),
+            session_id=session_id,
         )
 
     text = raw_output_path.read_text(encoding="utf-8")
@@ -356,7 +602,7 @@ def run_role(
     return RoleRunResult(
         role=file_key, cycle=cycle,
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
-        error_detail=error_detail,
+        error_detail=error_detail, session_id=session_id,
     )
 
 
@@ -497,6 +743,45 @@ def _build_recheck_prompt(recheck_profile_prompt: str, findings) -> str:
     )
 
 
+def _number_reviewer_elements(
+    models: list[ResolvedModel],
+) -> list[tuple[str, str, ResolvedModel, bool]]:
+    """(role, label, model, is_ocr) for every element of `models`, in the
+    EXACT numbering `_dispatch_reviewer_set()` dispatches them under: an
+    `ocr` element counts against its own `ocr_idx` counter and keeps the
+    `ocr_reviewer`/`ocr_reviewer_2`/... role/label; every other element
+    counts against `review_idx` and keeps `reviewer`/`reviewer_2`/....
+
+    The ONE place both `_dispatch_reviewer_set()` (real dispatch time) and
+    `warm_unit_sessions()`'s own `_warmup_targets()` (the pre-cycle-0 warmup
+    batch) number a `review_all`/`recheck_all` fan-out -- extracted after an
+    `ocr`-mixed list (e.g. `[ocr, codex, opencode]`) was found to number
+    DIFFERENTLY under the two independent copies this used to be: a
+    positional `enumerate(..., start=1)` counts `ocr` too, so `codex` (the
+    second element) warmed under index 2 while dispatch time -- which skips
+    `ocr` in `review_idx`'s own count -- resolved it as index 1, handing
+    `opencode` (dispatched as index 2) the session `codex`'s warmup had
+    actually minted. One shared numbering makes that divergence structurally
+    unreachable rather than a fact both call sites have to keep in sync by
+    hand.
+    """
+    entries: list[tuple[str, str, ResolvedModel, bool]] = []
+    review_idx = 0
+    ocr_idx = 0
+    for model in models:
+        is_ocr = model.adapter == "ocr"
+        if is_ocr:
+            ocr_idx += 1
+            role = "ocr_reviewer"
+            label = "ocr_reviewer" if ocr_idx == 1 else f"ocr_reviewer_{ocr_idx}"
+        else:
+            review_idx += 1
+            role = "reviewer"
+            label = "reviewer" if review_idx == 1 else f"reviewer_{review_idx}"
+        entries.append((role, label, model, is_ocr))
+    return entries
+
+
 def _dispatch_reviewer_set(
     *,
     workdir: Path,
@@ -575,20 +860,7 @@ def _dispatch_reviewer_set(
     evidence-correction dispatches, kept separate so the caller decides
     where they land in `role_results`.
     """
-    entries: list[tuple[str, str, ResolvedModel, bool]] = []
-    review_idx = 0
-    ocr_idx = 0
-    for model in models:
-        is_ocr = model.adapter == "ocr"
-        if is_ocr:
-            ocr_idx += 1
-            role = "ocr_reviewer"
-            label = "ocr_reviewer" if ocr_idx == 1 else f"ocr_reviewer_{ocr_idx}"
-        else:
-            review_idx += 1
-            role = "reviewer"
-            label = "reviewer" if review_idx == 1 else f"reviewer_{review_idx}"
-        entries.append((role, label, model, is_ocr))
+    entries = _number_reviewer_elements(models)
 
     def _dispatch_one(entry: tuple[str, str, ResolvedModel, bool]) -> RoleRunResult:
         role, label, model, _is_ocr = entry
@@ -1086,6 +1358,8 @@ def run_pr_cycle(
                 rundir=rundir, cycle=cycle, scope=scope, label=label, files=files,
                 tracker=_tracker,
                 tracker_key=f"{key}:{model.adapter}:{model.model}:{model.effort}",
+                plan_name=plan_name, stage_name=stage_name, repo_workdir=log_workdir,
+                session_index=_session_index_for(label, role),
             )
 
     # B-5: resolved ONCE per cycle, not per fix dispatch -- a plain read of
@@ -1133,6 +1407,7 @@ def run_pr_cycle(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage=stage, cycle=cycle,
             role=result.role, model=model.model, adapter=model.adapter,
             result=result.review_result, error_detail=result.error_detail,
+            session_id=result.session_id or None,
         )
 
     def _log_decision(stage: str, cycle: int, decision) -> None:

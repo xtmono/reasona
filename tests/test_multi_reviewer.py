@@ -14,6 +14,7 @@ import threading
 from pathlib import Path
 
 from reasona import pr_cycle
+from reasona.agent import dispatch as agent_dispatch
 from reasona.finding_adapter import parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_pr_cycle
@@ -510,3 +511,70 @@ def test_bounded_cycle_with_fewer_dispatches_than_review_all_is_recorded_as_smal
         r.get("kind") == "decision" and r.get("action") == "reviewer_set_smaller" and r.get("cycle") == 1
         for r in rows
     )
+
+
+# --- session reuse across a multi-reviewer fan-out (PR 5) -------------------
+
+def test_two_reviewers_get_distinct_sessions_and_resume_them_on_the_next_cycle(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Exercises `run_pr_cycle()`'s REAL (non-stubbed) `run_role_fn=run_role`
+    path -- each of the two `review_all` reviewers must resolve its OWN
+    session by index (`resolve_unit_session()`'s own `model.role`+index
+    key), and a SECOND cycle of the same reviewer must resume the id its
+    first cycle created rather than minting a new one.
+    """
+    calls = []
+
+    def fake_dispatch_run_role(
+        *, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None,
+        session_id="", new_session=False,
+    ):
+        stem = log_path.stem  # e.g. "reviewer_2-c1"
+        label, cyc = stem.rsplit("-c", 1)
+        calls.append((label, int(cyc), session_id, new_session))
+        raw_output_path = log_path.parent / f"{stem}.raw.txt"
+        must_fix = label in ("reviewer", "reviewer_2") and int(cyc) == 1
+        raw_output_path.write_text(MUST_FIX_TEXT if must_fix else PASS_TEXT)
+        log_path.write_text("done")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    resolved = {
+        "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        "review": ResolvedModel("review", "opus", "claude", "high", "default"),
+        "review_all": [
+            ResolvedModel("review", "opus", "claude", "high", "default"),
+            ResolvedModel("review", "opus", "claude", "high", "default"),
+        ],
+        "recheck": ResolvedModel("recheck", "sonnet", "claude", "high", "default"),
+        "bugbot": ResolvedModel("bugbot", "sonnet", "claude", "high", "default"),
+        "compliance": ResolvedModel("compliance", "sonnet", "claude", "high", "default"),
+        "dev_escalation": ResolvedModel("dev_escalation", "opus", "claude", "high", "default"),
+    }
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=resolved,
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+    )
+    assert result.verdict == "PASS"
+
+    by_label = {}
+    for label, cyc, sid, new in calls:
+        by_label.setdefault(label, []).append((cyc, sid, new))
+
+    r1 = sorted(by_label["reviewer"])
+    r2 = sorted(by_label["reviewer_2"])
+    assert len(r1) == 2 and len(r2) == 2
+
+    _c1, sid1_first, new1_first = r1[0]
+    _c1b, sid2_first, new2_first = r2[0]
+    assert sid1_first and sid2_first
+    assert sid1_first != sid2_first  # distinct sessions per index
+    assert new1_first is True and new2_first is True  # first dispatch of each creates (claude)
+
+    _c2, sid1_second, new1_second = r1[1]
+    _c2b, sid2_second, new2_second = r2[1]
+    assert sid1_second == sid1_first and new1_second is False
+    assert sid2_second == sid2_first and new2_second is False

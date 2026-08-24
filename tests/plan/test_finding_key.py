@@ -75,6 +75,29 @@ def test_append_cycle_always_records_tokens(tmp_path):
     assert line["blocking"][0]["tokens"]
 
 
+def test_append_cycle_records_the_reviewer_set_that_actually_answered(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(
+        str(p), str(cycles), cycle=0, phase="review", verdict="PASS", findings=[],
+        reviewers_answered=1, reviewers_configured=2,
+    )
+    line = json.loads(cycles.read_text(encoding="utf-8").splitlines()[0])
+    assert line["reviewers_answered"] == 1
+    assert line["reviewers_configured"] == 2
+
+
+def test_append_cycle_omits_the_reviewer_set_when_not_given(tmp_path):
+    """Callers with no reviewer-set concept (bare fixtures, hand-assembled
+    records) don't get a meaningless 1/1 forced onto their record."""
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "PASS", [])
+    line = json.loads(cycles.read_text(encoding="utf-8").splitlines()[0])
+    assert "reviewers_answered" not in line
+    assert "reviewers_configured" not in line
+
+
 def test_append_cycle_is_append_not_overwrite(tmp_path):
     p = _write_plan(tmp_path)
     cycles = tmp_path / "cycles.jsonl"

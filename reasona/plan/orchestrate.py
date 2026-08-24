@@ -42,6 +42,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +54,13 @@ from reasona.plan.roles import DevResult, Finding, ReviewResult
 
 ROLE_TIMEOUT = 1800
 MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
+
+#: worker.md:129: "Retry the SAME role on the SAME diff, up to 3 attempts
+#: total, short backoff between." Expressed as a retry COUNT (attempts
+#: beyond the first), matching `agent_dispatch.run_role_with_retry`'s own
+#: `max_retries` kwarg naming, so `dispatch_role()` makes
+#: `MAX_INCONCLUSIVE_RETRIES + 1 == 3` attempts total.
+MAX_INCONCLUSIVE_RETRIES = 2
 
 
 class AbortRun(Exception):
@@ -146,6 +154,31 @@ def clear_run(paths: RunPaths) -> None:
     paths.draft_orig.unlink(missing_ok=True)
 
 
+def _spec(model: ResolvedModel) -> str:
+    """The resolved `agent:model:effort` triple, for every abort/blocker
+    message below to name -- PR 6's own diagnostics requirement, so an
+    operator reading a hard-blocker or INCONCLUSIVE reason never has to
+    cross-reference which model a role actually ran with."""
+    return f"{model.adapter}:{model.model}:{model.effort}"
+
+
+def _parsed_ok(role: str, text: str) -> bool:
+    """Whether `text` holds a role's readable RESULT block -- the ONLY two
+    roles `dispatch_role()` is ever called with are `"dev"`
+    (`roles.parse_dev_result`) and `"plan_reviewer"`
+    (`roles.parse_review_result`); anything else falls back to the review
+    shape since that is the only other one this package has.
+
+    This is `dispatch_role()`'s own retry-continuation test -- an attempt
+    that produced a FILE is not the same as an attempt that produced a
+    PARSEABLE one (a present-but-garbled VERDICT line is still no answer),
+    so the artifact's existence alone must never end the retry loop early.
+    """
+    if role == "dev":
+        return roles.parse_dev_result(text).parsed
+    return roles.parse_review_result(text).parsed
+
+
 def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, result_path: Path, paths: RunPaths, cycle: int, cwd: Path | None = None) -> str:
     """Real dispatch via `reasona.agent.dispatch` (PR 7,
     docs/plans/01-native-agent-provider.md), then read the artifact file the
@@ -165,27 +198,73 @@ def dispatch_role(*, role: str, label: str, prompt: str, model: ResolvedModel, r
     never part of, and this module's pre-existing flat 1800s policy for
     every role is preserved as-is rather than silently narrowed to 900s.
 
-    Retry is `reasona.agent.dispatch`'s own policy now
-    (`run_role_with_retry`, default 0 -- `## Open decisions (human)` ->
-    `retry-policy` has not decided whether or how far to retry). This
-    module no longer carries its own separate 1-retry-on-missing-artifact
-    rule -- two different retry counts for the identical failure mode was
-    exactly the drift PR 7 closes. If the artifact still does not exist,
-    the dispatch's own exit code and stderr tail are returned as the
-    "result" text instead of an empty string, so
-    `parse_review_result`/`parse_dev_result`'s unparseable fallback at
-    least carries WHY (timeout vs missing binary vs a role that silently
-    wrote nothing) rather than a bare, unexplained FAIL.
+    Retry is THIS call site's own policy now (worker.md:129, PR 6) --
+    `agent_dispatch.run_role_with_retry`'s own default stays 0
+    (`DEFAULT_MAX_RETRIES` -- nothing else in the project changes its
+    retry behaviour). A retry is only correct once the failure has been
+    classified, and the classification (`agent_dispatch.DispatchKind`,
+    PR 4) only exists after one dispatch has actually run, so the loop is
+    written here rather than delegated whole to
+    `run_role_with_retry()`, which retries blindly on a non-zero exit
+    code with no chance to break out on a hard blocker mid-loop.
+
+    Each attempt goes through the SAME `DispatchTracker`, keyed by
+    `label`, so the per-role consecutive-empty streak
+    `agent_dispatch.classify_dispatch()` tracks actually accumulates
+    across this role's own retries -- worker.md's "2nd consecutive empty"
+    trigger needs to see two attempts of the SAME dispatch, not two
+    independently-reset ones.
+
+    A `MODEL_UNAVAILABLE` classification -- an exhaustion/auth marker, or a
+    2nd consecutive empty/garbled dispatch on this role -- is worker.md's
+    HARD BLOCKER: it stops the loop at once (never spending the remaining
+    attempts against a dead credential) and raises `AbortRun` naming the
+    role, the resolved spec, and the marker's own verbatim text. The model
+    is never swapped on any attempt -- `model` is the same object passed to
+    every call.
+
+    Exhausting `MAX_INCONCLUSIVE_RETRIES` returns whatever the LAST attempt
+    actually produced -- its exit code and stderr tail if it never wrote an
+    artifact at all, or the artifact's own unparseable text if it wrote one
+    that just never became a readable RESULT block -- so
+    `parse_review_result`/`parse_dev_result`'s unparseable fallback (and
+    each role wrapper's own `role_status` check) at least carries WHY. The
+    caller is the one that turns that into an INCONCLUSIVE abort, never
+    this function. Retry continuation is judged on THAT readability, not on
+    the artifact merely existing: a role that wrote a present-but-garbled
+    RESULT block (e.g. a `VERDICT:` line the parser can't read) has not
+    answered any more than one that wrote nothing, and must get its
+    remaining attempts the same way.
+
+    Each attempt starts by deleting any artifact left at `result_path` --
+    a STALE file from a PRIOR attempt (or a prior `dispatch_role()` call
+    reusing the same path, e.g. `consolidate()`'s RESULT-FAIL retry) must
+    never be misread as this attempt's own answer just because the role
+    crashed before writing anything new.
     """
     dispatch_cwd = cwd or paths.repo_root
     log_path = paths.logdir / f"{label}-c{cycle}.log"
-    dr = agent_dispatch.run_role_with_retry(
-        role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
-        log_path=log_path, timeout=ROLE_TIMEOUT,
-    )
-    if result_path.exists():
-        return result_path.read_text(encoding="utf-8")
-    return f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
+    tracker = agent_dispatch.DispatchTracker()
+    dr = None
+    text = ""
+    for attempt in range(MAX_INCONCLUSIVE_RETRIES + 1):
+        if attempt > 0:
+            time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
+        result_path.unlink(missing_ok=True)
+        dr = agent_dispatch.run_role(
+            role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
+            log_path=log_path, timeout=ROLE_TIMEOUT, tracker=tracker, tracker_key=label,
+        )
+        if dr.classification is not None and dr.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE:
+            detail = dr.classification.marker or f"{dr.classification.consecutive_empty} consecutive empty/garbled dispatches"
+            raise AbortRun(f"{role} MODEL_UNAVAILABLE at {_spec(model)}: {detail}")
+        if result_path.exists():
+            text = result_path.read_text(encoding="utf-8")
+            if _parsed_ok(role, text):
+                return text
+        else:
+            text = ""
+    return text or f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
 
 
 def setup(paths: RunPaths) -> None:
@@ -250,15 +329,31 @@ def _remove_reviewer_worktree(paths: RunPaths, wt: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _require_conclusive_dev(dr: DevResult, *, dev_model: ResolvedModel, what: str, text: str) -> None:
+    """worker.md:129: exhausting `dispatch_role()`'s own retries without a
+    readable RESULT block aborts as INCONCLUSIVE, never as a plain RESULT
+    FAIL -- the dev never actually answered, so there is no CHANGES text to
+    read and no fix cycle worth spending on it (worker.md:113: "do NOT
+    dispatch dev; retry the inconclusive role(s)"). Raised BEFORE the
+    RESULT-FAIL retry-once branch below, since `dispatch_role()` already
+    spent all `MAX_INCONCLUSIVE_RETRIES + 1` attempts -- retrying again
+    here would silently double that bound.
+    """
+    if dr.role_status is roles.RoleStatus.INCONCLUSIVE:
+        raise AbortRun(f"dev INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts at {_spec(dev_model)}: {what} -- {text}")
+
+
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     result_path = paths.logdir / "consolidate.result.txt"
     prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), result_path=str(result_path), workdir=paths.workdir)
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
     dr = roles.parse_dev_result(text)
+    _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
     if dr.result != "PASS":
         # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0)
         dr = roles.parse_dev_result(text)
+        _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
     return dr
 
 
@@ -269,7 +364,9 @@ def dev_fix(*, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: 
         blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle)
-    return roles.parse_dev_result(text)
+    dr = roles.parse_dev_result(text)
+    _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text)
+    return dr
 
 
 _LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s*[—-]\s*(?P<rest>.+)$")
@@ -304,6 +401,14 @@ class ReviewAllResult:
     reviewer_results: list[ReviewResult]
     codedepth: dict
     warnings: list[str] = field(default_factory=list)
+    #: index into `reviewers` of every reviewer whose dispatch actually
+    #: produced a readable RESULT block this cycle -- everything else in
+    #: `reviewers` was INCONCLUSIVE. Lets a caller (`run()`, `report.py`)
+    #: tell a verdict reached on the full configured set apart from one
+    #: reached on a reduced one, which `reviewer_results` alone cannot: an
+    #: INCONCLUSIVE entry there carries the same "FAIL, no blocking" shape
+    #: as a reviewer that legitimately found nothing.
+    answered_indices: list[int] = field(default_factory=list)
 
 
 def review_all(
@@ -333,8 +438,34 @@ def review_all(
     with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
         results = list(ex.map(lambda iv: _one(iv[0], iv[1]), enumerate(reviewers)))
 
+    # worker.md:113 escalates rather than relaxes here: "gate=INCONCLUSIVE
+    # -> do NOT dispatch dev; retry the inconclusive role(s)." dev-ralf's own
+    # Design-note history for this PR records that "retry once, then proceed
+    # on whichever reviewers answered" was the FIRST answer and was
+    # explicitly rejected once worker.md:113 was read; the confirmed rule is
+    # halt, not relax. `dispatch_role()` already spent every retry attempt
+    # on each reviewer before returning, so there is nothing left to retry
+    # here -- but proceeding on a partial answer set is exactly as wrong as
+    # proceeding on none: a still-INCONCLUSIVE reviewer's RESULT block can
+    # be present-but-unparseable (e.g. a malformed `VERDICT:` line) while
+    # its BLOCKING content is real, and computing the verdict from only the
+    # reviewers who happened to answer would silently drop that finding
+    # rather than report it. ANY reviewer left INCONCLUSIVE aborts the
+    # whole cycle -- `if not answered` is the special case of this where
+    # `answered` is empty, and is absorbed into it rather than kept as a
+    # separate branch.
+    answered = [(i, r) for i, r in enumerate(results) if r.role_status is roles.RoleStatus.COMPLETE]
+    if len(answered) < len(reviewers):
+        answered_idx = {i for i, _ in answered}
+        missing = [f"reviewer {i} ({_spec(reviewers[i])})" for i in range(len(reviewers)) if i not in answered_idx]
+        raise AbortRun(
+            f"plan_reviewer INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts: "
+            f"{', '.join(missing)} produced no readable RESULT block"
+        )
+
+    warnings: list[str] = []
     raw: list[Finding] = []
-    for i, r in enumerate(results):
+    for i, r in answered:
         if r.verdict != "PASS":
             raw.extend(_parse_finding(line, i) for line in r.blocking)
 
@@ -370,10 +501,15 @@ def review_all(
     log_res = finding_key.append_cycle(
         str(paths.plan_file), str(paths.cycles_path), cycle, "review", verdict,
         [{"ref": f.ref, "desc": f.desc, "reviewer": f.reviewer} for f in after_drop],
+        reviewers_answered=len(answered), reviewers_configured=len(reviewers),
     )
-    warnings = [log_res["warning"]] if log_res.get("unkeyable") else []
+    if log_res.get("unkeyable"):
+        warnings.append(log_res["warning"])
     cd = finding_key.codedepth(str(paths.cycles_path))
-    return ReviewAllResult(verdict=verdict, blocking=kept, demoted=demoted, reviewer_results=results, codedepth=cd, warnings=warnings)
+    return ReviewAllResult(
+        verdict=verdict, blocking=kept, demoted=demoted, reviewer_results=results, codedepth=cd,
+        warnings=warnings, answered_indices=[i for i, _ in answered],
+    )
 
 
 def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
@@ -384,6 +520,13 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     )
     text = dispatch_role(role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path, paths=paths, cycle=pass_number)
     r = roles.parse_review_result(text)
+    if r.role_status is roles.RoleStatus.INCONCLUSIVE:
+        # No reviewer set to fall back to here (final review is single-
+        # dispatch) -- worker.md:129's exhausted-retries case aborts outright.
+        raise AbortRun(
+            f"plan_reviewer INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts at "
+            f"{_spec(final_model)}: final review produced no readable RESULT block -- {text}"
+        )
     # A-1: log with `ref` extracted, the SAME key derivation `_tag_recurrence()`
     # uses when it looks these findings up next -- logging `{"desc": b}` alone
     # (no `ref`) makes `make_key()` resolve a `repo`-scoped finding as
@@ -393,6 +536,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     log_res = finding_key.append_cycle(
         str(paths.plan_file), str(paths.cycles_path), pass_number, "final", r.verdict,
         [{"ref": f.ref, "desc": f.desc} for f in findings],
+        reviewers_answered=1, reviewers_configured=1,  # single-dispatch -- always the full set when it succeeds
     )
     warnings = [log_res["warning"]] if log_res.get("unkeyable") else []
     return r, warnings
@@ -580,7 +724,23 @@ def run(
                     prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
                 )
                 run_warnings.extend(review.warnings)
-                st.reviewer_prior = [{"verdict": r.verdict, "blocking": r.blocking} for r in review.reviewer_results]
+                # PR 6: persisted (not just carried on `ReviewAllResult`) so
+                # a resumed run does not lose it -- report.py's outcome line
+                # reads this straight from `state.json`.
+                st.reviewers_answered = len(review.answered_indices)
+                st.reviewers_configured = len(reviewers)
+                # An INCONCLUSIVE reviewer this cycle keeps its LAST real
+                # prior rather than being overwritten with
+                # `parse_review_result()`'s "FAIL, no blocking" fallback --
+                # that reviewer will simply be re-dispatched next cycle, and
+                # a stale-but-real prior is more useful to its confirm+
+                # regression prompt than a synthetic empty one.
+                answered_idx = set(review.answered_indices)
+                st.reviewer_prior = [
+                    {"verdict": r.verdict, "blocking": r.blocking} if i in answered_idx
+                    else (st.reviewer_prior[i] if i < len(st.reviewer_prior) else None)
+                    for i, r in enumerate(review.reviewer_results)
+                ]
                 st.total_blocking_raised += len(review.blocking) + len(review.demoted)
                 # B-6/F: accumulate, never overwrite -- reviewer NON_BLOCKING
                 # suggestions AND code-scope-demoted findings both belong in

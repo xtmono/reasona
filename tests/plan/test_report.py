@@ -208,6 +208,53 @@ def test_an_undecided_entry_is_rendered_with_a_warning_note(tmp_path, monkeypatc
     assert "refuses to start" in text
 
 
+def test_a_reduced_reviewer_set_marks_the_outcome_line_and_survives_a_resumed_run(tmp_path):
+    """docs/plans/01-1-model-spec-parser.md PR 6: "Mark the cycle's own
+    record with the reviewer set that actually answered, so a CONVERGED
+    outcome reached on a reduced set is never indistinguishable from one
+    reached on the full set. The report's outcome line carries the same
+    mark." Persisted on `state.json` (not just `ReviewAllResult`), so a
+    resumed run -- a fresh `state_mod.load()`, not the same Python object --
+    does not lose it.
+    """
+    from reasona.plan import state as state_mod
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    st = state_mod.State(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=8)
+    st.reviewers_answered = 1
+    st.reviewers_configured = 2
+    state_mod.save(st, paths.state_path)
+
+    # Simulate resume: reload from disk, not the same in-memory object.
+    resumed = state_mod.load(paths.state_path)
+    assert resumed.reviewers_answered == 1 and resumed.reviewers_configured == 2
+
+    result = orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths)
+    text = report.render(result)
+    assert "outcome: CONVERGED (reduced reviewer set: 1/2)" in text
+
+
+def test_a_full_reviewer_set_carries_no_reduced_set_mark(tmp_path):
+    from reasona.plan import state as state_mod
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    st = state_mod.State(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=8)
+    st.reviewers_answered = 2
+    st.reviewers_configured = 2
+    state_mod.save(st, paths.state_path)
+
+    result = orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths)
+    text = report.render(result)
+    assert "outcome: CONVERGED" in text
+    assert "reduced reviewer set" not in text
+
+
 def test_escalation_overflow_is_measured_against_total_blocking_raised_not_open_decision_count(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(

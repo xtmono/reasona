@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from enum import Enum
 from importlib import resources
 from pathlib import Path
 from string import Template
@@ -46,6 +47,24 @@ def plan_format_block() -> str:
     if not m:
         raise RuntimeError("reference/plan-format.md: ROLE-INVARIANTS fence not found")
     return m.group(1)
+
+
+class RoleStatus(str, Enum):
+    """Verification-execution status for a dispatched role, named to match
+    `reasona.finding_adapter.RoleStatus` -- worker.md calls the "no
+    verdict came back" state INCONCLUSIVE, and the two halves of this
+    project should name it the same way rather than each inventing their
+    own spelling for the same failure (docs/plans/01-1-model-spec-parser.md
+    PR 6).
+
+    A missing or unparseable RESULT block is the absence of a verdict, never
+    a verdict of its own -- `ReviewResult.role_status`/`DevResult.role_status`
+    derive this from `.parsed` so a caller branches on the STATUS, not on
+    whether `.verdict`/`.result` happens to hold a leftover "FAIL" default.
+    """
+
+    COMPLETE = "COMPLETE"
+    INCONCLUSIVE = "INCONCLUSIVE"
 
 
 @dataclass
@@ -73,6 +92,10 @@ class ReviewResult:
     non_blocking: list[str] = field(default_factory=list)
     parsed: bool = True
 
+    @property
+    def role_status(self) -> RoleStatus:
+        return RoleStatus.COMPLETE if self.parsed else RoleStatus.INCONCLUSIVE
+
 
 @dataclass
 class DevResult:
@@ -82,6 +105,10 @@ class DevResult:
     escalated: str = "none"
     scope: str = "n/a"
     parsed: bool = True
+
+    @property
+    def role_status(self) -> RoleStatus:
+        return RoleStatus.COMPLETE if self.parsed else RoleStatus.INCONCLUSIVE
 
 
 _RESULT_BLOCK = re.compile(r"===\s*(?P<name>\S[^=]*?)\s*RESULT\s*===\n(?P<body>.*?)\n===\s*END\s*===", re.DOTALL)
@@ -110,15 +137,22 @@ def _bulleted(body: str, heading: str) -> list[str]:
 
 
 def parse_review_result(text: str) -> ReviewResult:
+    """A missing or unparseable RESULT block is a dispatch failure, not a
+    verdict -- worker.md:105's rule ("not a finding") means neither this
+    case nor a present block with no readable VERDICT line may synthesize a
+    `blocking` entry. `blocking=[]` here keeps that closed at its head:
+    `parsed=False` (and the `role_status` it derives) is what tells the
+    caller a dispatch produced nothing to act on, never a made-up finding
+    string that `make_key()`/the escalation drop could turn into a plan-file
+    `## Open decisions (human)` entry for a human to puzzle over.
+    """
     body = _extract_block(text)
     if body is None:
-        return ReviewResult(verdict="FAIL", blocking=["result block missing or unparseable"], parsed=False)
+        return ReviewResult(verdict="FAIL", parsed=False)
     m = re.search(r"^VERDICT:\s*(PASS|FAIL)\s*$", body, re.MULTILINE)
     verdict = m.group(1) if m else "FAIL"
     blocking = _bulleted(body, "BLOCKING")
     non_blocking = _bulleted(body, "NON_BLOCKING")
-    if m is None:
-        blocking = ["VERDICT line missing or unparseable"] + blocking
     return ReviewResult(verdict=verdict, blocking=blocking, non_blocking=non_blocking, parsed=m is not None)
 
 
@@ -128,17 +162,28 @@ def _kv(body: str, key: str) -> str | None:
 
 
 def parse_dev_result(text: str) -> DevResult:
+    """`parsed` keys off the `RESULT:` line, exactly as
+    `parse_review_result()` keys off its `VERDICT:` line -- a block that
+    exists but carries no readable `RESULT:` (bolded `**RESULT: PASS**`,
+    the line dropped altogether) is the ABSENCE of a verdict, never a
+    RESULT FAIL. Both are what `_parsed_ok()` retries on and what
+    `_require_conclusive_dev()` aborts on, so leaving the dev half at an
+    unconditional `parsed=True` would re-open on this side the very
+    early-return the review side already closed: one attempt instead of
+    three, then an abort blaming the dev for a fix it did apply.
+    """
     body = _extract_block(text)
     if body is None:
-        return DevResult(result="FAIL", changes="result block missing or unparseable", parsed=False)
-    result = _kv(body, "RESULT") or "FAIL"
+        return DevResult(result="FAIL", parsed=False)
+    result = _kv(body, "RESULT")
+    readable = result in ("PASS", "FAIL")
     return DevResult(
-        result=result if result in ("PASS", "FAIL") else "FAIL",
+        result=result if readable else "FAIL",
         changes=_kv(body, "CHANGES") or "",
         conflict=_kv(body, "CONFLICT") or "none",
         escalated=_kv(body, "ESCALATED") or "none",
         scope=_kv(body, "SCOPE") or "n/a",
-        parsed=True,
+        parsed=readable,
     )
 
 

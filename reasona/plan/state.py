@@ -62,6 +62,14 @@ class State:
     # code-detail treadmill boundary has fired one deferral entry, never
     # fire another for the rest of the run.
     codedepth_deferred: bool = False
+    # the most recent review-phase cycle's reviewer set: how many of
+    # `reviewers_configured` actually produced a readable RESULT block.
+    # Persisted (not just carried on `ReviewAllResult`) so a resumed run
+    # does not lose it -- report.py's outcome line reads this so a
+    # `CONVERGED` reached on a reduced set is never indistinguishable from
+    # one reached on the full set (docs/plans/01-1-model-spec-parser.md PR 6).
+    reviewers_answered: int = 0
+    reviewers_configured: int = 0
 
 
 def load(path: str | Path) -> State | None:

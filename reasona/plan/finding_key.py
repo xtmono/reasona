@@ -246,7 +246,10 @@ def recur(plan: str, cycles: str, ref: str | None, desc: str, thr: float = 0.5) 
     }
 
 
-def append_cycle(plan: str, cycles: str, cycle: int, phase: str, verdict: str, findings: list[dict]) -> dict:
+def append_cycle(
+    plan: str, cycles: str, cycle: int, phase: str, verdict: str, findings: list[dict],
+    *, reviewers_answered: int | None = None, reviewers_configured: int | None = None,
+) -> dict:
     """Write ONE `cycles.jsonl` line, computing every key and token list here.
 
     The caller passes `{ref?, desc, reviewer?}` and this function derives
@@ -257,6 +260,15 @@ def append_cycle(plan: str, cycles: str, cycle: int, phase: str, verdict: str, f
     matches by Jaccard over `tokens`, so a record without them can never
     match: recurrence never fires and the finding is re-fixed every cycle
     until `max_cycles` with nothing erroring.
+
+    `reviewers_answered`/`reviewers_configured`, when both given, are
+    recorded on the line verbatim -- `orchestrate.review_all()`/
+    `final_review()`'s own record of how many of the resolved reviewer set
+    actually produced a readable RESULT block THIS cycle
+    (docs/plans/01-1-model-spec-parser.md PR 6: "mark the cycle's own
+    record with the reviewer set that actually answered"). Omitted by
+    default so callers with no reviewer-set concept (bare test fixtures,
+    hand-assembled records) don't have to pass a meaningless 1/1.
     """
     out = []
     for f in findings:
@@ -270,6 +282,9 @@ def append_cycle(plan: str, cycles: str, cycle: int, phase: str, verdict: str, f
         out.append(rec)
 
     line = {"cycle": cycle, "phase": phase, "verdict": verdict, "blocking": out}
+    if reviewers_answered is not None and reviewers_configured is not None:
+        line["reviewers_answered"] = reviewers_answered
+        line["reviewers_configured"] = reviewers_configured
     os.makedirs(os.path.dirname(os.path.abspath(cycles)) or ".", exist_ok=True)
     with open(cycles, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(line, ensure_ascii=False) + "\n")

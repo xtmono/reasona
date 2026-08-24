@@ -136,7 +136,20 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
 def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
     lines: list[str] = []
     paths = result.paths
+
+    st = None
+    if paths is not None and paths.state_path.is_file():
+        from reasona.plan import state as state_mod
+
+        st = state_mod.load(paths.state_path)
+
     outcome = {"CONVERGED": "CONVERGED", "INCOMPLETE": "INCOMPLETE: max cycles", "ABORT": f"ABORT: {result.reason}"}[result.outcome]
+    if st and st.reviewers_configured and st.reviewers_answered < st.reviewers_configured:
+        # PR 6: a CONVERGED (or INCOMPLETE/ABORT) outcome reached on fewer
+        # reviewers than configured must never render identically to one
+        # reached on the full set -- the outcome line itself carries the
+        # mark, not just a separate WARNING line that scrolls away from it.
+        outcome += f" (reduced reviewer set: {st.reviewers_answered}/{st.reviewers_configured})"
     lines.append(f"outcome: {outcome}")
     lines.append(f"total cycles: {result.cycles}")
     if result.final_verdict:
@@ -146,12 +159,6 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
 
     if paths is None:
         return "\n".join(lines)
-
-    st = None
-    if paths.state_path.is_file():
-        from reasona.plan import state as state_mod
-
-        st = state_mod.load(paths.state_path)
 
     if st and st.reviewer_prior:
         verdicts = ", ".join(

@@ -1,6 +1,6 @@
 import subprocess
 
-from reasona.plan import finding_key, orchestrate
+from reasona.plan import finding_key, orchestrate, roles
 from reasona.plan.model_config import ResolvedModel
 
 VALID_PLAN = """---
@@ -518,11 +518,11 @@ def test_an_unkeyable_finding_surfaces_a_warning_in_the_run_result(tmp_path, mon
     assert any("tokenize to nothing" in w for w in result.warnings)
 
 
-def test_dispatch_role_no_longer_retries_on_its_own(tmp_path, monkeypatch):
-    """PR 7 (docs/plans/01-native-agent-provider.md): `dispatch_role()`
-    defers entirely to `reasona.agent.dispatch.run_role_with_retry`'s
-    own policy (default 0 retries) instead of carrying a second,
-    independent 1-retry rule for the same failure mode."""
+def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouched(tmp_path, monkeypatch):
+    """PR 6 (docs/plans/01-1-model-spec-parser.md): worker.md:129's bound is
+    NOT a single delegated retry -- it is up to 3 attempts total, owned by
+    THIS call site (`agent_dispatch.run_role_with_retry`'s own default stays
+    0, per `## Open decisions (human)` -> `retry-policy`)."""
     from reasona.agent import dispatch as agent_dispatch
 
     plan = tmp_path / "plan.md"
@@ -530,12 +530,13 @@ def test_dispatch_role_no_longer_retries_on_its_own(tmp_path, monkeypatch):
     paths = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths)
     calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
 
-    def fake_run_role_with_retry(**kw):
+    def fake_run_role(**kw):
         calls.append(kw)
         return agent_dispatch.DispatchResult(returncode=124, stderr_tail="timed out")
 
-    monkeypatch.setattr(agent_dispatch, "run_role_with_retry", fake_run_role_with_retry)
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
 
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
     result_path = paths.logdir / "never-written.txt"
@@ -543,10 +544,343 @@ def test_dispatch_role_no_longer_retries_on_its_own(tmp_path, monkeypatch):
         role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
     )
 
-    assert len(calls) == 1  # dispatch_role calls the dispatcher exactly once
+    assert len(calls) == 3  # up to 3 attempts total, worker.md:129
     assert calls[0]["timeout"] == orchestrate.ROLE_TIMEOUT
+    assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
     assert "dispatch failed" in text
+
+
+def test_dispatch_role_succeeds_on_a_later_attempt_and_the_cycle_continues_normally(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    result_path = paths.logdir / "answers-late.txt"
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        if len(calls) < 2:
+            return agent_dispatch.DispatchResult(returncode=1, stderr_tail="flaked")
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    text = orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+
+    assert len(calls) == 2  # the 2nd attempt answered -- the 3rd is never spent
+    dr = roles.parse_dev_result(text)
+    assert dr.result == "PASS"
+    assert dr.role_status is roles.RoleStatus.COMPLETE
+
+
+def test_a_present_but_unparseable_result_block_still_retries_instead_of_returning_early(tmp_path, monkeypatch):
+    """Reproduces the exact reported gap: a reviewer writes a RESULT block
+    to `result_path` on the FIRST attempt, but its `VERDICT:` line is
+    rendered `**VERDICT: FAIL**` (bolded) and never matches the parser. The
+    artifact EXISTS, so a retry loop that stops on `result_path.exists()`
+    alone returns immediately after exactly 1 dispatch -- the bug. Retry
+    continuation must be judged on whether the block actually PARSED."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    result_path = paths.logdir / "bolded-verdict.txt"
+
+    UNPARSEABLE_VERDICT = """=== plan-ralf-review RESULT ===
+**VERDICT: FAIL**
+BLOCKING:
+- plan.md:9 — a real finding the reviewer actually raised
+NON_BLOCKING:
+=== END ==="""
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        result_path.write_text(UNPARSEABLE_VERDICT, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="plan_reviewer", model="opus", adapter="claude", effort="high", source="default")
+    text = orchestrate.dispatch_role(
+        role="plan_reviewer", label="review-0", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+
+    assert len(calls) == 3  # all 3 attempts spent -- the block never became parseable
+    r = roles.parse_review_result(text)
+    assert r.role_status is roles.RoleStatus.INCONCLUSIVE  # never silently read as a real answer
+
+
+def test_a_stale_result_path_from_an_earlier_attempt_never_masks_a_failed_retry(tmp_path, monkeypatch):
+    """The 1st attempt writes a real (parseable) artifact, then a SECOND,
+    independent `dispatch_role()` call re-dispatches the SAME role/label
+    (`consolidate()`'s own RESULT-FAIL retry reuses one `result_path`) --
+    if the retried attempt crashes before writing anything, the stale file
+    from the FIRST call must not be read back as if it were the retry's own
+    answer."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    result_path = paths.logdir / "consolidate.result.txt"
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+
+    def first_call(**kw):
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", first_call)
+    text1 = orchestrate.dispatch_role(
+        role="dev", label="consolidate", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+    assert roles.parse_dev_result(text1).result == "PASS"
+    assert result_path.exists()  # the stale file this 2nd call must not trust
+
+    def second_call_never_writes(**kw):
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="crashed before writing")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", second_call_never_writes)
+    text2 = orchestrate.dispatch_role(
+        role="dev", label="consolidate", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+
+    dr2 = roles.parse_dev_result(text2)
+    assert dr2.role_status is roles.RoleStatus.INCONCLUSIVE  # not the 1st call's stale PASS
+    assert "crashed before writing" in text2
+
+
+def test_a_dev_block_with_an_unreadable_result_line_also_spends_all_three_attempts(tmp_path, monkeypatch):
+    """The dev-side twin of the bolded-VERDICT case above: dev writes a full
+    block whose `RESULT:` line is `**RESULT: PASS**`, so the artifact EXISTS
+    and every other field reads fine. Retry continuation is judged on
+    `parsed`, so this must spend the same 3 attempts the review side does --
+    and `_require_conclusive_dev()` must then abort as INCONCLUSIVE rather
+    than let the fallback `FAIL` be read as dev's real answer."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    result_path = paths.logdir / "bolded-result.txt"
+
+    UNPARSEABLE_RESULT = """=== plan-ralf-dev RESULT ===
+**RESULT: PASS**
+CHANGES: rewrote PR 3's Tests section
+CONFLICT: none
+ESCALATED: none
+SCOPE: substantive
+=== END ==="""
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        result_path.write_text(UNPARSEABLE_RESULT, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    text = orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+
+    assert len(calls) == 3  # same bound the review side gets, not 1
+    dr = roles.parse_dev_result(text)
+    assert dr.role_status is roles.RoleStatus.INCONCLUSIVE
+
+    try:
+        orchestrate._require_conclusive_dev(dr, dev_model=model, what="dev fix produced no readable RESULT block", text=text)
+        assert False, "expected AbortRun"
+    except orchestrate.AbortRun as e:
+        reason = str(e)
+
+    assert "INCONCLUSIVE" in reason  # never "dev could not apply the fix"
+    assert "could not apply" not in reason
+
+
+def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_retry(tmp_path, monkeypatch):
+    """worker.md:129 item 3: an exhaustion/auth marker never routes through
+    the retry above -- it is a hard blocker, detected and acted on at the
+    FIRST dispatch, not after burning the remaining attempts."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="boom",
+            classification=agent_dispatch.DispatchClassification(agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="out_of_credits"),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    result_path = paths.logdir / "never-written.txt"
+    try:
+        orchestrate.dispatch_role(role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0)
+        assert False, "expected AbortRun"
+    except orchestrate.AbortRun as e:
+        reason = str(e)
+
+    assert len(calls) == 1  # no retry attempted
+    assert "dev" in reason
+    assert "claude:opus:high" in reason  # resolved agent:model:effort spec
+    assert "out_of_credits" in reason  # the marker's own verbatim text
+
+
+def test_a_second_consecutive_empty_dispatch_halts_the_same_way_with_no_marker(tmp_path, monkeypatch):
+    """worker.md:129 item 3's other trigger: 2 consecutive empty/garbled
+    dispatches on one role is the hard blocker too, even with no marker."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        count = len(calls)
+        kind = agent_dispatch.DispatchKind.MODEL_UNAVAILABLE if count >= 2 else agent_dispatch.DispatchKind.TRANSIENT
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="empty",
+            classification=agent_dispatch.DispatchClassification(kind, consecutive_empty=count),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="plan_reviewer", model="sonnet", adapter="claude", effort="medium", source="default")
+    result_path = paths.logdir / "never-written.txt"
+    try:
+        orchestrate.dispatch_role(role="plan_reviewer", label="review-0", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0)
+        assert False, "expected AbortRun"
+    except orchestrate.AbortRun as e:
+        reason = str(e)
+
+    assert len(calls) == 2  # halted on the 2nd consecutive empty, 3rd never spent
+    assert all(c["model"] is model for c in calls)  # never swapped
+    assert "plan_reviewer" in reason
+    assert "claude:sonnet:medium" in reason
+    assert "2 consecutive" in reason
+
+
+def test_a_reviewer_with_no_artifact_is_classified_inconclusive_and_dev_is_never_dispatched(tmp_path, monkeypatch):
+    """A single configured reviewer whose dispatch never produces a
+    readable RESULT block leaves review_all() nothing to act on --
+    worker.md:113: do NOT dispatch dev on an inconclusive cycle."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_calls = []
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        if role == "dev":
+            if label == "dev":  # the actual fix-cycle dispatch, not consolidation
+                dev_calls.append(1)
+            return DEV_PASS
+        return "the agent produced nothing readable"  # no RESULT block at all
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    assert result.outcome == "ABORT"
+    assert "INCONCLUSIVE" in result.reason
+    assert dev_calls == []  # dev fix never dispatched for an inconclusive review cycle
+    # never turned into a Finding / an escalation-worthy plan-file entry:
+    assert "block-missing" not in plan.read_text(encoding="utf-8")
+    assert "## Open decisions (human)" not in plan.read_text(encoding="utf-8")
+
+
+def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_path, monkeypatch):
+    """dev-ralf's Design-note history for this PR records that "retry once,
+    then proceed on whichever reviewers answered" was the FIRST answer to
+    `dispatch-failure-disposition` and was explicitly rejected once
+    worker.md:113 was read -- the confirmed rule is halt, not relax. A
+    silently reduced verdict (computed only from reviewer 1's PASS) could
+    drop a real BLOCKING finding reviewer 0 actually raised but whose
+    RESULT block failed to parse -- so ANY reviewer left INCONCLUSIVE aborts
+    the WHOLE cycle, never just the missing one."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        if role == "plan_reviewer" and label == "review-0":
+            return "the agent produced nothing readable"
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(
+        str(plan), workdir=tmp_path, review_flags=["claude:opus:high", "claude:sonnet:high"], max_cycles=8,
+    )
+
+    assert result.outcome == "ABORT"
+    assert "INCONCLUSIVE" in result.reason
+    assert "reviewer 0" in result.reason
+    assert "claude:opus:high" in result.reason  # the specific missing reviewer's own spec
+    assert "reviewer 1" not in result.reason  # the reviewer that DID answer is not named as missing
+
+    # Control run: both reviewers answer -- converges normally, on the full set.
+    plan2 = tmp_path / "plan2.md"
+    plan2.write_text(VALID_PLAN, encoding="utf-8")
+
+    def fake_full(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake_full)
+    result2 = orchestrate.run(
+        str(plan2), workdir=tmp_path, review_flags=["claude:opus:high", "claude:sonnet:high"], max_cycles=8,
+    )
+    assert result2.outcome == "CONVERGED"
+    from reasona.plan import state as state_mod
+
+    st2 = state_mod.load(result2.paths.state_path)
+    assert st2.reviewers_answered == st2.reviewers_configured == 2
+
+
+def test_all_reviewers_inconclusive_aborts_with_the_resolved_specs_named(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None):
+        if role == "plan_reviewer":
+            return "nothing readable"
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(
+        str(plan), workdir=tmp_path, review_flags=["claude:opus:high", "claude:sonnet:high"], max_cycles=8,
+    )
+    assert result.outcome == "ABORT"
+    assert "INCONCLUSIVE" in result.reason
+    assert "claude:opus:high" in result.reason
+    assert "claude:sonnet:high" in result.reason
 
 
 def test_concurrent_reviewers_each_get_their_own_git_worktree(tmp_path, monkeypatch):

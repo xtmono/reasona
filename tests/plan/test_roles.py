@@ -1,6 +1,7 @@
 from reasona.plan.roles import (
     Finding,
     ReviewResult,
+    RoleStatus,
     consolidate_prompt,
     dev_fix_prompt,
     final_review_prompt,
@@ -106,6 +107,7 @@ NON_BLOCKING:
     assert r.blocking == ["plan.md:10 — missing rollback — add one"]
     assert r.non_blocking == ["plan.md:20 — nit"]
     assert r.parsed is True
+    assert r.role_status is RoleStatus.COMPLETE  # a real answer, well-formed FAIL and all
 
 
 def test_parse_review_result_with_empty_blocking_passes():
@@ -121,10 +123,29 @@ NON_BLOCKING:
     assert r.blocking == []
 
 
-def test_parse_review_result_missing_block_is_a_synthetic_fail():
+def test_parse_review_result_missing_block_is_inconclusive_not_a_finding():
+    """worker.md:105: a missing/unparseable RESULT block is the absence of a
+    verdict, not a FAIL verdict with a synthesized blocking line -- PR 6
+    closes the path that turned a dispatch failure into a `Finding` (and
+    from there, into a plan-file `## Open decisions (human)` entry)."""
     r = parse_review_result("the agent said something unparseable")
-    assert r.verdict == "FAIL"
     assert r.parsed is False
+    assert r.role_status is RoleStatus.INCONCLUSIVE
+    assert r.blocking == []  # never a synthetic "result block missing" finding
+
+
+def test_parse_review_result_a_block_with_no_verdict_line_is_also_inconclusive():
+    """A present RESULT block with an unreadable VERDICT line is the SAME
+    "no answer" shape as a missing block entirely -- both must stay a
+    non-finding."""
+    text = """=== plan-ralf-review RESULT ===
+BLOCKING:
+NON_BLOCKING:
+=== END ==="""
+    r = parse_review_result(text)
+    assert r.parsed is False
+    assert r.role_status is RoleStatus.INCONCLUSIVE
+    assert r.blocking == []
 
 
 def test_parse_dev_result_extracts_all_fields():
@@ -142,7 +163,47 @@ SCOPE: mechanical
     assert r.scope == "mechanical"
 
 
-def test_parse_dev_result_missing_block_is_a_synthetic_fail():
+def test_parse_dev_result_missing_block_is_inconclusive_not_a_finding():
     r = parse_dev_result("nothing here")
     assert r.result == "FAIL"
     assert r.parsed is False
+    assert r.role_status is RoleStatus.INCONCLUSIVE
+
+
+def test_role_status_names_the_inconclusive_state_the_same_way_the_dev_half_does():
+    """docs/plans/01-1-model-spec-parser.md PR 6: the two halves should name
+    this state the same way -- `reasona.finding_adapter.RoleStatus` is
+    the dev half's own spelling."""
+    from reasona.finding_adapter import RoleStatus as DevRoleStatus
+
+    assert RoleStatus.INCONCLUSIVE.value == DevRoleStatus.INCONCLUSIVE.value == "INCONCLUSIVE"
+
+
+def test_parse_dev_result_present_block_with_an_unreadable_result_line_is_inconclusive():
+    """The dev half's mirror of
+    `test_parse_review_result_a_block_with_no_verdict_line_is_also_inconclusive`:
+    the block is there and every other field reads fine, but `RESULT:` is
+    bolded, so no verdict was actually delivered. `parsed` must say so --
+    otherwise `_parsed_ok()` ends the retry loop after 1 attempt and the
+    caller reads the fallback `FAIL` as the dev's real answer."""
+    text = """=== plan-ralf-dev RESULT ===
+**RESULT: PASS**
+CHANGES: added rollback note to PR 1
+CONFLICT: none
+ESCALATED: none
+SCOPE: substantive
+=== END ==="""
+    r = parse_dev_result(text)
+    assert r.parsed is False
+    assert r.role_status is RoleStatus.INCONCLUSIVE
+    assert r.result == "FAIL"
+
+
+def test_parse_dev_result_present_block_with_no_result_line_at_all_is_inconclusive():
+    text = """=== plan-ralf-dev RESULT ===
+CHANGES: rewrote PR 3's Tests section
+CONFLICT: none
+=== END ==="""
+    r = parse_dev_result(text)
+    assert r.parsed is False
+    assert r.role_status is RoleStatus.INCONCLUSIVE

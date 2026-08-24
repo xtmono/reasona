@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import session_store
+from reasona import session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.plan import check_plan, finding_key, format_gate, model_config, roles, state as state_mod
@@ -56,6 +56,14 @@ from reasona.plan.roles import DevResult, Finding, ReviewResult
 
 ROLE_TIMEOUT = 1800
 MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
+
+#: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
+#: `HEAD` rather than `origin/main` (its default, and every dev-half unit
+#: worktree's own base): a plan document is authored against whatever the
+#: operator has locally checked out right now, commits and all, and this
+#: repo may have no `origin` remote at all (a fresh local repo, most of
+#: this module's own tests). `HEAD` needs neither.
+RUN_WORKTREE_BASE = "HEAD"
 
 #: `session_store`'s `half` for every session this module resolves
 #: (`docs/plans/01-2-session-reuse.md` PR 6) -- keeps the plan half's
@@ -96,7 +104,8 @@ class AbortRun(Exception):
 
 @dataclass
 class RunPaths:
-    plan_file: Path
+    plan_file: Path  # the ACTIVE draft for this run -- redirected into `worktree` by `setup()` once a run worktree exists (`nongit-fallback`, decided (i): unchanged, still `operator_plan_file`, when the target is not a git repo)
+    operator_plan_file: Path  # the operator's OWN checkout copy -- never mutated; `plan-delivery`'s copy-back target on CONVERGED only
     repo_root: Path
     workdir: Path  # the target repo `--workdir` pointed at -- config_file/prompt_profile resolution root
     plan_name: str
@@ -106,6 +115,7 @@ class RunPaths:
     cycles_path: Path
     state_path: Path
     is_git_repo: bool
+    worktree: Path  # `dispatch_role()`'s own default cwd -- `repo_root` until `setup()` replaces it with the run worktree (git targets only)
 
 
 @dataclass
@@ -124,6 +134,10 @@ class RunResult:
     review_flags: list[str] | None = None
     final_audit_flag: str | None = None
     max_cycles: int = 8
+    # set whenever the run worktree is KEPT (INCOMPLETE/ABORT) rather than
+    # removed after a copy-back (CONVERGED) -- report.py's own answer to
+    # "where is the partially revised document" for an operator to resume.
+    worktree_path: Path | None = None
 
     @property
     def passed(self) -> bool:
@@ -157,10 +171,10 @@ def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
     rundir = base / "plan" / plan_name
     logdir = rundir / "logs"
     return RunPaths(
-        plan_file=plan_file, repo_root=repo_root, workdir=workdir, plan_name=plan_name,
+        plan_file=plan_file, operator_plan_file=plan_file, repo_root=repo_root, workdir=workdir, plan_name=plan_name,
         rundir=rundir, logdir=logdir, draft_orig=rundir / "draft.orig.md",
         cycles_path=rundir / "cycles.jsonl", state_path=rundir / "state.json",
-        is_git_repo=is_git_repo,
+        is_git_repo=is_git_repo, worktree=repo_root,
     )
 
 
@@ -173,16 +187,34 @@ def _git_toplevel(start: Path) -> Path | None:
     return Path(out) if proc.returncode == 0 and out else None
 
 
-def clear_run(paths: RunPaths) -> None:
+def clear_run(paths: RunPaths) -> list[str]:
     """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md` -- never
     the plan file itself, which is the durable artifact -- and, per
     `docs/plans/01-2-session-reuse.md` PR 6, this run's session ids too, so
     a restart does not resume conversations that remember a plan revision
-    the restart exists to discard."""
+    the restart exists to discard. Also drops any run worktree left over
+    from a prior invocation of this same plan -- `setup()` creates a fresh
+    one right after this returns, and a stale one would otherwise carry a
+    partial revision the restart exists to discard, the same way a stale
+    `state.json` would. `remove_run_worktree()` is a no-op when nothing was
+    ever created (a non-git target, or a plan never run before), so this is
+    safe to call unconditionally.
+
+    Returns a warning (this module's usual `list[str]` channel, same as
+    `setup()`) when the worktree is still there afterwards -- `worktree.
+    remove_run_worktree()` never raises on a failed removal (`_shell.run()`'s
+    own contract: exit code is never checked), so a locked/busy worktree
+    would otherwise be silently REUSED by the very next `setup()` call
+    (`existed` reads true), defeating what `--restart` was asked to do."""
     state_mod.clear(paths.state_path)
     paths.cycles_path.unlink(missing_ok=True)
     paths.draft_orig.unlink(missing_ok=True)
     session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
+    worktree.remove_run_worktree(paths.workdir, paths.plan_name)
+    leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name)
+    if leftover.is_dir():
+        return [f"--restart could not remove the existing run worktree at {leftover} -- this run will reuse it instead of starting fresh"]
+    return []
 
 
 def _spec(model: ResolvedModel) -> str:
@@ -222,8 +254,10 @@ def dispatch_role(
 
     `cwd` overrides the dispatch's working directory (a per-reviewer git
     worktree under concurrent `review_all()` dispatch -- see
-    `_make_reviewer_worktree()`); defaults to `paths.repo_root` for every
-    other (non-concurrent) role.
+    `_make_reviewer_worktree()`); defaults to `paths.worktree` for every
+    other (non-concurrent) role -- the run's own worktree once `setup()`
+    has created one, or `paths.repo_root` itself on a non-git target
+    (`nongit-fallback`, decided (i)).
 
     `session_role`/`session_index` (`docs/plans/01-2-session-reuse.md`
     PR 6) resolve this dispatch's session through `agent_dispatch.
@@ -310,7 +344,7 @@ def dispatch_role(
     never be misread as this attempt's own answer just because the role
     crashed before writing anything new.
     """
-    dispatch_cwd = cwd or paths.repo_root
+    dispatch_cwd = cwd or paths.worktree
     log_path = paths.logdir / f"{label}-c{cycle}.log"
 
     session_id = ""
@@ -389,11 +423,82 @@ def dispatch_role(
     return text or f"[dispatch failed] exit={dr.returncode} stderr_tail={dr.stderr_tail}"
 
 
-def setup(paths: RunPaths) -> None:
+def setup(paths: RunPaths) -> list[str]:
+    """Also creates (or, on resume, reuses) this run's own worktree and
+    redirects `paths.plan_file` into it -- `nongit-fallback` (decided (i)):
+    skipped entirely on a non-git target, which keeps editing
+    `paths.operator_plan_file` in place exactly as before this PR. Returns
+    any warnings worth surfacing on the eventual `RunResult` (currently just
+    the worktree-creation-failed fallback below); empty on the ordinary path.
+
+    `draft.orig.md` is captured from `paths.operator_plan_file` BEFORE the
+    redirect below, and lands under `paths.rundir` -- outside the worktree
+    on purpose (this module's own docstring, "make-plan gets a worktree of
+    its own too"): it is the baseline a revert compares against and the
+    operator's own text, and a later PR resets this worktree wholesale on
+    ship, which would make an in-worktree baseline resettable too.
+
+    The worktree copy is seeded from `operator_plan_file` only when THIS
+    call is the one that actually creates the worktree (`existed` false,
+    captured BEFORE `ensure_run_worktree()` runs) -- never merely when
+    nothing sits at the seed path yet. `git worktree add` checks out
+    whatever this repo already has COMMITTED at `base`, so a plan file this
+    repo already tracks would land there pre-seeded with its committed
+    version even on the very first call, and checking `wt_plan_file.exists()`
+    instead would then skip the real seed and silently run the WHOLE
+    revision against that stale committed text -- discarding the operator's
+    own uncommitted edits, the ones the draft actually needs reconciled,
+    right up through the copy-back on `CONVERGED`. On every resume after the
+    first call, the worktree already holds whatever progress this run's own
+    dev cycles left there, and re-seeding from the (now stale, relative to
+    the worktree) operator copy would throw that away -- `existed` is true
+    by then, so this still skips it exactly as before.
+
+    A worktree-creation failure (`RuntimeError` -- no commit for `HEAD` to
+    resolve, a leftover branch from a manually-deleted worktree directory,
+    etc.) is reported as a warning and this run falls back to editing
+    `paths.operator_plan_file` in place, same as the non-git path -- not
+    left to propagate out of `run()` uncaught. `run()`'s own `setup(paths)`
+    call sits OUTSIDE its `try`/`except AbortRun` block, so an uncaught
+    exception here would exit `run()` itself, past any `RunResult` it could
+    otherwise return.
+
+    On a RESUME (`existed` true), also warns when `operator_plan_file`'s
+    CURRENT content no longer matches `draft_orig` -- the baseline captured
+    from it before the FIRST call ever touched the worktree. Since nothing
+    in this run ever writes to `operator_plan_file` before `CONVERGED`, the
+    two can only differ because the operator hand-edited their own file
+    between two runs; without this check that edit is read nowhere (this
+    resume reseeds nothing -- `existed` skips it, by design, to protect the
+    worktree's own in-progress revision) and is then silently overwritten
+    for good once `_finish_converged()` copies the worktree's
+    stale-based result back over it.
+    """
+    warnings: list[str] = []
     paths.rundir.mkdir(parents=True, exist_ok=True)
     paths.logdir.mkdir(parents=True, exist_ok=True)
     if not paths.draft_orig.exists():
-        shutil.copy(paths.plan_file, paths.draft_orig)
+        shutil.copy(paths.operator_plan_file, paths.draft_orig)
+    if not paths.is_git_repo:
+        return warnings
+    existed = worktree.run_worktree_path(paths.workdir, paths.plan_name).is_dir()
+    if existed and paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
+        warnings.append(
+            f"{paths.operator_plan_file} has changed since this run's baseline -- this run "
+            "continues the worktree's in-progress revision; to pick up your edit, use --restart"
+        )
+    try:
+        wt_path, _branch = worktree.ensure_run_worktree(paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE)
+    except RuntimeError as exc:
+        warnings.append(f"could not create the run worktree, running in place instead: {exc}")
+        return warnings
+    paths.worktree = wt_path
+    wt_plan_file = wt_path / paths.operator_plan_file.relative_to(paths.repo_root)
+    if not existed:
+        wt_plan_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(paths.operator_plan_file, wt_plan_file)
+    paths.plan_file = wt_plan_file
+    return warnings
 
 
 # ---------------------------------------------------------------------------
@@ -402,7 +507,15 @@ def setup(paths: RunPaths) -> None:
 
 
 def _make_reviewer_worktree(paths: RunPaths, index: int) -> Path | None:
-    """One throwaway git worktree per concurrently-dispatched reviewer.
+    """One throwaway git worktree per concurrently-dispatched reviewer,
+    branched off `paths.worktree` (the RUN worktree -- `setup()`'s own, or
+    `paths.repo_root` on a non-git target where this is never reached) via
+    a plain `git worktree add --detach`, i.e. at whatever `paths.worktree`'s
+    OWN HEAD currently is -- not off the operator's checkout. `dev_fix()`/
+    `consolidate()` commit every dev-authored write inside `paths.worktree`
+    for exactly this reason: a detached worktree only ever sees COMMITTED
+    content, so a reviewer dispatched here without that commit would review
+    whatever was there before the latest fix, not what it is now.
 
     Reviewers here are read-only, so a worktree is not needed for content
     safety -- only to give each concurrent dispatch its own directory to
@@ -430,7 +543,7 @@ def _make_reviewer_worktree(paths: RunPaths, index: int) -> Path | None:
         shutil.rmtree(wt, ignore_errors=True)
     wt.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.run(
-        ["git", "-C", str(paths.repo_root), "worktree", "add", "--detach", "--force", str(wt)],
+        ["git", "-C", str(paths.worktree), "worktree", "add", "--detach", "--force", str(wt)],
         capture_output=True, text=True, timeout=60, check=False,
     )
     if proc.returncode != 0:
@@ -439,8 +552,13 @@ def _make_reviewer_worktree(paths: RunPaths, index: int) -> Path | None:
 
 
 def _remove_reviewer_worktree(paths: RunPaths, wt: Path) -> None:
+    # `-C paths.worktree`, matching `_make_reviewer_worktree()`'s own
+    # creation call -- both resolve to the same repository either way
+    # (worktree metadata is shared across all of a repo's worktrees), but
+    # reading two different anchors for one throwaway worktree's own
+    # create/remove pair is needless to reconcile.
     subprocess.run(
-        ["git", "-C", str(paths.repo_root), "worktree", "remove", "--force", str(wt)],
+        ["git", "-C", str(paths.worktree), "worktree", "remove", "--force", str(wt)],
         capture_output=True, text=True, timeout=60, check=False,
     )
     shutil.rmtree(wt, ignore_errors=True)
@@ -465,9 +583,35 @@ def _require_conclusive_dev(dr: DevResult, *, dev_model: ResolvedModel, what: st
         raise AbortRun(f"dev INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts at {_spec(dev_model)}: {what} -- {text}")
 
 
+def _commit_worktree(paths: RunPaths, message: str) -> None:
+    """Commit whatever the dev role just wrote inside `paths.worktree`, so
+    a per-reviewer worktree branched off it (`_make_reviewer_worktree()`)
+    -- created via a plain `git worktree add --detach`, which only ever
+    sees COMMITTED content -- picks up this edit rather than reviewing
+    whatever was there before it. Called after EVERY dev-authored write,
+    RESULT FAIL included: even a failed attempt may have left a partial
+    edit worth preserving in the worktree's own history.
+
+    Best-effort and silent whenever no run worktree exists -- a non-git
+    target, or `setup()`'s own creation-failure fallback (`_has_run_worktree()`;
+    NOT `paths.is_git_repo` alone, which stays true under that fallback
+    too) -- and on a no-op write (`git commit` on an empty diff exits
+    non-zero; that is not an error worth surfacing here). The fallback
+    guard matters here specifically: under it, `paths.worktree` IS
+    `paths.repo_root`, the operator's own checkout, and committing into it
+    would land dev-authored writes directly on the operator's real branch."""
+    if not _has_run_worktree(paths):
+        return
+    subprocess.run(["git", "add", "-A"], cwd=str(paths.worktree), capture_output=True, text=True, timeout=30, check=False)
+    subprocess.run(
+        ["git", "commit", "-q", "-m", message], cwd=str(paths.worktree),
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+
+
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     result_path = paths.logdir / "consolidate.result.txt"
-    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), result_path=str(result_path), workdir=paths.workdir)
+    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(result_path), workdir=paths.workdir)
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
@@ -476,18 +620,20 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
+    _commit_worktree(paths, "make-plan: consolidation pass")
     return dr
 
 
 def dev_fix(*, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], from_final_review: bool = False) -> DevResult:
     result_path = paths.logdir / f"dev-c{cycle}.result.txt"
     prompt = roles.dev_fix_prompt(
-        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), cycle=cycle,
+        plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
         blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text)
+    _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
     return dr
 
 
@@ -545,7 +691,7 @@ def review_all(
         prior_result = ReviewResult(verdict=p["verdict"], blocking=p["blocking"]) if p else None
         result_path = paths.logdir / f"review-{i}-c{cycle}.result.txt"
         prompt = roles.review_prompt(
-            plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), cycle=cycle,
+            plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
             result_path=str(result_path), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
@@ -640,7 +786,7 @@ def review_all(
 def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
     result_path = paths.logdir / f"final-p{pass_number}.result.txt"
     prompt = roles.final_review_prompt(
-        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), pass_number=pass_number,
+        plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
         result_path=str(result_path), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
     )
     text = dispatch_role(
@@ -751,7 +897,7 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
     returning a boolean -- both failure modes (dev can't apply a fix; the
     gate still fails after `max_attempts`) are hard blockers with no
     further recovery inside this function."""
-    report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+    report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
     attempts = 0
     while report["verdict"] != "PASS" and attempts < max_attempts:
         blocking = [Finding(ref=None, desc=v) for v in report.get("violations", [])]
@@ -760,7 +906,7 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
             dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking)
             if dr.result != "PASS":
                 raise AbortRun(f"dev could not apply the format-only fix (CHANGES: {dr.changes})")
-        report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+        report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
         attempts += 1
     if report["verdict"] != "PASS":
         raise AbortRun("format gate still failing after 3 format-only fixes: " + "; ".join(report.get("violations", [])))
@@ -803,6 +949,69 @@ def _findings_to_desc_lines(findings: list[Finding]) -> list[str]:
     return [f"{f.ref} — {f.desc}" if f.ref else f.desc for f in findings]
 
 
+def _has_run_worktree(paths: RunPaths) -> bool:
+    """Whether `setup()` actually established a run worktree this run --
+    NOT simply `paths.is_git_repo`, which stays true even when `setup()`'s
+    `ensure_run_worktree()` call failed and fell back to running in place
+    (its own docstring). That fallback never mutates `paths.worktree` away
+    from its `paths_for()` default of `paths.repo_root`, so comparing the
+    two tells the two cases apart where `is_git_repo` alone cannot."""
+    return paths.worktree != paths.repo_root
+
+
+def _kept_worktree_path(paths: RunPaths) -> Path | None:
+    """`RunResult.worktree_path` for every non-CONVERGED outcome -- `None`
+    when no run worktree exists (a non-git target, or `setup()`'s own
+    creation-failure fallback), else `paths.worktree`, which by this point
+    in `run()` is always the run worktree itself: only the CONVERGED path
+    ever removes it and resets `paths.worktree` back."""
+    return paths.worktree if _has_run_worktree(paths) else None
+
+
+def _finish_converged(paths: RunPaths) -> None:
+    """`plan-delivery` (decided (i)): copy the finished document back over
+    `paths.operator_plan_file` and remove the run worktree -- the
+    observable result is then what it is today, and `reasona pr-plan`
+    needs no change (`docs/plans/02-plan-document-ship.md` defines every
+    one of its steps against the target repository's own checkout).
+    `paths.plan_file` is reset to `operator_plan_file` afterwards so
+    `report.py`'s rendering of THIS `RunResult` reads the finished file,
+    not a path inside a worktree this call just removed.
+
+    A no-op whenever no run worktree exists (a non-git target, or a
+    creation-failure fallback -- `_has_run_worktree()`) -- `paths.plan_file`
+    already IS `paths.operator_plan_file` there (`setup()` never redirected
+    it), so the dev's edits already landed directly on the operator's own
+    file, same as before this PR. Guarding on that rather than
+    `paths.is_git_repo` alone matters: with the fallback, the two paths are
+    the SAME file, and `shutil.copy()` raises `SameFileError` on a copy
+    whose source and destination are identical.
+
+    Backs up whatever is CURRENTLY at `operator_plan_file` to
+    `operator.pre-copyback.md` under `paths.rundir`, immediately before
+    overwriting it -- insurance against `setup()`'s own hand-edit warning
+    going unread: even then, the operator's latest edit is still
+    recoverable from this file, not just from `draft.orig.md`'s
+    before-the-FIRST-run baseline. Called from inside `run()`'s own
+    `try`/`except AbortRun` block, so an `OSError` here (the worktree's
+    plan file vanished, the operator's file went read-only, disk full)
+    raises `AbortRun` rather than propagating out of `run()` uncaught --
+    the same disposition `setup()`'s own worktree-creation failure gets."""
+    if not _has_run_worktree(paths):
+        return
+    try:
+        if paths.operator_plan_file.is_file():
+            shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
+        shutil.copy(paths.plan_file, paths.operator_plan_file)
+        worktree.remove_run_worktree(paths.workdir, paths.plan_name)
+    except OSError as exc:
+        raise AbortRun(
+            f"converged, but could not deliver the result to {paths.operator_plan_file} "
+            f"(the finished document is still safe in the run worktree at {paths.worktree}): {exc}"
+        ) from exc
+    paths.plan_file = paths.operator_plan_file
+
+
 def run(
     plan_file: str | Path, *, workdir: str | Path,
     dev_flag: str | None = None, review_flags: list[str] | None = None, final_audit_flag: str | None = None,
@@ -818,12 +1027,25 @@ def run(
     dev_model, reviewers, final_model = resolved["dev"], resolved["review_all"], resolved["final_audit"]
 
     paths = paths_for(plan_file, workdir)
+    clear_warnings: list[str] = []
     if restart:
-        clear_run(paths)
-    setup(paths)
+        clear_warnings = clear_run(paths)
 
-    if _is_draft_too_empty(paths.plan_file):
-        return RunResult(outcome="ABORT", cycles=0, reason="draft too empty to review (no PRs and no discernible intent)", warnings=resolved["warnings"], paths=paths, **result_kwargs)
+    # Checked against `operator_plan_file`, and BEFORE `setup()` ever runs:
+    # an empty draft never gets a run worktree created for it in the first
+    # place, since there is no partial revision worth keeping behind an
+    # ABORT this early. Checking `paths.plan_file` AFTER `setup()` instead
+    # would create the worktree first regardless, and once the operator
+    # fixes their own draft and re-runs, `setup()`'s own `existed` branch
+    # never reseeds it -- the SAME abort would repeat forever against that
+    # first (empty) worktree copy no matter what the operator's file now says.
+    if _is_draft_too_empty(paths.operator_plan_file):
+        return RunResult(
+            outcome="ABORT", cycles=0, reason="draft too empty to review (no PRs and no discernible intent)",
+            warnings=resolved["warnings"] + clear_warnings, paths=paths, **result_kwargs,
+        )
+
+    setup_warnings = setup(paths)
 
     st = state_mod.load(paths.state_path) or state_mod.State(
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=max_cycles,
@@ -831,13 +1053,13 @@ def run(
     st.max_cycles = max_cycles  # a resumed run's --max-cycles always wins over whatever was persisted
     if not st.reviewer_prior:
         st.reviewer_prior = [None] * len(reviewers)
-    run_warnings = list(resolved["warnings"])
+    run_warnings = list(resolved["warnings"]) + clear_warnings + setup_warnings
 
     try:
         # Setup: one format-only fix before the first REVIEW_ALL, only when
         # the draft itself starts non-compliant (SKILL.md "Setup (once)").
         if st.cycle == 0 and not st.consolidated:
-            report = format_gate.gate(str(paths.plan_file), str(paths.repo_root))
+            report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
             if report["verdict"] != "PASS":
                 dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[Finding(ref=None, desc=v) for v in report.get("violations", [])])
 
@@ -907,6 +1129,7 @@ def run(
                 st.verdict = fr.verdict
                 if fr.verdict == "PASS":
                     state_mod.save(st, paths.state_path)
+                    _finish_converged(paths)
                     return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
 
                 escalated_keys = _effective_escalated_keys(paths, st)
@@ -929,8 +1152,11 @@ def run(
         return RunResult(
             outcome="INCOMPLETE", cycles=st.cycle, final_verdict=st.verdict or None,
             remaining_blocking=st.last_blocking, reason=f"max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}",
-            warnings=run_warnings, paths=paths, **result_kwargs,
+            warnings=run_warnings, paths=paths, worktree_path=_kept_worktree_path(paths), **result_kwargs,
         )
     except AbortRun as e:
         state_mod.save(st, paths.state_path)
-        return RunResult(outcome="ABORT", cycles=st.cycle, reason=str(e), remaining_blocking=st.last_blocking, warnings=run_warnings, paths=paths, **result_kwargs)
+        return RunResult(
+            outcome="ABORT", cycles=st.cycle, reason=str(e), remaining_blocking=st.last_blocking,
+            warnings=run_warnings, paths=paths, worktree_path=_kept_worktree_path(paths), **result_kwargs,
+        )

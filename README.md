@@ -272,8 +272,13 @@ reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
 **Interrupted partway? Run the exact same command again** -- a progress
 state (`<target-repo>/.reasona/log/plan/<plan-name>/state.json`) resumes at
 the exact `(cycle, phase)` it stopped at, never restarting from the draft.
-`--restart` clears that state and reruns everything from scratch (use only
-when the draft itself changed). The finalized plan is **not staged/
+The revision itself happens in a dedicated worktree
+(`<target-repo>/.worktrees/<plan-name>/_run`), so an interrupted run leaves
+your own checked-out copy of the plan untouched -- the resumed run picks up
+the in-progress revision from that worktree, and only a fully converged run
+copies the finished document back onto your file. `--restart` clears that
+state (and the worktree) and reruns everything from scratch (use only when
+the draft itself changed). The finalized plan is **not staged/
 committed** -- authoring the plan is the deliverable; the human (or a later
 `run-plan`) owns committing it.
 

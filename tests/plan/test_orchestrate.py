@@ -1374,3 +1374,533 @@ def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_p
     assert session_store.load_session(
         paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
     ) is None
+
+
+# ---------------------------------------------------------------------------
+# The run's own worktree (docs/plans/01-3-make-plan-worktree.md PR 2) --
+# `setup()` creates it, every dispatch defaults into it, `plan-delivery`
+# copies back and removes it on CONVERGED only, and `nongit-fallback`
+# skips it entirely on a non-git target.
+# ---------------------------------------------------------------------------
+
+
+def _git_repo_with_plan(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    plan = repo / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    return repo, plan
+
+
+def test_setup_creates_the_run_worktree_with_the_plan_document_inside_it(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    assert paths.worktree == orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert paths.worktree.is_dir() and paths.worktree != paths.repo_root
+    assert paths.plan_file == paths.worktree / "plan.md"
+    assert paths.plan_file.read_text() == VALID_PLAN
+    assert paths.operator_plan_file == plan  # the operator's own file -- untouched, never mutated
+
+
+def test_setup_seeds_the_worktree_from_the_operators_uncommitted_edit_not_the_stale_committed_version(tmp_path):
+    """review0 CRITICAL finding (orchestrate.py:446): the plan file is
+    already git-tracked (`_git_repo_with_plan()` commits it once), then the
+    operator edits it further WITHOUT committing and runs make-plan.
+    `git worktree add` checks out whatever is COMMITTED at `base` -- so the
+    freshly created worktree already has a copy of the plan file at that
+    stale commit, and checking `wt_plan_file.exists()` alone (the original
+    condition) would skip the real seed, silently running the whole
+    revision -- and, on CONVERGED, the copy-back -- against the stale text,
+    discarding the operator's own uncommitted edit."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    revised = VALID_PLAN + "\n<!-- operator's own uncommitted edit -->\n"
+    plan.write_text(revised, encoding="utf-8")  # uncommitted -- git status is dirty
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    assert paths.plan_file.read_text() == revised  # NOT the stale committed VALID_PLAN
+    assert paths.draft_orig.read_text() == revised  # the baseline captured matches too
+
+
+def test_restart_reseeds_the_worktree_from_the_operators_latest_uncommitted_edit(tmp_path):
+    """The same bug, via `--restart` (`clear_run()` -> fresh `setup()`):
+    the README says use `--restart` specifically when the draft itself
+    changed, so a stale reseed here defeats the one thing `--restart`
+    exists to do."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    assert paths.plan_file.read_text() == VALID_PLAN
+
+    revised = VALID_PLAN + "\n<!-- a further uncommitted revision -->\n"
+    plan.write_text(revised, encoding="utf-8")
+    orchestrate.clear_run(paths)
+
+    paths2 = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths2)
+
+    assert paths2.plan_file.read_text() == revised
+
+
+def test_the_rerun_hint_names_the_operators_own_file_not_the_worktree_copy(tmp_path, monkeypatch):
+    """review0 HIGH finding (report.py:133): printing `paths.plan_file`
+    (the worktree copy) would have the operator re-run `make-plan` against
+    the worktree itself; `paths_for()` would then resolve `repo_root` to
+    the worktree, `operator_plan_file == plan_file`, and a later CONVERGED
+    would hit `SameFileError` in `_finish_converged()`'s `shutil.copy()`."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("a persistent nit", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=2)
+
+    assert result.outcome == "INCOMPLETE"
+    assert result.paths.plan_file != result.paths.operator_plan_file  # sanity: really used a worktree copy
+
+    from reasona.plan import report as plan_report
+
+    rerun_line = next(ln for ln in plan_report.render(result).splitlines() if ln.startswith("re-run:"))
+    assert str(plan) in rerun_line
+    assert str(result.paths.worktree) not in rerun_line
+
+
+def test_a_zero_commit_git_repo_falls_back_to_running_in_place_instead_of_crashing(tmp_path, monkeypatch):
+    """review0 HIGH finding (orchestrate.py:443), scenario (a): a git repo
+    with zero commits has no `HEAD` for `RUN_WORKTREE_BASE` to resolve, so
+    `ensure_run_worktree()` raises `RuntimeError`. `setup()` is called
+    OUTSIDE `run()`'s own try/except block (module-level `run()`, before
+    its `try:`), so letting that escape would exit `run()` with an
+    uncaught traceback -- `_cmd_make_plan()` has no handling around it --
+    instead of a `RunResult`."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)  # git init only -- no commit, so HEAD is unborn
+    plan = repo / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"  # never crashes -- falls back to running in place
+    assert any("run worktree" in w for w in result.warnings)
+    assert result.paths.plan_file == result.paths.operator_plan_file == plan
+    assert not (repo / ".worktrees").is_dir()  # no partial worktree left behind either
+
+
+def test_a_leftover_worktree_branch_falls_back_to_running_in_place_instead_of_crashing(tmp_path, monkeypatch):
+    """review0 HIGH finding (orchestrate.py:443), scenario (b): the
+    operator manually deletes a leftover worktree directory from a prior
+    run (not via `git worktree remove`) -- the branch survives, and a
+    fresh `git worktree add -b <same branch>` fails with 'a branch named
+    ... already exists'. Must fall back, not crash `run()`."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths0 = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths0)
+    run_worktree = paths0.worktree
+    subprocess.run(["rm", "-rf", str(run_worktree)], check=True)
+    assert not run_worktree.is_dir()
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"
+    assert any("run worktree" in w for w in result.warnings)
+    assert result.paths.plan_file == result.paths.operator_plan_file == plan
+
+
+def test_a_hand_edit_between_resumed_runs_is_warned_about_and_backed_up_not_silently_lost(tmp_path, monkeypatch):
+    """final_audit HIGH finding (orchestrate.py:962 / setup): a RESUMED run
+    (`existed=True`) never reseeds the worktree from `operator_plan_file`,
+    by design -- so an edit the operator makes to their OWN file between
+    two runs was previously read nowhere, and CONVERGED's copy-back then
+    silently overwrote it with a revision based on the stale pre-edit text.
+    `setup()` must warn when it detects the divergence, and
+    `_finish_converged()` must back the operator's current file up before
+    overwriting it, so the edit survives even if the warning goes unread."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake_incomplete(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("a persistent nit", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake_incomplete)
+    r1 = orchestrate.run(str(plan), workdir=repo, max_cycles=2)
+    assert r1.outcome == "INCOMPLETE"
+
+    hand_edit = plan.read_text() + "\n<!-- operator's own hand edit between runs -->\n"
+    plan.write_text(hand_edit, encoding="utf-8")
+
+    def fake_pass(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake_pass)
+    r2 = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert r2.outcome == "CONVERGED"
+    assert any("changed since" in w and str(plan) in w for w in r2.warnings)
+    backup = r2.paths.rundir / "operator.pre-copyback.md"
+    assert backup.is_file()
+    assert backup.read_text(encoding="utf-8") == hand_edit  # the hand edit is recoverable, even though overwritten
+
+
+def test_a_draft_too_empty_abort_never_creates_a_worktree_so_a_later_fix_reseeds_cleanly(tmp_path, monkeypatch):
+    """final_audit HIGH finding (orchestrate.py:986 / run): an ABORT for
+    'draft too empty' happens before the dev role is ever dispatched --
+    there is no partial revision worth keeping. Previously it still
+    created (and kept) a run worktree; a subsequent run, after the
+    operator filled in a real PR section, would resume that SAME empty
+    worktree (`existed=True` skips reseeding) and repeat the identical
+    ABORT forever regardless of what the operator's file now says."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    plan = repo / "plan.md"
+    plan.write_text("# just a title, no PRs\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    r1 = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+    assert r1.outcome == "ABORT"
+    assert "too empty" in r1.reason
+    assert r1.worktree_path is None
+    assert not orchestrate.worktree.run_worktree_path(repo, "plan").is_dir()  # no worktree left behind at all
+
+    plan.write_text(VALID_PLAN, encoding="utf-8")  # the operator fixes their OWN file
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    r2 = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert r2.outcome == "CONVERGED"  # reseeds cleanly instead of repeating the same ABORT
+
+
+def test_setup_skips_the_worktree_entirely_on_a_non_git_target(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    assert paths.worktree == paths.repo_root
+    assert paths.plan_file == paths.operator_plan_file == plan
+    assert not (tmp_path / ".worktrees").exists()
+
+
+def test_draft_orig_is_written_outside_the_run_worktree(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    assert paths.draft_orig.is_file()
+    assert paths.worktree not in paths.draft_orig.parents
+
+
+def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    seen_workdirs = []
+
+    def fake_run_role(**kw):
+        seen_workdirs.append(kw["workdir"])
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert seen_workdirs == [paths.worktree]
+    assert paths.worktree != paths.repo_root
+
+
+def test_a_single_reviewer_dispatches_in_the_run_worktree_not_the_checkout(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    seen_workdirs = []
+
+    def fake_run_role(**kw):
+        seen_workdirs.append(kw["workdir"])
+        log_path = Path(kw["log_path"])
+        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+
+    # a single reviewer never gets its own throwaway worktree -- it dispatches
+    # via `dispatch_role()`'s own default, which is now the run worktree, not
+    # `paths.repo_root` (the operator's checkout).
+    assert seen_workdirs == [paths.worktree]
+    assert paths.worktree != paths.repo_root
+
+
+def test_concurrent_reviewer_worktrees_are_branched_off_the_run_worktree_not_the_checkout(tmp_path, monkeypatch):
+    """The PR item this proves: per-reviewer throwaway worktrees are now
+    branched off `paths.worktree`, not `paths.repo_root` -- a commit that
+    exists ONLY in the run worktree (never reaches the checkout) must still
+    be visible to a concurrently-dispatched reviewer."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    (paths.worktree / "run-only.txt").write_text("only in the run worktree\n")
+    subprocess.run(["git", "add", "-A"], cwd=str(paths.worktree), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "dev edit"], cwd=str(paths.worktree), check=True)
+    assert not (repo / "run-only.txt").exists()  # never reached the checkout
+
+    seen_cwds = []
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            seen_cwds.append(cwd)
+            assert cwd is not None and (cwd / "run-only.txt").is_file()
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    reviewers = [
+        ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default"),
+        ResolvedModel(role="review", model="sonnet", adapter="claude", effort="high", source="default"),
+    ]
+    orchestrate.review_all(paths=paths, reviewers=reviewers, cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+
+    assert len(seen_cwds) == 2
+    assert all(c != paths.repo_root for c in seen_cwds)
+
+
+def test_a_commit_lands_in_the_worktree_after_every_dev_authored_write(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+
+    def _log_count():
+        out = subprocess.run(
+            ["git", "log", "--oneline"], cwd=str(paths.worktree), capture_output=True, text=True, check=True,
+        ).stdout
+        return len(out.strip().splitlines())
+
+    before = _log_count()
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert _log_count() == before + 1
+
+
+def test_the_run_worktree_is_removed_after_a_converged_copy_back(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev":
+            paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"
+    assert result.worktree_path is None
+    run_worktree = orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert not run_worktree.is_dir()
+    assert "<!-- edit -->" in plan.read_text()  # the finished document landed on the operator's own file
+
+
+def test_a_delivery_failure_on_convergence_aborts_cleanly_instead_of_crashing(tmp_path, monkeypatch):
+    """final_audit MEDIUM advisory (orchestrate.py:962, closed alongside
+    the BLOCKING fixes above): `_finish_converged()` runs inside `run()`'s
+    own `try`/`except AbortRun` block, but used to let a plain `OSError`
+    (the operator's file went read-only, disk full) escape uncaught, past
+    any `RunResult` `_cmd_make_plan()` could report -- the same class of
+    gap commit 60c558b already closed for `setup()`'s own worktree
+    creation."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+
+    real_copy = orchestrate.shutil.copy
+
+    def failing_copy(src, dst):
+        if Path(dst) == plan:
+            raise OSError("simulated: destination is read-only")
+        return real_copy(src, dst)
+
+    monkeypatch.setattr(orchestrate.shutil, "copy", failing_copy)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "ABORT"
+    assert "simulated: destination is read-only" in result.reason
+    run_worktree = orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert run_worktree.is_dir()  # the finished document is still safe there, not lost
+
+
+def test_the_run_worktree_is_kept_on_incomplete_and_the_report_names_its_path(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("a persistent nit", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=2)
+
+    assert result.outcome == "INCOMPLETE"
+    run_worktree = orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert result.worktree_path == run_worktree
+    assert run_worktree.is_dir()
+
+    from reasona.plan import report as plan_report
+
+    assert str(run_worktree) in plan_report.render(result)
+
+
+def test_the_run_worktree_is_kept_on_abort_and_the_checkouts_own_copy_stays_byte_identical(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if label == "consolidate":
+            return "garbage, no RESULT block at all"
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "ABORT"
+    run_worktree = orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert result.worktree_path == run_worktree
+    assert run_worktree.is_dir()
+
+    from reasona.plan import report as plan_report
+
+    assert str(run_worktree) in plan_report.render(result)
+    # negative: nothing is EVER copied back on ABORT -- the operator's own
+    # checkout must stay exactly what they wrote, byte for byte.
+    assert plan.read_text() == VALID_PLAN
+
+
+def test_operators_checkout_stays_untouched_mid_run_even_with_a_single_reviewer(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+    original = plan.read_text()
+    checkpoints = []
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev":
+            paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- mid-run edit -->\n")
+        checkpoints.append(plan.read_text())
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"
+    assert checkpoints  # the fake actually ran
+    assert all(c == original for c in checkpoints)  # untouched at every single dispatch during the run
+    assert "<!-- mid-run edit -->" in plan.read_text()  # only the FINAL copy-back changes it
+
+
+def test_resumed_setup_reuses_the_existing_run_worktree_rather_than_creating_a_second(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+
+    paths1 = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths1)
+    (paths1.worktree / "progress.txt").write_text("mid-run progress\n")
+
+    paths2 = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths2)
+
+    assert paths2.worktree == paths1.worktree
+    assert (paths2.worktree / "progress.txt").is_file()  # in-progress work survives, not recreated
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"], cwd=str(repo), capture_output=True, text=True, check=True,
+    ).stdout
+    assert out.count("worktree ") == 2  # the main checkout plus the ONE run worktree -- no second created
+
+
+def test_restart_removes_the_existing_run_worktree_before_recreating_it(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("a persistent nit", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    r1 = orchestrate.run(str(plan), workdir=repo, max_cycles=1)
+    assert r1.outcome == "INCOMPLETE"
+    run_worktree = orchestrate.worktree.run_worktree_path(repo, "plan")
+    assert run_worktree.is_dir()
+    (run_worktree / "leftover.txt").write_text("stale progress\n")
+
+    r2 = orchestrate.run(str(plan), workdir=repo, max_cycles=1, restart=True)
+    assert r2.outcome == "INCOMPLETE"
+    assert not (run_worktree / "leftover.txt").exists()  # fresh worktree, old progress gone
+
+
+def test_restart_warns_when_the_existing_worktree_cannot_be_removed(tmp_path, monkeypatch):
+    """final_audit MEDIUM advisory (orchestrate.py:206, closed alongside
+    the BLOCKING fixes above): `remove_run_worktree()` never raises on a
+    failed removal (`_shell.run()`'s own contract), so a locked/busy
+    worktree would otherwise be silently REUSED by the very next
+    `setup()` call (`existed` reads true) -- defeating what `--restart`
+    was asked to do, with no warning anywhere."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    assert paths.worktree.is_dir()
+
+    monkeypatch.setattr(orchestrate.worktree, "remove_run_worktree", lambda workdir, plan_name: None)  # simulate a failed removal
+    warnings = orchestrate.clear_run(paths)
+
+    assert any("could not remove" in w for w in warnings)
+    assert paths.worktree.is_dir()  # still there -- the removal really did "fail"

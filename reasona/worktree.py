@@ -118,10 +118,14 @@ def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str,
     path.parent.mkdir(parents=True, exist_ok=True)
     # A fetch failure here is not fatal -- `base` may already be resolvable
     # locally (a plain branch name, not a remote-tracking ref), and the
-    # worktree-add call below is the real, authoritative check.
-    _shell.run(
-        ["git", "fetch", base.split("/", 1)[0] if "/" in base else "origin"], workdir, timeout=180,
-    )
+    # worktree-add call below is the real, authoritative check. Skipped
+    # entirely when `base` names no remote ref at all (no "/", e.g. `HEAD`
+    # -- `ensure_run_worktree()`'s own default): nothing about a purely
+    # local ref needs a remote's objects, and on a repo with an
+    # authenticated remote this fetch alone can cost up to its own 180s
+    # timeout, every `setup()` call, for a ref it was never going to use.
+    if "/" in base:
+        _shell.run(["git", "fetch", base.split("/", 1)[0]], workdir, timeout=180)
     code, out, err = _shell.run(
         ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,
     )

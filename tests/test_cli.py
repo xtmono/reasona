@@ -421,3 +421,87 @@ def test_run_plan_rejects_port_with_a_clear_error(tmp_path, capsys):
 
     err = capsys.readouterr().err
     assert "--port" in err
+
+
+# --- make-plan runs in its own worktree (docs/plans/01-3-make-plan-worktree.md PR 2) ----
+
+_MAKE_PLAN_VALID_PLAN = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Add a feature"
+    type: feat
+    depends_on: []
+    files: [src/x.py]
+---
+
+## PR 1: Add a feature
+
+**Items**:
+- [ ] do the thing
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+
+_MAKE_PLAN_REVIEW_PASS = """=== plan-ralf-review RESULT ===
+VERDICT: PASS
+BLOCKING:
+NON_BLOCKING:
+=== END ==="""
+
+_MAKE_PLAN_DEV_PASS = """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed it
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+=== END ==="""
+
+
+def _make_plan_fake_dispatch(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+    return _MAKE_PLAN_REVIEW_PASS if role == "plan_reviewer" else _MAKE_PLAN_DEV_PASS
+
+
+def test_make_plan_converges_by_copying_the_finished_document_back_and_removing_the_worktree(tmp_path, monkeypatch):
+    import subprocess
+
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.email", "t@t.example"], cwd=str(repo), check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=str(repo), check=True)
+    plan = repo / "plan.md"
+    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _make_plan_fake_dispatch)
+
+    rc = main(["make-plan", str(plan), "--workdir", str(repo)])
+
+    assert rc == 0
+    assert not plan_orchestrate.worktree.run_worktree_path(repo, "plan").is_dir()
+    assert plan.read_text() == _MAKE_PLAN_VALID_PLAN  # dev never changed it, so the copy-back is a no-op content-wise
+
+
+def test_make_plan_on_a_non_git_target_runs_in_place_without_a_worktree(tmp_path, monkeypatch):
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(plan_orchestrate, "dispatch_role", _make_plan_fake_dispatch)
+
+    rc = main(["make-plan", str(plan), "--workdir", str(tmp_path)])
+
+    assert rc == 0
+    assert not (tmp_path / ".worktrees").exists()

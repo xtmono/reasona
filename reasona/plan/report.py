@@ -120,6 +120,16 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     argparse exposes no "the flag string that produced this value" -- so
     `tests/plan/test_report.py::test_the_rerun_hint_names_a_subcommand_the_
     cli_actually_has` asserts the pieces against `cli.build_parser()`.
+
+    Names `paths.operator_plan_file`, never `paths.plan_file` -- on
+    INCOMPLETE/ABORT with a kept run worktree, `plan_file` is the copy
+    INSIDE it (docs/plans/01-3-make-plan-worktree.md PR 2). Printing that
+    path would have the operator re-run `make-plan` against the worktree
+    copy itself: `paths_for()` would then resolve `repo_root` to the
+    worktree, `operator_plan_file == plan_file`, and a later `CONVERGED`'s
+    `shutil.copy()` in `_finish_converged()` would raise `SameFileError` --
+    copying a file onto itself -- rather than ever landing the result back
+    on the operator's own document.
     """
     flags = []
     if result.dev_flag:
@@ -130,7 +140,7 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
         flags.append(f"--final-audit {result.final_audit_flag}")
     flags.append(f"--max-cycles {result.max_cycles}")
     flag_str = (" " + " ".join(flags)) if flags else ""
-    return f"reasona make-plan {paths.plan_file} --workdir <workdir>{flag_str}"
+    return f"reasona make-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
 
 
 def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
@@ -244,6 +254,8 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         lines.append("remaining BLOCKING:")
         for b in result.remaining_blocking:
             lines.append(f"  - {b}")
+        if result.worktree_path:
+            lines.append(f"worktree: {result.worktree_path}  (partially revised document -- a re-run resumes it)")
         lines.append(f"re-run: {_rerun_command(result, paths)}")
 
     return "\n".join(lines)

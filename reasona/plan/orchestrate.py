@@ -39,6 +39,7 @@ field (a real, observed failure mode) does not either -- see
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -50,6 +51,7 @@ from pathlib import Path
 from reasona import session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
+from reasona.agent import worktree_guard
 from reasona.plan import check_plan, finding_key, format_gate, model_config, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
@@ -96,6 +98,13 @@ REVIEW_SESSION_ROLE = "review"
 #: `max_retries` kwarg naming, so `dispatch_role()` makes
 #: `MAX_INCONCLUSIVE_RETRIES + 1 == 3` attempts total.
 MAX_INCONCLUSIVE_RETRIES = 2
+
+#: The plan half's own STEP-level guard retry budget, reusing the same
+#: three-attempt shape `MAX_INCONCLUSIVE_RETRIES` already gives a single
+#: dispatch (worker.md's INCONCLUSIVE handling; PR 3's own item list: "the
+#: existing 3-attempt INCONCLUSIVE budget") -- a guard trip is a
+#: verification failure, not a new kind of failure with its own budget.
+MAX_GUARD_RETRIES = MAX_INCONCLUSIVE_RETRIES
 
 
 class AbortRun(Exception):
@@ -223,6 +232,103 @@ def _spec(model: ResolvedModel) -> str:
     operator reading a hard-blocker or INCONCLUSIVE reason never has to
     cross-reference which model a role actually ran with."""
     return f"{model.adapter}:{model.model}:{model.effort}"
+
+
+@dataclass(frozen=True)
+class _PlanHashState:
+    """`_guard_capture()`'s content-hash snapshot of the plan document
+    alone, used whenever a `git status`-based comparison cannot be trusted
+    to see a violation:
+
+    - a non-git target (`nongit-fallback`, decided (i)) --
+      `reasona.agent.worktree_guard.capture()`/`enforce()` are git-only
+      (`_git()` swallows a failed command into `None`, so `before`/`after`
+      both come back as the same `WorktreeState(head=None, porcelain="")`
+      on EVERY call and `enforce()` can never see a violation);
+    - `setup()`'s own creation-failure fallback, where `paths.worktree`
+      aliases the operator's own checkout (`_has_run_worktree()` is
+      `False`, not `paths.is_git_repo` alone, which stays `True` through
+      it) and there is no disposable worktree left to `reset --hard`;
+    - a git run worktree that is ALREADY dirty at capture time -- i.e. the
+      dev's latest edit is sitting UNCOMMITTED (`_commit_worktree()` is
+      best-effort AND SILENT: a failing pre-commit hook, `commit.
+      gpgsign=true` with nothing to sign with, a missing `user.email`/
+      `user.name`). `git status --porcelain` reports a modified TRACKED
+      file with the same one-line status ("M plan.md") no matter how much
+      further its content changes, so a reviewer's stray edit on top of
+      the dev's uncommitted one would leave `before.porcelain ==
+      after.porcelain` and `worktree_guard.enforce()` would report no
+      violation at all -- let alone attempt to revert it. Falling back to
+      a content hash catches that edit regardless, and restoring from
+      `snapshot` on a mismatch never touches git (`reset --hard` would
+      wind the file back to its last COMMIT, destroying the dev's
+      uncommitted revision along with the reviewer's stray edit).
+    """
+    digest: str | None
+    snapshot: bytes | None
+    #: `_guard_enforce()`'s violation `detail` differs by why this state
+    #: was used -- named here so `_guard_enforce()` need not re-derive it.
+    reason: str
+
+
+def _guard_capture(paths: RunPaths) -> worktree_guard.WorktreeState | _PlanHashState:
+    """Snapshot this step's read-only surface before dispatching -- the run
+    worktree's `HEAD`/`git status` on a git target whose worktree is clean
+    at capture time (`worktree_guard.capture()`, unmodified: everything the
+    dev wrote so far is safely committed, so `git reset --hard` cannot lose
+    anything), or the plan document's own content hash otherwise (see
+    `_PlanHashState`'s docstring for the three cases that route here).
+    Never the operator's OWN checkout: `paths.worktree` is `setup()`'s
+    disposable run worktree, and `paths.plan_file` is already the run's
+    redirected copy of it, not `operator_plan_file` -- UNLESS no run
+    worktree was ever created, in which case both alias the operator's own
+    checkout and only the plan-hash path is ever safe to revert.
+    """
+    if _has_run_worktree(paths):
+        state = worktree_guard.capture(paths.worktree)
+        if not state.porcelain:
+            return state
+        return _plan_hash_state(
+            paths, reason="the run worktree was already dirty before this step (likely an uncommitted dev edit)"
+        )
+    return _plan_hash_state(paths, reason="outside a git repo")
+
+
+def _plan_hash_state(paths: RunPaths, *, reason: str) -> _PlanHashState:
+    try:
+        content = paths.plan_file.read_bytes()
+    except OSError:
+        content = None
+    digest = hashlib.sha256(content).hexdigest() if content is not None else None
+    return _PlanHashState(digest=digest, snapshot=content, reason=reason)
+
+
+def _guard_enforce(paths: RunPaths, before: worktree_guard.WorktreeState | _PlanHashState) -> worktree_guard.GuardResult:
+    """Re-capture and compare against `before`, reverting a violation the
+    same way `worktree_guard.enforce()` does on its own git path -- a
+    mismatched hash on the `_PlanHashState` path is restored from the
+    snapshot `_guard_capture()` captured at dispatch time (decided (i):
+    "restore it from a copy captured at dispatch time on a mismatch"), and
+    nothing else is ever touched -- there is no `git reset --hard`/`clean
+    -fd` on that path at all, so it can never revert anything beyond the
+    plan document itself, unlike the clean-git path.
+    """
+    if isinstance(before, worktree_guard.WorktreeState):
+        return worktree_guard.enforce(workdir=paths.worktree, before=before)
+
+    try:
+        content = paths.plan_file.read_bytes()
+    except OSError:
+        content = None
+    digest = hashlib.sha256(content).hexdigest() if content is not None else None
+    if digest == before.digest:
+        return worktree_guard.GuardResult(violated=False)
+    detail = f"read-only role modified the plan document ({before.reason}: {paths.plan_file})"
+    if before.snapshot is not None:
+        paths.plan_file.write_bytes(before.snapshot)
+    else:
+        detail += " -- no restore possible, the document was unreadable at capture time"
+    return worktree_guard.GuardResult(violated=True, detail=detail)
 
 
 def _parsed_ok(role: str, text: str) -> bool:
@@ -705,9 +811,52 @@ def review_all(
                 _remove_reviewer_worktree(paths, wt)
         return roles.parse_review_result(text)
 
+    warnings: list[str] = []
     max_workers = len(reviewers) if use_worktrees else 1
-    with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
-        results = list(ex.map(lambda iv: _one(iv[0], iv[1]), enumerate(reviewers)))
+    # STEP-scoped guard (PR 3, `worktree_guard`/PR 10 on the dev half): one
+    # snapshot before the WHOLE reviewer batch and one check after every
+    # reviewer has returned, never one pair per reviewer -- with N
+    # reviewers concurrently in the SAME run worktree (or a per-reviewer
+    # worktree creation that fell back to it) there is no way to attribute
+    # a mid-batch write to one of them, so a trip untrusts every reviewer
+    # this attempt dispatched, not just one. `enforce()` runs whether the
+    # batch raised or returned normally -- a `ModelUnavailableAbort` raised
+    # by one reviewer mid-fan-out must not skip reverting whatever an
+    # earlier one already left behind.
+    # Asymmetry, noted rather than changed here: a guard-trip retry below
+    # calls `_one()` again with the SAME `(REVIEW_SESSION_ROLE, i + 1)`
+    # session key, resuming each reviewer's prior session rather than
+    # starting fresh -- unlike `final_review()`, whose `FINAL_AUDIT_ROLE`
+    # session-role is exempt from resolution entirely (see that function's
+    # own comment) and so always dispatches clean. A reviewer that writes
+    # to its worktree as a standing habit (not a one-off) will likely trip
+    # the guard again on a resumed retry, turning a recoverable trip into a
+    # `MAX_GUARD_RETRIES`-exhaustion abort faster than a fresh session
+    # would. Left as-is because a resumed session is otherwise load-bearing
+    # here -- it is what lets a reviewer's retry see its own prior-cycle
+    # context (`docs/plans/01-2-session-reuse.md`) -- and a habitual
+    # write is exactly the kind of reviewer misbehavior the abort should
+    # surface rather than paper over with a fresh session on every retry.
+    guard_result = worktree_guard.GuardResult(violated=False)
+    for guard_attempt in range(MAX_GUARD_RETRIES + 1):
+        guard_before = _guard_capture(paths)
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
+                results = list(ex.map(lambda iv: _one(iv[0], iv[1]), enumerate(reviewers)))
+        finally:
+            guard_result = _guard_enforce(paths, guard_before)
+        if not guard_result.violated:
+            break
+        specs = ", ".join(_spec(m) for m in reviewers)
+        warnings.append(
+            f"plan_reviewer step (cycle {cycle}, {specs}) worktree guard tripped, "
+            f"attempt {guard_attempt + 1}/{MAX_GUARD_RETRIES + 1}: {guard_result.detail}"
+        )
+    else:
+        raise AbortRun(
+            f"plan_reviewer step worktree guard tripped {MAX_GUARD_RETRIES + 1}x at {specs}: "
+            f"{guard_result.detail}"
+        )
 
     # worker.md:113 escalates rather than relaxes here: "gate=INCONCLUSIVE
     # -> do NOT dispatch dev; retry the inconclusive role(s)." dev-ralf's own
@@ -734,7 +883,6 @@ def review_all(
             f"{', '.join(missing)} produced no readable RESULT block"
         )
 
-    warnings: list[str] = []
     raw: list[Finding] = []
     for i, r in answered:
         if r.verdict != "PASS":
@@ -789,10 +937,37 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
         result_path=str(result_path), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
     )
-    text = dispatch_role(
-        role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path,
-        paths=paths, cycle=pass_number, session_role=agent_dispatch.FINAL_AUDIT_ROLE,
-    )
+    warnings: list[str] = []
+    # STEP-scoped guard, same shape as `review_all()`'s -- a single-role
+    # step still gets its own snapshot/check pair rather than being skipped
+    # (PR 3's own item list: "`final_audit` is a single-role step and gets
+    # its own pair"). `final_review()` always resolves to a fresh session
+    # (`agent_dispatch.FINAL_AUDIT_ROLE`'s own no-session exemption in
+    # `dispatch_role()`), so a retry here dispatches a genuinely fresh
+    # attempt, never a resumed one.
+    guard_result = worktree_guard.GuardResult(violated=False)
+    text = ""
+    for guard_attempt in range(MAX_GUARD_RETRIES + 1):
+        guard_before = _guard_capture(paths)
+        try:
+            text = dispatch_role(
+                role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path,
+                paths=paths, cycle=pass_number, session_role=agent_dispatch.FINAL_AUDIT_ROLE,
+            )
+        finally:
+            guard_result = _guard_enforce(paths, guard_before)
+        if not guard_result.violated:
+            break
+        warnings.append(
+            f"final_audit step (pass {pass_number}, {_spec(final_model)}) worktree guard tripped, "
+            f"attempt {guard_attempt + 1}/{MAX_GUARD_RETRIES + 1}: {guard_result.detail}"
+        )
+    else:
+        raise AbortRun(
+            f"final_audit step worktree guard tripped {MAX_GUARD_RETRIES + 1}x at {_spec(final_model)}: "
+            f"{guard_result.detail}"
+        )
+
     r = roles.parse_review_result(text)
     if r.role_status is roles.RoleStatus.INCONCLUSIVE:
         # No reviewer set to fall back to here (final review is single-
@@ -812,7 +987,8 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         [{"ref": f.ref, "desc": f.desc} for f in findings],
         reviewers_answered=1, reviewers_configured=1,  # single-dispatch -- always the full set when it succeeds
     )
-    warnings = [log_res["warning"]] if log_res.get("unkeyable") else []
+    if log_res.get("unkeyable"):
+        warnings.append(log_res["warning"])
     return r, warnings
 
 

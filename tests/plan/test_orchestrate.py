@@ -1904,3 +1904,419 @@ def test_restart_warns_when_the_existing_worktree_cannot_be_removed(tmp_path, mo
 
     assert any("could not remove" in w for w in warnings)
     assert paths.worktree.is_dir()  # still there -- the removal really did "fail"
+
+
+# ---------------------------------------------------------------------------
+# worktree_guard on the plan half (PR 3) -- `review_all()`/`final_review()`
+# each wrap their WHOLE dispatch batch in one capture()/enforce() pair, a
+# guard trip untrusts every reviewer the step ran and retries the step
+# whole, and a nongit target falls back to hashing the plan document since
+# `worktree_guard` itself is git-only.
+# ---------------------------------------------------------------------------
+
+
+def test_a_clean_review_step_passes_through_untouched(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda **kw: REVIEW_PASS)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert result.verdict == "PASS"
+    assert result.warnings == []
+
+
+def test_review_step_guard_trip_reverts_a_tracked_file_edit_and_retries_clean(tmp_path, monkeypatch):
+    """A reviewer that "helpfully" edits a tracked file mid-step gets that
+    edit reverted (`git reset --hard` + `clean -fd`), the whole attempt is
+    discarded (never fed into the verdict), and the step is retried within
+    its own three-attempt budget -- the NEXT attempt, being clean, produces
+    the real verdict."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    tracked = paths.worktree / "plan.md"
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            tracked.write_text(tracked.read_text() + "\n<!-- a reviewer's own edit -->\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert calls["n"] == 2  # attempt 1 tripped, attempt 2 was clean
+    assert result.verdict == "PASS"
+    assert "<!-- a reviewer's own edit -->" not in tracked.read_text()  # reverted
+    assert any("worktree guard tripped" in w for w in result.warnings)
+
+
+def test_review_step_guard_trip_never_reverts_the_devs_own_uncommitted_edit(tmp_path, monkeypatch):
+    """HIGH final-audit finding (orchestrate.py:276): `_commit_worktree()`
+    is best-effort AND SILENT (a failing pre-commit hook, `commit.
+    gpgsign=true` with nothing to sign with, a missing `user.email`/`user.
+    name`), so the dev's latest revision can still be sitting UNCOMMITTED
+    in the worktree when a reviewer trips the guard. `worktree_guard.
+    enforce()`'s `git reset --hard <captured HEAD>` alone would wind the
+    plan document back to its last COMMIT -- silently destroying the dev's
+    whole revision, not just the tripping reviewer's stray edit. The guard
+    must restore the dev's own uncommitted content after the revert, the
+    same way it already restores the plan document on the non-git path."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    tracked = paths.worktree / "plan.md"
+
+    # Simulate a dev fix whose `_commit_worktree()` silently no-op'd (a
+    # failing pre-commit hook) -- the dev's edit is real but UNCOMMITTED,
+    # so `git status --porcelain` is dirty when the reviewer step captures.
+    dev_edit = tracked.read_text() + "\n<!-- dev's uncommitted revision -->\n"
+    tracked.write_text(dev_edit)
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            tracked.write_text(tracked.read_text() + "\n<!-- a reviewer's own stray edit -->\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert calls["n"] == 2  # attempt 1 tripped, attempt 2 was clean
+    assert result.verdict == "PASS"
+    assert any("worktree guard tripped" in w for w in result.warnings)
+    final = tracked.read_text()
+    assert "<!-- dev's uncommitted revision -->" in final  # the dev's own edit survives
+    assert "<!-- a reviewer's own stray edit -->" not in final  # the reviewer's edit is still reverted
+
+
+def test_review_step_guard_trip_reverts_a_rogue_commit(tmp_path, monkeypatch):
+    """A reviewer that commits mid-step has `HEAD` restored, not just its
+    working-tree edit undone."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    def _head():
+        return subprocess.run(
+            ["git", "-C", str(paths.worktree), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    head_before = _head()
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (paths.worktree / "rogue.txt").write_text("committed by a read-only role\n")
+            subprocess.run(["git", "-C", str(paths.worktree), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(paths.worktree), "commit", "-q", "-m", "rogue commit"], check=True,
+            )
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert result.verdict == "PASS"
+    assert _head() == head_before  # the rogue commit is gone, HEAD restored
+    assert not (paths.worktree / "rogue.txt").exists()
+
+
+def test_review_step_guard_trip_removes_a_file_a_reviewer_created(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    created = paths.worktree / "notes-from-a-reviewer.md"
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            created.write_text("a reviewer is not supposed to create files either\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+
+    assert not created.exists()  # `clean -fd` caught the untracked file
+
+
+def test_review_step_guard_revert_leaves_a_gitignored_path_alone(tmp_path, monkeypatch):
+    """`clean -fd` (never `-x`/`-X`) must never remove a `.gitignore`d
+    path -- a per-worktree build/cache directory the role never wrote to."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    (repo / ".gitignore").write_text("ignored/\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "add gitignore"], check=True)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    ignored_dir = paths.worktree / "ignored"
+    ignored_dir.mkdir()
+    (ignored_dir / "cache.bin").write_text("survives\n", encoding="utf-8")
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (paths.worktree / "rogue.txt").write_text("tripped it\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+
+    assert (ignored_dir / "cache.bin").exists()  # never touched
+
+
+def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        (paths.worktree / "rogue.txt").write_text("still writing\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    try:
+        orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+        assert False, "expected AbortRun"
+    except orchestrate.AbortRun as e:
+        assert "worktree guard tripped" in str(e)
+
+    assert calls["n"] == orchestrate.MAX_GUARD_RETRIES + 1  # the three-attempt budget, then abort
+    assert not (paths.worktree / "rogue.txt").exists()
+
+
+def test_review_step_guard_captures_once_per_step_not_once_per_reviewer(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    reviewers = [
+        ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default"),
+        ResolvedModel(role="review", model="sonnet", adapter="claude", effort="high", source="default"),
+    ]
+    capture_calls = {"n": 0}
+    real_capture = orchestrate._guard_capture
+
+    def _counting_capture(paths):
+        capture_calls["n"] += 1
+        return real_capture(paths)
+
+    monkeypatch.setattr(orchestrate, "_guard_capture", _counting_capture)
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda **kw: REVIEW_PASS)
+
+    result = orchestrate.review_all(
+        paths=paths, reviewers=reviewers, cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert result.verdict == "PASS"
+    assert capture_calls["n"] == 1  # two reviewer dispatches, ONE snapshot/check pair
+
+
+def test_final_review_step_gets_its_own_guard_pair_and_reverts_a_trip(tmp_path, monkeypatch):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    final_model = ResolvedModel(role="final_audit", model="opus", adapter="claude", effort="high", source="default")
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (paths.worktree / "rogue.txt").write_text("a final-audit role should not write either\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    r, warnings = orchestrate.final_review(paths=paths, final_model=final_model, pass_number=1, prior=None, dev_changes=None)
+
+    assert r.verdict == "PASS"
+    assert calls["n"] == 2
+    assert not (paths.worktree / "rogue.txt").exists()
+    assert any("worktree guard tripped" in w for w in warnings)
+
+
+def test_dev_role_edits_and_commits_are_never_guarded(tmp_path, monkeypatch):
+    """The dev role writes the document and is exempt -- neither `dev_fix()`
+    nor `consolidate()` ever wraps its dispatch in a `worktree_guard` pair."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    capture_calls = {"n": 0}
+    real_capture = orchestrate._guard_capture
+
+    def _counting_capture(paths):
+        capture_calls["n"] += 1
+        return real_capture(paths)
+
+    monkeypatch.setattr(orchestrate, "_guard_capture", _counting_capture)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- dev edit -->\n")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert capture_calls["n"] == 0
+    assert "<!-- dev edit -->" in paths.plan_file.read_text()
+
+
+def test_nongit_target_guard_hashes_the_plan_document_and_restores_it_on_a_mismatch(tmp_path, monkeypatch):
+    """`nongit-fallback` (decided (i)): `worktree_guard.capture()`/
+    `enforce()` are git-only -- `_git()` swallows a failed command into
+    `None`, so on a non-git target `before`/`after` both read back as the
+    SAME empty `WorktreeState` on every call and a real violation would
+    never be seen. A non-git run must use the narrower, plan-document-hash
+    check instead of silently skipping the guard."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    assert not paths.is_git_repo
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- a reviewer's own edit -->\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert calls["n"] == 2
+    assert result.verdict == "PASS"
+    assert "<!-- a reviewer's own edit -->" not in paths.plan_file.read_text()
+
+
+def test_nongit_target_guard_never_touches_git_at_all(tmp_path, monkeypatch):
+    """The nongit fallback must never invoke `reset`/`clean` -- there is no
+    worktree this project created to reset outside a git repo, and the
+    operator's own directory may hold work this run knows nothing about."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    git_calls = {"n": 0}
+    real_run = subprocess.run
+
+    def _spy_run(cmd, *a, **kw):
+        if isinstance(cmd, list) and cmd and cmd[0] == "git":
+            git_calls["n"] += 1
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+
+    assert git_calls["n"] == 0
+
+
+def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_checkout(tmp_path, monkeypatch):
+    """CRITICAL fix: `paths.is_git_repo` alone cannot distinguish a real run
+    worktree from `setup()`'s own creation-failure fallback (a leftover
+    branch from a manually deleted worktree dir, scenario (b) above) --
+    both leave `paths.is_git_repo` `True`, but the fallback never moves
+    `paths.worktree` away from `paths.repo_root`, so `paths.worktree` IS
+    the operator's own checkout. `_guard_capture()`/`_guard_enforce()` must
+    branch on `_has_run_worktree(paths)`, not `paths.is_git_repo`, or a
+    guard trip in this state runs `git reset --hard`/`git clean -fd`
+    straight against the operator's checkout -- destroying uncommitted work
+    that has nothing to do with this run."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    operator_owned = repo / "operator_owned.txt"
+    operator_owned.write_text("committed baseline\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add operator_owned.txt"], cwd=str(repo), check=True)
+
+    paths0 = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths0)
+    subprocess.run(["rm", "-rf", str(paths0.worktree)], check=True)  # leftover branch survives
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)  # ensure_run_worktree() fails (branch already exists) -> falls back in place
+    assert paths.is_git_repo
+    assert not orchestrate._has_run_worktree(paths)
+    assert paths.worktree == paths.repo_root == repo
+
+    # Work of the operator's own that this run never touched and knows nothing about.
+    operator_owned.write_text("committed baseline\nan uncommitted operator edit\n", encoding="utf-8")
+    untracked = repo / "operator_scratch.txt"
+    untracked.write_text("operator's own untracked scratch file\n", encoding="utf-8")
+
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    git_calls = {"n": 0}
+    real_run = subprocess.run
+
+    def _spy_run(cmd, *a, **kw):
+        if isinstance(cmd, list) and cmd and cmd[0] == "git":
+            git_calls["n"] += 1
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+
+    calls = {"n": 0}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- a reviewer's own edit -->\n")
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.review_all(
+        paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None,
+    )
+
+    assert calls["n"] == 2  # attempt 1 tripped (plan doc hash mismatch), attempt 2 was clean
+    assert result.verdict == "PASS"
+    assert any("worktree guard tripped" in w for w in result.warnings)
+    assert git_calls["n"] == 0  # never invoked git -- routed into the plan-hash fallback, not `git reset`/`clean`
+    assert "<!-- a reviewer's own edit -->" not in plan.read_text()  # the reviewer's own edit IS reverted
+    assert operator_owned.read_text() == "committed baseline\nan uncommitted operator edit\n"  # survives untouched
+    assert untracked.is_file()  # survives untouched -- never `git clean -fd`ed

@@ -343,6 +343,39 @@ def test_remove_run_worktree_reaps_leftover_processes_before_removal(tmp_path, m
     assert pkill_idx < remove_idx
 
 
+def test_ensure_unit_worktree_survives_concurrent_calls_from_sibling_threads(tmp_path):
+    """The bug this lock fixes: `orchestrate._run_units_concurrently()` runs
+    same-wave PR units on threads of ONE process, and `git worktree add`
+    itself locks `.git/config` to register the new worktree -- two calls
+    landing at the same instant used to collide on THAT lock and fail
+    outright (`could not lock config file .git/config: File exists`)
+    instead of one waiting for the other. Four threads, four distinct
+    stages, all must succeed."""
+    import threading
+
+    repo = _repo(tmp_path)
+    stages = [f"pr-{i}" for i in range(1, 5)]
+    results: dict[str, object] = {}
+
+    def worker(stage):
+        try:
+            results[stage] = worktree.ensure_unit_worktree(repo, "plan", stage, base="main")
+        except RuntimeError as exc:
+            results[stage] = exc
+
+    threads = [threading.Thread(target=worker, args=(stage,)) for stage in stages]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    for stage in stages:
+        outcome = results[stage]
+        assert not isinstance(outcome, Exception), f"{stage} failed: {outcome}"
+        path, _branch = outcome
+        assert path.is_dir()
+
+
 def test_remove_unit_worktree_reaps_leftover_processes_before_removal(tmp_path, monkeypatch):
     """B-6-3: worker.md's post-merge cleanup kills anything still running
     inside the worktree BEFORE `git worktree remove`, needed once a local

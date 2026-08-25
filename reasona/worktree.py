@@ -65,9 +65,22 @@ stopping at the plan name.
 from __future__ import annotations
 
 import shutil
+import threading
 from pathlib import Path
 
 from reasona import _shell
+
+# `orchestrate._run_units_concurrently()` dispatches same-wave PR units onto
+# threads of ONE process (a `ThreadPoolExecutor`), not separate processes --
+# so a single `threading.Lock` is enough to serialize `git worktree add`
+# across them. Needed because `git worktree add` writes a lock file over
+# `.git/config` itself to register the new worktree; two calls landing at
+# the same instant collide on THAT lock and fail outright (`could not lock
+# config file .git/config: File exists`) rather than one waiting for the
+# other, observed with `--job 4` on a 4-wide wave: 3 of 4 units failed this
+# way and their branches (`git worktree add -b` creates the branch before
+# the config-lock step) were left behind with no worktree to match.
+_WORKTREE_ADD_LOCK = threading.Lock()
 
 # The project-local config `config_file.load_project()`/
 # `prompt_profile.resolve_prompt()` each look for relative to whatever
@@ -126,9 +139,10 @@ def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str,
     # timeout, every `setup()` call, for a ref it was never going to use.
     if "/" in base:
         _shell.run(["git", "fetch", base.split("/", 1)[0]], workdir, timeout=180)
-    code, out, err = _shell.run(
-        ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,
-    )
+    with _WORKTREE_ADD_LOCK:
+        code, out, err = _shell.run(
+            ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,
+        )
     if code != 0:
         # `path.parent.mkdir()` above may have just created directories that
         # a failed `worktree add` never populated -- clean those back up so

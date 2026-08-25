@@ -51,12 +51,14 @@ def test_fresh_keys_every_cycle_now_terminate_at_the_window():
     """The hole this closes: every cycle produces DIFFERENT finding keys, so
     RecurrenceTracker returns PROCEED forever and the stage used to run to
     its full 8-cycle cap."""
+    from reasona.cycle_gate import CONVERGENCE_WINDOW
+
     budget = FixBudget()
     recurrence = RecurrenceTracker()
     convergence = ConvergenceTracker()
 
     actions = []
-    for cycle in range(1, 5):
+    for cycle in range(1, CONVERGENCE_WINDOW + 2):
         decision = evaluate(
             _result(2, cycle=cycle), budget, "review", recurrence,
             inconclusive_attempts=0, convergence=convergence,
@@ -66,14 +68,15 @@ def test_fresh_keys_every_cycle_now_terminate_at_the_window():
             assert "not converging" in decision.reason
             break
 
-    assert actions == ["spawn_fix", "spawn_fix", "fail"]
-    # failed at cycle 3, not at the stage cap of 8
-    assert budget.review_cycles == 2
+    assert actions == ["spawn_fix"] * (CONVERGENCE_WINDOW - 1) + ["fail"]
+    # failed at the convergence window, not at the stage cap of 8
+    assert budget.review_cycles == CONVERGENCE_WINDOW - 1
 
 
 def test_same_key_case_still_reports_the_recurrence_reason():
     """Both rules can fire on a stuck finding; the more specific one wins so
-    the recorded reason stays diagnostic."""
+    the recorded reason stays diagnostic. With `MAX_ESCALATIONS` == 2, the
+    same key earns two escalated attempts before this fires."""
     budget = FixBudget()
     recurrence = RecurrenceTracker()
     convergence = ConvergenceTracker()
@@ -82,7 +85,7 @@ def test_same_key_case_still_reports_the_recurrence_reason():
     )
 
     reasons = []
-    for _ in range(4):
+    for _ in range(6):
         recurrence.record_cycle(stuck.must_fix)
         decision = evaluate(
             stuck, budget, "review", recurrence,
@@ -93,7 +96,7 @@ def test_same_key_case_still_reports_the_recurrence_reason():
             break
 
     assert reasons[-1][0] == "fail"
-    assert "survived escalated fix" in reasons[-1][1]
+    assert "survived" in reasons[-1][1] and "escalated fix" in reasons[-1][1]
 
 
 def test_convergence_is_opt_in_and_absent_tracker_preserves_old_behaviour():

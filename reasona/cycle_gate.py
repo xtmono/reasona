@@ -36,6 +36,24 @@ MAX_FINAL_CYCLES = 3
 MAX_SYNC_CYCLES = 3
 MAX_TOTAL_FIX_CYCLES = 16
 
+# Widened from worker.md's original "ONE escalation per PR" and
+# `ConvergenceTracker`'s original 3-cycle window after a real run
+# (docs/plans/01-4-review-ship-hardening.md PR 2) failed on its FIRST
+# escalation attempt: the escalated (opus) fix addressed only the single
+# most severe finding of three and silently left two MEDIUM ones
+# untouched, so the PR never got a genuine second attempt at those before
+# `ConvergenceTracker.diverging()` (then window=3) declared it stalled.
+# `MAX_ESCALATIONS` gives a stalled PR a second, independent escalated fix
+# rather than stopping the world on the first one's incomplete result;
+# `CONVERGENCE_WINDOW` gives ordinary (non-recurring-key) non-convergence
+# two more cycles to actually show a trend before giving up on it. Both
+# stay well under `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES` (8): two escalated
+# attempts plus a 5-cycle convergence window is 7 cycles at the outside,
+# not a materially longer worst case than today's stage cap already
+# allows for a PR that never escalates at all.
+MAX_ESCALATIONS = 2
+CONVERGENCE_WINDOW = 5
+
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first
 # failure terminated the unit immediately, unlike every other check in this
 # pipeline (review/scan/final_audit/sync all dispatch a bounded dev-fix
@@ -210,15 +228,16 @@ class RecurrenceTracker:
     """Tracks how many completed fixes a MUST_FIX key has survived."""
 
     survived: dict[str, int] = field(default_factory=dict)
-    # ONE escalation per PR, not one per key -- worker.md -> *Deterministic
-    # dev escalation*: "ONE escalation per PR, and it is capped ... not an
-    # uncapped ladder", and the scan section's "the SAME escalation budget
-    # applies here as in review -- one per PR total, not one per stage".
-    # dev-ralf enforces this with a single `already_escalated` boolean
-    # (`finding_merge.escalation_decision`); this used to be a `set[str]` of
-    # escalated keys here, which let a PR escalate once per DISTINCT key --
-    # exactly the uncapped ladder that wording forbids.
-    escalated: bool = False
+    # `MAX_ESCALATIONS` escalations per PR, not per key -- widened from
+    # worker.md's original "ONE escalation per PR, and it is capped ... not
+    # an uncapped ladder" after a real run's first (and only, at the time)
+    # escalated fix addressed just one of three findings and left the PR
+    # with no further attempt (see `MAX_ESCALATIONS`'s own comment for the
+    # incident). Still capped, still per-PR rather than per-key: a set of
+    # escalated keys here would let a PR escalate once per DISTINCT key,
+    # the uncapped ladder the original wording forbade and this widening
+    # does not reopen.
+    escalation_count: int = 0
     # Last cycle's MUST_FIX keys. `observed_recurrence` is the INTERSECTION
     # of this cycle's keys with the previous cycle's
     # (`finding_merge.escalation_decision`: `set(current) & set(prior)`) --
@@ -252,8 +271,10 @@ class RecurrenceTracker:
         route_full: bool = False,
     ) -> tuple[str, str | None]:
         """`("proceed"|"escalate"|"fail", trigger)` -- a whole-cycle decision,
-        mirroring `finding_merge.escalation_decision` exactly, including its
-        priority order and its refusal to escalate twice.
+        mirroring `finding_merge.escalation_decision`'s priority order. Its
+        cap of ONE escalation is a deliberate divergence as of
+        `MAX_ESCALATIONS` (see that constant's own comment) -- this project
+        now allows up to `MAX_ESCALATIONS`, the source still allows one.
 
         The three triggers, highest priority first (worker.md ->
         *Deterministic dev escalation*), all OBSERVED signals, never a
@@ -268,47 +289,60 @@ class RecurrenceTracker:
         3. `scope_exceeded` -- the recheck route came back FULL, so the
            last fix's diff spilled outside the files its findings named.
 
-        Once the PR's single escalation is spent, a key that survives the
-        escalated fix is stop-the-world (`"fail"`), never a second
-        escalation; anything else simply proceeds with an ordinary fix.
+        Once the PR's `MAX_ESCALATIONS` escalations are all spent, a key
+        that survives the last escalated fix is stop-the-world (`"fail"`),
+        never a further escalation; anything else simply proceeds with an
+        ordinary fix.
         """
         current = {f.key() for f in must_fix}
         recurring = {k for k in current if self.survived.get(k, 0) >= 1}
 
-        if self.escalated:
+        if self.escalation_count >= MAX_ESCALATIONS:
             return ("fail", None) if recurring else ("proceed", None)
         if convergent_keys and (convergent_keys & current):
-            self.escalated = True
+            self.escalation_count += 1
             return "escalate", "cross_reviewer_convergence"
         if recurring:
-            self.escalated = True
+            self.escalation_count += 1
             return "escalate", "observed_recurrence"
         if route_full:
-            self.escalated = True
+            self.escalation_count += 1
             return "escalate", "scope_exceeded"
         return "proceed", None
 
     def to_dict(self) -> dict:
         # Sets have no JSON literal, so `previous_keys` round-trips as a
         # sorted list (sorted only for a stable ledger diff -- membership is
-        # what `record_cycle()` actually uses).
+        # what `record_cycle()` actually uses). `escalated` keeps its
+        # original key name for ledger continuity even though the value is
+        # now a count, not a bool -- `from_dict()` reads every shape this
+        # key has ever carried.
         return {
             "survived": dict(self.survived),
-            "escalated": self.escalated,
+            "escalated": self.escalation_count,
             "previous_keys": sorted(self.previous_keys),
         }
 
     @classmethod
     def from_dict(cls, d: dict) -> "RecurrenceTracker":
-        # `escalated` was a LIST of per-key escalations before it became a
-        # per-PR boolean; a ledger written by that older build still
-        # deserializes -- a non-empty list means the one escalation this PR
-        # gets was already spent.
+        # Three shapes this key has carried, oldest first: a `set[str]` of
+        # escalated keys serialized as a LIST (non-empty meant "spent");
+        # a per-PR `bool` (the ONE-escalation design); and now an `int`
+        # count (this widening). A ledger written by any earlier build
+        # still deserializes -- each older shape reads as "as many
+        # escalations as it could ever have meant" under its own design,
+        # never silently granting extra escalations to an in-flight PR
+        # a resume picks back up.
         raw = d.get("escalated", False)
-        escalated = bool(raw) if isinstance(raw, bool) else len(raw) > 0
+        if isinstance(raw, bool):
+            escalation_count = 1 if raw else 0
+        elif isinstance(raw, int):
+            escalation_count = raw
+        else:
+            escalation_count = 1 if len(raw) > 0 else 0
         return cls(
             survived=dict(d.get("survived", {})),
-            escalated=escalated,
+            escalation_count=min(escalation_count, MAX_ESCALATIONS),
             previous_keys=set(d.get("previous_keys", [])),
         )
 
@@ -341,7 +375,7 @@ class ConvergenceTracker:
     def record(self, must_fix_count: int) -> None:
         self.counts.append(must_fix_count)
 
-    def diverging(self, window: int = 3) -> bool:
+    def diverging(self, window: int = CONVERGENCE_WINDOW) -> bool:
         """True once `window` cycles have passed with no net reduction.
 
         Compares the window's last count to its first: strictly fewer
@@ -426,7 +460,7 @@ def evaluate(
     inconclusive_attempts: int,
     escalation_model: str = "opus",
     convergence: ConvergenceTracker | None = None,
-    convergence_window: int = 3,
+    convergence_window: int = CONVERGENCE_WINDOW,
     convergent_keys: set[str] | None = None,
     route_full: bool = False,
     dev_model: str | None = None,
@@ -454,8 +488,8 @@ def evaluate(
     "escalated" dispatch would be an identical re-run at the same tier --
     no capability increase, one wasted fix-budget cycle to prove what the
     comparison already showed. In that case the escalation is still
-    recorded (`escalation_decision()` already marked this PR's single
-    escalation spent), but the dispatch itself is skipped -- straight to
+    recorded (`escalation_decision()` already marked one of this PR's
+    escalations spent), but the dispatch itself is skipped -- straight to
     the outcome a non-escalated fix reaching this key again would produce:
     `fail`, without spending the stage budget on the skipped cycle.
     Omitting `dev_model` keeps the escalated dispatch unconditional.
@@ -502,7 +536,10 @@ def evaluate(
         result.must_fix, convergent_keys=convergent_keys, route_full=route_full,
     )
     if action == "fail":
-        return GateDecision("fail", "MUST_FIX key survived escalated fix -- stop-the-world")
+        return GateDecision(
+            "fail",
+            f"MUST_FIX key survived {MAX_ESCALATIONS} escalated fix(es) -- stop-the-world",
+        )
 
     # The exit recurrence structurally cannot reach: findings that keep
     # changing identity never accumulate a survival count, so without this
@@ -543,7 +580,7 @@ def evaluate(
         budget.spend(stage)
         return GateDecision(
             "spawn_fix_escalated",
-            f"{trigger} -- one bounded escalation before FAIL",
+            f"{trigger} -- escalation {recurrence.escalation_count}/{MAX_ESCALATIONS} before FAIL",
             escalated_model=escalation_model,
             escalation_trigger=trigger,
         )

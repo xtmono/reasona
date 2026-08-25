@@ -175,11 +175,13 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
     """worker.md: when `--dev-escalation` is configured down to match
     `--dev`, the tier-collision guard skips the ESCALATED dispatch -- but
     only routes straight to FAIL for observed_recurrence. Here the trigger
-    is cross_reviewer_convergence (two reviewers agree on cycle 1), whose
-    non-escalated outcome is an ordinary fix, so the PR still gets ONE dev
-    dispatch; the eventual FAIL comes from the SAME key surviving that fix
-    on cycle 2 (already_escalated + recurring -- a genuinely separate exit),
-    not from the tier comparison itself."""
+    is cross_reviewer_convergence on EVERY cycle (both mock reviewers
+    always agree), whose non-escalated outcome is an ordinary fix -- so
+    the PR gets a dev dispatch on both of `MAX_ESCALATIONS`'s (2) spent
+    escalations, cycle 1 and cycle 2; the eventual FAIL comes from cycle 3,
+    once both are spent and the same key still recurs (escalation_count >=
+    MAX_ESCALATIONS + recurring -- a genuinely separate exit), not from
+    the tier comparison itself."""
     resolved = dict(_RESOLVED)
     resolved["dev_escalation"] = ResolvedModel("dev_escalation", "sonnet", "claude", "high", "flag")
     resolved["review_all"] = [
@@ -208,4 +210,4 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
         profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
     )
     assert result.verdict == "FAIL"
-    assert fix_calls == [1]  # cycle 1 DID dispatch a normal (non-escalated) fix
+    assert fix_calls == [1, 1]  # cycles 1 AND 2 each dispatched a normal (non-escalated) fix

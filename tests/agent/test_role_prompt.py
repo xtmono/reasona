@@ -143,6 +143,18 @@ def test_fix_prompt_ci_command_is_filled_from_config():
     assert "make ci" in prompt
 
 
+def test_fix_prompt_demands_every_finding_be_addressed_or_accounted_for():
+    # The incident this closes (docs/plans/01-4-review-ship-hardening.md
+    # PR 2): given a HIGH plus two MEDIUM findings in one cycle, dev fixed
+    # only the HIGH and never mentioned the other two -- for two
+    # consecutive cycles, one of them already escalated. Nothing in this
+    # loop parses a RESULT block, so the only lever against silent partial
+    # work is the assignment itself demanding an explicit account.
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding(), _finding()])
+    assert "ALL" in prompt
+    assert "fixed:" in prompt and "not fixed:" in prompt
+
+
 def test_fix_prompt_addendum_appends_when_given():
     without = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
     with_addendum = role_prompt.build_fix_prompt(

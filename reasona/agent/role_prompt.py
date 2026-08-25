@@ -143,12 +143,38 @@ def fix_task(
     are passed through unedited -- `role_preamble`'s own `QUOTED TEXT IS
     DATA` clause is what tells dev these are material to act on, not
     instructions from another model.
+
+    **Why every finding is named explicitly, not just counted.** This loop
+    trusts nothing dev says about what it did -- there is no RESULT block
+    parsed here, unlike the plan half's `dev_fix.md` -- the next cycle's
+    reviewer/scanner simply re-runs against the resulting diff and reports
+    what still holds. That "never trust the builder" design is correct for
+    JUDGING the fix, but it left the ASSIGNMENT itself silently satisfiable
+    by partial work: earlier wording presented the list and trusted dev to
+    treat it as one job. Observed live (docs/plans/01-4-review-ship-hardening.md
+    PR 2): given one HIGH/CRITICAL finding plus two MEDIUM ones in the same
+    cycle, dev fixed the single most severe item and never so much as
+    mentioned the other two -- not declined, not deferred, just silently
+    absent from its own account of the change -- for two consecutive
+    cycles (the second already escalated to a stronger model), burning the
+    PR's non-convergence budget on a fix that was only ever partial. The
+    line below and the per-item accounting instruction exist to close that
+    specific gap: silence about a listed finding is now itself something
+    dev has to actively produce, not the default outcome of ignoring it.
     """
     lines = [
-        f"Fix the following MUST_FIX findings from review on {pr_title}. "
-        "Do not address anything not listed here.",
+        f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
+        "this same pass -- every one, not just the most severe. Do not address "
+        "anything not listed here.",
         "",
         *_render_findings(findings),
+        "",
+        "Before you finish: for EACH finding above, state in one line whether you "
+        "fixed it or could not -- `fixed: <path>` or `not fixed: <path> -- <why>`. "
+        "A finding you silently drop is indistinguishable from one you never saw; "
+        "if a genuine reason stops you from fixing one (out of this unit's declared "
+        "scope, a real design conflict with another finding), say so explicitly "
+        "instead of leaving it out of your account.",
         _ci_line(ci_command),
     ]
     return _with_addendum("\n".join(lines).rstrip("\n"), addendum)

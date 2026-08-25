@@ -105,7 +105,12 @@ def test_spawn_fix_first_occurrence():
     assert d.action == "spawn_fix"
 
 
-def test_recurring_key_escalates_once_then_fails():
+def test_recurring_key_escalates_up_to_max_escalations_then_fails():
+    """`MAX_ESCALATIONS` (2): a key that survives the FIRST escalated fix
+    earns a SECOND escalated attempt rather than failing immediately --
+    widened from the original one-escalation cap after a real PR's single
+    escalated fix addressed only one of three findings and left no further
+    attempt (`MAX_ESCALATIONS`'s own comment)."""
     tracker = RecurrenceTracker()
     f = _mf()
     budget = FixBudget()
@@ -122,10 +127,17 @@ def test_recurring_key_escalates_once_then_fails():
     assert d2.escalated_model is not None
     assert d2.escalation_trigger == "observed_recurrence"
 
-    # cycle 3: it survived the ESCALATED fix too -- stop-the-world
+    # cycle 3: it survived the FIRST escalated fix too -- a SECOND
+    # escalated attempt, not stop-the-world yet (MAX_ESCALATIONS == 2)
     tracker.record_cycle([f])
     d3 = evaluate(_result_with([f]), budget, "review", tracker, 0)
-    assert d3.action == "fail"
+    assert d3.action == "spawn_fix_escalated"
+    assert d3.escalation_trigger == "observed_recurrence"
+
+    # cycle 4: it survived the SECOND escalated fix too -- stop-the-world
+    tracker.record_cycle([f])
+    d4 = evaluate(_result_with([f]), budget, "review", tracker, 0)
+    assert d4.action == "fail"
 
 
 def test_a_brand_new_finding_on_a_later_cycle_is_not_a_recurrence():
@@ -201,12 +213,14 @@ def test_a_key_without_any_trigger_does_not_escalate():
     assert d.escalation_trigger is None
 
 
-def test_escalation_is_capped_at_one_per_pr_not_one_per_key():
-    """worker.md: "ONE escalation per PR ... not an uncapped ladder", and
-    "one per PR total, not one per stage". A SECOND, unrelated key must not
-    earn its own escalation once the PR's single one is spent."""
+def test_escalation_is_capped_at_max_escalations_per_pr_not_one_per_key():
+    """`MAX_ESCALATIONS` (2) is a whole-PR budget, not one per key -- a
+    THIRD, unrelated key must not earn its own escalation once the PR's
+    two are both spent (widened from worker.md's original "ONE escalation
+    per PR ... not an uncapped ladder", still a hard cap, just a higher
+    one -- see `MAX_ESCALATIONS`'s own comment)."""
     tracker = RecurrenceTracker()
-    first, second = _mf(path="a.rs"), _mf(path="b.rs")
+    first, second, third = _mf(path="a.rs"), _mf(path="b.rs"), _mf(path="c.rs")
     budget = FixBudget()
 
     tracker.record_cycle([first])
@@ -215,11 +229,15 @@ def test_escalation_is_capped_at_one_per_pr_not_one_per_key():
 
     tracker.record_cycle([second])
     d2 = evaluate(_result_with([second]), budget, "review", tracker, 0, convergent_keys={second.key()})
-    assert d2.action == "spawn_fix"  # ordinary fix -- the one escalation is spent
-    assert d2.escalation_trigger is None
+    assert d2.action == "spawn_fix_escalated"  # the PR's SECOND escalation, still available
+
+    tracker.record_cycle([third])
+    d3 = evaluate(_result_with([third]), budget, "review", tracker, 0, convergent_keys={third.key()})
+    assert d3.action == "spawn_fix"  # ordinary fix -- both escalations are now spent
+    assert d3.escalation_trigger is None
 
 
-def test_a_key_surviving_the_escalated_fix_fails():
+def test_a_key_surviving_every_escalated_fix_fails():
     tracker = RecurrenceTracker()
     f = _mf()
     budget = FixBudget()
@@ -228,7 +246,10 @@ def test_a_key_surviving_the_escalated_fix_fails():
     assert evaluate(_result_with([f]), budget, "review", tracker, 0,
                     convergent_keys={f.key()}).action == "spawn_fix_escalated"
 
-    tracker.record_cycle([f])  # survived the escalated fix
+    tracker.record_cycle([f])  # survived the first escalated fix -- a second is still owed
+    assert evaluate(_result_with([f]), budget, "review", tracker, 0).action == "spawn_fix_escalated"
+
+    tracker.record_cycle([f])  # survived the second escalated fix too -- nothing left to try
     assert evaluate(_result_with([f]), budget, "review", tracker, 0).action == "fail"
 
 
@@ -237,20 +258,35 @@ def test_recurrence_tracker_round_trips_through_json():
     f = _mf()
     tracker.record_cycle([f])
     tracker.record_cycle([f])
-    tracker.escalated = True
+    tracker.escalation_count = 2
 
     back = RecurrenceTracker.from_dict(tracker.to_dict())
     assert back.survived == tracker.survived
-    assert back.escalated is True
+    assert back.escalation_count == 2
     assert back.previous_keys == {f.key()}
 
 
-def test_recurrence_tracker_accepts_the_older_per_key_escalated_list():
-    """A ledger written before `escalated` became a per-PR boolean stored a
-    LIST of escalated keys; a non-empty one means the PR's single
-    escalation was already spent."""
-    assert RecurrenceTracker.from_dict({"escalated": ["k1"]}).escalated is True
-    assert RecurrenceTracker.from_dict({"escalated": []}).escalated is False
+def test_recurrence_tracker_accepts_every_older_escalated_shape():
+    """`escalated` has carried three shapes across this project's history:
+    a LIST of escalated keys (non-empty meant "the one escalation is
+    spent"), a per-PR `bool` (the ONE-escalation design), and now an `int`
+    count (the `MAX_ESCALATIONS` widening). A ledger written under any of
+    the first two still deserializes -- as exactly what it could ever have
+    meant under its own design, never fewer or more."""
+    assert RecurrenceTracker.from_dict({"escalated": ["k1"]}).escalation_count == 1
+    assert RecurrenceTracker.from_dict({"escalated": []}).escalation_count == 0
+    assert RecurrenceTracker.from_dict({"escalated": True}).escalation_count == 1
+    assert RecurrenceTracker.from_dict({"escalated": False}).escalation_count == 0
+    assert RecurrenceTracker.from_dict({"escalated": 2}).escalation_count == 2
+    assert RecurrenceTracker.from_dict({}).escalation_count == 0
+
+
+def test_recurrence_tracker_clamps_an_out_of_range_escalation_count():
+    """A ledger from a future/misconfigured build carrying a count above
+    THIS build's `MAX_ESCALATIONS` must not grant more escalations than
+    this build allows -- clamped, not trusted verbatim."""
+    from reasona.cycle_gate import MAX_ESCALATIONS
+    assert RecurrenceTracker.from_dict({"escalated": 99}).escalation_count == MAX_ESCALATIONS
 
 
 def test_escalation_from_equals_escalation_to_fails_only_for_observed_recurrence():

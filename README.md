@@ -272,15 +272,25 @@ reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
 **Interrupted partway? Run the exact same command again** -- a progress
 state (`<target-repo>/.reasona/log/plan/<plan-name>/state.json`) resumes at
 the exact `(cycle, phase)` it stopped at, never restarting from the draft.
-The revision itself happens in a dedicated worktree
-(`<target-repo>/.worktrees/<plan-name>/_run`), so an interrupted run leaves
-your own checked-out copy of the plan untouched -- the resumed run picks up
-the in-progress revision from that worktree, and only a fully converged run
-copies the finished document back onto your file. `--restart` clears that
-state (and the worktree) and reruns everything from scratch (use only when
-the draft itself changed). The finalized plan is **not staged/
-committed** -- authoring the plan is the deliverable; the human (or a later
-`run-plan`) owns committing it.
+When `--workdir` is a git repository, the revision itself happens in a
+dedicated worktree (`<target-repo>/.worktrees/<plan-name>/_run`). Every
+role -- dev and reviewer(s) alike -- dispatches under that worktree (a
+single reviewer directly inside it; two or more, each in its own
+throwaway worktree branched from it -- see below), never against your
+checkout directly, so your own checked-out copy of the plan is not written
+to during a run: only a fully converged run copies the finished document
+back onto your file, and an interrupted run leaves it exactly as you last
+edited it, with the in-progress revision recoverable from the worktree
+instead. `--restart` clears that state (and the worktree) and reruns
+everything from scratch (use only when the draft itself changed). On a
+target that is not a git repository, or a git repository where the run
+worktree itself failed to create and the run fell back to running in
+place, there is no worktree at all -- `dev`'s edits land directly on your
+file from the very first cycle, and `docs/INSTALL.md` §7.1 describes the
+narrower protection that applies there instead. The finalized plan is
+**not staged/committed** -- authoring
+the plan is the deliverable; the human (or a later `run-plan`) owns
+committing it.
 
 `--review` is repeatable -- each adds one independent reviewer, merged by
 `orchestrate.review_all()`. When more than one reviewer is given AND

@@ -413,6 +413,84 @@ document itself changed, not for a plain retry.
 To parse and validate a plan without dispatching anything, `compile-plan`
 (§6) still works standalone.
 
+### 7.1 Authoring a plan (`make-plan`) -- worktree, delivery, and the guard
+
+When `<repo>` is a git repository, `make-plan` revises a draft in a
+dedicated worktree of its own (`<repo>/.worktrees/<plan-name>/_run`,
+`reasona/worktree.py`'s `ensure_run_worktree()`), not against `<repo>`
+directly. Every role -- `dev` and every `plan_reviewer`/`final_audit`
+dispatch -- runs inside that worktree; the checked-out plan file itself is
+never written to mid-run. `<repo>` does gain new content elsewhere during
+the run -- `.reasona/log/plan/<plan-name>/` (state, the cycle log,
+`draft.orig.md`, per-role results/logs, and `review-worktrees/` under
+concurrent review) and the run worktree itself at
+`.worktrees/<plan-name>/_run`, on its own `refs/heads/reasona/<plan-name>/_run`
+branch that `_commit_worktree()` commits to after every dev-authored write
+-- but none of that touches any file the operator had checked out before
+the run started. On a non-git `<repo>`, or when worktree creation itself
+fails and `setup()` falls back to running in place, there is no such
+worktree and `dev` writes straight to `<repo>` from its very first cycle
+-- see the non-git paragraph below for what protection still applies
+there.
+
+**Where the finished document lands.** `orchestrate._finish_converged()`
+copies the worktree's plan file back over the operator's own file only on
+`CONVERGED`, then removes the worktree. On `INCOMPLETE` or `ABORT` nothing
+is copied back -- the operator's file stays exactly as it was before the
+run started, and the worktree is kept in place holding the partial
+revision. This delivery rule assumes a run worktree exists in the first
+place (`_has_run_worktree()`): on a non-git target, or under `setup()`'s
+own worktree-creation-failure fallback, there is no worktree to copy from
+and none to keep, because `dev`'s edits have already been landing directly
+on the operator's own file every cycle -- an `INCOMPLETE` run there leaves
+that file partially revised, not untouched. The run's report names that path
+(`RunResult.worktree_path`) whenever it is kept, which is the first place
+to look after an `INCOMPLETE`: the revision in progress is there, not in
+the operator's own file, and a plain re-run (no flags) reuses that same
+worktree and resumes from it. `--restart` removes it and starts over from
+the draft.
+
+**The guard -- which roles, what it reverts, what a trip means.**
+`reasona.agent.worktree_guard` (§1.1's own dev-half description)
+brackets every plan-half dispatch by a role that may not write --
+`plan_reviewer` and `final_audit` -- reusing the module unmodified. `dev`
+is never wrapped; it is the role that writes the document. As on the dev
+half, the guard wraps a STEP, not a single dispatch: one snapshot before
+the whole concurrent reviewer batch and one check after every reviewer in
+it has returned (`orchestrate.review_all()`), and `final_audit` gets its
+own pair since it is a single-role step. `HEAD` plus `git status
+--porcelain` is captured before the step and compared after; a change
+reverts with `git reset --hard <captured HEAD>` followed by `git clean
+-fd` (never `-x`/`-X`, so a `.gitignore`d path is left alone) inside the
+run worktree -- safe there because PR 2 made it a disposable tree holding
+nothing but this run's own work, unlike the operator's checkout. A trip
+does **not** produce a Finding: unlike the dev half's
+`_mark_guard_tripped()`, which overwrites every role result with a bare
+`RoleStatus.INCONCLUSIVE`, the plan half assigns no `RoleStatus` to a trip
+at all -- it simply discards whatever the whole step's roles reported and
+retries the step within the same three-attempt budget an ordinary
+INCONCLUSIVE dispatch already gets (`MAX_GUARD_RETRIES`), untrusting every
+role the step ran, not just one -- with N reviewers concurrent in one
+worktree there is no way to attribute a mid-batch write to a single one of
+them. Exhausting that budget aborts the run, naming the guard's own
+detail.
+
+**Non-git targets get a narrower protection, not none.** When `--workdir`
+is not a git repository there is no worktree and no `git reset --hard` to
+revert with, so the guard falls back to hashing the plan document's own
+bytes before and after each read-only step and restoring it from a
+copy captured at dispatch time on a mismatch (`orchestrate._PlanHashState`,
+`_guard_capture()`/`_guard_enforce()`). This protects the plan document
+alone -- a read-only role that writes to some *other* file in `--workdir`
+is **not** caught, since detecting that without git would mean walking the
+whole tree and risking a false positive on the operator's own unrelated,
+concurrent edits. The same narrower, content-hash fallback also applies on
+a git target in two cases where a `git status` comparison cannot be
+trusted: the run worktree was already dirty before the step (an
+uncommitted dev edit that a reviewer's stray edit on top of would not
+change the porcelain output for), and `setup()`'s own worktree-creation-failure
+fallback, where there is no disposable worktree left to reset at all.
+
 ## 8. Measurement
 
 ```bash

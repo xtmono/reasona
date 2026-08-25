@@ -4272,3 +4272,87 @@ the merge, since the two classes were byte-identical). Deliberately single-shot,
 this project's own dispatch design already establishes that no cross-call session exists here for
 ANY adapter to reuse (§A.1.1), so `omp.py` runs `omp` exactly once per spawn with the complete
 prompt and never sends `--mode json` or `--resume`.
+
+### A.16 The plan half gets a worktree and a guard -- the reviewer-worktree docstring's retired premise
+
+`make-plan` had neither of the two protections `run-plan`'s own dev half carries -- a disposable
+worktree per run, and a guard that reverts a read-only role's stray write (§3.37's table row,
+`reasona/agent/worktree_guard.py`). Every role, including the single-reviewer default
+configuration, ran directly in the operator's own checkout, and nothing checked what a role left
+behind.
+
+**Why: `_make_reviewer_worktree()`'s own docstring.** The one worktree the plan half already had was
+per-reviewer, created only when `len(reviewers) > 1 and paths.is_git_repo` -- concurrent reviewers
+needed separate directories to dispatch into, not content protection, and the function's own
+docstring says so directly: "Reviewers here are read-only, so a worktree is not needed for content
+safety -- only to give each concurrent dispatch its own directory to run in." That was a stated
+premise, not a derived property, and the dev half had already retired the identical premise for its
+own roles: `role_preamble`'s review block tells a reviewer `READ-ONLY. Do not edit, create, or
+delete any file in the worktree, and do not commit`, and `worktree_guard.py` exists precisely
+because a role told not to write can still write. The plan half's exposure was sharper than the dev
+half's, because the artifact under review IS the file being edited -- a reviewer that "helpfully"
+fixes a sentence it flags as self-contradictory changes the document it is judging, the next dev
+cycle sees a document it did not write, and the change is attributed to nobody.
+
+**Fix, in the order it had to land.** A guard that reverts with `git reset --hard` is only safe
+against a disposable tree holding nothing but this run's own work -- pointing it at the operator's
+own checkout, which can carry unrelated local work, would make a guard trip destructive rather than
+protective. So the worktree had to exist before the guard could be added:
+
+- PR 1 (`reasona/worktree.py`) added `ensure_run_worktree()`/`remove_run_worktree()` as a
+  sibling pair to `ensure_unit_worktree()` over the same shared internals
+  (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name alone with a fixed `_run`
+  segment -- `make-plan` has no PR units to key a stage on, and the fixed segment keeps a run
+  worktree's path/branch from colliding with a unit worktree that happens to share the plan's name
+  (this module's own top-of-file docstring, and `ensure_run_worktree()`'s own).
+- PR 2 (`reasona/plan/orchestrate.py`) made `setup()` create or reuse that worktree and
+  redirect `RunPaths.plan_file`/`dispatch_role()`'s default `cwd` into it, branched the per-reviewer
+  throwaway worktrees off it instead of off the checkout, and settled `plan-delivery` (i): copy the
+  finished document back over the operator's file on `CONVERGED` only (`_finish_converged()`), never
+  on `INCOMPLETE`/`ABORT` -- leaving the operator's file untouched on an unfinished run is half of
+  what the worktree buys, and the worktree is kept (with its path reported) exactly then, so a
+  resumed run continues the in-progress revision instead of restarting.
+- PR 3 applied `worktree_guard` -- unmodified -- to the plan half's read-only roles, `plan_reviewer`
+  and `final_audit`. `capture()`/`enforce()` take no role parameter at all
+  (`reasona/agent/worktree_guard.py`), so `dev` is exempt structurally, not by passing a
+  write-allowed set into the module the way `role_may_write()` gates the dev half's own callers: PR 3
+  wraps only the `review_all()`/`final_review()` steps in the guard's snapshot/check pair and never
+  wraps `dev_fix()`/`consolidate()` at all, so `dev`'s own edits are never inside the guarded window
+  to begin with (`tests/plan/test_orchestrate.py`'s
+  `test_dev_role_edits_and_commits_are_never_guarded` covers exactly this). It wraps a STEP, not a
+  dispatch -- one snapshot before the whole concurrent reviewer batch and
+  one check after every reviewer has returned, `final_audit` getting its own pair as a single-role
+  step -- for the same reason §3.37's table row and `reasona/agent/worktree_guard.py`'s own
+  docstring already state: with N roles sharing one worktree there is no way to attribute a
+  mid-batch write to one of them. A trip reverts with `git reset
+  --hard <captured HEAD>` then `git clean -fd` (never `-x`/`-X`) and produces no Finding: unlike the
+  dev half's `_mark_guard_tripped()`, which overwrites every role result with a bare
+  `RoleStatus.INCONCLUSIVE`, the plan half assigns no `RoleStatus` to a trip at all -- it discards
+  whatever the whole step's roles reported and retries the step within the same three-attempt budget
+  an ordinary unparseable RESULT block already gets (`MAX_GUARD_RETRIES == MAX_INCONCLUSIVE_RETRIES`),
+  aborting the run on exhaustion.
+- On a non-git target there is no worktree and no `reset --hard` to revert with, so the guard
+  narrows instead of disappearing (`nongit-fallback`, decided (i)): it hashes the plan document's own
+  bytes before and after each read-only step and restores it from a copy captured at dispatch
+  time on a mismatch (`_PlanHashState`, `_guard_capture()`/`_guard_enforce()`), reverting nothing
+  else. The same narrower path also covers two git-target cases where a `git status` comparison
+  cannot be trusted: the run worktree already dirty before the step (an uncommitted dev edit a
+  reviewer's stray edit on top of would not change the porcelain output for), and `setup()`'s own
+  worktree-creation-failure fallback, where `paths.worktree` aliases the operator's checkout and
+  there is no disposable tree to reset. `docs/INSTALL.md` §7.1 has the operator-facing version of all
+  of this.
+
+**Divergence from `plan-ralf`, and why it closed.** `plan-ralf`'s SKILL.md stated "No hooks, no
+worktrees" at the time this plan (`docs/plans/01-3-make-plan-worktree.md`) was authored -- the same
+gap, not a divergence this project introduced. A request went to `target-dev-plugins` for `plan-ralf` to
+get worktrees and a guard scoped to them, shaped as two stages matching `make-plan`'s own two
+open-decision answers: a plan-file-scoped content-hash check while it had no worktrees yet (the same
+shape `nongit-fallback` (i) settled on here), and the full worktree-based guard once it gained them.
+That request landed upstream before this PR was written: `08084cc` ("feat(dev-ralf,plan-ralf): add a
+deterministic worktree guard for read-only roles, bump to 0.25.0") gave `plan-ralf` both a worktree
+(`$worktree_path`, cut from `HEAD`, every role dispatching inside it) and `tools/worktree_guard.py`
+wrapping every `review[N]`/`final` step -- byte-identical to `dev-ralf`'s own copy; `5e82c5a`
+("fix(plan-ralf): copy out only on CONVERGED, add a non-git fallback guard, bump to 0.25.2") added the
+file-hash fallback for a `plan_src` outside a git repository. A later reader comparing the two tools
+should find this as two independent implementations of the same design landing around the same time,
+not a gap one tool closed while the other was left open.

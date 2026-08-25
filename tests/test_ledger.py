@@ -1,6 +1,48 @@
-from reasona import ledger
+from reasona import console, ledger
 
 PLAN = "testplan"
+
+
+# ---- console progress reporting ---------------------------------------------
+
+
+def test_mark_dev_dispatched_reports_progress(tmp_path, capsys):
+    ledger.mark_dev_dispatched(tmp_path, PLAN, "pr-1")
+    err = capsys.readouterr().err
+    assert "[pr-1]" in err and "cycle-0" in err
+
+
+def test_save_progress_reports_the_phase_and_cycle(tmp_path, capsys):
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {"phase": "review", "review_cycle": 2})
+    err = capsys.readouterr().err
+    assert "[pr-1] review cycle 2" in err
+
+
+def test_mark_unit_terminal_reports_status_and_reason(tmp_path, capsys):
+    ledger.mark_unit_terminal(tmp_path, PLAN, "pr-1", status="blocked", reason="gh-review timeout")
+    err = capsys.readouterr().err
+    assert "[pr-1] blocked -- gh-review timeout" in err
+
+
+def test_mark_pr_created_reports_the_url(tmp_path, capsys):
+    ledger.mark_pr_created(tmp_path, PLAN, "pr-1", "https://github.com/x/y/pull/1")
+    err = capsys.readouterr().err
+    assert "[pr-1]" in err and "https://github.com/x/y/pull/1" in err
+
+
+def test_mark_issue_created_reports_the_number(tmp_path, capsys):
+    ledger.mark_issue_created(tmp_path, PLAN, "pr-1", 42)
+    err = capsys.readouterr().err
+    assert "[pr-1]" in err and "#42" in err
+
+
+def test_console_disabled_silences_ledger_reporting(tmp_path, capsys):
+    console.set_enabled(False)
+    try:
+        ledger.mark_dev_dispatched(tmp_path, PLAN, "pr-1")
+    finally:
+        console.set_enabled(True)
+    assert capsys.readouterr().err == ""
 
 
 def test_dev_not_dispatched_by_default(tmp_path):

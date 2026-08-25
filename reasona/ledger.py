@@ -71,6 +71,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from reasona import console
+
 
 def _read(path: Path) -> dict:
     if not path.is_file():
@@ -115,6 +117,7 @@ def mark_dev_dispatched(workdir: str | Path, plan_name: str, stage_name: str) ->
     data = _read(path)
     data["dev"] = "done"
     _write(path, data)
+    console.report(stage_name, "cycle-0 dispatched, fast CI green")
 
 
 # --- unit-level: review/scan cycle progress ----------------------------------
@@ -128,6 +131,9 @@ def save_progress(workdir: str | Path, plan_name: str, stage_name: str, progress
     data = _read(path)
     data["progress"] = progress
     _write(path, data)
+    phase = progress.get("phase")
+    cycle = progress.get("review_cycle" if phase == "review" else "scan_cycle")
+    console.report(stage_name, f"{phase} cycle {cycle} checkpointed" if phase else "cycle checkpointed")
 
 
 def load_progress(workdir: str | Path, plan_name: str, stage_name: str) -> dict | None:
@@ -179,6 +185,7 @@ def mark_unit_terminal(workdir: str | Path, plan_name: str, stage_name: str, *, 
     if status == "shipped":
         data.pop("progress", None)
     _write(path, data)
+    console.report(stage_name, f"{status} -- {reason[:160]}")
 
 
 # --- unit-level: gh-pr hints (PR url, issue number) ---------------------------
@@ -192,6 +199,7 @@ def mark_pr_created(workdir: str | Path, plan_name: str, stage_name: str, pr_url
     data = _read(path)
     data["pr_url"] = pr_url
     _write(path, data)
+    console.report(stage_name, f"PR opened: {pr_url}")
 
 
 def known_issue_number(workdir: str | Path, plan_name: str, stage_name: str) -> int | None:
@@ -207,6 +215,7 @@ def mark_issue_created(workdir: str | Path, plan_name: str, stage_name: str, iss
     data = _read(path)
     data["issue_number"] = issue_number
     _write(path, data)
+    console.report(stage_name, f"issue #{issue_number} created")
 
 
 # --- clearing (--restart) ----------------------------------------------------

@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
+from reasona import _shell, ci_gate, config_file, console, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
@@ -476,6 +476,7 @@ def _process_unit(
     """
     try:
         unit_workdir, _branch = ensure_worktree_fn(workdir, plan_name, up.stage_name, base=base)
+        console.report(up.stage_name, f"worktree ready ({unit_workdir})")
     except RuntimeError as exc:
         # Cannot even get a checkout for this unit -- outside
         # code-quality judgment entirely, same class as `gh`
@@ -531,6 +532,7 @@ def _process_unit(
         resume and ledger.dev_already_dispatched(workdir, plan_name, up.stage_name)
     )
     if dev_needed:
+        console.report(up.stage_name, "dispatching cycle-0 (dev)...")
         ok, reason = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
             stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
@@ -583,6 +585,7 @@ def _process_unit(
             ledger.mark_dev_dispatched(workdir, plan_name, up.stage_name)
 
     def _dispatch_cycle(carried_budget: FixBudget | None = None) -> CycleResult:
+        console.report(up.stage_name, "dispatching review/scan cycle...")
         return run_pr_cycle_fn(
             workdir=unit_workdir,
             repo_workdir=workdir,
@@ -640,6 +643,7 @@ def _process_unit(
             # sync and final_audit have both settled -- see
             # final_phase.run_final_phase() on why it can no longer be
             # evaluated up front here.
+            console.report(up.stage_name, "entering ship stage (sync/audit/gate/gh-pr/gh-review)...")
             try:
                 tail = final_stage_fn(
                     workdir=unit_workdir, repo_workdir=workdir, stage_name=up.stage_name,

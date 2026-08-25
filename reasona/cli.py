@@ -182,10 +182,11 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
-    from reasona import ledger, orchestrate, plan_report
+    from reasona import console, ledger, orchestrate, plan_report
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
 
+    console.set_enabled(not args.quiet)
     workdir = _workdir(args)
     plan_text = Path(args.plan_file).read_text(encoding="utf-8")
     flags = _collect_flags(args, _ROLE_FLAGS)
@@ -329,6 +330,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--base", default="origin/main")
     p_run.add_argument("--head", default="HEAD")
+    p_run.add_argument(
+        "--quiet", action="store_true",
+        help=(
+            "Suppress the per-unit progress lines this prints to stderr as each "
+            "unit's state changes (worktree ready, cycle-0 dispatched, each "
+            "review/scan cycle checkpointed, ship stage entered, terminal "
+            "outcome, PR/issue created). On by default -- a plan can otherwise "
+            "run for a long time with nothing at all on the console."
+        ),
+    )
     p_run.add_argument(
         "--gh-review-max-wait", type=int, default=900, dest="gh_review_max_wait",
         metavar="SECONDS",

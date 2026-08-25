@@ -698,6 +698,33 @@ def test_classify_still_catches_a_rejected_rate_limit_event(tmp_path):
     assert classification.marker == '"overageStatus":"rejected"'
 
 
+def test_classify_a_clean_edit_dispatch_as_completed_despite_a_fixture_marker(tmp_path):
+    # The exact incident this closes: a dev role's `Edit` on this
+    # project's own `tests/plan/test_orchestrate.py` -- which already
+    # quotes `marker="out_of_credits"` as an unrelated test fixture --
+    # carried that file's full prior content in `tool_use_result.
+    # originalFile`. The dispatch itself finished with a clean RESULT:
+    # PASS, but the marker scan saw the fixture literal anyway and
+    # classified it MODEL_UNAVAILABLE.
+    log_path = _write_stream(tmp_path / "backend-c1.log", [
+        {"type": "system", "subtype": "init"},
+        {"type": "assistant", "message": {"content": [{
+            "type": "tool_use", "id": "t1", "name": "Edit",
+            "input": {"file_path": "tests/plan/test_orchestrate.py"},
+        }]}},
+        {"type": "user",
+         "message": {"content": [{"tool_use_id": "t1", "type": "tool_result", "content": "File updated."}]},
+         "tool_use_result": {
+             "filePath": "tests/plan/test_orchestrate.py",
+             "originalFile": 'def test_x():\n    marker="out_of_credits"\n',
+         }},
+        {"type": "result", "subtype": "success", "is_error": False, "result": _REPORT_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="backend", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
 def test_classify_still_catches_a_marker_in_non_json_output(tmp_path):
     # A tool that dies before emitting well-formed events writes plain
     # text to the same log. An unparseable line is kept in the scan

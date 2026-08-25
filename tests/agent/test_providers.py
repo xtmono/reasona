@@ -232,6 +232,34 @@ def test_claude_diagnostic_text_drops_role_content_and_keeps_system_events():
     assert "=== REASONA-AGENT DONE 0 ===" in out
 
 
+def test_claude_diagnostic_text_drops_an_edit_tool_use_results_original_file():
+    # The false positive this closes, observed live: a dev role's `Edit`
+    # tool call attaches the edited file's FULL PRIOR CONTENT as
+    # `tool_use_result.originalFile`, a top-level sibling of `message` that
+    # `_redact_content`'s walk over `message.content` never reaches. A dev
+    # role editing this project's OWN test suite -- which quotes every
+    # exhaustion marker verbatim as fixture data -- carried
+    # `marker="out_of_credits"` straight into the scan through this field,
+    # even though the dispatch itself finished clean.
+    raw = json.dumps({
+        "type": "user",
+        "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "File updated."},
+        ]},
+        "tool_use_result": {
+            "filePath": "tests/plan/test_orchestrate.py",
+            "oldString": "x = 1", "newString": "x = 2",
+            "originalFile": 'marker="out_of_credits"\nrate limit\nquota\n',
+        },
+    })
+    out = registry.get("claude").diagnostic_text(raw)
+    assert "out_of_credits" not in out
+    assert "rate limit" not in out
+    assert "quota" not in out
+    assert "File updated." not in out  # message.content is still redacted too
+    assert "tests/plan/test_orchestrate.py" not in out  # the whole field is dropped
+
+
 def test_claude_diagnostic_text_keeps_a_failed_results_own_reason():
     raw = json.dumps({
         "type": "result", "subtype": "error_during_execution",

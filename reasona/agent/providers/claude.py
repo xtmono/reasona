@@ -108,6 +108,24 @@ def _redact_event(event: dict) -> dict:
         if isinstance(kept.get("message"), dict):
             kept = dict(kept)
             kept["message"] = _redact_content(kept["message"])
+        if "tool_use_result" in kept:
+            # The CLI attaches this as a TOP-LEVEL sibling of `message` on a
+            # `user` event for an Edit/Write/Read tool call -- a second,
+            # unredacted copy of the same tool-result data `content` already
+            # carries (and here already stripped above), holding fields
+            # `_redact_content`'s walk over `message.content` never reaches:
+            # `originalFile`/`oldString`/`newString`/`structuredPatch` for an
+            # Edit, the full body for a Write, etc. Observed live: a dev
+            # role's `Edit` on this project's OWN `tests/plan/
+            # test_orchestrate.py` carried that file's full prior content in
+            # `originalFile` -- including a pre-existing test fixture's
+            # `marker="out_of_credits"` literal -- and a dispatch that
+            # finished with a clean `RESULT: PASS` was classified
+            # MODEL_UNAVAILABLE anyway because that literal reached the scan
+            # through this untouched field. Dropped outright, same as
+            # `content`/`input`: nothing in it is CLI-level diagnostic text.
+            kept = dict(kept)
+            kept.pop("tool_use_result", None)
         return kept
     if event_type == "result" and not event.get("is_error"):
         # The terminal event echoes the final answer a SECOND time, so

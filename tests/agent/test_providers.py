@@ -240,6 +240,39 @@ def test_claude_diagnostic_text_keeps_a_failed_results_own_reason():
     assert "usage limit" in registry.get("claude").diagnostic_text(raw)
 
 
+def test_claude_diagnostic_text_drops_an_allowed_rate_limit_events_overage_fields():
+    # The false positive this closes, observed live: an org with paid
+    # overage disabled carries `overageStatus: "rejected"` on this routine
+    # per-session telemetry event REGARDLESS of whether the request itself
+    # was allowed -- a dispatch whose own `status` here reads "allowed",
+    # and whose transcript went on to a complete review with a real
+    # VERDICT, was still classified MODEL_UNAVAILABLE and blocked outright
+    # because `overageStatus":"rejected"` is one of worker.md's own
+    # verbatim exhaustion markers.
+    raw = json.dumps({
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "allowed", "resetsAt": 1787634600, "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            "isUsingOverage": False,
+        },
+    })
+    out = registry.get("claude").diagnostic_text(raw)
+    assert '"overageStatus":"rejected"' not in out
+    assert "overageDisabledReason" not in out
+    assert '"status":"allowed"' in out
+
+
+def test_claude_diagnostic_text_keeps_a_rejected_rate_limit_events_markers():
+    # The gate's own verdict is `rate_limit_info.status` -- a status other
+    # than "allowed" is a genuine block, and stays visible to the scan.
+    raw = json.dumps({
+        "type": "rate_limit_event",
+        "rate_limit_info": {"status": "rejected", "overageStatus": "rejected"},
+    })
+    assert '"overageStatus":"rejected"' in registry.get("claude").diagnostic_text(raw)
+
+
 def test_codex_diagnostic_text_drops_agent_text_and_command_output():
     raw = "\n".join([
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "quota"}}),

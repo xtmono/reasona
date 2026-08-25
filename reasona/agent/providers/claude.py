@@ -119,6 +119,26 @@ def _redact_event(event: dict) -> dict:
         kept = dict(event)
         kept.pop("result", None)
         return kept
+    if event_type == "rate_limit_event":
+        # A routine telemetry line the CLI writes on every session, not a
+        # failure report -- `rate_limit_info.overageStatus`/
+        # `overageDisabledReason` describe the ACCOUNT'S static plan config
+        # (whether paid overage is enabled at all), not this request's
+        # outcome, and `overageStatus":"rejected"` is worker.md's own
+        # verbatim exhaustion marker (`dispatch._MARKER_PATTERNS`). An org
+        # with overage purchasing turned off carries `overageStatus:
+        # "rejected"` on EVERY dispatch that ever reaches this event,
+        # `status: "allowed"` included -- observed live: a review dispatch
+        # whose `rate_limit_info` read exactly this, and whose own raw
+        # transcript held a complete `VERDICT: FAIL` review, was still
+        # classified MODEL_UNAVAILABLE and blocked the unit outright. The
+        # gate's own verdict is `rate_limit_info.status`; only an event
+        # reporting something other than "allowed" is a genuine signal,
+        # so only that shape is left for the marker scan to read.
+        info = event.get("rate_limit_info")
+        if isinstance(info, dict) and info.get("status") == "allowed":
+            return {"type": event_type, "rate_limit_info": {"status": "allowed"}}
+        return event
     return event
 
 

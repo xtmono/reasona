@@ -660,6 +660,44 @@ def test_classify_still_catches_a_marker_in_a_failed_result_event(tmp_path):
     assert classification.marker == "usage limit"
 
 
+def test_classify_an_allowed_dispatch_as_completed_despite_overage_disabled(tmp_path):
+    # The false positive this closes, observed live on a real run: an org
+    # with paid overage disabled carries `overageStatus: "rejected"` on
+    # EVERY `rate_limit_event` (routine per-session telemetry, not a
+    # failure report), including one whose own `status` reads "allowed"
+    # and whose dispatch went on to write a complete review. Before this
+    # fix, `"overageStatus":"rejected"` -- worker.md's own verbatim
+    # exhaustion marker -- matched unconditionally and blocked the unit
+    # outright even though nothing was actually rejected.
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "system", "subtype": "init"},
+        {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            "isUsingOverage": False,
+        }},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": _REPORT_TEXT}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": _REPORT_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_still_catches_a_rejected_rate_limit_event(tmp_path):
+    # A `rate_limit_event` whose own `status` is NOT "allowed" is a
+    # genuine block -- the exclusion above must not swallow this one.
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "rejected", "overageStatus": "rejected",
+        }},
+        {"type": "result", "subtype": "success", "result": "never reached"},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == '"overageStatus":"rejected"'
+
+
 def test_classify_still_catches_a_marker_in_non_json_output(tmp_path):
     # A tool that dies before emitting well-formed events writes plain
     # text to the same log. An unparseable line is kept in the scan

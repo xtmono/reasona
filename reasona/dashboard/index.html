@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>reasona dashboard</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --border: #30363d;
+    --text: #c9d1d9;
+    --dim: #6e7681;
+    --pending: #484f58;
+    --running: #3b82f6;
+    --shipped: #2ea043;
+    --failed: #f85149;
+    --blocked: #d29922;
+    --skipped: #8957e5;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif;
+    overflow: hidden;
+  }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header {
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: baseline; gap: 12px; flex: none;
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+  header .plan { color: var(--dim); }
+  header .clock { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #main { flex: 1; display: flex; min-height: 0; }
+  #graph-wrap { flex: 3; overflow: auto; position: relative; }
+  #graph { position: relative; }
+  svg#edges { position: absolute; top: 0; left: 0; pointer-events: none; overflow: visible; }
+  .node {
+    position: absolute; width: 220px; min-height: 78px;
+    background: var(--panel); border: 1.5px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; cursor: pointer;
+    transition: border-color .2s, box-shadow .2s, transform .15s;
+  }
+  .node:hover { transform: translateY(-1px); }
+  .node.selected { border-color: #ffffff; }
+  .node .title { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .node .stage { color: var(--dim); font-size: 11px; }
+  .node .row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .badge {
+    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .02em;
+    text-transform: uppercase; padding: 1px 6px; border-radius: 10px; color: #0d1117;
+  }
+  .badge.pending { background: var(--pending); color: #c9d1d9; }
+  .badge.running { background: var(--running); }
+  .badge.shipped { background: var(--shipped); }
+  .badge.failed { background: var(--failed); }
+  .badge.blocked { background: var(--blocked); }
+  .badge.skipped { background: var(--skipped); color: #fff; }
+  .node.running { box-shadow: 0 0 0 1px var(--running), 0 0 14px -2px var(--running); }
+  .node.running .title::after {
+    content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px;
+    border-radius: 50%; background: var(--running); animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+  .node.failed { border-color: var(--failed); }
+  .node.blocked { border-color: var(--blocked); }
+  .node.shipped { border-color: var(--shipped); }
+  .node.skipped { opacity: .55; }
+  .node .cycles { color: var(--dim); font-size: 11px; }
+  .node .esc { color: var(--blocked); font-size: 11px; font-weight: 600; }
+  .edge { stroke: var(--border); stroke-width: 1.5; fill: none; }
+  .edge.active { stroke: var(--running); }
+
+  #side { flex: 2; max-width: 420px; border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+  #detail { padding: 12px 14px; border-bottom: 1px solid var(--border); flex: none; }
+  #detail h2 { font-size: 13px; margin: 0 0 6px; }
+  #detail .empty { color: var(--dim); }
+  #detail dl { margin: 8px 0 0; font-size: 12px; }
+  #detail dt { color: var(--dim); margin-top: 6px; }
+  #detail dd { margin: 1px 0 0; word-break: break-word; }
+  #detail a { color: var(--running); }
+  #log-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #log-wrap h2 { font-size: 13px; margin: 10px 14px 6px; flex: none; }
+  #log { flex: 1; overflow-y: auto; padding: 0 14px 12px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 11.5px; }
+  #log .line { padding: 2px 0; border-bottom: 1px dotted rgba(255,255,255,.05); }
+  #log .line .t { color: var(--dim); margin-right: 6px; }
+  #log .line .u { color: var(--running); margin-right: 4px; }
+  #empty-state { margin: auto; color: var(--dim); text-align: center; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>reasona dashboard</h1>
+    <span class="plan" id="plan-name">-</span>
+    <span class="clock" id="clock"></span>
+  </header>
+  <div id="main">
+    <div id="graph-wrap"><div id="graph"><svg id="edges"></svg></div></div>
+    <div id="side">
+      <div id="detail"><div class="empty">Click a unit for details.</div></div>
+      <div id="log-wrap">
+        <h2>Events</h2>
+        <div id="log"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+const NODE_W = 220, NODE_H = 78, GAP_X = 90, GAP_Y = 20, PAD = 30;
+let prevByIndex = {};
+let selected = null;
+const logEl = document.getElementById("log");
+const MAX_LOG_LINES = 300;
+
+function fmtClock(d) {
+  return d.toLocaleTimeString([], {hour12: false});
+}
+
+function statusClass(u) {
+  return u.status || "pending";
+}
+
+function cycleText(u) {
+  if (u.phase === "review") return `review c${u.review_cycle}`;
+  if (u.phase === "scan") return `scan c${u.scan_cycle}`;
+  if (u.status === "running") return "starting…";
+  return "";
+}
+
+function logLine(stageName, text) {
+  const row = document.createElement("div");
+  row.className = "line";
+  const t = document.createElement("span");
+  t.className = "t";
+  t.textContent = fmtClock(new Date());
+  const u = document.createElement("span");
+  u.className = "u";
+  u.textContent = `[${stageName}]`;
+  row.appendChild(t);
+  row.appendChild(u);
+  row.appendChild(document.createTextNode(text));
+  const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 4;
+  logEl.appendChild(row);
+  while (logEl.children.length > MAX_LOG_LINES) logEl.removeChild(logEl.firstChild);
+  if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+}
+
+function diffAndLog(prev, unit) {
+  if (!prev) {
+    logLine(unit.stage_name, `discovered (${statusClass(unit)})`);
+    return;
+  }
+  if (prev.status !== unit.status) {
+    logLine(unit.stage_name, `${prev.status} -> ${unit.status}${unit.reason ? " -- " + truncate(unit.reason, 140) : ""}`);
+    return;
+  }
+  if (prev.phase !== unit.phase && unit.phase) {
+    logLine(unit.stage_name, `entered ${unit.phase}`);
+  } else if (prev.review_cycle !== unit.review_cycle && unit.phase === "review") {
+    logLine(unit.stage_name, `review cycle ${unit.review_cycle}`);
+  } else if (prev.scan_cycle !== unit.scan_cycle && unit.phase === "scan") {
+    logLine(unit.stage_name, `scan cycle ${unit.scan_cycle}`);
+  } else if (prev.escalation !== unit.escalation && unit.escalation > 0) {
+    logLine(unit.stage_name, `escalated (${unit.escalation})`);
+  } else if (prev.dev_done !== unit.dev_done && unit.dev_done) {
+    logLine(unit.stage_name, "cycle-0 dispatched, fast CI green");
+  }
+}
+
+function truncate(s, n) {
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+function layout(units) {
+  const byLevel = {};
+  for (const u of units) (byLevel[u.level] ||= []).push(u);
+  for (const lvl of Object.keys(byLevel)) {
+    byLevel[lvl].sort((a, b) => Number(a.index) - Number(b.index));
+  }
+  const levels = Object.keys(byLevel).map(Number).sort((a, b) => a - b);
+  const pos = {};
+  let maxRows = 0;
+  for (const lvl of levels) {
+    const col = byLevel[lvl];
+    maxRows = Math.max(maxRows, col.length);
+    col.forEach((u, i) => {
+      pos[u.index] = {
+        x: PAD + lvl * (NODE_W + GAP_X),
+        y: PAD + i * (NODE_H + GAP_Y),
+      };
+    });
+  }
+  const width = PAD * 2 + (levels.length || 1) * NODE_W + Math.max(0, levels.length - 1) * GAP_X;
+  const height = PAD * 2 + maxRows * NODE_H + Math.max(0, maxRows - 1) * GAP_Y;
+  return {pos, width, height};
+}
+
+function render(data) {
+  document.getElementById("plan-name").textContent = data.plan_name;
+  document.getElementById("clock").textContent = fmtClock(new Date());
+
+  const units = data.units;
+  if (!units.length) return;
+
+  const {pos, width, height} = layout(units);
+  const graph = document.getElementById("graph");
+  graph.style.width = width + "px";
+  graph.style.height = height + "px";
+
+  // edges first (so nodes paint on top)
+  const svg = document.getElementById("edges");
+  svg.setAttribute("width", width);
+  svg.setAttribute("height", height);
+  svg.innerHTML = "";
+  for (const u of units) {
+    const to = pos[u.index];
+    for (const dep of u.depends_on) {
+      const from = pos[dep];
+      if (!from) continue;
+      const x1 = from.x + NODE_W, y1 = from.y + NODE_H / 2;
+      const x2 = to.x, y2 = to.y + NODE_H / 2;
+      const midX = (x1 + x2) / 2;
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`);
+      const active = u.status === "running" || u.status === "pending";
+      path.setAttribute("class", "edge" + (active ? " active" : ""));
+      svg.appendChild(path);
+    }
+  }
+
+  // nodes
+  for (const el of graph.querySelectorAll(".node")) el.remove();
+  for (const u of units) {
+    const p = pos[u.index];
+    const el = document.createElement("div");
+    el.className = "node " + statusClass(u) + (selected === u.stage_name ? " selected" : "");
+    el.style.left = p.x + "px";
+    el.style.top = p.y + "px";
+    const cyc = cycleText(u);
+    el.innerHTML = `
+      <div class="title">PR ${u.index}: ${escapeHtml(u.title)}</div>
+      <div class="stage">${u.stage_name}</div>
+      <div class="row">
+        <span class="badge ${statusClass(u)}">${statusClass(u)}</span>
+        ${cyc ? `<span class="cycles">${cyc}</span>` : ""}
+        ${u.escalation > 0 ? `<span class="esc">⚡${u.escalation}</span>` : ""}
+      </div>`;
+    el.addEventListener("click", () => { selected = u.stage_name; showDetail(u); render(lastData); });
+    graph.appendChild(el);
+  }
+
+  if (selected) {
+    const u = units.find(x => x.stage_name === selected);
+    if (u) showDetail(u);
+  }
+}
+
+function showDetail(u) {
+  const d = document.getElementById("detail");
+  d.innerHTML = `
+    <h2>PR ${u.index}: ${escapeHtml(u.title)}</h2>
+    <dl>
+      <dt>stage</dt><dd>${u.stage_name}</dd>
+      <dt>status</dt><dd><span class="badge ${statusClass(u)}">${statusClass(u)}</span></dd>
+      <dt>depends on</dt><dd>${u.depends_on.length ? u.depends_on.map(d => "PR " + d).join(", ") : "(none)"}</dd>
+      ${u.phase ? `<dt>phase</dt><dd>${u.phase} (review c${u.review_cycle}, scan c${u.scan_cycle})</dd>` : ""}
+      ${u.escalation ? `<dt>escalations spent</dt><dd>${u.escalation}</dd>` : ""}
+      ${u.reason ? `<dt>reason</dt><dd>${escapeHtml(u.reason)}</dd>` : ""}
+      ${u.pr_url ? `<dt>PR</dt><dd><a href="${u.pr_url}" target="_blank" rel="noopener">${u.pr_url}</a></dd>` : ""}
+      ${u.issue_number ? `<dt>issue</dt><dd>#${u.issue_number}</dd>` : ""}
+    </dl>`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+let lastData = null;
+
+async function poll() {
+  try {
+    const res = await fetch("/api/state", {cache: "no-store"});
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    const byIndex = {};
+    for (const u of data.units) {
+      byIndex[u.index] = u;
+      diffAndLog(prevByIndex[u.index], u);
+    }
+    prevByIndex = byIndex;
+    lastData = data;
+    render(data);
+  } catch (e) {
+    document.getElementById("clock").textContent = "disconnected";
+  } finally {
+    setTimeout(poll, 1000);
+  }
+}
+
+poll();
+</script>
+</body>
+</html>

@@ -248,6 +248,19 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    from reasona.dashboard_server import run_dashboard
+
+    workdir = _workdir(args)
+    plan_text = Path(args.plan_file).read_text(encoding="utf-8")
+    plan_name = Path(args.plan_file).stem
+    run_dashboard(
+        workdir, plan_name, plan_text,
+        host=args.host, port=args.port, open_browser=not args.no_open,
+    )
+    return 0
+
+
 def _cmd_ship_gate(args: argparse.Namespace) -> int:
     from reasona import ship_gate
 
@@ -400,6 +413,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_role_flags(p_run, _ROLE_FLAGS)
     p_run.set_defaults(func=_cmd_run_plan)
+
+    p_dashboard = sub.add_parser(
+        "dashboard",
+        help="Serve a live graph of a plan run's PR units in a browser",
+    )
+    p_dashboard.add_argument("plan_file", help="Path to the plan document (manifest form)")
+    p_dashboard.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_dashboard.add_argument("--host", default="127.0.0.1")
+    p_dashboard.add_argument("--port", type=int, default=8765)
+    p_dashboard.add_argument(
+        "--no-open", action="store_true",
+        help="Do not auto-open the browser -- just print the URL and serve.",
+    )
+    p_dashboard.set_defaults(func=_cmd_dashboard)
 
     p_ship = sub.add_parser(
         "ship-gate",

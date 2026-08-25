@@ -1,0 +1,90 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from reasona import ledger
+from reasona.dashboard_server import run_dashboard
+
+PLAN = """\
+---
+plan: sample
+pr_units:
+  - index: 1
+    title: "shared contract"
+    files: [src/a.py]
+---
+
+## PR 1: shared contract
+
+- [ ] do it
+"""
+
+
+@pytest.fixture
+def server_url(tmp_path):
+    """Runs `run_dashboard` on an OS-assigned port (0) in a background
+    thread, yields its URL, and shuts it down afterward. `open_browser`
+    stays off -- a test run must never pop a real browser window."""
+    started = threading.Event()
+    holder = {}
+
+    def target():
+        import reasona.dashboard_server as mod
+        from http.server import ThreadingHTTPServer
+
+        orig = ThreadingHTTPServer
+
+        class RecordingServer(orig):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                holder["server"] = self
+                started.set()
+
+        mod.ThreadingHTTPServer = RecordingServer
+        try:
+            run_dashboard(tmp_path, "sample", PLAN, host="127.0.0.1", port=0, open_browser=False)
+        finally:
+            mod.ThreadingHTTPServer = orig
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    started.wait(timeout=5)
+    server = holder["server"]
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+    t.join(timeout=5)
+
+
+def test_index_serves_html(server_url):
+    with urllib.request.urlopen(server_url) as resp:
+        assert resp.status == 200
+        assert "text/html" in resp.headers["Content-Type"]
+        body = resp.read().decode("utf-8")
+    assert "<html" in body
+    assert "/api/state" in body
+
+
+def test_api_state_serves_the_plans_units_as_json(server_url):
+    with urllib.request.urlopen(server_url + "api/state") as resp:
+        assert resp.status == 200
+        assert "application/json" in resp.headers["Content-Type"]
+        data = json.loads(resp.read())
+    assert data["plan_name"] == "sample"
+    assert [u["index"] for u in data["units"]] == ["1"]
+    assert data["units"][0]["status"] == "pending"
+
+
+def test_api_state_reflects_ledger_changes_live(tmp_path, server_url):
+    ledger.mark_unit_terminal(tmp_path, "sample", "pr-1", status="shipped", reason="clean")
+    with urllib.request.urlopen(server_url + "api/state") as resp:
+        data = json.loads(resp.read())
+    assert data["units"][0]["status"] == "shipped"
+
+
+def test_unknown_path_is_404(server_url):
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        urllib.request.urlopen(server_url + "nope")
+    assert exc_info.value.code == 404

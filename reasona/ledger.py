@@ -151,6 +151,17 @@ def clear_progress(workdir: str | Path, plan_name: str, stage_name: str) -> None
     _write(path, data)
 
 
+# --- whole-ledger read (dashboard_state.py) ----------------------------------
+
+def read_unit(workdir: str | Path, plan_name: str, stage_name: str) -> dict:
+    """The unit's entire ledger.json, unfiltered -- every other reader in
+    this module returns one field because every OTHER caller wants exactly
+    one field; `dashboard_state.collect_state()` wants the whole snapshot
+    (status, reason, dev flag, progress, pr/issue hints) in one read rather
+    than five, and has no reason to know this module's own field names."""
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name))
+
+
 # --- unit-level: terminal outcome --------------------------------------------
 
 def unit_status(workdir: str | Path, plan_name: str, stage_name: str) -> str | None:

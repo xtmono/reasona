@@ -78,6 +78,32 @@ def test_run_gh_review_passes_immediately_when_terminal(tmp_path, monkeypatch):
     assert result.fix_commits == []
 
 
+def test_run_gh_review_terminal_when_an_unconfigured_gates_missing_artefact_is_ignored(tmp_path, monkeypatch):
+    """A target repo with no compliance-review workflow leaves compliance
+    stuck at `missing` forever -- without gate detection this would never
+    reach terminal (the exact stall reproduced against a real repo with
+    neither workflow installed). `configured_gates` marks it unconfigured,
+    so `missing` there no longer blocks the poll from finishing."""
+    result = _run(
+        tmp_path, monkeypatch, [_snap(compliance="missing")],
+        configured_gates={"compliance": False, "bugbot": True},
+    )
+    assert result.passed
+    assert "compliance" in result.reason and "skipped" in result.reason
+
+
+def test_run_gh_review_detects_configured_gates_from_the_workdirs_own_workflows(tmp_path, monkeypatch):
+    """No `configured_gates` override -- `run_gh_review()` reads
+    `.github/workflows/` under `workdir` itself, matching a real unit's
+    own worktree checkout."""
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "bugbot.yml").write_text("name: Claude BugBot Analysis\non: pull_request\n")
+    # No compliance-review workflow present -- compliance stays unconfigured.
+    result = _run(tmp_path, monkeypatch, [_snap(compliance="missing")])
+    assert result.passed
+
+
 def test_run_gh_review_reports_a_bad_pr_url_without_polling(tmp_path, monkeypatch):
     result = gh_review.run_gh_review(
         workdir=tmp_path, pr_url="not-a-url", pr_num=1, pr_title="t", resolved=_RESOLVED,

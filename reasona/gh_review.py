@@ -4,6 +4,15 @@ signals (CI, project-e PR Compliance Review, Claude BugBot Analysis) on the PR's
 current head SHA, dispatch dev against whatever is actionable, push once,
 re-poll -- bounded by both a wall-clock budget and a cycle-count budget.
 
+**Not every target repo has all three signals wired up.** CI's own
+`gh_review_watch.parse_ci()` already treats "no CI configured" as passing;
+`watch.detect_configured_gates()` (a reasona-only extension, read once
+per call from `workdir`'s `.github/workflows/`) does the same for
+compliance/bugbot -- a gate with no workflow that could ever post an
+artefact is not waited on, so a repo missing either or both integrations
+still reaches `terminal` on CI green alone, instead of stalling on
+`missing` for the full wall-clock budget every single run.
+
 **Two different kinds of budget, tracked separately.** Waiting for CI/bot
 workflows to finish is wall-clock time, not a dev-fix attempt --
 `max_wait_seconds` (`time.monotonic()`) bounds that, independent of
@@ -205,12 +214,22 @@ def run_gh_review(
     max_wait_seconds: int = DEFAULT_MAX_WAIT_SECONDS,
     poll_interval_seconds: int = POLL_INTERVAL_SECONDS,
     run_role_fn=run_role,
+    configured_gates: dict | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     rundir = Path(rundir)
     owner_repo = owner_repo_from_pr_url(pr_url)
     if owner_repo is None:
         return GhReviewResult(passed=False, reason=f"could not parse owner/repo from PR url: {pr_url}")
+
+    # Which of compliance/bugbot this TARGET repo can even produce -- see
+    # `watch.classify()`'s own docstring on why `missing` from a gate with
+    # no workflow installed must not be waited on forever. Detected once
+    # per call rather than per poll: which workflows exist does not change
+    # mid-run. `configured_gates`, when given, overrides detection --
+    # tests inject it directly rather than writing `.github/workflows/`
+    # fixtures for every scenario.
+    configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
 
     max_cycles = budget.gh_review_cap()
     start = time.monotonic()
@@ -250,13 +269,21 @@ def run_gh_review(
             last_progress = time.monotonic()
             last_signature = signature
 
-        status = watch.classify(snap)
+        status = watch.classify(snap, configured=configured)
         elapsed = time.monotonic() - start
 
         if status == "terminal":
+            approved = sum(1 for s in (snap["compliance"]["state"], snap["bugbot"]["state"]) if s in ("pass", "clean"))
+            skipped = [
+                gate for gate, is_configured in (("compliance", configured["compliance"]), ("bugbot", configured["bugbot"]))
+                if not is_configured and snap[gate]["state"] == "missing"
+            ]
+            reason = "ci green, compliance pass, bugbot clean"
+            if skipped:
+                reason += f" (skipped, not configured on this repo: {', '.join(skipped)})"
             return GhReviewResult(
-                passed=True, reason="ci green, compliance pass, bugbot clean",
-                ci_green=True, bots_approved=2, fix_commits=fix_commits,
+                passed=True, reason=reason,
+                ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
             )
 

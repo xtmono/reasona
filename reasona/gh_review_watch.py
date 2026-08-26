@@ -553,9 +553,16 @@ def take_snapshot(owner: str, name: str, pr: int, work_dir: str | Path) -> dict:
     return {"head_sha": ci.get("head_sha"), "ci": ci, "compliance": compliance, "bugbot": bugbot}
 
 
-def classify(snap: dict) -> str:
+#: `classify()`'s default when a caller does not pass `configured` -- both
+#: gates assumed configured, matching the original watcher's own
+#: unconditional wait on `missing` (this project's own extension below,
+#: never a re-derivation from the source, which has no such fallback).
+_BOTH_GATES_CONFIGURED = {"compliance": True, "bugbot": True}
+
+
+def classify(snap: dict, *, configured: dict | None = None) -> str:
     """Decision tree over the three signals (verbatim from the original
-    watcher):
+    watcher, `configured` aside -- see below):
 
       - ci.state == failing             -> actionable
       - ci.state != passing             -> continue   (still waiting on CI)
@@ -571,7 +578,30 @@ def classify(snap: dict) -> str:
     compliance comment and the BugBot review are themselves part of CI --
     once CI is SUCCESS, both workflows ran to completion on the current
     head SHA, so the latest visible artefacts are the up-to-date verdicts.
+
+    **`configured` -- a reasona-only extension, not ported from the
+    source.** `parse_ci()` already has a "no CI configured on this repo ->
+    treat as passing" fallback (`rollup_state is None and not contexts`),
+    because a repo with no CI workflow can never produce a `SUCCESS`
+    rollup and would otherwise wait on it forever. The compliance/bugbot
+    artefacts have the exact same failure mode with no equivalent
+    fallback: a target repo with no compliance-review or BugBot workflow
+    installed (`detect_configured_gates()` reads `.github/workflows/` to
+    tell) can never post one, so its state stays `missing` across every
+    poll, and the original tree's `missing -> continue` waits on it
+    forever -- confirmed directly against a real repo with neither
+    workflow, where `gh_review.run_gh_review()`'s stall clock (itself
+    already a reasona extension) correctly reported a genuine, never-
+    ending stall rather than a false timeout. `configured[gate] is False`
+    makes that gate's own `missing` state fall through to `terminal`
+    instead of `continue`, the same way "no CI" already falls through to
+    `"passing"` -- a REAL `fail`/`found` verdict from a gate that DID post
+    one is unaffected either way, since those branches are checked first.
+    Omitted (or `None`), both gates default to configured, so every call
+    site written before this parameter existed is unaffected.
     """
+    if configured is None:
+        configured = _BOTH_GATES_CONFIGURED
     ci_state = snap["ci"]["state"]
     comp_state = snap["compliance"]["state"]
     bug_state = snap["bugbot"]["state"]
@@ -585,6 +615,49 @@ def classify(snap: dict) -> str:
         return "actionable"
     if bug_state == "found":
         return "actionable"
-    if comp_state == "missing" or bug_state == "missing":
+    comp_waiting = comp_state == "missing" and configured["compliance"]
+    bug_waiting = bug_state == "missing" and configured["bugbot"]
+    if comp_waiting or bug_waiting:
         return "continue"
     return "terminal"
+
+
+#: Filename/content markers naming which gate a `.github/workflows/*.y*ml`
+#: file belongs to -- loose on purpose (a real filename varies by
+#: installation: `claude-review.yaml`, `review.yaml`, `compliance.yml`,
+#: ...; `COMPLIANCE_RESULT_BLOCK_RE`'s own docstring already notes the
+#: label varies the same way), so this reads as "does ANY workflow in this
+#: repo look like it produces this artefact" rather than pinning one exact
+#: name a real installation might not use.
+_COMPLIANCE_WORKFLOW_RE = re.compile(r"(?i)compliance")
+_BUGBOT_WORKFLOW_RE = re.compile(r"(?i)bugbot")
+
+
+def detect_configured_gates(workdir: str | Path) -> dict:
+    """Which of the two bot signals (`compliance`, `bugbot`) this TARGET
+    repo actually has a workflow that could ever produce -- read from
+    `.github/workflows/*.yml`/`*.yaml`, the same directory CI's own
+    `parse_ci()` effectively already trusts (a repo with none of either
+    file present cannot run a workflow that posts the artefact `classify()`
+    would otherwise wait on forever). Matches on file NAME or CONTENT
+    (`_COMPLIANCE_WORKFLOW_RE`/`_BUGBOT_WORKFLOW_RE`) rather than requiring
+    one exact filename, since the artefact-producing workflow's own name
+    varies by installation.
+
+    A missing `.github/workflows/` directory (no CI at all, matching
+    `parse_ci()`'s own "no CI configured" case) reads as neither gate
+    configured, not an error -- there is nothing to detect, so the safe
+    default is the same one `classify()`'s `configured` falls through to.
+    """
+    workflows_dir = Path(workdir) / ".github" / "workflows"
+    combined = ""
+    if workflows_dir.is_dir():
+        for path in sorted(workflows_dir.glob("*.yml")) + sorted(workflows_dir.glob("*.yaml")):
+            try:
+                combined += path.name + "\n" + path.read_text(encoding="utf-8", errors="ignore") + "\n"
+            except OSError:
+                continue
+    return {
+        "compliance": bool(_COMPLIANCE_WORKFLOW_RE.search(combined)),
+        "bugbot": bool(_BUGBOT_WORKFLOW_RE.search(combined)),
+    }

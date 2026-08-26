@@ -230,6 +230,66 @@ def test_classify_missing_bot_artefact_is_continue():
     assert watch.classify(_snap(bugbot="missing")) == "continue"
 
 
+# --- classify() with `configured` (a gate this target repo has no workflow for) ---
+
+def test_classify_missing_is_continue_when_the_gate_IS_configured():
+    """Default behavior, and the explicit case -- unchanged from the
+    unqualified test above."""
+    configured = {"compliance": True, "bugbot": True}
+    assert watch.classify(_snap(compliance="missing"), configured=configured) == "continue"
+    assert watch.classify(_snap(bugbot="missing"), configured=configured) == "continue"
+
+
+def test_classify_missing_is_terminal_when_the_gate_is_NOT_configured():
+    """A repo with no workflow that could ever post this artefact must not
+    wait on it forever -- `missing` from an unconfigured gate is treated
+    the same way CI's own `rollup_state is None and not contexts` case
+    already is (`parse_ci()`'s "no CI configured -> passing")."""
+    configured = {"compliance": False, "bugbot": True}
+    assert watch.classify(_snap(compliance="missing"), configured=configured) == "terminal"
+    configured = {"compliance": True, "bugbot": False}
+    assert watch.classify(_snap(bugbot="missing"), configured=configured) == "terminal"
+    configured = {"compliance": False, "bugbot": False}
+    assert watch.classify(_snap(compliance="missing", bugbot="missing"), configured=configured) == "terminal"
+
+
+def test_classify_a_configured_gates_real_verdict_still_governs_even_when_unconfigured_elsewhere():
+    """`configured=False` only changes what `missing` means -- a REAL fail/
+    found verdict from a gate that DID post one is still actionable,
+    whether or not the other gate is configured."""
+    configured = {"compliance": True, "bugbot": False}
+    assert watch.classify(_snap(compliance="fail", bugbot="missing"), configured=configured) == "actionable"
+
+
+# --- detect_configured_gates() (reads the target repo's own workflows) -----------
+
+def test_detect_configured_gates_both_present(tmp_path):
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "claude-review.yaml").write_text("name: project-e PR Compliance Review\non: pull_request\n")
+    (workflows / "bugbot.yml").write_text("name: Claude BugBot Analysis\non: pull_request\n")
+    gates = watch.detect_configured_gates(tmp_path)
+    assert gates == {"compliance": True, "bugbot": True}
+
+
+def test_detect_configured_gates_neither_present(tmp_path):
+    gates = watch.detect_configured_gates(tmp_path)
+    assert gates == {"compliance": False, "bugbot": False}
+
+
+def test_detect_configured_gates_no_workflows_directory_at_all(tmp_path):
+    assert watch.detect_configured_gates(tmp_path / "nonexistent-repo") == {"compliance": False, "bugbot": False}
+
+
+def test_detect_configured_gates_only_one_present(tmp_path):
+    workflows = tmp_path / ".github" / "workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text("name: build\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n")
+    (workflows / "review.yaml").write_text("name: compliance review\non: pull_request\n")
+    gates = watch.detect_configured_gates(tmp_path)
+    assert gates == {"compliance": True, "bugbot": False}
+
+
 # --- take_snapshot / fetch_snapshot_raw (mocked gh) -------------------------------
 
 def test_take_snapshot_raises_on_a_closed_pr(tmp_path, monkeypatch):

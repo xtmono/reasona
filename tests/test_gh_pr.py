@@ -163,7 +163,7 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
 # --- validate_pr_meta (P1-P7) --------------------------------------------------
 
 def _valid_body(issue_num=1):
-    return "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n"
+    return "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
 
 
 def test_validate_pr_meta_clean_title_and_body():
@@ -199,6 +199,19 @@ def test_validate_pr_meta_p4_closes_the_wrong_issue():
 def test_validate_pr_meta_p5_p6_p7_missing_sections():
     v = gh_pr.validate_pr_meta(title="feat: x", body="Closes #1\n", issue_num=1)
     assert {"P5", "P6", "P7"} <= set(v)
+
+
+def test_validate_pr_meta_p8_missing_plan_reference():
+    body = "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n"
+    v = gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1)
+    assert "P8" in v
+
+
+def test_validate_pr_meta_p8_passes_with_a_none_plan_reference():
+    """P8 only requires the header to exist -- a PR with no plan behind it
+    writes `none` under it, same as a real plan name, and both pass."""
+    body = "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == []
 
 
 # --- create_issue / rename_branch_for_pr (mocked subprocess) ------------------
@@ -573,6 +586,15 @@ def test_pr_body_plan_reference_names_no_path():
                          unit=_unit(), summary=None)
     assert "plan `49-plan-compile-scaling-plan` -- PR 2" in body
     assert "docs/plans/" not in body
+
+
+def test_pr_body_plan_reference_is_none_with_no_plan_name():
+    """P8's own contract: a PR with no plan behind it writes `none` under
+    `## Plan reference`, never a bare unit reference that would read as a
+    plan citation with nothing actually named."""
+    from reasona.gh_pr import build_pr_body
+    body = build_pr_body(issue_num=1, plan_name=None, unit=_unit(), summary=None)
+    assert "## Plan reference\n\nnone" in body
 
 
 def test_issue_body_always_carries_all_three_sections():

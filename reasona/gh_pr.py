@@ -70,6 +70,7 @@ _BODY_CLOSES_RE = re.compile(r"\bcloses\s+#(?P<n>\d+)\b", re.IGNORECASE)
 _BODY_CHANGES_RE = re.compile(r"^## Changes\s*$", re.MULTILINE)
 _BODY_WHY_RE = re.compile(r"^## Why we need this\s*$", re.MULTILINE)
 _BODY_TEST_RE = re.compile(r"^## Test\s*$", re.MULTILINE)
+_BODY_PLAN_REF_RE = re.compile(r"^## Plan reference\s*$", re.MULTILINE)
 
 
 @dataclass
@@ -282,7 +283,11 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
     `docs/plans/*.md` path.** A path is exactly the kind of statement
     `plan-format.md`'s own drift discipline rules out -- it goes stale when a
     plan is renamed or moved, and this function is not given the plan's
-    location anyway, only its identity.
+    location anyway, only its identity. `plan_name` falsy writes `none`
+    under the header instead -- `validate_pr_meta()`'s `P8` requires the
+    header itself to always exist, never its content, so a PR with nothing
+    to cite still gets the same four-section skeleton as every other PR in
+    the target repository, not a one-off shape.
 
     `summary`, when given (`generate_pr_summary()`'s parsed output), fills
     all three sections with the actual-diff description an LLM wrote.
@@ -301,7 +306,7 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
             "own executable acceptance criteria (ship_gate) before this PR "
             "was opened."
         )
-    reference = f"plan `{plan_name}` -- PR {unit.index}" if plan_name else f"PR {unit.index}"
+    reference = f"plan `{plan_name}` -- PR {unit.index}" if plan_name else "none"
     return "\n\n".join(
         [
             "## Changes", changes,
@@ -383,10 +388,20 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
 
 
 def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P7 checks --
+    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P8 checks --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
-    trusting it. Returns the violated check codes, `[]` if clean."""
+    trusting it. Returns the violated check codes, `[]` if clean.
+
+    **P8 (`## Plan reference` header) exists so every PR body in the target
+    repository has the same four-section skeleton regardless of which tool
+    opened it** -- this pipeline and `target-dev-plugins`' `/gh-pr` both ship
+    PRs into the same repository, and the 60-most-recently-merged-PRs
+    measurement `build_pr_body()`'s own docstring cites is a fact about
+    THAT repository's history, not a preference either tool gets to make
+    on its own. Only the header's presence is required; its content is not
+    -- a PR with no plan behind it writes `none`, same as a real plan name
+    (`build_pr_body()`'s own fallback), so both pass."""
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
@@ -403,6 +418,8 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
         violations.append("P6")
     if not _BODY_TEST_RE.search(body):
         violations.append("P7")
+    if not _BODY_PLAN_REF_RE.search(body):
+        violations.append("P8")
     return violations
 
 

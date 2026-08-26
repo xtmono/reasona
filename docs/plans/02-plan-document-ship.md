@@ -104,8 +104,11 @@ of quietly falling out of a list nobody re-reads.
   PR will carry. Reused as it stands.
 - **Securing a branch.** `gh_pr.rename_branch_for_pr()`, which **renames
   whichever branch is currently checked out**. Not reusable; needs new code.
-- **PR body.** `gh_pr.build_pr_body()`, whose `## Plan reference` section is
-  part of a fixed contract. Not reusable; needs new code.
+- **PR body.** `gh_pr.build_pr_body()` takes a `unit: PRUnit` and derives its
+  fallback `Changes`/`Why` text from that unit's own plan section; the
+  document path has no PRUnit, only the document itself. Not reusable;
+  needs new code -- but the same fixed skeleton, `## Plan reference`
+  included with `none` under it (`gh_pr.validate_pr_meta()`'s `P8`).
 - **PR creation.** `final_phase.create_pr()`, which pushes `HEAD` itself and
   already prefers a live `gh pr view` over the remembered URL. Reused as it
   stands.
@@ -315,13 +318,17 @@ nothing in scheduling terms either way, because PR 3 already waits on PR 1.
       settled the convention -- it files the issue under the title the PR
       itself will carry -- so the document path reuses it instead of
       inventing a second title shape, and a test pins the two to one value.
-- [ ] The PR body is four parts: `## Changes`, `## Why we need this`,
-      `## Test`, and `Closes #N`. **The `## Plan reference` section is not
-      included** -- in this PR the plan is the change, so there is no
-      upstream plan to reference, and a reference pointing at itself is not
-      information.
+- [ ] The PR body is five parts: `## Changes`, `## Why we need this`,
+      `## Test`, `## Plan reference`, and `Closes #N`. **`## Plan reference`
+      carries `none`, not a citation** -- in this PR the plan is the change,
+      so there is no upstream plan to reference, and a reference pointing at
+      itself is not information -- but the header itself is not omitted:
+      `gh_pr.validate_pr_meta()`'s `P8` requires it to always exist so every
+      PR body in the target repository keeps the same skeleton regardless of
+      which tool opened it, and `build_pr_body()`'s own `none` fallback is
+      the precedent this reuses.
 - [ ] The body builder does not itself verify that the title and body it
-      produced pass `gh_pr.validate_pr_meta()`'s P1 through P7. The
+      produced pass `gh_pr.validate_pr_meta()`'s P1 through P8. The
       validation is done by the driver with the existing function. It does
       have to produce output that passes, and that fact is pinned by a test.
 - [ ] The issue body uses `gh_pr.ISSUE_SECTIONS`' three-section skeleton as
@@ -387,12 +394,14 @@ not block PR 3's assembly. The default is deterministic extraction because a
 plan document is already prose written for a person to read, and running a
 summarizing model over it again buys little.
 
-The reason for a new module rather than changing `build_pr_body()` to make
-`## Plan reference` optional is that the function's section composition is a
-contract fixed by measuring the target repository's most recently merged PRs,
-and its docstring records that measurement as the contract's authority.
-Keeping a different contract in a different function preserves both contracts
-whole, where branching one would not.
+The reason for a new module rather than calling `build_pr_body()` as it
+stands is `unit: PRUnit` -- that function derives its `Changes`/`Why`
+fallback text from one plan unit's own section, and the document path has
+no unit, only the document. The section skeleton itself is not the reason:
+`## Plan reference` stays required, `none` under it when (as here) there is
+no upstream plan to cite, same as `build_pr_body()`'s own fallback --
+keeping the same fixed five-part contract is what lets both functions'
+output pass one `gh_pr.validate_pr_meta()` unmodified.
 
 **Tests (positive + negative)**: a document that passes both the structure and
 lint gates judged shippable; the classifier run over every combination of its
@@ -410,8 +419,8 @@ passing for a repository whose only paths outside the ship-set are untouched
 pre-existing drafts; the manifest context (unit count, undecided-decision count)
 extracted exactly; the issue title identical to the PR title; the produced title
 and body giving zero violations from `gh_pr.validate_pr_meta()`; the body
-carrying no `## Plan reference` section; the N in `Closes #N` equal to the
-issue number given;
+carrying a `## Plan reference` section with `none`; the N in `Closes #N`
+equal to the issue number given;
 the issue body carrying all three sections in the fixed order; the unit list in
 manifest index order; the count and keys appearing in the body for a document
 with undecided decisions; that sentence absent for a document with none. On the

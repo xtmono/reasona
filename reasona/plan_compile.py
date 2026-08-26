@@ -254,6 +254,7 @@ def compile_plan_units(
     strict_plan: bool = True,
     validate_profiles: bool = True,
     only_index: str | None = None,
+    profile_cfg_workdir: str | Path | None = None,
 ) -> list[PRUnit]:
     """Parse, filter, and validate a plan document -- return its PR units.
 
@@ -280,9 +281,24 @@ def compile_plan_units(
     Python level.
 
     `workdir` is the TARGET repository this plan runs against -- never
-    reasona's own install location. Defaults to `Path.cwd()`.
+    reasona's own install location. Defaults to `Path.cwd()`. It is
+    also where a compiled unit's acceptance file gets written
+    (`write_acceptance`) -- for a unit dispatch this is deliberately the
+    unit's OWN worktree, since that is where `ship_gate` later reads it
+    back from.
+
+    `profile_cfg_workdir`, when given, is used ONLY for `validate_profiles`'s
+    `dev-profile`/`dev-profile-map` lookup, instead of `workdir` -- a unit's
+    own worktree is a synced COPY of the top-level repo's `.reasona/
+    reasona.yaml` (`reasona.worktree._sync_reasona_config()`), not the
+    source of truth for it; a caller resolving one unit's profile from
+    inside that worktree (`orchestrate.dispatch_unit_cycle0()`) passes the
+    real top-level repo here instead, so this never depends on the sync
+    having already happened. Defaults to `workdir` for every other caller,
+    which already IS the top-level repo.
     """
     workdir = Path(workdir) if workdir is not None else Path.cwd()
+    profile_cfg_workdir = Path(profile_cfg_workdir) if profile_cfg_workdir is not None else workdir
 
     manifest_units, manifest_errors = parse_manifest_units(plan_text)
     if manifest_errors and strict_plan:
@@ -307,7 +323,7 @@ def compile_plan_units(
         from reasona import config_file
         from reasona.prompt_profile import ProfileConflict, resolve_unit_profile
 
-        project_cfg = config_file.load_project(workdir)
+        project_cfg = config_file.load_project(profile_cfg_workdir)
         global_cfg = config_file.load_global()
         conflicts: list[str] = []
         for u in units:

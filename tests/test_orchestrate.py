@@ -1351,6 +1351,55 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
     assert resolution.session_id == captured["session_id"]
 
 
+def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_worktree(tmp_path, monkeypatch):
+    """The bug this closes: `dispatch_unit_cycle0()` used to resolve the
+    dev role's model against `worktree_path` (this unit's own git
+    worktree), reading whatever `.reasona/reasona.yaml`
+    `worktree._sync_reasona_config()` happened to have already copied
+    there. A worktree with no synced config yet (or a target repo where
+    `.reasona/` is gitignored and the sync has not run for some other
+    reason) silently fell back to the hardcoded default model instead of
+    the operator's own `dev-models:` config -- with no error, since
+    `resolve()` treats a missing project config as just another empty
+    layer in its own fallback chain. This test uses a `worktree_path` with
+    NO `.reasona/` at all, standing in for that gap, and asserts the
+    configured model still wins because it is read from `workdir` (the
+    top-level repo) instead."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    # Same adapter (claude) as the default -- only the MODEL differs, so
+    # this stays on the "claude never pre-warmed, first dispatch creates
+    # the session" path the sibling test above already exercises, instead
+    # of also triggering a real warmup subprocess for a different adapter.
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text(
+        "dev-models:\n  dev: claude:claude-opus-5:high\n"
+    )
+    worktree = tmp_path / "worktree-with-no-reasona-dir"
+    worktree.mkdir()
+
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    captured = {}
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+        captured["model"] = model
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=worktree, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+    assert captured["model"].model == "claude-opus-5"
+
+
 def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatching(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
     from reasona.agent import warmup

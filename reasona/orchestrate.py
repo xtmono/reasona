@@ -380,14 +380,30 @@ def dispatch_unit_cycle0(
     del policy_flags
 
     try:
-        units = compile_plan_units(plan_text, workdir=worktree_path, only_index=only_index)
+        # `profile_cfg_workdir=workdir`: profile validation reads
+        # `dev-profile`/`dev-profile-map` from the TOP-LEVEL repo, not this
+        # unit's own worktree -- `.reasona/reasona.yaml` there is a synced
+        # COPY (`worktree._sync_reasona_config()`), not the source of
+        # truth, and reading the copy makes correctness depend on the sync
+        # having already run. `workdir=worktree_path` stays as-is: the
+        # acceptance file this call also writes (`write_acceptance`, its
+        # default) belongs in THIS unit's own worktree, where `ship_gate`
+        # reads it back from later.
+        units = compile_plan_units(
+            plan_text, workdir=worktree_path, only_index=only_index, profile_cfg_workdir=workdir,
+        )
     except PlanError as exc:
         return False, str(exc)
     unit = units[0]
 
+    # Same reasoning as the `profile_cfg_workdir` note above -- the dev
+    # role's own model config is a repo-wide operator setting, not
+    # something a PR unit's worktree should be able to shadow, and reading
+    # it from `worktree_path` made correctness depend on the sync timing
+    # instead of just always reading the source of truth.
     resolved_dev = resolve(
         "dev", flag=dev_flag,
-        project_cfg=config_file.load_project(worktree_path),
+        project_cfg=config_file.load_project(workdir),
         global_cfg=config_file.load_global(),
     )
 

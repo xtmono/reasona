@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -96,14 +97,18 @@ def test_cycles_and_memory_land_in_repo_workdir_not_the_units_own_worktree(tmp_p
     where they must actually land."""
     from reasona import cycles_log
 
-    # `rust_dev_prompts` seeds prompts at `tmp_path/.reasona/prompts/`, so
-    # `workdir` (used for prompt resolution) stays `tmp_path` itself; the
+    # `rust_dev_prompts` seeds prompts at `tmp_path/.reasona/prompts/`; the
     # top-level "repo" the log must land in is a genuinely separate
     # directory, standing in for the real top-level repo a unit's own
-    # worktree is never the same directory as.
+    # worktree is never the same directory as. Prompt resolution now reads
+    # from `repo_workdir` too (this project's own fix for the "worktree's
+    # .reasona is a synced copy, not the source of truth" bug) -- seed it
+    # there as well, standing in for `worktree._sync_reasona_config()`'s
+    # real copy running in the other direction (repo -> worktree).
     unit_worktree = tmp_path
     top_level_repo = tmp_path / "repo"
     top_level_repo.mkdir()
+    shutil.copytree(rust_dev_prompts, top_level_repo / ".reasona" / "prompts" / "rust-dev")
 
     script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
     run_pr_cycle(
@@ -115,6 +120,41 @@ def test_cycles_and_memory_land_in_repo_workdir_not_the_units_own_worktree(tmp_p
     assert not cycles_log.cycles_path(unit_worktree).exists()
     assert cycles_log.cycles_path(top_level_repo).is_file()
     assert len(cycles_log.read_records(top_level_repo)) > 0
+
+
+def test_run_pr_cycle_resolves_prompts_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
+    """The bug this closes: `run_pr_cycle()` used to resolve every
+    prompt (review, recheck, bugbot, compliance) and the `ci: fast:`
+    command against `workdir` -- this unit's own worktree -- reading
+    whatever `.reasona/reasona.yaml`/`.reasona/prompts/`
+    `worktree._sync_reasona_config()` had already copied there, instead of
+    the top-level repo's own. Spies on `resolve_prompt` directly (no real
+    prompt files needed) to prove every call now names `repo_workdir`."""
+    import reasona.pr_cycle as pr_cycle_mod
+
+    unit_worktree = tmp_path / "worktree"
+    unit_worktree.mkdir()
+    top_level_repo = tmp_path / "repo"
+    top_level_repo.mkdir()
+
+    seen_workdirs = []
+
+    def _fake_resolve_prompt(role, *, profile, workdir):
+        seen_workdirs.append(workdir)
+        return f"{role} prompt\n"
+
+    monkeypatch.setattr(pr_cycle_mod, "resolve_prompt", _fake_resolve_prompt)
+
+    script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    run_pr_cycle(
+        workdir=unit_worktree, repo_workdir=top_level_repo,
+        pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+
+    assert seen_workdirs  # resolve_prompt was actually called at least once
+    assert all(w == top_level_repo for w in seen_workdirs)
+    assert unit_worktree not in seen_workdirs
 
 
 def test_review_fix_required_then_passes(tmp_path, rust_dev_prompts):

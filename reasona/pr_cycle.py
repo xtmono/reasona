@@ -1254,17 +1254,23 @@ def run_pr_cycle(
 
     **`workdir` vs `repo_workdir`.** `workdir` is this unit's own git
     worktree -- everything that has to run AGAINST this unit's actual code
-    (role dispatch, `resolve_prompt()`, `config_file.load_project()`) uses
-    it. `repo_workdir` is the TOP-LEVEL target repo, used ONLY for
-    `cycles_log`/`memory` -- those are meant to accumulate across the
-    WHOLE repo's history, across every PR unit that ever ran, not reset
-    per unit, and `orchestrate.py` deletes a unit's worktree outright on a
-    successful merge (`worktree.remove_unit_worktree()`). Defaulting
-    `repo_workdir` to `workdir` when not given keeps every caller that does
-    not care about this distinction working exactly as before; production
-    callers (`orchestrate.py`) must pass the real top-level repo or the
-    exact loss this parameter exists to prevent happens again (see
-    `cycles_log.record_dispatch()`'s own docstring for the incident).
+    (role dispatch only) uses it. `repo_workdir` (aliased here as
+    `log_workdir`) is the TOP-LEVEL target repo, used for `cycles_log`/
+    `memory` (those are meant to accumulate across the WHOLE repo's
+    history, across every PR unit that ever ran, not reset per unit, and
+    `orchestrate.py` deletes a unit's worktree outright on a successful
+    merge -- `worktree.remove_unit_worktree()`) AND for `resolve_prompt()`/
+    `config_file.load_project()`: `.reasona/reasona.yaml`/`.reasona/
+    prompts/` inside a unit's own worktree are only a synced COPY
+    (`worktree._sync_reasona_config()`) of the top-level repo's own, not
+    the source of truth, so reading the copy made correctness depend on
+    the sync having already run rather than always reading the real
+    config. Defaulting `repo_workdir` to `workdir` when not given keeps
+    every caller that does not care about this distinction working
+    exactly as before; production callers (`orchestrate.py`) must pass the
+    real top-level repo or the exact loss this parameter exists to
+    prevent happens again (see `cycles_log.record_dispatch()`'s own
+    docstring for the incident).
 
     **Resume (`resume=True`, `plan_name` given).** `FixBudget`/
     `RecurrenceTracker`/`ConvergenceTracker` are checkpointed to
@@ -1364,9 +1370,13 @@ def run_pr_cycle(
 
     # B-5: resolved ONCE per cycle, not per fix dispatch -- a plain read of
     # two small YAML files, cheap enough that re-resolving it per dispatch
-    # would only be waste, not a correctness concern either way.
+    # would only be waste, not a correctness concern either way. Read from
+    # `log_workdir` (the top-level repo), not `workdir` (this unit's own
+    # worktree) -- `ci: fast:` is a repo-wide operator setting, and
+    # `.reasona/reasona.yaml` inside the worktree is only a synced COPY of
+    # it (`worktree._sync_reasona_config()`), not the source of truth.
     ci_fast_command = config_file.resolve_ci_command(
-        "fast", config_file.load_project(workdir), config_file.load_global(),
+        "fast", config_file.load_project(log_workdir), config_file.load_global(),
     )
 
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if (resume and plan_name) else None
@@ -1428,18 +1438,18 @@ def run_pr_cycle(
         pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
     )
 
-    review_profile_prompt = resolve_prompt("review", profile=profile, workdir=workdir)
+    review_profile_prompt = resolve_prompt("review", profile=profile, workdir=log_workdir)
     if review_profile_prompt is None:
         return CycleResult(
             verdict="ABORT", stage="review",
-            reason=_missing_prompt_reason("review", profile, workdir),
+            reason=_missing_prompt_reason("review", profile, log_workdir),
         )
     review_profile_prompt += memory_block + pr_context_block
     # Absent `recheck.md` is not fatal -- it only means every cycle stays
     # FULL, which is the pre-existing behaviour. A profile opts into the
     # cheaper path by shipping the file, and never silently gets a bounded
     # review it did not define the contract for.
-    recheck_profile_prompt = resolve_prompt("recheck", profile=profile, workdir=workdir)
+    recheck_profile_prompt = resolve_prompt("recheck", profile=profile, workdir=log_workdir)
     if recheck_profile_prompt is not None:
         recheck_profile_prompt += pr_context_block
 
@@ -1691,13 +1701,13 @@ def run_pr_cycle(
         # pr_files (docs/config-only) -> skip it, bug_verdict = SKIPPED."
         # compliance ALWAYS runs regardless.
         docs_only = _is_docs_only(files)
-        bugbot_prompt = None if docs_only else resolve_prompt("bugbot", profile=profile, workdir=workdir)
-        compliance_prompt = resolve_prompt("compliance", profile=profile, workdir=workdir)
+        bugbot_prompt = None if docs_only else resolve_prompt("bugbot", profile=profile, workdir=log_workdir)
+        compliance_prompt = resolve_prompt("compliance", profile=profile, workdir=log_workdir)
         if compliance_prompt is None or (not docs_only and bugbot_prompt is None):
             missing = "compliance" if compliance_prompt is None else "bugbot"
             return CycleResult(
                 verdict="ABORT", stage="scan",
-                reason=_missing_prompt_reason(missing, profile, workdir),
+                reason=_missing_prompt_reason(missing, profile, log_workdir),
                 review_cycles=review_cycles_used, role_results=role_results,
             )
         if bugbot_prompt is not None:

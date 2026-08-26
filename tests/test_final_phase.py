@@ -853,6 +853,41 @@ def test_sync_cycle_captures_a_substantive_self_report(tmp_path):
     assert substantive is True
 
 
+def test_sync_cycle_resolves_ci_fast_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
+    """`ci: fast:` is a repo-wide operator setting -- `.reasona/
+    reasona.yaml` inside this unit's own worktree (`workdir` here) is only
+    a synced COPY of the top-level repo's (`worktree._sync_reasona_
+    config()`), not the source of truth. `repo_workdir`, when given, must
+    be what actually gets read."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    repo = tmp_path / "top-level-repo"
+    repo.mkdir()
+
+    seen = {}
+
+    def _fake_load_project(workdir):
+        seen["workdir"] = workdir
+        return {}
+
+    monkeypatch.setattr(final_phase.config_file, "load_project", _fake_load_project)
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: (True, ""))
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    budget = FixBudget()
+    final_phase.run_sync_cycle(
+        workdir=work, repo_workdir=repo, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=budget, run_role_fn=_resolve,
+    )
+    assert seen["workdir"] == repo
+
+
 def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path, monkeypatch):
     """N-B: worker.md's *Sync*: "Mechanical -> $CI_FAST -> commit -> retry
     merge." A conflict resolution that passes but leaves the branch

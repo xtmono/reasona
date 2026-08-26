@@ -85,6 +85,47 @@ def test_validate_profiles_can_be_disabled_deliberately(tmp_path):
     assert len(units) == 2
 
 
+def test_profile_cfg_workdir_is_consulted_instead_of_workdir_when_given(tmp_path):
+    """The bug this closes: `orchestrate.dispatch_unit_cycle0()` used to
+    validate a unit's profile against its OWN worktree's `.reasona/
+    reasona.yaml` -- a synced COPY (`worktree._sync_reasona_config()`),
+    not the source of truth. `profile_cfg_workdir` lets a caller point
+    validation at the real top-level repo while `workdir` stays the
+    worktree (still needed for where the acceptance file gets written)."""
+    plan = """\
+---
+plan: p
+pr_units:
+  - index: 1
+    title: "spans two profiles"
+    files: [crates/a.rs, services/api/ingest.py]
+---
+
+## PR 1: spans two profiles
+
+- [ ] x
+"""
+    worktree = tmp_path / "worktree"
+    worktree.mkdir()  # no .reasona/ at all -- stands in for an un-synced worktree
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+    )
+
+    # Validated against the worktree alone (no config there) -- passes,
+    # since an absent map resolves nothing to conflict over.
+    units = compile_plan_units(plan, workdir=worktree)
+    assert len(units) == 1
+
+    # Pointed at the real repo's config instead -- the actual conflict
+    # the files above span is now caught.
+    with pytest.raises(PlanError, match="spans 2 profiles"):
+        compile_plan_units(plan, workdir=worktree, profile_cfg_workdir=repo)
+
+
 def test_write_acceptance_can_be_disabled(tmp_path):
     from reasona import plan_compile
 

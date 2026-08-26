@@ -519,6 +519,7 @@ def repair_pr(
 def run_gh_pr(
     *,
     workdir: str | Path,
+    repo_workdir: str | Path | None = None,
     stage_name: str,
     unit: PRUnit,
     plan_name: str | None,
@@ -529,6 +530,12 @@ def run_gh_pr(
 ) -> GhPrResult:
     """`duplicate check -> summarize actual diff -> create issue -> rename
     branch -> push + create PR -> validate/repair`.
+
+    `repo_workdir`, when given, is the top-level target repo -- used only
+    for the `ci: full:` command lookup below, same `workdir`-is-this-
+    unit's-own-worktree / `repo_workdir`-is-the-source-of-truth split
+    `pr_cycle.run_pr_cycle()` and `final_phase.run_sync_cycle()` already
+    make. Defaults to `workdir` when not given.
 
     `plan_name`, when given, is the same resume flag `final_phase.py`
     already threads through: a known issue number from an earlier,
@@ -559,6 +566,7 @@ def run_gh_pr(
     this architecture.
     """
     workdir = Path(workdir)
+    log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     unit_type, subject = resolve_type_subject(unit)
     base_branch = base.split("/", 1)[1] if "/" in base else base
 
@@ -603,7 +611,7 @@ def run_gh_pr(
     # a PR is created, never per fix cycle (that is `ci.fast`'s job, inside
     # `pr_cycle._run_dev_fix()`). No-op when `ci.full` is unconfigured.
     ci_full_command = config_file.resolve_ci_command(
-        "full", config_file.load_project(workdir), config_file.load_global(),
+        "full", config_file.load_project(log_workdir), config_file.load_global(),
     )
     ci_ok, ci_tail = ci_gate.run_full(workdir, ci_full_command)
     if not ci_ok:

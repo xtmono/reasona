@@ -272,6 +272,7 @@ def _run_sync_ci_fix(
 def run_sync_cycle(
     *,
     workdir: Path,
+    repo_workdir: Path | None = None,
     pr_title: str,
     resolved: dict[str, ResolvedModel],
     rundir: Path,
@@ -280,6 +281,13 @@ def run_sync_cycle(
     run_role_fn=run_role,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
+
+    `repo_workdir`, when given, is the top-level target repo -- used only
+    for the post-fix `ci: fast:` command lookup below, same reasoning as
+    `run_pr_cycle()`'s own `workdir` vs `repo_workdir` split: `workdir`
+    here is this unit's own worktree, and `.reasona/reasona.yaml` inside
+    it is only a synced COPY of the top-level repo's, not the source of
+    truth. Defaults to `workdir` when not given.
 
     Returns `(status, reason, dispatches, changed, substantive)`. `status`
     is `"ok"` (in sync, whether or not a conflict needed resolving) or
@@ -294,6 +302,7 @@ def run_sync_cycle(
     this tail (worker.md's mechanical/substantive distinction,
     `docs/ARCHITECTURE.md` §3.14.4).
     """
+    log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
     changed = False
     substantive = False
@@ -343,7 +352,7 @@ def run_sync_cycle(
         # happens right here, still spending from the same `"sync"` budget,
         # before control ever reaches the top of the outer loop again.
         ci_fast_command = config_file.resolve_ci_command(
-            "fast", config_file.load_project(workdir), config_file.load_global(),
+            "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
         ci_ok, ci_tail = ci_gate.run_fast(workdir, ci_fast_command, pre_fix_head=None)
         while not ci_ok:
@@ -570,7 +579,7 @@ def run_final_audit(
     every earlier role missed.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
-    prompt = resolve_prompt("final_audit", profile=profile, workdir=workdir)
+    prompt = resolve_prompt("final_audit", profile=profile, workdir=log_workdir)
     if prompt is None:
         # B-7: this used to silently PASS a missing prompt ("the profile's
         # own decision" not to have one) -- but review/compliance treat the
@@ -580,7 +589,7 @@ def run_final_audit(
         # profile that genuinely never configured `final_audit.md` was
         # skipping its own last-line audit on every single fixed PR without
         # a trace. Same failure, same treatment: blocked, not a quiet pass.
-        return False, _missing_prompt_reason("final_audit", profile, workdir), []
+        return False, _missing_prompt_reason("final_audit", profile, log_workdir), []
 
     # R-1: minimal PR/worktree identity, the same trailer review/recheck's
     # packaged prompts already carry -- final_audit.md does not reference
@@ -680,9 +689,11 @@ def run_final_audit(
         # B-5: same CI-fast gate the review/scan fix loops apply -- resolved
         # fresh here rather than threaded in as a parameter, since
         # `run_final_audit()` (unlike `run_pr_cycle()`) does not already
-        # carry a config load anywhere else in its call chain.
+        # carry a config load anywhere else in its call chain. Read from
+        # `log_workdir` (the top-level repo), not `workdir` (this unit's
+        # own worktree) -- same reasoning as the prompt resolution above.
         ci_fast_command = config_file.resolve_ci_command(
-            "fast", config_file.load_project(workdir), config_file.load_global(),
+            "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
         pre_fix_head = _head_sha(workdir)
         fix = _run_dev_fix(
@@ -809,7 +820,7 @@ def run_final_phase(
     dispatches: list[RoleRunResult] = []
     for round_ in range(1, MAX_FINAL_PHASE_ROUNDS + 1):
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
-            workdir=workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
+            workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn,
         )
         dispatches.extend(sync_dispatches)
@@ -961,7 +972,7 @@ def run_final_stage(
 
     # --- Pre-ship sync: "sync to main FIRST -- before any CI runs" -------
     pre_status, pre_reason, dispatches, pre_changed, pre_substantive = run_sync_cycle(
-        workdir=workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
+        workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
         budget=budget, base=base, run_role_fn=run_role_fn,
     )
     if pre_status != "ok":
@@ -978,7 +989,7 @@ def run_final_stage(
     from reasona import gh_pr
 
     gh_pr_result = gh_pr.run_gh_pr(
-        workdir=workdir, stage_name=stage_name, unit=unit, plan_name=plan_name, base=base,
+        workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, unit=unit, plan_name=plan_name, base=base,
         resolved=resolved, rundir=rundir, run_role_fn=run_role_fn,
     )
     if not gh_pr_result.passed:

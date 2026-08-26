@@ -451,6 +451,23 @@ def test_run_gh_pr_leaves_body_lines_none_without_a_summary(tmp_path, monkeypatc
     assert result.body_lines is None
 
 
+def test_run_gh_pr_reads_ci_full_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
+    """`ci: full:` is a repo-wide operator setting -- `.reasona/
+    reasona.yaml` inside this unit's own worktree (`workdir` here) is only
+    a synced COPY of the top-level repo's (`worktree._sync_reasona_
+    config()`), not the source of truth. `repo_workdir`, when given, must
+    be what actually gets read."""
+    _stub_shell(monkeypatch)
+    repo = tmp_path / "top-level-repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: (False, "build failed"))
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed is False
+    assert "full CI failed" in result.reason
+
+
 def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypatch):
     """B-5: worker.md §4 -- a full CI failure blocks PR creation outright,
     never opening a PR whose accumulated commits do not build/test clean."""

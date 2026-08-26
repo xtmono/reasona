@@ -205,6 +205,55 @@ def test_run_gh_review_timeout_reports_blocked(tmp_path, monkeypatch):
     assert not result.passed and "timeout" in result.reason
 
 
+def test_run_gh_review_resets_the_wall_clock_on_progress_instead_of_accumulating(tmp_path, monkeypatch):
+    """Regression: `max_wait_seconds` used to bound elapsed time measured
+    from the run's own start, charged the same whether a poll made real
+    progress or not. A PR needing several genuinely-converging fix cycles
+    (each cycle's dispatch + CI re-run costs real wall time) could exhaust
+    that cumulative budget even though every cycle moved the PR closer to
+    green -- the better-converging PR died first. Progress (the watched
+    signals changing, or a fix actually pushed) must reset the clock
+    instead of accumulating toward the same fixed budget."""
+    clock = [0.0]
+
+    def _fake_monotonic():
+        clock[0] += 400.0  # each call costs real wall time, as a live watcher/dispatch would
+        return clock[0]
+
+    monkeypatch.setattr(gh_review.time, "monotonic", _fake_monotonic)
+    monkeypatch.setattr(gh_review.time, "sleep", lambda s: None)
+
+    snapshots = iter([
+        _snap(ci="failing"),  # cycle 1: actionable -- dispatch + push
+        _snap(ci="passing", compliance="pass", bugbot="clean"),  # terminal after the fix
+    ])
+
+    def _fake_snapshot(owner, name, pr, work_dir):
+        return next(snapshots)
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+
+    def _fake_shell_run(cmd, workdir, **kw2):
+        if cmd[:2] == ["git", "push"]:
+            return 0, "", ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 0, "abc1234", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
+
+    result = gh_review.run_gh_review(
+        # Two calls to `_fake_monotonic()` already cost 800s against a 900s
+        # budget before the terminal snapshot is even read -- a cumulative
+        # clock times this run out; a stall clock, reset by each snapshot's
+        # changed signal state, never lets any single gap reach 900s.
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=900, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert result.passed, result.reason
+
+
 def test_run_gh_review_a_failed_push_blocks_without_looping_forever(tmp_path, monkeypatch):
     result = _run(tmp_path, monkeypatch, [_snap(ci="failing")], push_ok=False)
     assert not result.passed

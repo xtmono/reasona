@@ -428,14 +428,15 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_run.add_argument(
-        "--gh-review-max-wait", type=int, default=900, dest="gh_review_max_wait",
+        "--gh-review-max-wait", type=int, default=1200, dest="gh_review_max_wait",
         metavar="SECONDS",
         help=(
-            "Wall-clock budget for gh-review's CI/bot-watch loop per unit "
-            "(--ship only). Matches /gh-review's own --max-wait default "
-            "(900s). This is wait time for GitHub's own workflows to "
-            "finish, not a dev-fix attempt count -- see "
-            "cycle_gate.GH_REVIEW_MAX_CYCLE for that bound."
+            "Stall budget for gh-review's CI/bot-watch loop per unit "
+            "(--ship only) -- resets on any progress (a changed signal, a "
+            "pushed fix), never a cumulative total (1200s). This is wait "
+            "time for GitHub's own workflows to finish, not a dev-fix "
+            "attempt count -- see cycle_gate.GH_REVIEW_MAX_CYCLE for that "
+            "bound."
         ),
     )
     p_run.add_argument(

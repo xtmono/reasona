@@ -7,7 +7,14 @@ re-poll -- bounded by both a wall-clock budget and a cycle-count budget.
 **Two different kinds of budget, tracked separately.** Waiting for CI/bot
 workflows to finish is wall-clock time, not a dev-fix attempt --
 `max_wait_seconds` (`time.monotonic()`) bounds that, independent of
-`FixBudget`. Actually dispatching a fix IS the same kind of resource every
+`FixBudget`. It is a STALL clock, not a cumulative one: it resets on any
+poll whose signature (`_progress_signature()`) changed since the last one,
+and again the moment a fix cycle actually pushes a commit. A cumulative
+clock (elapsed since this call started) once charged a PR's own genuine
+convergence against itself -- a PR needing several real fix cycles, each
+costing real wall time to dispatch and re-run CI on, could exhaust the
+budget purely by making progress, so the better-converging PR died first.
+Actually dispatching a fix IS the same kind of resource every
 other stage in this pipeline spends -- and it is charged to the **`review`
 stage**, not a stage of its own (worker.md -> *Fix budget accounting*:
 "After `/gh-review` returns, call `spend --stage review` once per reported
@@ -59,7 +66,11 @@ from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_role
 
 POLL_INTERVAL_SECONDS = 30
-DEFAULT_MAX_WAIT_SECONDS = 900
+#: A STALL budget (see `run_gh_review()`'s docstring), so this only needs to
+#: cover a genuine external wait -- CI provisioning, a slow workflow queue --
+#: never a PR's own total fix-cycle count, which `FixBudget.gh_review_cap()`
+#: already bounds separately.
+DEFAULT_MAX_WAIT_SECONDS = 1200
 
 
 @dataclass
@@ -167,6 +178,21 @@ def _post_reply(
     )
 
 
+def _progress_signature(snap: dict) -> tuple:
+    """A cheap fingerprint of what one watcher poll actually observed --
+    each signal's state plus whatever identifies THIS instance of it (CI's
+    head SHA, the compliance comment id, the bugbot review id). Two polls
+    with the same signature learned nothing new; a changed signature is a
+    genuinely new head SHA landing, a check finishing, or a bot artefact
+    appearing -- see `run_gh_review()`'s own docstring for why that
+    distinction, not raw elapsed time, drives `max_wait_seconds`."""
+    return (
+        snap["ci"]["state"], snap["ci"].get("head_sha"),
+        snap["compliance"]["state"], snap["compliance"].get("comment_id"),
+        snap["bugbot"]["state"], snap["bugbot"].get("review_id"),
+    )
+
+
 def run_gh_review(
     *,
     workdir: str | Path,
@@ -188,16 +214,20 @@ def run_gh_review(
 
     max_cycles = budget.gh_review_cap()
     start = time.monotonic()
+    last_progress = start
+    last_signature = None
     watcher_calls = 0
     dispatches: list[RoleRunResult] = []
     fix_commits: list[str] = []
     cycle = 0
 
     while True:
-        elapsed = time.monotonic() - start
-        if elapsed >= max_wait_seconds:
+        now = time.monotonic()
+        elapsed = now - start
+        stalled = now - last_progress
+        if stalled >= max_wait_seconds:
             return GhReviewResult(
-                passed=False, reason=f"timeout: {max_wait_seconds}s exhausted with pending state",
+                passed=False, reason=f"timeout: no progress for {max_wait_seconds}s (pending state)",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
                 dispatches=dispatches,
             )
@@ -214,6 +244,11 @@ def run_gh_review(
                 )
             time.sleep(poll_interval_seconds)
             continue
+
+        signature = _progress_signature(snap)
+        if signature != last_signature:
+            last_progress = time.monotonic()
+            last_signature = signature
 
         status = watch.classify(snap)
         elapsed = time.monotonic() - start
@@ -267,6 +302,7 @@ def run_gh_review(
                 fix_commits=fix_commits, watcher_calls=watcher_calls,
                 elapsed_sec=time.monotonic() - start, dispatches=dispatches,
             )
+        last_progress = time.monotonic()  # a fix just landed -- do not charge the dispatch+push itself as a stall
         _, sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
         short_sha = sha_out.strip()
         if short_sha:

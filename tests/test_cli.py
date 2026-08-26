@@ -200,7 +200,7 @@ def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
     assert seen == {"job": 1}
 
 
-def test_run_plan_gh_review_max_wait_defaults_to_900(tmp_path, monkeypatch):
+def test_run_plan_gh_review_max_wait_defaults_to_1200(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
@@ -214,7 +214,7 @@ def test_run_plan_gh_review_max_wait_defaults_to_900(tmp_path, monkeypatch):
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
-    assert seen == {"gh_review_max_wait_seconds": 900}
+    assert seen == {"gh_review_max_wait_seconds": 1200}
 
 
 def test_run_plan_gh_review_max_wait_flag_reaches_orchestrate(tmp_path, monkeypatch):

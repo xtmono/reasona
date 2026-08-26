@@ -366,8 +366,10 @@ state. `--ship` runs `gh_pr.py` (issue creation, structural title/body
 validation and repair) then `gh_review.py` (CI/compliance/bugbot watching
 with an auto-fix loop) -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
 docs/ARCHITECTURE.md §3.12/§3.13. `--gh-review-max-wait SECONDS` (default
-900, matching `/gh-review`'s own default) bounds how long the gh-review
-watch loop waits on GitHub's own CI/workflow runs per unit.
+1200) bounds how long the gh-review watch loop can go with NO progress --
+it is a stall budget, reset by any changed CI/compliance/bugbot signal or
+a pushed fix, not a cumulative total, so a PR needing several genuinely
+converging fix cycles is never charged for its own progress.
 
 **A plan's own `acceptance:` criteria are the only build/test gate
 anywhere in this pipeline** (docs/ARCHITECTURE.md §3.7.3) -- unlike

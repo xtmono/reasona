@@ -1,13 +1,16 @@
 """A local, read-only HTTP server exposing a `dashboard_state` snapshot as
 JSON, plus the static page (`reasona/dashboard/index.html`) that polls
-it and renders it -- `reasona dashboard`'s whole implementation.
+it and renders it -- `reasona dashboard`'s whole implementation, and
+(`start_background()`) the same server `run-plan`/`make-plan` launch on
+their own so an operator gets the GUI without a second command.
 
 Two modes, one server: `mode="run-plan"` (default) serves `collect_state()`
 -- the PR-unit dependency graph -- and `mode="make-plan"` serves
 `collect_make_plan_state()` -- the single dev<->review convergence loop's
 cycle/verdict/timeline, since that half has no PR-unit graph of its own.
-`cli.py`'s `_cmd_dashboard()` picks the mode; `index.html` reads it back
-off every `/api/state` response and switches its own render accordingly.
+`cli.py`'s `_cmd_dashboard()`/`_maybe_start_dashboard()` pick the mode;
+`index.html` reads it back off every `/api/state` response and switches
+its own render accordingly.
 
 Stdlib `http.server` only, no new dependency: this is a local dev-loop
 convenience for one operator watching their own run, not a service.
@@ -27,6 +30,12 @@ from pathlib import Path
 from reasona.dashboard_state import collect_make_plan_state, collect_state
 
 _INDEX_HTML = resources.files("reasona.dashboard").joinpath("index.html").read_text(encoding="utf-8")
+
+#: How many consecutive ports past the requested one `_bind()` tries before
+#: giving up -- `run-plan --job N` launching several plans against the same
+#: workdir/host in quick succession is the realistic case for the starting
+#: port already being taken, not an unbounded pile-up of dashboards.
+_MAX_PORT_ATTEMPTS = 50
 
 
 def _make_handler(workdir: Path, plan_name: str, plan_text: str, mode: str = "run-plan") -> type[BaseHTTPRequestHandler]:
@@ -65,6 +74,36 @@ def _make_handler(workdir: Path, plan_name: str, plan_text: str, mode: str = "ru
     return Handler
 
 
+def _bind_handler(host: str, port: int, handler_cls: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
+    """Bind starting at `port`, incrementing on `OSError` (address already
+    in use -- the realistic case: a leftover dashboard from an earlier
+    run, or a second run-plan/make-plan against the same host/port) up to
+    `_MAX_PORT_ATTEMPTS` times. `port=0` (an explicit OS-assigned port,
+    used by this project's own tests) always succeeds on the first try and
+    never engages the retry loop.
+
+    References `ThreadingHTTPServer` as this module's own global rather
+    than a bound default so tests that monkeypatch
+    `dashboard_server.ThreadingHTTPServer` (to record the instance) keep
+    working unchanged.
+    """
+    last_exc: OSError | None = None
+    for candidate in range(port, port + _MAX_PORT_ATTEMPTS):
+        try:
+            return ThreadingHTTPServer((host, candidate), handler_cls)
+        except OSError as exc:
+            last_exc = exc
+    raise OSError(f"could not bind {host}:{port}-{port + _MAX_PORT_ATTEMPTS - 1}") from last_exc
+
+
+def _display_host(host: str) -> str:
+    """`0.0.0.0`/`::` (the default `run-plan`/`make-plan` auto-start binds,
+    "every interface, reachable from the LAN") are not themselves valid
+    URLs to click -- the printed link uses `localhost`, which resolves to
+    the same server for the operator's own machine."""
+    return "localhost" if host in ("0.0.0.0", "::") else host
+
+
 def run_dashboard(
     workdir: str | Path, plan_name: str, plan_text: str, *,
     host: str = "127.0.0.1", port: int = 8765, open_browser: bool = True, mode: str = "run-plan",
@@ -77,8 +116,8 @@ def run_dashboard(
     """
     workdir = Path(workdir)
     handler = _make_handler(workdir, plan_name, plan_text, mode=mode)
-    server = ThreadingHTTPServer((host, port), handler)
-    url = f"http://{host}:{server.server_port}/"
+    server = _bind_handler(host, port, handler)
+    url = f"http://{_display_host(host)}:{server.server_port}/"
     print(f"reasona dashboard: {url}", flush=True)
     if open_browser:
         threading.Timer(0.3, webbrowser.open, args=(url,)).start()
@@ -88,3 +127,35 @@ def run_dashboard(
         pass
     finally:
         server.server_close()
+
+
+def start_background(
+    workdir: str | Path, plan_name: str, plan_text: str, *,
+    host: str = "0.0.0.0", port: int = 8765, mode: str = "run-plan",
+) -> tuple[ThreadingHTTPServer, str]:
+    """Start the dashboard on a background daemon thread and return
+    immediately -- `run-plan`/`make-plan` call this themselves so an
+    operator gets the live GUI alongside `console.py`'s own stderr
+    progress, without a second `reasona dashboard` invocation in
+    another terminal.
+
+    A daemon thread: the dashboard's lifetime is tied to the CLI
+    process's own -- it never keeps `run-plan`/`make-plan` alive past the
+    run it was launched alongside, and needs no explicit shutdown call on
+    the CLI's own exit path.
+
+    Defaults to `0.0.0.0` (every interface, not just loopback) since the
+    point of auto-starting this is to make the GUI reachable without any
+    extra setup -- including from another machine on the same network --
+    matching what an operator asked for when they turned this on; pass
+    `host="127.0.0.1"` back for loopback-only. Returns the bound server
+    (for an explicit `.shutdown()` if a caller ever wants one) and the
+    URL to print.
+    """
+    workdir = Path(workdir)
+    handler = _make_handler(workdir, plan_name, plan_text, mode=mode)
+    server = _bind_handler(host, port, handler)
+    url = f"http://{_display_host(host)}:{server.server_port}/"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, url

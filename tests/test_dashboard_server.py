@@ -1,4 +1,5 @@
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -6,7 +7,7 @@ import urllib.request
 import pytest
 
 from reasona import ledger
-from reasona.dashboard_server import run_dashboard
+from reasona.dashboard_server import _display_host, run_dashboard, start_background
 
 PLAN = """\
 ---
@@ -148,3 +149,39 @@ def test_make_plan_mode_reflects_a_live_state_json(tmp_path, make_plan_server_ur
     assert data["started"] is True
     assert data["cycle"] == 3
     assert data["phase"] == "final"
+
+
+# ---- start_background() -- run-plan/make-plan's own auto-start path -------
+
+
+def test_display_host_shows_localhost_for_every_interface_binds():
+    assert _display_host("0.0.0.0") == "localhost"
+    assert _display_host("::") == "localhost"
+    assert _display_host("127.0.0.1") == "127.0.0.1"
+    assert _display_host("192.168.1.5") == "192.168.1.5"
+
+
+def test_start_background_returns_immediately_and_serves_on_a_daemon_thread(tmp_path):
+    server, url = start_background(tmp_path, "sample", PLAN, host="127.0.0.1", port=0)
+    try:
+        assert url.startswith("http://127.0.0.1:")
+        with urllib.request.urlopen(url + "api/state") as resp:
+            assert resp.status == 200
+    finally:
+        server.shutdown()
+
+
+def test_start_background_increments_the_port_when_the_first_is_taken(tmp_path):
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    taken_port = blocker.getsockname()[1]
+    try:
+        server, url = start_background(tmp_path, "sample", PLAN, host="127.0.0.1", port=taken_port)
+        try:
+            assert server.server_port != taken_port
+            assert url == f"http://127.0.0.1:{server.server_port}/"
+        finally:
+            server.shutdown()
+    finally:
+        blocker.close()

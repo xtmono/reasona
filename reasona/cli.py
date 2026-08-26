@@ -78,6 +78,50 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
         )
 
 
+def _add_dashboard_flags(parser: argparse.ArgumentParser) -> None:
+    """Shared by `run-plan` and `make-plan`: both auto-start a live
+    dashboard (`dashboard_server.start_background()`) alongside their own
+    console output by default, so an operator gets the GUI without a
+    second `reasona dashboard` invocation in another terminal --
+    `--no-dashboard` opts back out.
+    """
+    parser.add_argument(
+        "--no-dashboard", action="store_true",
+        help=(
+            "Do not auto-start the live dashboard for this run. On by "
+            "default: console.py's own stderr progress lines and the "
+            "dashboard's browser GUI show the same state, just two views "
+            "of it -- this opts out of the second one."
+        ),
+    )
+    parser.add_argument(
+        "--dashboard-host", default="0.0.0.0", metavar="HOST",
+        help="Interface the auto-started dashboard binds -- 0.0.0.0 (default) is reachable from the LAN, not just this machine.",
+    )
+    parser.add_argument(
+        "--dashboard-port", type=int, default=8765, metavar="PORT",
+        help="Starting port for the auto-started dashboard -- already in use increments to the next port rather than failing the run.",
+    )
+
+
+def _maybe_start_dashboard(args: argparse.Namespace, workdir: Path, plan_name: str, plan_text: str, mode: str) -> None:
+    if args.no_dashboard:
+        return
+    from reasona.dashboard_server import start_background
+
+    try:
+        _, url = start_background(
+            workdir, plan_name, plan_text,
+            host=args.dashboard_host, port=args.dashboard_port, mode=mode,
+        )
+    except OSError as exc:
+        # A convenience view failing to bind must never abort the actual
+        # PR/plan work -- warn and keep going with console-only output.
+        print(f"reasona: WARNING: could not start the live dashboard -- {exc}", file=sys.stderr)
+        return
+    print(f"reasona: dashboard live at {url}", file=sys.stderr)
+
+
 def _collect_flags(args: argparse.Namespace, roles: tuple[str, ...]) -> dict[str, str]:
     """Single value per role -- `review`'s repeatable flag collapses to its
     FIRST value here, for callers (`compile-plan`'s role_model_policy sync)
@@ -193,6 +237,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     review_flags = _collect_review_flags(args)
     resolved = resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
     plan_name = Path(args.plan_file).stem
+    _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan")
 
     upstream_warning = orchestrate.plan_upstream_warning(workdir, args.plan_file, base=args.base)
     if upstream_warning:
@@ -308,6 +353,13 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
 
     console.set_enabled(not args.quiet)
     workdir = _workdir(args)
+    plan_path = Path(args.plan_file)
+    if plan_path.is_file():
+        # A missing plan_file is a graceful ABORT inside `plan_orchestrate.
+        # run()` itself (`plan_path_check.is_file()`) -- read it here only
+        # when it exists, so this dashboard convenience never turns that
+        # into an unhandled FileNotFoundError instead.
+        _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan")
     result = plan_orchestrate.run(
         args.plan_file, workdir=workdir,
         dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
@@ -434,6 +486,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_role_flags(p_run, _ROLE_FLAGS)
+    _add_dashboard_flags(p_run)
     p_run.set_defaults(func=_cmd_run_plan)
 
     p_dashboard = sub.add_parser(
@@ -512,6 +565,7 @@ def build_parser() -> argparse.ArgumentParser:
             "default, matching run-plan's own --quiet."
         ),
     )
+    _add_dashboard_flags(p_make_plan)
     p_make_plan.set_defaults(func=_cmd_make_plan)
 
     return parser

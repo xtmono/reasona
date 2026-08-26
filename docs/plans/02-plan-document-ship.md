@@ -3,28 +3,19 @@ plan: plan-document-ship
 index_family: arabic
 pr_units:
   - index: 1
-    title: "Add plan-document preflight and ship-set decision"
+    title: "Add the plan-document preflight and body builder"
     type: feat
     depends_on: []
     files:
       - reasona/plan_doc.py
-      - tests/test_plan_doc.py
-    acceptance:
-      - id: AC-1-1
-        cmd: "uv run pytest tests/test_plan_doc.py -q"
-        expect: exit0
-  - index: 2
-    title: "Add the issue and PR body builder for plan docs"
-    type: feat
-    depends_on: []
-    files:
       - reasona/plan_doc_body.py
+      - tests/test_plan_doc.py
       - tests/test_plan_doc_body.py
     acceptance:
-      - id: AC-2-1
-        cmd: "uv run pytest tests/test_plan_doc_body.py -q"
+      - id: AC-1-1
+        cmd: "uv run pytest tests/test_plan_doc.py tests/test_plan_doc_body.py -q"
         expect: exit0
-  - index: 3
+  - index: 2
     title: "Add the unimplemented B4, B5, B6 to the squash guard"
     type: feat
     depends_on: []
@@ -32,13 +23,13 @@ pr_units:
       - reasona/squash.py
       - tests/test_squash.py
     acceptance:
-      - id: AC-3-1
+      - id: AC-2-1
         cmd: "uv run pytest tests/test_squash.py -q"
         expect: exit0
-  - index: 4
+  - index: 3
     title: "Add the pr-plan driver and CLI subcommand"
     type: feat
-    depends_on: [1, 2, 3]
+    depends_on: [1, 2]
     files:
       - reasona/pr_plan.py
       - reasona/cli.py
@@ -47,13 +38,13 @@ pr_units:
       - README.md
       - docs/ARCHITECTURE.md
     acceptance:
-      - id: AC-4-1
+      - id: AC-3-1
         cmd: "uv run pytest tests/test_pr_plan.py tests/test_cli.py -q"
         expect: exit0
-      - id: AC-4-2
+      - id: AC-3-2
         cmd: "uv run reasona pr-plan --help"
         expect: exit0
-      - id: AC-4-3
+      - id: AC-3-3
         cmd: "uv run pytest tests/ -q"
         expect: exit0
 ---
@@ -62,371 +53,859 @@ pr_units:
 
 ## Background -- why this plan holds
 
-`run-plan` drives one unit from cycle-0 through squash-merge in a single invocation. The unit's
-output is code, and everything that judges that code -- review, scan, acceptance criteria -- is a
-mechanical decision, so there is no point where a human has to step in.
+`run-plan` drives one unit from cycle-0 through squash-merge in a single
+invocation. The unit's output is code, and everything that judges that code
+-- review, scan, acceptance criteria -- is a mechanical decision, so there is
+no point where a human has to step in.
 
-`make-plan` is not like that. Its output is a plan document, and whether that document is right is
-settled by a person reading it. Convergence in `make-plan` means the reviewer roles agreed, not that
-a human approved, and the document may still carry `## Open decisions (human)`. So authoring and
-shipping cannot be one command; a document whose authoring is finished has to be shipped separately,
-after a person has read it.
+`make-plan` is not like that. Its output is a plan document, and whether that
+document is right is settled by a person reading it. Convergence in
+`make-plan` means the reviewer roles agreed, not that a human approved, and
+the document may still carry `## Open decisions (human)`. So authoring and
+shipping cannot be one command; a document whose authoring is finished has to
+be shipped separately, after a person has read it.
 
-That separation exists in the port sources too. `dev-ralf` finished the code path in one action, and
-`plan-ralf` called `gh-plan` separately after convergence to put the document on main. `reasona`
-has `run-plan` (= `dev-ralf`) and `make-plan` (= `plan-ralf`); only the equivalent of `gh-plan` is
-missing. This plan fills that slot.
+That separation exists in the port sources too. `dev-ralf` finished the code
+path in one action, and `plan-ralf` called `gh-plan` separately after
+convergence to put the document on main. `reasona` has `run-plan`
+(= `dev-ralf`) and `make-plan` (= `plan-ralf`); only the equivalent of
+`gh-plan` is missing. This plan fills that slot.
 
 ### What can and cannot be reused from `run-plan`'s ship path
 
-`run-plan`'s ship path is `gh_pr.run_gh_pr()` -> `gh_review.run_gh_review()` ->
-`final_phase.squash_merge()`. Setting each step against what shipping a document needs gives this.
+`run-plan`'s ship path is `gh_pr.run_gh_pr()` -> `gh_review.run_gh_review()`
+-> `final_phase.squash_merge()`. The list below sets each step of that path
+against what shipping a document needs, in the order `run_gh_pr()` runs them.
 
-| Step | Current implementation | On the document path |
-|---|---|---|
-| structure gate | none (CI judges code) | reuse `plan.check_plan.check()` + `plan.parse_plan.parse()` |
-| markdown lint | `ci.full` inside `gh_pr` | reuse `plan.format_gate.gate()` |
-| duplicate PR check | `gh_pr.find_duplicate_pr()` | reuse as-is |
-| issue creation | `gh_pr.create_issue()` | reuse as-is |
-| securing a branch | `gh_pr.rename_branch_for_pr()` -- **renames the current branch** | not reusable, needs new code |
-| PR body | `gh_pr.build_pr_body()` -- `## Plan reference` fixed | not reusable, needs new code |
-| PR meta validation and repair | `gh_pr.validate_pr_meta()` / `repair_pr()` | reuse as-is |
-| PR creation | `final_phase.create_pr()` | reuse as-is |
-| CI and bot watching | `gh_review.run_gh_review()` | reuse as-is -- it is not tied to a unit |
-| up-to-date gate | `final_phase.is_up_to_date()` / `sync_main()` | reuse as-is |
-| squash body | `squash.build()` / `squash.guard()` | reuse, but the guard needs extending |
-| squash merge | `final_phase.squash_merge()` | reuse as-is |
-| resume markers | `ledger`'s issue and PR markers | reuse as-is |
+**This list is a reading aid, not the authority for what the document path
+has to cover.** That authority lives in code: PR 3 keeps a
+`NOT_ON_DOCUMENT_PATH` mapping in `pr_plan.py` and derives its check from
+`run_gh_pr()`'s own source, so a step added there later fails a test instead
+of quietly falling out of a list nobody re-reads.
 
-Only two entries are not reusable, but `run_gh_pr()` runs these steps in order inside one function
-and takes a single `PRUnit` as its argument. A plan document has no `PRUnit` -- and even if it did,
-that would be the unit the document *describes*, not the document itself -- so because of those two
-entries the function cannot be called whole. This plan therefore **does not reuse `run_gh_pr()`; a
-new driver assembles the primitives underneath it directly.**
+- **Structure gate.** None today, because CI judges the code. On the document
+  path, reuse `plan.check_plan.check()` together with
+  `plan.parse_plan.parse()`.
+- **Markdown lint.** `ci_gate.run_full()` with the configured `ci.full`
+  command, run inside `gh_pr` right before the PR is created. On the document
+  path, reuse `plan.format_gate.gate()`; whether `ci.full` also runs is
+  `[key: ci-gate]`.
+- **Title derivation.** `gh_pr.resolve_type_subject()` ->
+  `gh_pr.build_pr_title()`. Reused, with the type pinned to `docs`.
+- **Duplicate PR check.** `gh_pr.find_duplicate_pr()`, run before anything is
+  created. Reused as it stands, and in the same position.
+- **Actual-diff summary and title override.** `gh_pr.generate_pr_summary()`,
+  then `_title_from_summary()` replacing the deterministic title when the
+  model proposed one. Runs only when a model and a rundir are both given.
+  What the document path does here is exactly `[key: body-source]`; under the
+  printed default the step is deliberately not taken, and PR 3's mapping
+  records that as the reason.
+- **Issue creation.** `gh_pr.create_issue()`, filed under the same title the
+  PR will carry. Reused as it stands.
+- **Securing a branch.** `gh_pr.rename_branch_for_pr()`, which **renames
+  whichever branch is currently checked out**. Not reusable; needs new code.
+- **PR body.** `gh_pr.build_pr_body()`, whose `## Plan reference` section is
+  part of a fixed contract. Not reusable; needs new code.
+- **PR creation.** `final_phase.create_pr()`, which pushes `HEAD` itself and
+  already prefers a live `gh pr view` over the remembered URL. Reused as it
+  stands.
+- **PR meta validation and repair.** `gh_pr.validate_pr_meta()` and
+  `gh_pr.repair_pr()`. Reused as they stand.
+- **CI and bot watching.** `gh_review.run_gh_review()`. Reused as it stands
+  -- it is not tied to a unit -- but it acts on the CURRENT checkout and
+  dispatches under a fixed role name, which PR 3 has to account for.
+- **Up-to-date gate.** `final_phase.is_up_to_date()` and
+  `final_phase.sync_main()`. Reused as they stand.
+- **Squash body.** `final_phase.build_squash_message()`, which chains
+  `squash.build()` -> `guard()` -> `classify()` and collapses each verdict.
+  Reused whole -- never re-assembled from the three -- but the guard it calls
+  needs extending.
+- **Squash merge.** `final_phase.squash_merge()`. Reused as it stands, and it
+  too resolves the PR from the current checkout.
+- **Resume markers.** `ledger.known_issue_number()` / `mark_issue_created()`
+  and `ledger.known_pr_url()` / `mark_pr_created()`. Reused as they stand.
 
-### Three hazards specific to a plan document
+The entries the list marks *not reusable* are the branch step and the PR
+body. `run_gh_pr()` runs every step above in order inside one function and
+takes a single `PRUnit` as its argument. A plan document has no `PRUnit` --
+and even if it did, that would be the unit the document *describes*, not the
+document itself -- so those two entries make the function uncallable whole.
+This plan therefore **does not reuse `run_gh_pr()`; a new driver assembles
+the primitives underneath it directly.**
 
-**First, the branch rename lands on `main`.** `rename_branch_for_pr()` renames whichever branch is
-currently checked out. `run-plan` calls it on the unit branch of a unit-scoped worktree, so it is
-safe. `pr-plan` starts on the target repository's own checkout, and that checkout is usually `main`.
-Calling the same function from the same place renames `main`. So the driver **creates its own branch
-and moves onto it before anything else**, then proceeds.
+### Hazards specific to a plan document
 
-**Second, the concept of a ship-set does not yet exist in this repository.** Under `run-plan` the dev
-role commits inside its own worktree, so the driver has never decided what to stage. `pr-plan`
-commits directly in the target repository's checkout. And a repository in the middle of planning
-**normally carries several untracked plan drafts.** Staging a sibling draft alongside puts an
-unreviewed document on `main`, where it reads as an approved one until someone reverts it. The
-ship-set is confined to the one named plan file, and after the commit it is verified that only that
-one actually went in.
+**The branch rename lands on `main`.** `rename_branch_for_pr()` renames
+whichever branch is currently checked out. `run-plan` calls it on the unit
+branch of a unit-scoped worktree, so it is safe there. `pr-plan` starts on
+the target repository's own checkout, and that checkout is usually `main`.
+Calling the same function from the same place renames `main`. So the driver
+never renames: it decides where to be -- the head branch of a PR it is taking
+over, or a branch it creates -- and only then stages anything.
 
-**Third, the squash body guard does not implement the codes this path needs most.**
-`guard()` in `reasona/squash.py` implements only B1, B2, B3, B7, and B8 -- as its own comment
-says -- and **B4, B5, and B6 are unimplemented.** B5 is "do not write a `docs/plans/*.md` path in the
-body" and B6 is "do not write `PR-<n>`". Shipping a plan document is exactly the moment the urge to
-name the file path and to call the document's own units `PR-1` is strongest. That they went
-unimplemented without incident so far is because those two spellings rarely appear in a code PR's
-body, and opening document PRs changes that condition.
+**Three reused functions act on the current checkout, not on a PR you name.**
+`gh_review.run_gh_review()` pushes `HEAD`, `final_phase.create_pr()` pushes
+`HEAD`, and `final_phase.squash_merge()` runs `gh pr merge` with no PR
+selector. On `run-plan` that is safe because each unit owns a worktree whose
+only branch is that unit's. `pr-plan` can legitimately end up on a branch
+that is not the PR's head -- it takes PRs over -- so it has to make the
+checkout match the PR before it calls any of the three.
+
+**The concept of a ship-set does not yet exist in this repository.** Under
+`run-plan` the dev role commits inside its own worktree, so the driver has
+never had to decide what to stage. `pr-plan` commits directly in the target
+repository's checkout. And a repository in the middle of planning **normally
+carries several untracked plan drafts.** Staging a sibling draft alongside
+puts an unreviewed document on `main`, where it reads as an approved one
+until someone reverts it. The ship-set is confined to the one named plan
+file, and after the commit it is verified that only that one actually went
+in.
+
+**The squash body guard does not implement the codes this path needs most.**
+`guard()` in `reasona/squash.py` implements B1, B2, B3, B7 and B8 -- as
+its own comment says -- and **B4, B5 and B6 are unimplemented.** B5 is "do
+not write a `docs/plans/*.md` path in the body" and B6 is "do not write
+`PR-<n>`". Shipping a plan document is exactly the moment the urge to name
+the file path and to call the document's own units `PR-1` is strongest. That
+the two went unimplemented without incident so far is because those
+spellings rarely appear in a code PR's body, and opening document PRs
+changes that condition.
 
 ### What is done differently from the port source
 
-`gh-plan` locates `check_plan.py` and `squash_guard.py` by probing host paths (`$HOME/.claude`,
-`$HOME/.codex`, ...), because the two tools live in different skill packages. In `reasona` both
-are modules in the same package, so no probing is needed and the "probe failed" failure path
+`gh-plan` locates `check_plan.py` and `squash_guard.py` by probing host paths
+(`$HOME/.claude`, `$HOME/.codex`, ...), because the two tools live in
+different skill packages. In `reasona` both are modules in the same
+package, so no probing is needed and the "probe failed" failure path
 disappears with it.
 
-`gh-plan` finishes through the merge in one call. This plan follows `run-plan`'s convention instead:
-**PR creation is the default and merging happens only when `--merge` is given.** Not putting an
-outward-facing, hard-to-undo change to the target repository's real GitHub state in the default is a
-convention this repository already settled.
+`gh-plan` finishes through the merge in one call. This plan follows
+`run-plan`'s convention instead: **PR creation is the default and merging
+happens only when `--merge` is given.** Not putting an outward-facing,
+hard-to-undo change to the target repository's real GitHub state in the
+default is a convention this repository already settled.
 
 ### What this plan does not adopt
 
-- No worktree is created. The output is one document and there are no units to run in parallel.
-- No dev, review, bugbot, compliance, or final_audit cycle is run. `make-plan` already reviewed the
-  document's content, and the judgement after that belongs to a person.
-- `ship_gate` and acceptance-criteria execution are not called. What has acceptance criteria to run
-  is the units the document describes, not the document itself.
-- Several plan documents are not shipped at once. One document, one PR, per invocation.
+- No worktree is created. The output is one document and there are no units
+  to run in parallel.
+- No dev, review, bugbot, compliance or final_audit cycle is run.
+  `make-plan` already reviewed the document's content, and the judgement
+  after that belongs to a person.
+- `ship_gate` and acceptance-criteria execution are not called. What has
+  acceptance criteria to run is the units the document describes, not the
+  document itself.
+- Several plan documents are not shipped at once. One document, one PR, per
+  invocation.
 
 ### Execution order
 
-PR 1, 2, and 3 do not overlap -- 1 and 2 each create one new module and 3 modifies one existing
-module. All three can run at the same time. PR 4 gathers the three into the driver and the CLI
-surface. PR 3 is a predecessor of PR 4 not because of file overlap but because the B5 and B6 guards
-have to exist by the time the first document PR is opened.
+PR 1 adds new pure modules and PR 2 modifies one existing module. Their
+`files` lists are what decides whether they run together -- this sentence
+does not restate that decision, it only says what makes it possible: PR 1
+consumes `squash.py` by import and never writes to it, so nothing forces the
+two into a sequence. PR 3 gathers both into the driver and the CLI surface.
 
-## PR 1: Add plan-document preflight and ship-set decision
+PR 3's edge to PR 2 is not a file overlap. PR 3 is the first caller that
+builds a squash body for a plan document, so the B5 and B6 rules have to be
+in `guard()` before it can open one; without that order the first document
+merge can carry exactly the body those rules exist to reject. The edge costs
+nothing in scheduling terms either way, because PR 3 already waits on PR 1.
 
-**Items**:
-- [ ] Create `reasona/plan_doc.py`. It is a pure module that reads one plan document, decides
-      whether it is in a shippable state, and returns the values shipping needs in a single result
-      object. This module makes no `git` or `gh` call and starts no process -- the repository state
-      the decision needs arrives as arguments.
-- [ ] Call the structure gate. If `reasona.plan.check_plan.check()` returns a `FAIL` verdict,
-      reject and carry its `violations` through. Reject the same way when
-      `reasona.plan.parse_plan.parse()` reports `has_manifest` false or an empty `pr_units`.
-- [ ] Call the markdown lint gate. Use `reasona.plan.format_gate.gate()`, and when the target
-      repository has no lint configuration and the gate is skipped, do not reject -- record it in the
-      diagnostics only.
-- [ ] Classify the document state three ways: **new** (the file is untracked), **update** (tracked
-      with changes in the working tree), and **nothing-to-ship** (tracked, no changes, and no commits
-      ahead of base). The third is a rejection, and it is what stops a re-run after a successful
-      merge from opening an empty PR.
-- [ ] Compute the ship-set. It is the named plan file and **nothing else**. Other untracked drafts in
-      the same directory and unrelated modified files are all excluded. Carry that set in the result
-      object so the driver uses it directly for staging.
-- [ ] Apply the scope guard. Reject when a single non-markdown path appears in the diff against base
-      or in the working-tree changes. Untracked sibling drafts never enter the ship-set, so they do
-      not trip this guard -- the guard looks only at **the ship-set and what is already committed**.
-- [ ] Derive the commit subject. Take the document's first `# ` line, strip a `Plan <n>: ` prefix,
-      and append `PRD author` (new) or `PRD update` (update) depending on the state. Shorten the
-      subject side so the whole thing including `docs: ` stays within 100 display columns. The
-      display-column calculation reuses the width computation `reasona.squash` already has and is
-      not built a second time.
-- [ ] Extract the context the body builder (PR 2) will use at the same time: the document's H1, the
-      prose between the H1 and the first `## PR ` (the part corresponding to `## Background` or
-      `## Context`), the manifest's unit count with each unit's index, title, and `depends_on`, and
-      the total and undecided entry counts under `## Open decisions (human)`. The prose is carried
-      whole and not truncated -- summarizing is the body builder's responsibility.
-
-**Design / cross-PR notes**: this module does not query repository state directly, for the sake of
-testing. Depending on `git` output would mean building a temporary repository to test a single state
-classification, and covering the three states crossed with the scope guard would need more than ten
-of them. The querying is done by PR 4's driver, and this module receives the already-queried values
-(tracked or not, the working-tree change list, the change list against base). The result object's
-field names follow this repository's existing result objects (`GhPrResult`, `GhReviewResult`) rather
-than `gh-plan`'s RESULT block names.
-
-**The reason for reusing the display-column calculation** is a record the port source left. `gh-plan`'s
-own `T2` check counted bytes, which rejected an ordinary Korean subject line the shared tool passes,
-and that record survives as the sentence "a second implementation of the same rules is how they drift
-apart". `squash.py` in this repository already counts display columns, so a second implementation is
-not built.
-
-**Tests (positive + negative)**: a document that passes both the structure and lint gates judged
-shippable; the three states new / update / nothing-to-ship each classified correctly; `PRD author`
-appended for new and `PRD update` for update; a `Plan 12: ` prefix stripped; a long CJK title
-shortened to within 100 display columns including `docs: ` (with wide characters counted as two
-columns); an untracked sibling draft staying out of the ship-set; the manifest context (unit count,
-undecided-decision count) extracted exactly. On the negative path: a document failing the structure
-gate rejected with its violations carried in the result; a document with no manifest rejected;
-nothing-to-ship rejected; a committed change outside the ship-set carrying a `.rs` or `.py` path
-rejected; markdown outside `docs/plans/` disposed of in the way `[key: scope-guard]` decides; no
-rejection when the lint gate is skipped for want of configuration.
-
-**Rollback**: only two new files are added and nothing on an existing path calls them, so reverting
-is one commit.
-
-## PR 2: Add the issue and PR body builder for plan docs
+## PR 1: Add the plan-document preflight and body builder
 
 **Items**:
-- [ ] Create `reasona/plan_doc_body.py`. It takes the context PR 1 extracted and produces the PR
-      title, the PR body, the issue title, and the issue body.
-- [ ] The PR title is `docs: <subject>` and nothing else. A plan document is a document whatever it
-      describes, so the type is always `docs`. Title assembly reuses `gh_pr.build_pr_title()`.
-- [ ] The PR body is four parts: `## Changes`, `## Why we need this`, `## Test`, and `Closes #N`.
-      **The `## Plan reference` section is not included** -- in this PR the plan is the change, so
-      there is no upstream plan to reference, and a reference pointing at itself is not information.
-- [ ] This module does not itself verify that the title and body it produced pass
-      `gh_pr.validate_pr_meta()`'s P1 through P7. The validation is done by the driver with the
-      existing function. It does have to produce output that passes, and that fact is pinned by a
-      test.
-- [ ] The issue body uses `gh_pr.ISSUE_SECTIONS`' three-section skeleton as-is. The skeleton itself
-      came from the target repository's conventions, so there is no reason for a document PR to
-      differ.
-- [ ] Each section's content is built from the plan document's context. `Changes` lists the
-      manifest's units one per line, `Why` is the document's background prose shortened to a set
-      length, and `Test` is the fact that the acceptance criteria the document describes have not run
-      yet and that the structure and lint gates passed.
-- [ ] **Do not paste the plan document in full into the body.** A pasted body drifts from the
-      document every time the document is revised, and the reader cannot tell which one is
-      authoritative.
-- [ ] When undecided `## Open decisions (human)` entries exist, state their count and each entry's
-      `key` in the body. Someone opening the PR should be able to see what is still unsettled without
-      opening the document.
 
-**Design / cross-PR notes**: whether the body is built deterministically or by burning one LLM
-summary is decided by `[key: body-source]`. Either way this module's outer shape is the same -- take
-a context, return four strings -- so a late decision does not block PR 4's assembly. The default is
-deterministic extraction because a plan document is already prose written for a person to read, and
-running a summarizing model over it again buys little.
+- [ ] Create `reasona/plan_doc.py`. It is a pure module that reads one
+      plan document, decides whether it is in a shippable state, and returns
+      the values shipping needs in a single result object. This module makes
+      no `git` or `gh` call and starts no process -- the repository state the
+      decision needs arrives as arguments.
+- [ ] Call the structure gate. If `reasona.plan.check_plan.check()`
+      returns a `FAIL` verdict, reject and carry its `violations` through.
+      Reject the same way when `reasona.plan.parse_plan.parse()` reports
+      `has_manifest` false or an empty `pr_units`.
+- [ ] Call the markdown lint gate. Use `reasona.plan.format_gate.gate()`,
+      and when the target repository has no lint configuration and the gate
+      is skipped, do not reject -- record it in the diagnostics only.
+- [ ] **Classify the document state totally**, over the three inputs the
+      driver supplies (tracked or not, working-tree changes, commits ahead of
+      base that touch this file): **new** -- untracked; **update** -- tracked
+      with changes in the working tree; **committed** -- tracked, no
+      working-tree change, and a commit ahead of base already carries the
+      file; **nothing-to-ship** -- tracked, no working-tree change, nothing
+      ahead of base. Every input combination lands in exactly one of the
+      four, and a test asserts that by enumerating the combinations rather
+      than sampling them.
+- [ ] Carry the resume facts next to the state. `committed` is the state an
+      interrupted run leaves behind after the driver committed but before or
+      during the issue, PR, watch or merge steps, so the result also names
+      the commits ahead of base that touch the file and the branch they sit
+      on. `update` on a branch that already carries such a commit is a second
+      commit on the same branch, not a fresh start; the driver reads both
+      fields rather than inferring one from the other.
+- [ ] `nothing-to-ship` is the only one of the four that rejects. It is what
+      stops a re-run after a successful merge from opening an empty PR.
+- [ ] Compute the ship-set. It is the named plan file and **nothing else**.
+      Other untracked drafts in the same directory and unrelated modified
+      files are all excluded. Carry that set in the result object so the
+      driver uses it directly for staging.
+- [ ] **Define the ship-set delta once, here, and let every other check
+      refer to it.** The delta is what this command is answerable for: every
+      tracked modification `git status --porcelain` reports, plus every path
+      that became untracked-and-present since the baseline, plus **every
+      baseline path whose content or presence has since changed**. The
+      exclusion is narrow on purpose -- an untracked sibling draft is ignored
+      only while it is BYTE-FOR-BYTE what it was at start-up. The Background
+      records that a repository in the middle of planning normally carries
+      several untracked plan drafts, so a rule that counted them outright
+      would refuse to start in the ordinary case; a rule that ignored them by
+      PATH would let an automated fix rewrite or delete somebody's draft and
+      report a clean tree, because `git status --porcelain` prints the same
+      `?? <path>` for a rewritten draft and drops a deleted one from its
+      output entirely.
+- [ ] Make the baseline a fingerprint map, not a path set. Each entry is a
+      path mapped to its content hash, or to nothing when the path is absent,
+      so "modified" and "deleted" are both expressible. The delta is a pure
+      function of (status lines, baseline fingerprints, the same paths'
+      fingerprints as they stand now, ship-set) -- PR 3 takes both snapshots
+      and hands them in, and this module does no I/O to compare them.
+- [ ] Apply the scope guard on top of that one definition. Its whole test is
+      whether a NON-MARKDOWN path appears in the diff against base -- what
+      this branch already committed -- or in the ship-set delta. It adds no
+      exclusion of its own and reads no other property, so delta membership
+      by itself never trips it: a sibling plan draft is
+      `docs/plans/<name>.md`, which is markdown, so it is out of this guard's
+      reach whether it was left alone, rewritten or deleted. What a rewritten
+      or deleted sibling does trip is PR 3's adapter, which halts on any
+      delta member outside the ship-set regardless of extension -- that is
+      the one place the behaviour lives.
+- [ ] Derive the commit subject. Take the document's first `#` heading line,
+      strip a leading `Plan <n>:` prefix, and append `PRD author` (new) or
+      `PRD update` (update or committed) depending on the state. Shorten the
+      subject side so the whole thing including the `docs:` prefix stays
+      within 100 display columns. The width computation is imported from
+      `reasona.squash` and not built a second time; the Design note below
+      states exactly which name is imported and why `squash.py` is not
+      edited.
+- [ ] Extract the context the body builder consumes, in the same pass: the
+      document's H1, the prose between the H1 and the first `## PR` heading
+      (the part corresponding to `## Background` or `## Context`), the
+      manifest's unit count with each unit's index, title and `depends_on`,
+      and the total and undecided entry counts under
+      `## Open decisions (human)`. The prose is carried whole and not
+      truncated -- summarizing is the body builder's responsibility.
+- [ ] Create `reasona/plan_doc_body.py`. It takes that context and
+      produces the PR title, the PR body, the issue title and the issue body.
+      It imports the context type from `plan_doc` rather than restating its
+      shape, so the two halves have one definition of it between them.
+- [ ] The PR title is `docs: <subject>` and nothing else. A plan document is
+      a document whatever it describes, so the type is always `docs`. Title
+      assembly reuses `gh_pr.build_pr_title()`.
+- [ ] **Reject a plan-file path in the derived subject.** `build_pr_title()`
+      strips a leading `#N` and a trailing period and returns the subject
+      otherwise unchanged, so an H1 that happens to contain
+      `docs/plans/<name>.md` would carry that path into the PR title, the
+      issue title and the squash title alike. The preflight rejects such a
+      document with a stated reason -- name the plan, do not spell its path --
+      rather than silently rewriting an author's heading. This is the same
+      rule B5 applies to a squash body, applied where the title's subject is
+      actually built.
+- [ ] **The issue title is that same PR title string.** `run_gh_pr()` already
+      settled the convention -- it files the issue under the title the PR
+      itself will carry -- so the document path reuses it instead of
+      inventing a second title shape, and a test pins the two to one value.
+- [ ] The PR body is four parts: `## Changes`, `## Why we need this`,
+      `## Test`, and `Closes #N`. **The `## Plan reference` section is not
+      included** -- in this PR the plan is the change, so there is no
+      upstream plan to reference, and a reference pointing at itself is not
+      information.
+- [ ] The body builder does not itself verify that the title and body it
+      produced pass `gh_pr.validate_pr_meta()`'s P1 through P7. The
+      validation is done by the driver with the existing function. It does
+      have to produce output that passes, and that fact is pinned by a test.
+- [ ] The issue body uses `gh_pr.ISSUE_SECTIONS`' three-section skeleton as
+      it stands. The skeleton itself came from the target repository's
+      conventions, so there is no reason for a document PR to differ.
+- [ ] Each section's content is built from the plan document's context.
+      `Changes` lists the manifest's units one per line, `Why` is the
+      document's background prose shortened, and `Test` is the fact that the
+      acceptance criteria the document describes have not run yet and that
+      the structure and lint gates passed.
+- [ ] **Define the shortening bound once, in code.** `plan_doc_body.py` holds
+      a module constant `WHY_MAX_CHARS` (starting value 1500) and shortens by
+      dropping whole trailing sentences until what remains fits; a single
+      sentence longer than the bound is cut at a word boundary rather than
+      returned over-length. The constant is the authority for the value once
+      it exists -- this line only fixes where it starts.
+- [ ] **Do not paste the plan document in full into the body.** A pasted body
+      drifts from the document every time the document is revised, and the
+      reader cannot tell which one is authoritative.
+- [ ] When undecided `## Open decisions (human)` entries exist, state their
+      count and each entry's `key` in the body. Someone opening the PR should
+      be able to see what is still unsettled without opening the document.
 
-The reason for a new module rather than changing `build_pr_body()` to make `## Plan reference`
-optional is that the function's section composition is a contract fixed by measuring the target
-repository's 60 most recently merged PRs. Keeping a different contract in a different function
-preserves both contracts whole, where branching one would not.
+**Design / cross-PR notes**: **the preflight and the body builder ship as one
+PR because they share one contract and nothing else consumes either half.**
+The body builder's only input is the context object the preflight defines.
+Split across two PRs, either the type sits in one PR and its only consumer in
+the other -- so the consumer's tests cannot run until both land -- or the
+shape is restated on both sides, which is the same fact in two places. Kept
+together, the contract has one definition and one review.
 
-**Tests (positive + negative)**: the produced title and body giving zero violations from
-`gh_pr.validate_pr_meta()`; no `## Plan reference` in the body; the N in `Closes #N` equal to the
-issue number given; the issue body carrying all three sections in the fixed order; the unit list in
-manifest index order; the count and keys appearing in the body for a document with undecided
-decisions; that sentence absent for a document with none. On the negative path: the body staying
-within its set length even for a document with very long background prose; all four sections filled
-even for a document with no background section at all; a `##` heading inside the document not leaking
-out at the same level as the body skeleton's sections (the same problem `gh_pr._demote_headings`
-solves).
+Neither half queries repository state directly, for the sake of testing.
+Depending on `git` output would mean building a temporary repository to test
+a single state classification, and covering the four states crossed with the
+scope guard would need more than ten of them. The querying is done by PR 3's
+driver, and the preflight receives the already-queried values (tracked or
+not, the working-tree change list, the change list against base, the commits
+ahead of base that touch the file). The result object's field names follow
+this repository's existing result objects (`GhPrResult`, `GhReviewResult`)
+rather than `gh-plan`'s RESULT block names.
 
-**Rollback**: only two new files are added and nothing on an existing path calls them, so reverting
-is one commit.
+**The reason for reusing the display-column calculation** is a record the
+port source left. `gh-plan`'s own `T2` check counted bytes, which rejected an
+ordinary Korean subject line the shared tool passes, and that record survives
+as the sentence "a second implementation of the same rules is how they drift
+apart". `squash.py` in this repository already counts display columns, so a
+second implementation is not built.
 
-## PR 3: Add the unimplemented B4, B5, B6 to the squash guard
+**PR 1 imports `squash._display_width` as it stands and does not edit
+`squash.py`.** That is a deliberate choice with a cost on either side. The
+name is module-private, and importing a `_`-prefixed name across modules is
+not something this repository does elsewhere. Making it public is an edit to
+`squash.py`, which belongs to PR 2, and would put a second PR's file in PR 1's
+`files` and an edge in PR 1's `depends_on` that nothing else needs. The
+plan takes the import, and `[key: width-helper-visibility]` records the
+alternative so the choice is visible rather than inferred from a `files`
+list.
+
+Whether the body is built deterministically or by burning one LLM summary is
+decided by `[key: body-source]`. Either way the body builder's outer shape is
+the same -- take a context, return four strings -- so a late decision does
+not block PR 3's assembly. The default is deterministic extraction because a
+plan document is already prose written for a person to read, and running a
+summarizing model over it again buys little.
+
+The reason for a new module rather than changing `build_pr_body()` to make
+`## Plan reference` optional is that the function's section composition is a
+contract fixed by measuring the target repository's most recently merged PRs,
+and its docstring records that measurement as the contract's authority.
+Keeping a different contract in a different function preserves both contracts
+whole, where branching one would not.
+
+**Tests (positive + negative)**: a document that passes both the structure and
+lint gates judged shippable; the classifier run over every combination of its
+three inputs, each landing in exactly one of the four states, with `committed`
+produced for a tracked clean file that a commit ahead of base carries; the
+commits-ahead list and its branch carried on the result for that state; `PRD
+author` appended for new and `PRD update` for update and committed; a `Plan 12:`
+prefix stripped; a long CJK title shortened to within 100 display columns
+including the `docs:` prefix (with wide characters counted as two columns); an
+untracked sibling draft staying out of the ship-set; a baseline untracked
+sibling left byte-for-byte alone excluded from the ship-set delta, while the
+same sibling with changed content, the same sibling deleted, and a path
+untracked only since the baseline are each included in it; the scope guard
+passing for a repository whose only paths outside the ship-set are untouched
+pre-existing drafts; the manifest context (unit count, undecided-decision count)
+extracted exactly; the issue title identical to the PR title; the produced title
+and body giving zero violations from `gh_pr.validate_pr_meta()`; the body
+carrying no `## Plan reference` section; the N in `Closes #N` equal to the
+issue number given;
+the issue body carrying all three sections in the fixed order; the unit list in
+manifest index order; the count and keys appearing in the body for a document
+with undecided decisions; that sentence absent for a document with none. On the
+negative path: a document failing the structure gate rejected with its
+violations carried in the result; a document whose H1 contains a
+`docs/plans/<name>.md` path rejected with that stated reason, and the same
+document accepted once the path is out of the heading; a document with no
+manifest rejected; `nothing-to-ship` rejected; a committed change outside the
+ship-set carrying a `.rs` or `.py` path rejected; markdown outside `docs/plans/`
+disposed of in the way `[key: scope-guard]` decides; no rejection when the lint
+gate is skipped for want of configuration; a background one character over
+`WHY_MAX_CHARS` losing exactly its last sentence; a background exactly at the
+bound passed through unchanged; a single sentence longer than the bound cut at a
+word boundary and never returned over-length; all four sections filled even for
+a document with no background section at all; a `##` heading inside the document
+not leaking out at the same level as the body skeleton's sections (the same
+problem `gh_pr._demote_headings` solves).
+
+**Rollback**: this PR only adds new files and nothing on an existing path
+calls them, so reverting is one commit and no existing command changes
+behaviour.
+
+## PR 2: Add the unimplemented B4, B5, B6 to the squash guard
 
 **Items**:
-- [ ] Add **B5** to `guard()` in `reasona/squash.py`. A markdown path under `docs/plans/`
-      appearing in the body is a violation. The rule that a plan is named by its name and unit index
-      rather than by a path is already recorded, on the same grounds, in `gh_pr.build_pr_body()`'s
-      comment.
-- [ ] Add **B6**. A `PR-<n>` spelling in the body is a violation. Calling the document's units
-      `PR 1`, with a space, stays allowed.
-- [ ] Add **B4**. The body must consist of `- ` bullets only, and a prose line mixed in is a
-      violation. A bullet's continuation lines (indented follow-ons) are not prose.
-- [ ] Decide whether the three codes belong in the `RECORD_ONLY` set. That set is what splits
-      `classify()` between demoting to `TITLE_ONLY` and passing as `PASS_WITH_NOTES`. Unlike B8,
-      which is record-only, B4, B5, and B6 are violations an author can fix, so they do not go in.
-- [ ] Remove the module comment's sentence saying "B4-B6 are unimplemented". Leaving it makes the
-      next reader hunt for a defect that is not there.
 
-**Design / cross-PR notes**: these three codes already exist under those numbers in the port source's
-own code list. They are filled in under the original numbers rather than renumbered because someone
-reading logs from both tools has to read one code, `B5`, as one rule. It is the same reason
-`squash.py`'s existing comment left B7 as B7 instead of pulling it down to B4.
+- [ ] Add **B5** to `guard()` in `reasona/squash.py`. A markdown path
+      under `docs/plans/` appearing in the body is a violation. The rule that
+      a plan is named by its name and unit index rather than by a path is
+      already recorded, on the same grounds, in `gh_pr.build_pr_body()`'s
+      docstring.
+- [ ] Add **B6**. A `PR-<n>` spelling in the body is a violation. Calling the
+      document's units `PR 1`, with a space, stays allowed.
+- [ ] Add **B4**. The body must consist of `-` bullets only, and a prose line
+      mixed in is a violation. A bullet's continuation lines (the indented
+      follow-ons `squash._logical_bullets()` already folds back in) are not
+      prose.
+- [ ] Decide whether the three codes belong in the `RECORD_ONLY` set. That
+      set is what splits `classify()` between demoting to `TITLE_ONLY` and
+      passing as `PASS_WITH_NOTES`. Unlike B8, which is record-only, B4, B5
+      and B6 are violations an author can fix, so they do not go in.
+- [ ] Remove the module comment's sentence naming B4 through B6 as the
+      unimplemented members of the subset. Leaving it makes the next reader
+      hunt for a defect that is not there.
 
-B5 judges the body string only. A plan's name appearing in the squash **title** is normal (the
-subject of `docs: <subject>` is the plan's own title), and a path in the title is already handled
-separately by T2.
+**Design / cross-PR notes**: these three codes already exist under those
+numbers in the port source's own code list. They are filled in under the
+original numbers rather than renumbered because someone reading logs from
+both tools has to read one code, `B5`, as one rule. It is the same reason
+`squash.py`'s existing comment left B7 as B7 instead of pulling it down to
+B4.
 
-**Tests (positive + negative)**: a normal body with no path giving zero violations; the `PR 1` and
-`PR 2` spellings allowed; a body of bullets only passing; the three codes classified `TITLE_ONLY` by
-`classify()`. On the negative path: B5 raised for a body containing
-`docs/plans/02-plan-document-ship.md`; B6 raised for a `PR-1` spelling; B4 raised when one prose line
-sits between bullets; an indented continuation line not triggering B4; the existing B1, B2, B3, B7,
-and B8 tests still passing.
+B5 judges the body string only, and **no code in this repository checks a
+path in a squash TITLE** -- `T2` here is `_FORBIDDEN_IN_TITLE` (`^#\d+`,
+`#\d+`) plus the trailer check, none of which looks at a path, and `T2` in
+the port source was a title-length check. This PR does not close that gap and
+does not claim it is already closed. Two reasons keep B5 body-scoped. A title
+check would apply to every `run-plan` code PR as well, which is a change to a
+shared contract with its own review, not a side effect of adding three body
+codes. And on the document path the gap is closed upstream instead: PR 1's
+preflight rejects a plan whose H1-derived subject contains a
+`docs/plans/<name>.md` path, so nothing downstream has to. A plan's NAME
+appearing in the title is normal and is what the subject is.
 
-**Rollback**: this adds three checks in one existing module, so reverting is one commit. Reverting
-breaks no other unit -- the guard just loosens.
+This PR stands alone: `guard()` already has callers, and the three codes
+tighten what they reject without changing any signature or any name PR 1
+imports. It owns `squash.py` -- PR 1 reads from that module and writes
+nothing into it -- so the manifest's `files` lists, not a claim in this
+paragraph, are where the two PRs' independence is stated.
 
-## PR 4: Add the pr-plan driver and CLI subcommand
+**Tests (positive + negative)**: a normal body with no path giving zero
+violations; the `PR 1` and `PR 2` spellings allowed; a body of bullets only
+passing; the three codes classified `TITLE_ONLY` by `classify()`. On the
+negative path: B5 raised for a body containing a `docs/plans/*.md` path; B6
+raised for a `PR-1` spelling; B4 raised when one prose line sits between
+bullets; an indented continuation line not triggering B4; the existing B1,
+B2, B3, B7 and B8 tests still passing.
+
+**Rollback**: this adds three checks in one existing module, so reverting is
+one commit. Reverting breaks no other unit -- the guard just loosens.
+
+## PR 3: Add the pr-plan driver and CLI subcommand
 
 **Items**:
-- [ ] Create `reasona/pr_plan.py`. It is the driver that takes PR 1's decision and PR 2's bodies
-      and performs the actual shipping in order.
-- [ ] Query repository state and pass it to PR 1's decision function. Read whether the file is
-      tracked, the working-tree change list, and the change list against base with `git`. On a
-      rejection, stop here and report the reason verbatim.
-- [ ] **Create the branch first.** Before staging the plan file, create a new branch and move onto
-      it. Do not call `rename_branch_for_pr()` -- it renames the current branch, and the place this
-      command starts is usually `main`.
-- [ ] Stage and commit the ship-set only. The commit subject is `docs: <subject>`. Right after the
-      commit, confirm with `git show --name-only` that only that one file went in, and if more did,
-      fail out without proceeding to the merge.
-- [ ] Check with `gh_pr.find_duplicate_pr()` whether an open PR with the same title exists. If one
-      does, take it over rather than creating a second.
-- [ ] Read the `ledger`'s existing issue and PR markers first. If an earlier run already created an
-      issue or a PR, reuse it rather than creating another. Record the marker when one is newly
-      created. This is the same convention `run-plan` uses for a unit; only the plan name and stage
-      name combination differs.
+
+- [ ] Create `reasona/pr_plan.py`. It is the driver that takes PR 1's
+      shippability decision and its four built strings and performs the
+      actual shipping in order.
+- [ ] **Take the baseline snapshot first and never restate the rule it
+      feeds.** Before anything else, record every path already untracked in
+      the checkout TOGETHER WITH its content hash (`git hash-object`), which
+      is the fingerprint map PR 1's delta expects. Every question of the form
+      "did something land outside the ship-set" -- the start-up check, the
+      post-commit check and the adapter's post-dispatch check -- is answered
+      by re-hashing those same paths and handing the baseline map, the fresh
+      map, the current `git status --porcelain` output and the ship-set to
+      PR 1's ship-set-delta function. This PR states the rule nowhere; PR 1
+      defines it once. So the start-up check refuses on a tracked
+      modification outside the ship-set, stays silent about the sibling
+      drafts the Background calls normal, and still catches one of those
+      drafts being rewritten or deleted while the command runs -- the case a
+      path-only baseline could not see.
+- [ ] **Read the ledger before reading the document.** The first thing the
+      command does is `ledger.load_progress()` for this plan and stage. A
+      recorded `ship_branch` means an earlier run already committed; check
+      that branch out before anything reads the plan file, because the
+      command restores the caller's branch on exit and the document may
+      therefore be absent or stale on the branch it starts on. A recorded
+      branch that no longer exists is reported and the run continues as a
+      fresh one; a plan file absent on the branch finally checked out is a
+      rejection with that stated reason, never a silent `new`.
+- [ ] Query repository state and pass it to PR 1's decision function. Read
+      whether the file is tracked, the working-tree change list, the change
+      list against base, and the commits ahead of base that touch the file.
+      On a rejection, stop here and report the reason verbatim.
+- [ ] **Create nothing before every read is done.** In this order: the ledger
+      read and branch restore above; then the preflight; then the `ledger`'s
+      issue and PR markers (`ledger.known_issue_number()`,
+      `ledger.known_pr_url()`); then `gh_pr.find_duplicate_pr()` against the
+      title PR 1 built. Only after all four does the command create a branch,
+      a commit, an issue or a PR. This is the order `gh_pr.run_gh_pr()`
+      itself uses -- its duplicate check runs before it creates anything --
+      and it is the only order in which a takeover is possible at all.
+      Moving the checkout onto a branch the ledger already recorded is a
+      restore, not a creation, which is why it precedes the reads.
+- [ ] **Take over an existing PR by moving onto its head, never by pushing at
+      it.** When the ledger or the duplicate check names a PR, read that PR's
+      head branch (`gh pr view <url> --json headRefName`), fetch it, and
+      check it out. When the head cannot be fetched, or the working tree
+      cannot be switched cleanly, stop with that reason -- do not fall
+      through to creating a second branch for a PR that already exists.
+- [ ] **Hold the branch/PR-head identity invariant.** Immediately before
+      `gh_review.run_gh_review()`, before any push, and before
+      `final_phase.squash_merge()`, assert the checked-out branch is the PR's
+      head branch. All three act on the current checkout --
+      `run_gh_review()` pushes `HEAD`, `create_pr()` pushes `HEAD`, and
+      `squash_merge()` runs `gh pr merge` with no PR selector -- so a
+      mismatch pushes to or merges the wrong PR. Fail out on a mismatch.
+- [ ] Create a branch only when nothing was taken over, and only after the
+      reads above. Do not call `rename_branch_for_pr()` -- it renames the
+      current branch, and the place this command starts is usually `main`.
+- [ ] Persist the ship branch the moment it exists, before the commit.
+      `ledger.save_progress()` takes an uninterpreted dict, so
+      `{"ship_branch": <name>}` needs no change to `ledger.py`; leave its
+      `phase` key unset so the progress line it prints stays the generic one.
+      `ledger.clear_progress()` runs after a successful merge and at no other
+      time -- on any failure the recorded branch is the resume surface.
+- [ ] Resume from the `committed` state without committing again. The ledger
+      read already put the checkout on the recorded ship branch, so when the
+      preflight reports `committed` the commit and branch to use are the ones
+      the command is already standing on: skip staging and committing, and
+      re-enter at the first step whose marker is missing.
+- [ ] Stage and commit the ship-set only, for the `new` and `update` states.
+      The commit subject is `docs: <subject>`. Right after the commit,
+      confirm with `git show --name-only` that only that one file went in,
+      and if more did, fail out without proceeding to the merge.
+- [ ] Reuse a remembered issue and PR rather than creating a second. Record
+      the marker when one is newly created
+      (`ledger.mark_issue_created()`, `ledger.mark_pr_created()`), and pass
+      the remembered PR URL into `final_phase.create_pr()`'s own
+      `known_pr_url` parameter rather than re-implementing the fallback it
+      already has. This is the same convention `run-plan` uses for a unit;
+      only the plan name and stage name combination differs.
 - [ ] Proceed `gh_pr.create_issue()` -> `final_phase.create_pr()`, and when
-      `gh_pr.validate_pr_meta()` reports violations, repair them within the attempt limit using
-      `gh_pr.repair_pr()`.
-- [ ] Call `gh_review.run_gh_review()` and watch until CI and bot findings settle. Which role fixes a
-      finding is decided by `[key: fix-role]`.
-- [ ] Apply the up-to-date gate. When `final_phase.is_up_to_date()` is false, merge base in, and when
-      the head SHA changed, run the watch again. Repeat within the attempt limit and fail out when it
-      is exhausted.
-- [ ] Merge only when `--merge` was given. Build the body with `squash.build()`, check it with
-      `squash.guard()`, then call `final_phase.squash_merge()`. Do not merge when the guard returns
-      `FAIL`. Without `--merge`, stop at the open PR and report that.
-- [ ] Clean up after the merge. Return to base, `git pull -p --ff-only`, delete the remote branch,
-      delete the local branch, and then **prune a second time**. The first pull ran before the remote
-      ref was deleted, so a tracking ref survives it. A cleanup failure is a warning and not a
-      failure -- the document is already on main.
-- [ ] Build the result object. It holds the plan path, the issue number, the PR number and URL, the
-      branch, whether the merge happened and its SHA, whether the local base is synced, whether the
-      branch was deleted, the manifest's unit count, the undecided-decision count, and the failure
-      reason. Render a human-readable summary the same way `run-plan` renders its result.
-- [ ] Add a `pr-plan` subcommand to `reasona/cli.py`. It takes the plan file as a positional
-      argument plus `--workdir`, `--base`, `--merge`, `--gh-review-max-wait`, and the role model flag
-      used for fixing findings. Follow the same absolute-path `_workdir()` convention the existing
-      subcommands use.
-- [ ] Note this command in `README.md` as the step after `make-plan`. Add a new section to
-      `docs/ARCHITECTURE.md` recording why `run_gh_pr()` is not reused and the branch rename hazard.
+      `gh_pr.validate_pr_meta()` reports violations, repair them within the
+      attempt limit using `gh_pr.repair_pr()`.
+- [ ] **Install the fix-role adapter on `run_gh_review()`'s own seam.**
+      `gh_review.run_gh_review()` accepts a `run_role_fn` parameter and
+      otherwise dispatches with the role name `backend` and then pushes
+      `HEAD` without committing anything itself. Pass an adapter from
+      `pr_plan.py` that: dispatches whichever role `[key: fix-role]` selects,
+      opening the prompt with `role_preamble.prefix()` for that kind; scopes
+      the dispatch to the ship-set; verifies afterwards that
+      the ship-set delta contains nothing outside the ship-set; commits
+      the edits itself for the `doc` kind, which is forbidden to run `git` at
+      all, and verifies the `dev` kind committed its own; and returns a
+      `pr_cycle.RoleRunResult` on that productive path, so the push the loop
+      performs next has a new `HEAD` and its budget accounting is untouched.
+- [ ] **Halt through a raised exception, not through the return value.**
+      `run_gh_review()` pushes `HEAD` unconditionally after the dispatch
+      returns -- it reads the returned result only to decide whether to parse
+      fixed-bullet lines -- so no return value can stop that push. Define
+      `FixHalted` in `pr_plan.py`, carrying the reason and the dispatch's
+      `RoleRunResult`, and have the adapter RAISE it when the role changed
+      nothing, when the role failed, and when the role wrote outside the
+      ship-set. The only `except` on that path catches the snapshot fetch
+      error, so `FixHalted` unwinds out of `run_gh_review()` before the push
+      runs and before the `review` stage is charged; `pr_plan` catches it
+      around its own `run_gh_review()` call and turns it into a terminal
+      result naming the reason. No signature in `gh_review.py` changes, which
+      is why that module and its tests stay out of this PR's `files`.
+- [ ] Call `gh_review.run_gh_review()` and watch until CI and bot findings
+      settle, with the adapter installed.
+- [ ] Apply the up-to-date gate. When `final_phase.is_up_to_date()` is false,
+      merge base in, and when the head SHA changed, run the watch again.
+      Repeat within the attempt limit and fail out when it is exhausted.
+- [ ] Merge only when `--merge` was given, and compose the message with
+      **`final_phase.build_squash_message()`**, not with `squash.build()` ->
+      `guard()` -> `classify()` re-assembled here. That function already
+      chains the three and already collapses each verdict: `FAIL` becomes a
+      refusal, and `TITLE_ONLY` becomes a message whose body is dropped.
+      Re-assembling them would be the second implementation of one rule this
+      plan rejects elsewhere -- and it would be wrong in exactly the case
+      PR 2 exists for, because B4, B5 and B6 are body-only codes that
+      `classify()` reports as `TITLE_ONLY` and never as `FAIL`. A driver
+      merging only on `FAIL` would hand `squash_merge()` the body intact and
+      land the very `docs/plans/*.md` path B5 rejects. Merge the returned
+      message when one comes back, report the reason when none does, and
+      without `--merge` stop at the open PR and report that.
+- [ ] Feed `build_squash_message()` from the one place the body already
+      exists. `unit_type` is `docs` and `title` is the subject PR 1 derived.
+      `body_lines` are rendered from the manifest unit list in PR 1's
+      context -- the same list the PR body's `## Changes` section is built
+      from -- so the squash body and the PR body cannot describe the change
+      differently, and the body is a bullet list by construction, which is
+      what B4 asks for. Pass no `fallback`: that parameter exists to recover
+      from an LLM-derived title, and this title is deterministic.
+- [ ] **Define one terminal branch rule and honour it on every exit.** On a
+      successful merge the ship branch is deleted, so the command ends on
+      base. On every other terminal path -- rejection, failure and open-PR
+      success -- it ends on the branch it started on, when that branch still
+      exists; when it does not, it ends on base and the result says so.
+      Nothing else decides where the checkout is left. This rule governs
+      where the command LEAVES the checkout; the identity invariant above
+      governs where the command STANDS while it pushes, watches and merges,
+      and the two never compete: a takeover moves onto the PR head to do its
+      work and this rule moves back afterwards.
+- [ ] Leave the resume surface behind deliberately. The ship branch and its
+      commit, the created issue, the created PR, and the `ledger` markers
+      naming them are never cleaned up on a failure -- that is what makes the
+      next run a resume rather than a restart. What is never left behind is a
+      checkout on a branch the caller did not ask for.
+- [ ] Clean up after a successful merge, and only then. Return to base,
+      `git pull -p --ff-only`, delete the remote branch, delete the local
+      branch, and then **prune a second time**. The first pull ran before the
+      remote ref was deleted, so a tracking ref survives it. A cleanup
+      failure is a warning and not a failure -- the document is already on
+      main.
+- [ ] Build the result object. It holds the plan path, the document state the
+      preflight reported, the issue number, the PR number and URL, the branch
+      and whether it was created or taken over, the ship branch recorded in
+      the ledger, the branch restored on exit and which rule chose it,
+      whether the merge happened and its SHA, whether the local base is
+      synced, whether the branch was deleted, the manifest's unit count, the
+      undecided-decision count, and the failure reason. Everything left
+      behind is named there, so an operator does not have to read the log to
+      find it. Render a human-readable summary the same way `run-plan`
+      renders its result.
+- [ ] **Put the ship-path correspondence in code and derive it from live
+      code.** Keep a `NOT_ON_DOCUMENT_PATH` mapping in `pr_plan.py` naming
+      each `run_gh_pr()` step the document path deliberately skips, with its
+      reason. Add a test that walks the syntax tree of
+      `inspect.getsource(gh_pr.run_gh_pr)`, collects the primitives it calls,
+      and asserts each is either called by this driver or present in that
+      mapping. A step added to `run_gh_pr()` later then fails the test until
+      someone decides where it belongs, which a test reading this plan's
+      prose list could never do.
+- [ ] Add a `pr-plan` subcommand to `reasona/cli.py`. It takes the plan
+      file as a positional argument plus `--workdir`, `--base`, `--merge`,
+      `--gh-review-max-wait`, and the role model flag used for fixing
+      findings. Follow the same absolute-path `_workdir()` convention the
+      existing subcommands use.
+- [ ] Note this command in `README.md` as the step after `make-plan`. Add a
+      new section to `docs/ARCHITECTURE.md` recording why `run_gh_pr()` is
+      not reused, the branch rename hazard, and the terminal branch rule
+      above.
 
-**Design / cross-PR notes**: the order is the contract. **Branch creation comes before staging**,
-**ship-set post-verification comes before PR creation**, and **passing the guard comes before
-merging**. None of the three can be moved later -- each leads to a hard-to-undo outcome: renaming
-`main`, merging an unreviewed sibling document, and a squash commit that breaks the convention.
+**Design / cross-PR notes**: the order is the contract. **The ledger read
+and the branch it restores come before the plan file is read at all**,
+**every remaining read comes before the first creation**, **branch selection
+comes before staging**, **ship-set post-verification comes before PR
+creation**, **the branch/PR-head identity check comes before every push,
+watch and merge**, and **the message `build_squash_message()` returns is what
+decides whether the merge happens and what body it carries**. None of these
+can be moved later -- each leads to a hard-to-undo outcome: a resume
+that cannot find its own commit and starts over, a second PR for work that
+already has one, renaming `main`, merging an unreviewed sibling document,
+pushing into somebody else's PR, and a squash commit that breaks the
+convention.
 
-Unlike `run-plan`, this command creates no worktree, so it changes the target repository's checkout
-directly. Running it in a repository where `run-plan` is executing puts the two in contention over
-the same checkout. The driver confirms at the start that the working tree is clean apart from the
-ship-set, and does not proceed otherwise.
+**Why the ledger read has to come first** is the interaction between two
+rules that are each right on their own. The terminal branch rule restores the
+caller's branch on exit, and a freshly authored plan document is untracked on
+that branch -- it exists only in the commit the interrupted run made on the
+ship branch. Reading the document before restoring that branch would
+therefore classify a resumable run as `new`, or fail to find the file at all,
+and open a second PR for work that already has one. Persisting the ship
+branch is what makes the two rules compose; the existing issue and PR markers
+alone cannot, because neither names a branch.
 
-`gh_review.run_gh_review()` requires a `FixBudget`. A document PR has none of the other budget axes
-(review, scan, final), so this command builds a budget with the gh-review axis filled and passes it.
+Unlike `run-plan`, this command creates no worktree, so it changes the target
+repository's checkout directly. Running it in a repository where `run-plan`
+is executing puts the two in contention over the same checkout. The driver
+confirms at the start that the ship-set delta -- PR 1's definition, computed
+against the baseline this command snapshots before doing anything -- carries
+no tracked modification outside the ship-set, and does not proceed otherwise.
+An untouched pre-existing draft is outside that delta, so the check does not
+refuse in the state the Background calls normal; the same draft rewritten or
+deleted is inside it, so the exclusion is not a hole anything can hide in.
 
-**Tests (positive + negative)**: the call order decision -> branch -> commit -> issue -> PR -> watch
--> (merge) pinned (each step replaced by a double that records the call order); calling without
-`--merge` stopping at the open PR with the merge function never called; calling with `--merge`
-reaching the merge after the guard passes; an earlier run's issue and PR markers taken over rather
-than recreated; no second PR created when a duplicate exists; the CLI normalizing `--workdir` to an
-absolute path; `pr-plan --help` exiting 0. On the negative path: no branch even created when
-preflight rejects; no PR created and a failure returned when the commit contains a path other than
-the plan file; the merge function never called when `squash.guard()` returns `FAIL`; no merge and a
-failure when the up-to-date gate exhausts its attempt limit; the command not starting when the
-working tree is dirty with changes outside the ship-set; the result staying a success with a warning
-attached when the cleanup step fails.
+`gh_review.run_gh_review()` takes a `FixBudget`. It has no budget axis of its
+own: the fixes it dispatches are charged to the `review` stage, and its own
+cycle ceiling comes from `FixBudget.gh_review_cap()`. So this command builds
+a fresh `FixBudget` and passes it, and the remaining axes stay unspent
+because nothing on the document path spends them.
 
-**Rollback**: this adds one new module and one CLI subparser, so reverting is one commit. PR 1, 2,
-and 3 each stand on their own without this unit, and reverting does not change the behaviour of the
-existing commands.
+The adapter exists because the reused watch loop was written for a code PR:
+it names one role, expects that role to have committed by the time the loop
+pushes, and pushes whether or not anything changed. The return value cannot
+express "do not push" -- the loop reads it only to decide whether to parse
+fixed-bullet lines -- so the halt path is an exception rather than a value.
+Raising is not a stylistic choice here: it is the only seam that reaches
+before the push without editing `gh_review.py`. `[key: fix-role]`'s option
+(iii) -- no automatic fixing -- means the adapter is simply not installed and
+the driver reports the findings for a person; the other two options both need
+it, which is why it is specified here rather than left to the decision.
+
+This is the only PR in the plan that touches an existing caller surface
+(`reasona/cli.py`) or the two documentation files, so no other PR shares
+a file with it and its two edges are the whole of its ordering.
+
+**Tests (positive + negative)**: the call order ledger read -> branch
+restore -> preflight -> issue and PR markers -> duplicate read -> branch ->
+commit -> issue -> PR -> watch -> (merge) pinned (each step replaced by a
+double that records the call order); calling without `--merge` stopping at
+the open PR with the merge function never called; calling with `--merge`
+reaching the merge after the guard passes; a takeover from a remembered
+ledger PR, and one from a duplicate, each starting on an unrelated current
+branch, each standing on the PR's own head branch for the watch and any push
+with no second branch created, and each ending on the branch the command
+started on; the remembered URL handed to `create_pr()` rather than
+re-checked by the driver; **a newly authored, untracked plan interrupted
+right after the commit, its checkout restored to base so the file is absent
+there, and the identical CLI invocation run a second time -- the recorded
+ship branch checked out before the plan file is read, the state classified
+`committed`, and neither a second branch nor a second commit created**; the
+ship branch recorded by `save_progress()` before the commit and cleared by
+`clear_progress()` only after a successful merge; the adapter dispatching the
+role `[key: fix-role]` selects and committing a `doc`-kind edit before the
+loop's push; the reuse mapping's post-condition test passing against the
+driver as written; a squash body tripping B5 merged title-only with the body
+dropped, asserted through the message `final_phase.build_squash_message()`
+returns rather than through a verdict string; the command starting normally
+in a checkout carrying several untracked sibling drafts, and the adapter
+running a full fix cycle there without halting on them; the adapter halting
+with `FixHalted` BEFORE any commit or push when a dispatch rewrote or deleted
+one of those pre-existing sibling drafts, asserted for the rewrite and the
+deletion separately; the terminal branch
+rule asserted as one outcome per path
+-- the starting branch on rejection, on failure and on open-PR success, and
+base after a merge that deleted the ship branch; the CLI normalizing
+`--workdir` to an absolute path; `pr-plan --help` exiting 0. On the negative
+path: no branch even created when preflight rejects; no branch and no second
+PR created when a duplicate exists but its head cannot be fetched; a mismatch
+between the checked-out branch and the PR head failing before the watch,
+before the push and before the merge, each separately; no PR created and a
+failure returned when the commit contains a path other than the plan file;
+`FixHalted` raised and NO `git push` invoked, with the `review` stage
+unspent and the halt reason reaching the driver's result, asserted separately
+for the role-changed-nothing, role-failed and role-wrote-outside-the-ship-set
+cases; a recorded ship branch that no longer exists reported and the run
+continuing as a fresh one; a plan file absent on the branch finally checked
+out rejected with that reason rather than classified `new`; the merge
+function never called when `build_squash_message()` returns no message; no
+merge and a failure when the up-to-date gate exhausts its attempt limit; the
+command not starting when a TRACKED file outside the ship-set is modified;
+interruption simulated after the commit, after issue creation and after PR
+creation, each
+leaving the branch, commit, issue and ledger markers in place and the
+starting branch restored, and each resumed by a second call that creates
+nothing twice; the result staying a success with a warning attached when the
+cleanup step fails.
+
+**Rollback**: this adds one new module and one CLI subparser, so reverting is
+one commit. PR 1 and PR 2 each stand on their own without this unit, and
+reverting does not change the behaviour of the existing commands.
 
 ## Open decisions (human)
 
 - [key: command-name] What to name the command.
-  - Background: the existing commands are `run-plan` and `make-plan`, a `<verb>-plan` shape.
-    `pr-plan` puts a noun in the verb slot, but its correspondence with the port source's `gh-plan`
-    is clear and it is the name the user specified.
-  - Options: (i) `pr-plan` -- the name the user specified; (ii) `ship-plan` -- consistent with the
-    existing naming shape and continuous with `run-plan --ship`'s vocabulary; (iii) `pr-plan` as the
-    canonical name with `ship-plan` as an alias
+  - Background: the existing commands are `run-plan` and `make-plan`, a
+    `<verb>-plan` shape. `pr-plan` puts a noun in the verb slot, but its
+    correspondence with the port source's `gh-plan` is clear and it is the
+    name the user specified.
+  - Options: (i) `pr-plan` -- the name the user specified; (ii) `ship-plan`
+    -- consistent with the existing naming shape and continuous with
+    `run-plan --ship`'s vocabulary; (iii) `pr-plan` as the canonical name
+    with `ship-plan` as an alias
   - Default if unresolved: (i)
 - [key: merge-optin] Whether merging should be the default behaviour.
-  - Background: the port source `gh-plan` finishes through the merge in one call. This repository's
-    `run-plan` makes PR creation and merging opt-in via `--ship` and `--merge`. On the document path
-    PR creation is the command's whole purpose, so there is no equivalent of `--ship` and only the
-    merge is left to decide.
-  - Options: (i) opt in with `--merge` -- the same convention as `run-plan`; (ii) merge by default
-    with `--no-merge` to opt out -- the same behaviour as `gh-plan`; (iii) merge by default but stop
-    without merging when the document still carries undecided decisions
+  - Background: the port source `gh-plan` finishes through the merge in one
+    call. This repository's `run-plan` makes PR creation and merging opt-in
+    via `--ship` and `--merge`. On the document path PR creation is the
+    command's whole purpose, so there is no equivalent of `--ship` and only
+    the merge is left to decide.
+  - Options: (i) opt in with `--merge` -- the same convention as `run-plan`;
+    (ii) merge by default with `--no-merge` to opt out -- the same behaviour
+    as `gh-plan`; (iii) merge by default but stop without merging when the
+    document still carries undecided decisions
   - Default if unresolved: (i)
-- [key: ci-gate] Whether to run the target repository's full CI on a document-only PR.
-  - Background: `gh_pr.run_gh_pr()` runs `ci.full` right before opening a PR. Running it on a PR
-    where not a line of code changed costs time and can fail for reasons unrelated to the change.
-    Not running it, on the other hand, misses the rare case where a document change breaks the build.
-  - Options: (i) run the markdown lint only -- `format_gate.gate()`; (ii) run `ci.full` too;
-    (iii) lint only by default, with a `--full-ci` flag for the full run
+- [key: ci-gate] Whether to run the target repository's full CI on a
+  document-only PR.
+  - Background: `gh_pr.run_gh_pr()` runs `ci_gate.run_full()` right before
+    opening a PR. Running it on a PR where not a line of code changed costs
+    time and can fail for reasons unrelated to the change. Not running it, on
+    the other hand, misses the rare case where a document change breaks the
+    build.
+  - Options: (i) run the markdown lint only -- `format_gate.gate()`;
+    (ii) run `ci.full` too; (iii) lint only by default, with a `--full-ci`
+    flag for the full run
   - Default if unresolved: (i)
 - [key: body-source] What to build the PR and issue bodies from.
   - Background: `run-plan` has an LLM summarize the actual diff through
-    `gh_pr.generate_pr_summary()`. A plan document is itself prose written for a person to read, so
-    extracting deterministically from the document may be enough.
-  - Options: (i) extract deterministically from the document -- zero model calls; (ii) burn one LLM
-    summary the way `generate_pr_summary()` does; (iii) deterministic by default with a flag to turn
-    the LLM summary on
+    `gh_pr.generate_pr_summary()`, and lets the proposed title replace the
+    deterministic one. A plan document is itself prose written for a person
+    to read, so extracting deterministically from the document may be enough.
+    Whichever option is taken, PR 3's `NOT_ON_DOCUMENT_PATH` mapping records
+    it, so the skipped step stays visible in code.
+  - Options: (i) extract deterministically from the document -- zero model
+    calls; (ii) burn one LLM summary the way `generate_pr_summary()` does;
+    (iii) deterministic by default with a flag to turn the LLM summary on
   - Default if unresolved: (i)
-- [key: fix-role] Which role to dispatch a fix to when gh-review picks up CI or bot findings.
-  - Background: `reasona.role_preamble` has three kinds -- `dev`, `review`, and `doc` -- and
-    `doc` carries the constraint "edit exactly one named document and do not run git at all". But a
-    fix on this path has to be committed and pushed to the PR.
-  - Options: (i) dispatch as the `doc` kind and have the driver do the committing; (ii) dispatch as
-    the `dev` kind and let the role commit itself -- the same behaviour as `run-plan`; (iii) do no
-    automatic fixing on a document PR and hand it to a person
+- [key: fix-role] Which role to dispatch a fix to when gh-review picks up CI
+  or bot findings.
+  - Background: `reasona.role_preamble` has three kinds -- `dev`,
+    `review` and `doc` -- and `doc` carries the constraint "edit exactly one
+    named document and do not run git at all". But a fix on this path has to
+    be committed and pushed to the PR, and the reused
+    `gh_review.run_gh_review()` dispatches under one fixed role name and
+    pushes `HEAD` without committing anything itself. Every option below
+    therefore runs through PR 3's adapter rather than through the loop's own
+    dispatch; the choice here is only which role the adapter dispatches.
+  - Options: (i) dispatch as the `doc` kind and have the adapter do the
+    committing; (ii) dispatch as the `dev` kind and let the role commit
+    itself -- the same behaviour as `run-plan`; (iii) do no automatic fixing
+    on a document PR: the adapter is not installed and the driver reports the
+    findings for a person
   - Default if unresolved: (i)
 - [key: scope-guard] Whether to allow markdown outside `docs/plans/`.
-  - Background: the port source rejects markdown outside `docs/plans/` too. There are real cases,
-    though, of wanting to fix one line of `README.md`'s plan list while shipping a plan document.
-  - Options: (i) `docs/plans/` only -- reject any path outside it; (ii) do not ask about the path as
-    long as it is markdown; (iii) `docs/plans/` only by default, with `--allow <path>` to name an
-    exception
+  - Background: the port source rejects markdown outside `docs/plans/` too.
+    There are real cases, though, of wanting to fix one line of `README.md`'s
+    plan list while shipping a plan document.
+  - Options: (i) `docs/plans/` only -- reject any path outside it; (ii) do
+    not ask about the path as long as it is markdown; (iii) `docs/plans/`
+    only by default, with `--allow <path>` to name an exception
   - Default if unresolved: (i)
+- [key: md-lint-config] Which markdownlint configuration the format gate
+  judges a plan document against.
+  - Background: `plan.format_gate.gate()` runs `markdownlint-cli2` with
+    whatever configuration the target repository provides. This repository
+    provides none, so markdownlint's defaults apply, and the default
+    `MD025.front_matter_title` pattern matches the per-unit `title:` keys
+    that `plan-format.md` requires in the manifest. Every plan document under
+    `docs/plans/` therefore reports a false `MD025`. This document carries an
+    inline `markdownlint-configure-file` comment that clears it.
+  - Options: (i) keep the per-file inline comment in each plan document;
+    (ii) add a repository-level `.markdownlint-cli2.jsonc` that clears
+    `MD025.front_matter_title` for `docs/plans/**`; (iii) change
+    `format_gate` to pass its own configuration so no repository file is
+    needed
+  - decided: (i) -- the inline comment is the only remedy that works for a
+    document shipped BEFORE any of this plan's PRs land, which is this
+    document's own case, and it adds no file that no PR in this plan owns.
+    Options (ii) and (iii) also change the lint verdict of the five plan
+    documents already under `docs/plans/`, which is a separate change with
+    its own review; whoever takes it up owns
+    `.markdownlint-cli2.jsonc` or `reasona/plan/format_gate.py` and
+    `tests/plan/test_format_gate.py`, and it is not a prerequisite of any PR
+    here.
+- [key: width-helper-visibility] How PR 1 reaches the display-width
+  computation that lives in `squash.py`.
+  - Background: the subject shortener must count display columns, and
+    `squash._display_width` already does. That name is module-private, and no
+    cross-module import of a `_`-prefixed name exists in this repository
+    today. Making it public is an edit to `squash.py`, which PR 2 owns, so it
+    would put PR 2's file in PR 1's `files` and an edge in PR 1's
+    `depends_on` that nothing else requires -- and a private-to-public
+    visibility change is a design decision in its own right, not a by-product
+    of another PR.
+  - Options: (i) PR 1 imports `squash._display_width` as it stands and
+    `squash.py` is not edited; (ii) PR 2 exposes it publicly and PR 1 gains
+    `depends_on: [2]`; (iii) PR 1 carries its own width function
+  - decided: (i) -- it keeps the two PRs' files disjoint and adds no edge,
+    and the cost is one documented convention deviation confined to a single
+    import line. Option (iii) is rejected outright: a second implementation
+    of the same width rule is the exact failure `gh-plan`'s byte-counting
+    `T2` recorded.
+
+<!--
+  The manifest above gives each PR unit a `title:` key, which plan-format.md
+  requires. markdownlint's default `front_matter_title` pattern matches those
+  nested keys and then reads the H1 below as a second top-level heading. The
+  front matter declares no document title, so clearing the pattern removes a
+  false positive rather than silencing a rule. `[key: md-lint-config]` holds
+  the question of where this configuration should live.
+-->
+<!-- markdownlint-configure-file { "MD025": { "front_matter_title": "" } } -->

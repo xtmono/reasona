@@ -400,6 +400,14 @@ def _default_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _spec(model: ResolvedModel) -> str:
+    """The resolved `agent:model:effort` triple, matching `warmup._spec()`
+    and `plan/orchestrate.py`'s own `_spec()` -- `resolve_session()` uses
+    this to tell whether a stored session entry was warmed under the model
+    this dispatch is actually resolving to."""
+    return f"{model.adapter}:{model.model}:{model.effort}"
+
+
 def resolve_session(
     *,
     model: ResolvedModel,
@@ -439,16 +447,29 @@ def resolve_session(
     the empty `SessionResolution` without touching the store at all.
 
     Every other role/tool resolves through `session_store`, keyed by
-    `(plan_name, stage_name, role, index)`: an existing entry is reused as
-    given (`new_session=False` -- the id already names an existing
-    conversation, including `claude`'s, whose own creating dispatch already
-    happened the one time it was warmed). A missing entry is warmed through
-    `warm_fn` (`warmup.warm` by default, which itself returns a locally
-    generated id with no dispatch at all for `claude` --
-    `provider.warmup_required` is `False`), and the result is saved before
-    being handed back. `new_session` is `True` only then, and only for
-    `claude`: the one tool whose `build_command` distinguishes creating a
-    conversation from resuming one.
+    `(plan_name, stage_name, role, index)`: an existing entry is reused
+    (`new_session=False` -- the id already names an existing conversation,
+    including `claude`'s, whose own creating dispatch already happened the
+    one time it was warmed) ONLY when its stored `tool`/`model` still match
+    this dispatch's own `model.adapter`/`_spec(model)`. A caller that
+    re-runs the same command with a different `--dev`/`--review`/etc. (a
+    burned-out provider, an operator override) resolves to a different
+    tool or spec than the entry a prior run warmed under the old one; that
+    entry's `session_id` names a conversation on the OLD tool, and handing
+    it to the new tool's `build_command` asks that tool to resume a
+    conversation it never created -- observed directly as three straight
+    `No conversation found with session ID: ...` failures and an
+    `INCONCLUSIVE` abort. A mismatched entry is therefore treated exactly
+    like a missing one: warmed fresh below, and the stale entry is
+    overwritten by the `save_session()` call that follows.
+
+    A missing (or mismatched) entry is warmed through `warm_fn`
+    (`warmup.warm` by default, which itself returns a locally generated id
+    with no dispatch at all for `claude` -- `provider.warmup_required` is
+    `False`), and the result is saved before being handed back.
+    `new_session` is `True` only then, and only for `claude`: the one tool
+    whose `build_command` distinguishes creating a conversation from
+    resuming one.
 
     A warmup failure is returned UNCHANGED as the `WarmupOutcome` `warm_fn`
     produced -- never classified as one of `DispatchKind`'s three dispatch
@@ -462,7 +483,7 @@ def resolve_session(
         return SessionResolution()
 
     existing = session_store.load_session(workdir, plan_name, stage_name, role, index, half=half)
-    if existing is not None:
+    if existing is not None and existing.get("tool") == model.adapter and existing.get("model") == _spec(model):
         return SessionResolution(session_id=existing["session_id"], new_session=False)
 
     warm = warm_fn or warmup.warm

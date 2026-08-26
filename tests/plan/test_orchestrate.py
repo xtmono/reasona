@@ -1109,7 +1109,9 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
 
     def fake_warm(*, model, workdir, log_path):
         warm_calls.append({"model": model, "workdir": workdir})
-        return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:m:high", session_id="sess-dev")
+        return warmup_mod.WarmupOutcome(
+            ok=True, tool=model.adapter, spec=f"{model.adapter}:{model.model}:{model.effort}", session_id="sess-dev",
+        )
 
     monkeypatch.setattr(warmup_mod, "warm", fake_warm)
 
@@ -1284,7 +1286,8 @@ def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_
     def fake_warm(*, model, workdir, log_path):
         warm_cwds.append(Path(workdir))
         return warmup_mod.WarmupOutcome(
-            ok=True, tool=model.adapter, spec="codex:m:high", session_id=f"sess-{len(warm_cwds)}",
+            ok=True, tool=model.adapter, spec=f"{model.adapter}:{model.model}:{model.effort}",
+            session_id=f"sess-{len(warm_cwds)}",
         )
 
     monkeypatch.setattr(warmup_mod, "warm", fake_warm)
@@ -1386,7 +1389,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
 
     def fake_warm(*, model, workdir, log_path):
         warm_calls.append(1)
-        return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:m:high", session_id="sess-dev")
+        return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:opus:high", session_id="sess-dev")
 
     monkeypatch.setattr(warmup_mod, "warm", fake_warm)
 

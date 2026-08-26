@@ -923,8 +923,13 @@ def _warm_stub(outcomes):
     return _warm
 
 
-def _outcome(*, session_id="sess-1", tool="codex", ok=True, **kwargs):
-    return warmup.WarmupOutcome(ok=ok, tool=tool, spec=f"{tool}:m:high", session_id=session_id, **kwargs)
+def _outcome(*, session_id="sess-1", tool="codex", model="opus", effort="high", ok=True, **kwargs):
+    """`spec` mirrors `_model()`'s own defaults (`model="opus"`,
+    `effort="high"`) so a scripted outcome's stored spec matches what
+    `resolve_session()` computes from the `_model(adapter=tool)` a test
+    dispatches with, unless a test overrides `model`/`effort` to exercise
+    the mismatch path on purpose."""
+    return warmup.WarmupOutcome(ok=ok, tool=tool, spec=f"{tool}:{model}:{effort}", session_id=session_id, **kwargs)
 
 
 def test_resolve_session_warms_once_and_stores_the_id(tmp_path):
@@ -958,6 +963,56 @@ def test_resolve_session_reuses_a_stored_id_with_no_warmup(tmp_path):
     assert second.session_id == first.session_id == "sess-1"
     assert second.new_session is False
     assert len(warm.calls) == 1  # warmed once on the first call, reused on the second
+
+
+def test_resolve_session_warms_fresh_when_the_stored_entry_is_a_different_tool(tmp_path):
+    """A prior run stored a session warmed under `codex`; this call resolves
+    the same role/index against `claude` instead (an operator switching
+    `--review` mid-plan after `codex` ran out of credits). The stored entry
+    must not be handed to `claude`'s `build_command` -- that tool never
+    created the conversation the stored id names, which is exactly the
+    observed `No conversation found with session ID: ...` failure a
+    same-tool reuse produces."""
+    warm = _warm_stub([_outcome(tool="codex", session_id="sess-codex"), _outcome(tool="claude", session_id="sess-claude")])
+    first = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    second = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
+    )
+    assert first.session_id == "sess-codex"
+    assert second.session_id == "sess-claude"
+    assert len(warm.calls) == 2  # a mismatched entry warms fresh instead of resuming
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1)
+    assert stored["session_id"] == "sess-claude"
+    assert stored["tool"] == "claude"
+
+
+def test_resolve_session_warms_fresh_when_the_stored_entry_is_the_same_tool_different_model(tmp_path):
+    """Same tool, different resolved model/effort (e.g. `--review
+    claude:sonnet:high` after a prior `claude:opus:high` run) is the same
+    hazard as a different tool -- the stored id names a conversation
+    warmed under the OLD model, not this one."""
+    warm = _warm_stub([
+        _outcome(tool="claude", model="opus", session_id="sess-opus"),
+        _outcome(tool="claude", model="sonnet", session_id="sess-sonnet"),
+    ])
+    dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="reviewer", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    second = dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="reviewer", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
+    )
+    assert second.session_id == "sess-sonnet"
+    assert len(warm.calls) == 2
 
 
 def test_resolve_session_second_reviewer_index_warms_its_own(tmp_path):
@@ -1090,7 +1145,7 @@ def test_resolve_session_after_a_driver_restart_reuses_the_stored_id_rather_than
     # store on disk.
     session_store.save_session(
         tmp_path, "plan", "pr-1", "reviewer", 1, "sess-from-before-restart",
-        tool="codex", model="codex:m:high", warmed_at="2026-08-25T00:00:00Z",
+        tool="codex", model="codex:opus:high", warmed_at="2026-08-25T00:00:00Z",
     )
     warm = _warm_stub([])  # must never be called
     result = dispatch.resolve_session(

@@ -9,7 +9,7 @@ auto-generated (don't hand-edit those — they get overwritten).
 |---|---|---|
 | Python | >= 3.12 | `python3 --version` |
 | Agent CLI(s) | whichever tool each role's model resolves to (`claude`, `codex`, `agy`, `cursor`, `opencode`, `omp`, `ocr`), installed and authenticated | run that CLI directly once |
-| `gh` CLI | only for `--ship`/`--merge` | `gh auth status` |
+| `gh` CLI | needed by `run-plan` unless run with `--no-ship` | `gh auth status` |
 
 ```bash
 uv pip install -e .        # or the published reasona
@@ -353,16 +353,19 @@ scan -> ship_gate. It stops there by default.
 reasona run-plan docs/plans/<plan>.md --workdir <repo>
 ```
 
-**PR creation and merge are opt-in**, not automatic:
+**PR creation and merge run by default** -- shipping a passing plan the
+whole way to a merged PR is run-plan's own point:
 
 ```bash
-reasona run-plan docs/plans/<plan>.md --workdir <repo> --ship   # + opens a PR, watches CI/bots
-reasona run-plan docs/plans/<plan>.md --workdir <repo> --merge  # + squash-merges it
+reasona run-plan docs/plans/<plan>.md --workdir <repo>              # ships and merges
+reasona run-plan docs/plans/<plan>.md --workdir <repo> --no-merge   # open the PR, stop before merging
+reasona run-plan docs/plans/<plan>.md --workdir <repo> --no-ship    # stop at the review/scan verdict
 ```
 
-They default to off on purpose: opening a real PR and squash-merging it are
-outward-facing, hard-to-undo actions on the target repo's real GitHub
-state. `--ship` runs `gh_pr.py` (issue creation, structural title/body
+Opening a real PR and squash-merging it are outward-facing, hard-to-undo
+actions on the target repo's real GitHub state, so opt OUT explicitly
+(`--no-ship`/`--no-merge`) when that is not what you want. `--ship` runs
+`gh_pr.py` (issue creation, structural title/body
 validation and repair) then `gh_review.py` (CI/compliance/bugbot watching
 with an auto-fix loop) -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
 docs/ARCHITECTURE.md §3.12/§3.13. `--gh-review-max-wait SECONDS` (default

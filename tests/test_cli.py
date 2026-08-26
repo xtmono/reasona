@@ -73,10 +73,10 @@ def _shipped_result():
     return PlanRunResult(outcomes=[UnitOutcome(stage_name="pr-1", profile="rust-dev", status="shipped", reason="ok")])
 
 
-def test_run_plan_defaults_to_no_ship_and_no_merge(tmp_path, monkeypatch):
-    """PR creation and merge are opt-in -- opening a real PR and
-    squash-merging it are outward-facing, hard-to-undo actions, so nothing
-    reaches gh by default."""
+def test_run_plan_defaults_to_ship_and_merge(tmp_path, monkeypatch):
+    """PR creation and merge are on by default -- shipping a passing plan
+    the whole way to a merged PR is run-plan's own point; --no-ship/--no-merge
+    opt OUT for the cases that want a preview or a hand-reviewed PR."""
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
@@ -91,10 +91,10 @@ def test_run_plan_defaults_to_no_ship_and_no_merge(tmp_path, monkeypatch):
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
-    assert seen == {"ship": False, "merge": False}
+    assert seen == {"ship": True, "merge": True}
 
 
-def test_run_plan_ship_opts_in_and_stops_at_the_open_pr(tmp_path, monkeypatch):
+def test_run_plan_no_merge_stops_at_the_open_pr(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
@@ -107,12 +107,12 @@ def test_run_plan_ship_opts_in_and_stops_at_the_open_pr(tmp_path, monkeypatch):
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--ship"])
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--no-merge"])
     assert rc == 0
     assert seen == {"ship": True, "merge": False}
 
 
-def test_run_plan_merge_implies_ship(tmp_path, monkeypatch):
+def test_run_plan_no_ship_also_disables_merge(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
@@ -125,10 +125,11 @@ def test_run_plan_merge_implies_ship(tmp_path, monkeypatch):
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    # --merge alone (no --ship) must still ship, since merge requires it
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--merge"])
+    # --no-ship alone (no --no-merge) must still disable merge -- merging
+    # requires the ship stage that just got turned off.
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--no-ship"])
     assert rc == 0
-    assert seen == {"ship": True, "merge": True}
+    assert seen == {"ship": False, "merge": False}
 
 
 def test_run_plan_from_pr_reaches_orchestrate(tmp_path, monkeypatch):

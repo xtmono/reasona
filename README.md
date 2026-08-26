@@ -38,20 +38,21 @@ installed and authenticated (`claude`, `codex`, etc.), the same as running
 it by hand.
 
 **Run a plan** (per unit: its own worktree → cycle-0 → review → scan →
-ship_gate verdict -- stops there, no PR):
+ship_gate verdict → PR → CI/bot watch → squash-merge):
 ```bash
 reasona run-plan docs/plans/<plan>.md --workdir .
 ```
 
-**PR creation and merge are opt-in, not automatic.** `--ship` opens a real
-PR (issue creation, structural title/body validation+repair, then CI/bot
-watching with an auto-fix loop -- ports of dev-ralf's `/gh-pr`/`/gh-review`,
-see `docs/ARCHITECTURE.md` §3.12/§3.13) and `--merge` squash-merges it once
-that settles -- both outward-facing, hard-to-undo actions on the target
-repo's real GitHub state, so ask for them explicitly:
+**PR creation and merge run by default.** Shipping a passing plan the whole
+way to a merged PR is run-plan's own point: it opens a real PR (issue
+creation, structural title/body validation+repair, then CI/bot watching
+with an auto-fix loop -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
+`docs/ARCHITECTURE.md` §3.12/§3.13) and squash-merges it once that settles
+-- both outward-facing, hard-to-undo actions on the target repo's real
+GitHub state, so opt OUT explicitly when that is not what you want:
 ```bash
-reasona run-plan docs/plans/<plan>.md --workdir . --ship    # + opens a PR, watches CI/bots
-reasona run-plan docs/plans/<plan>.md --workdir . --merge   # + squash-merges it
+reasona run-plan docs/plans/<plan>.md --workdir . --no-merge  # open the PR, stop before merging
+reasona run-plan docs/plans/<plan>.md --workdir . --no-ship   # stop at the review/scan verdict, no PR
 ```
 
 **Interrupted partway (network failure, killed process)? Just run the exact
@@ -240,8 +241,8 @@ than attempting it), and gives every unit its own git worktree from before
 cycle-0 even runs. Progress is recorded in a ledger (`reasona/
 ledger.py`) as each unit ships, so a re-run after an interruption resumes
 at the first not-yet-shipped unit automatically -- no flags needed for the
-common case. `--ship`/`--merge` opt IN to PR creation and squash-merge
-(both off by default -- see the PR caveat above); `--from-pr`/`--skip-dev`
+common case. `--no-ship`/`--no-merge` opt OUT of PR creation and squash-merge
+(both on by default -- see the PR caveat above); `--from-pr`/`--skip-dev`
 manually override the ledger, and `--restart` clears it. Design rationale
 for each of these choices, plus how a role is dispatched
 (`reasona/agent/dispatch.py`, no batch engine or server), the

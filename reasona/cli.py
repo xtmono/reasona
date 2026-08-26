@@ -33,11 +33,11 @@ The real model resolution happens per-dispatch (`reasona.orchestrate`,
 dev-0 -> review -> scan -> ship_gate, in dependency order
 (`reasona.orchestrate`; see its own module docstring on why cycle-0 is
 dispatched per unit, into that unit's worktree, rather than for the whole
-plan up front). It stops there by default -- no PR, no merge. `--ship` opts
-IN to the final stage (gh-pr, gh-review, squash-message guard; stops at an
-open PR); `--merge` opts IN further to squash-merging it. Both default to
-off: opening a real PR and squash-merging it are outward-facing, hard to
-undo actions, not something to run unattended by default. `--skip-dev`
+plan up front), then the final stage (gh-pr, gh-review, squash-message
+guard) and a squash-merge, both on by default -- shipping a passing plan
+the whole way to a merged PR is run-plan's own point. `--no-ship` opts OUT
+of the final stage entirely (stops at the review/scan verdict, no PR);
+`--no-merge` opts OUT of just the merge (stops at an open PR). `--skip-dev`
 opts out of cycle-0 dispatch for every unit, for the rare case a unit's
 worktree/cycle-0 was already set up by hand.
 """
@@ -261,8 +261,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             job=args.job,
             base=args.base,
             head=args.head,
-            ship=args.ship or args.merge,
-            merge=args.merge,
+            ship=not args.no_ship,
+            merge=not args.no_ship and not args.no_merge,
             from_pr=args.from_pr,
             resume=not args.restart,
             skip_dev=args.skip_dev,
@@ -459,21 +459,21 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_run.add_argument(
-        "--ship", action="store_true",
+        "--no-ship", action="store_true",
         help=(
-            "Run the final stage after a passing review: sync-main, conditional final "
-            "audit, ship_gate, gh-pr (issue + PR, structural validation and repair), "
-            "gh-review (CI/bot watch and auto-fix). Stops at an open PR unless --merge "
-            "is also given. Off by default -- opening a real PR is not something to run "
-            "unattended by default."
+            "Skip the final stage (sync-main, conditional final audit, ship_gate, "
+            "gh-pr, gh-review) and stop at the review/scan verdict's own preview "
+            "instead. --ship runs by default -- opening a real PR is run-plan's own "
+            "point; use this to preview a plan without touching GitHub. Implies "
+            "--no-merge."
         ),
     )
     p_run.add_argument(
-        "--merge", action="store_true",
+        "--no-merge", action="store_true",
         help=(
-            "Squash-merge the PR once it passes the up-to-date gate. Implies "
-            "--ship. Off by default: a squash-merge rewrites a real default "
-            "branch and is not something to discover after the fact."
+            "Stop at an open PR instead of squash-merging it once it passes the "
+            "up-to-date gate. Merging runs by default alongside --ship; use this "
+            "to review the PR by hand before merging."
         ),
     )
     p_run.add_argument(

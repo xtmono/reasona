@@ -48,7 +48,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import session_store, worktree
+from reasona import console, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -1222,6 +1222,7 @@ def run(
         )
 
     setup_warnings = setup(paths)
+    console.report(paths.plan_name, "run worktree ready" if _has_run_worktree(paths) else "setup complete")
 
     st = state_mod.load(paths.state_path) or state_mod.State(
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=max_cycles,
@@ -1244,12 +1245,14 @@ def run(
 
         while st.cycle < st.max_cycles:
             if st.phase == "review":
+                console.report(paths.plan_name, f"dispatching review cycle {st.cycle} ({len(reviewers)} reviewer(s))...")
                 escalated_keys = _effective_escalated_keys(paths, st)
                 review = review_all(
                     paths=paths, reviewers=reviewers, cycle=st.cycle,
                     prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
                 )
                 run_warnings.extend(review.warnings)
+                console.report(paths.plan_name, f"review cycle {st.cycle} verdict: {review.verdict}")
                 # PR 6: persisted (not just carried on `ReviewAllResult`) so
                 # a resumed run does not lose it -- report.py's outcome line
                 # reads this straight from `state.json`.
@@ -1278,6 +1281,7 @@ def run(
                 if review.verdict == "PASS":
                     st.phase = "final"
                     state_mod.save(st, paths.state_path)
+                    console.report(paths.plan_name, "review PASS -- entering final-audit phase")
                     continue
 
                 blocking = _tag_recurrence(paths, review.blocking, escalated_keys)
@@ -1290,22 +1294,27 @@ def run(
                     st.codedepth_deferred = True
                 st.last_blocking = _findings_to_desc_lines(blocking)
                 blocking_with_advisories = blocking + _advisory_findings(paths)
+                console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (cycle {st.cycle})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories)
                 _record_escalations(st, dr.escalated)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
                 state_mod.save(st, paths.state_path)
+                console.report(paths.plan_name, f"review cycle {st.cycle} checkpointed" + (" (escalated)" if dr.escalated else ""))
             else:  # phase == "final"
                 st.final_pass += 1
+                console.report(paths.plan_name, f"dispatching final-audit pass {st.final_pass}...")
                 prior = ReviewResult(verdict=st.final_last_verdict, blocking=st.final_last_blocking) if st.final_last_verdict else None
                 fr, final_warnings = final_review(paths=paths, final_model=final_model, pass_number=st.final_pass, prior=prior, dev_changes=st.dev_last_changes or None)
                 run_warnings.extend(final_warnings)
                 st.final_last_verdict = fr.verdict
                 st.final_last_blocking = fr.blocking
                 st.verdict = fr.verdict
+                console.report(paths.plan_name, f"final-audit pass {st.final_pass} verdict: {fr.verdict}")
                 if fr.verdict == "PASS":
                     state_mod.save(st, paths.state_path)
                     _finish_converged(paths)
+                    console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
                     return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
 
                 escalated_keys = _effective_escalated_keys(paths, st)
@@ -1314,17 +1323,20 @@ def run(
                 blocking = _tag_recurrence(paths, parsed, escalated_keys)
                 st.last_blocking = _findings_to_desc_lines(blocking)
                 blocking_with_advisories = blocking + _advisory_findings(paths)
+                console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (final-audit pass {st.final_pass})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, from_final_review=True)
                 _record_escalations(st, dr.escalated)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
                 if dr.scope == "substantive":
                     st.phase = "review"
+                    console.report(paths.plan_name, "substantive fix during final-audit -- back to review phase")
                 # mechanical (or n/a) -> stays "final": re-invoke on the
                 # SAME pass counter's own confirm+regression mode, skipping
                 # the review phase entirely (SKILL.md FINAL_REVIEW).
                 state_mod.save(st, paths.state_path)
 
+        console.report(paths.plan_name, f"INCOMPLETE -- max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}")
         return RunResult(
             outcome="INCOMPLETE", cycles=st.cycle, final_verdict=st.verdict or None,
             remaining_blocking=st.last_blocking, reason=f"max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}",
@@ -1332,6 +1344,7 @@ def run(
         )
     except AbortRun as e:
         state_mod.save(st, paths.state_path)
+        console.report(paths.plan_name, f"ABORT -- {str(e)[:160]}")
         return RunResult(
             outcome="ABORT", cycles=st.cycle, reason=str(e), remaining_blocking=st.last_blocking,
             warnings=run_warnings, paths=paths, worktree_path=_kept_worktree_path(paths), **result_kwargs,

@@ -88,3 +88,63 @@ def test_unknown_path_is_404(server_url):
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(server_url + "nope")
     assert exc_info.value.code == 404
+
+
+# ---- mode="make-plan" -- the single dev<->review loop, no PR units --------
+
+
+@pytest.fixture
+def make_plan_server_url(tmp_path):
+    """Same shape as `server_url`, but serving `mode="make-plan"` against a
+    DRAFT plan document with no PR units at all -- the plan text is never
+    parsed in this mode, so it need not even be manifest-shaped."""
+    started = threading.Event()
+    holder = {}
+
+    def target():
+        import reasona.dashboard_server as mod
+        from http.server import ThreadingHTTPServer
+
+        orig = ThreadingHTTPServer
+
+        class RecordingServer(orig):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                holder["server"] = self
+                started.set()
+
+        mod.ThreadingHTTPServer = RecordingServer
+        try:
+            run_dashboard(tmp_path, "draft", "# just a draft\n", host="127.0.0.1", port=0, open_browser=False, mode="make-plan")
+        finally:
+            mod.ThreadingHTTPServer = orig
+
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    started.wait(timeout=5)
+    server = holder["server"]
+    yield f"http://127.0.0.1:{server.server_port}/"
+    server.shutdown()
+    t.join(timeout=5)
+
+
+def test_make_plan_mode_serves_make_plan_state(make_plan_server_url):
+    with urllib.request.urlopen(make_plan_server_url + "api/state") as resp:
+        data = json.loads(resp.read())
+    assert data["mode"] == "make-plan"
+    assert data["plan_name"] == "draft"
+    assert data["started"] is False
+
+
+def test_make_plan_mode_reflects_a_live_state_json(tmp_path, make_plan_server_url):
+    from reasona.plan import state as plan_state
+
+    rundir = tmp_path / ".reasona" / "log" / "plan" / "draft"
+    st = plan_state.State(plan_file="draft.md", repo_root=str(tmp_path), plan_name="draft", max_cycles=8, cycle=3, phase="final", verdict="PASS")
+    plan_state.save(st, rundir / "state.json")
+
+    with urllib.request.urlopen(make_plan_server_url + "api/state") as resp:
+        data = json.loads(resp.read())
+    assert data["started"] is True
+    assert data["cycle"] == 3
+    assert data["phase"] == "final"

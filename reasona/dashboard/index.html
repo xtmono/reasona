@@ -87,6 +87,36 @@
   #log .line .t { color: var(--dim); margin-right: 6px; }
   #log .line .u { color: var(--running); margin-right: 4px; }
   #empty-state { margin: auto; color: var(--dim); text-align: center; }
+
+  /* make-plan mode -- one converging loop instead of a PR graph */
+  #loop { padding: 20px; overflow: auto; }
+  .stat-row { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 20px; }
+  .stat-card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 16px; min-width: 120px;
+  }
+  .stat-card .label { color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+  .stat-card .value { font-size: 20px; font-weight: 700; margin-top: 2px; }
+  .stat-card .value.small { font-size: 14px; }
+  .reviewer-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
+  .reviewer-chip {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 10px; font-size: 11.5px; display: flex; align-items: center; gap: 6px;
+  }
+  #timeline-wrap h2, #loop h2 { font-size: 13px; margin: 0 0 10px; }
+  #timeline { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cycle-chip {
+    width: 56px; height: 56px; border-radius: 8px; border: 1.5px solid var(--border);
+    background: var(--panel); display: flex; flex-direction: column; align-items: center;
+    justify-content: center; font-size: 10px; gap: 2px;
+  }
+  .cycle-chip .n { font-weight: 700; font-size: 13px; }
+  .cycle-chip.pass { border-color: var(--shipped); box-shadow: 0 0 10px -3px var(--shipped); }
+  .cycle-chip.fail { border-color: var(--failed); }
+  .cycle-chip.final { background: #1c2130; }
+  .kv-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; }
+  .kv-list li { padding: 4px 0; border-bottom: 1px dotted rgba(255,255,255,.06); word-break: break-word; }
+  .section-title { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 4px; }
 </style>
 </head>
 <body>
@@ -97,7 +127,10 @@
     <span class="clock" id="clock"></span>
   </header>
   <div id="main">
-    <div id="graph-wrap"><div id="graph"><svg id="edges"></svg></div></div>
+    <div id="graph-wrap">
+      <div id="graph"><svg id="edges"></svg></div>
+      <div id="loop" style="display:none"></div>
+    </div>
     <div id="side">
       <div id="detail"><div class="empty">Click a unit for details.</div></div>
       <div id="log-wrap">
@@ -200,6 +233,8 @@ function layout(units) {
 function render(data) {
   document.getElementById("plan-name").textContent = data.plan_name;
   document.getElementById("clock").textContent = fmtClock(new Date());
+  document.getElementById("graph").style.display = "";
+  document.getElementById("loop").style.display = "none";
 
   const units = data.units;
   if (!units.length) return;
@@ -277,6 +312,92 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
+// ---- make-plan mode -- one converging dev<->review loop, no PR graph ----
+
+let prevMakePlan = null;
+
+function verdictClass(v) {
+  if (v === "PASS") return "pass";
+  if (v === "FAIL") return "fail";
+  return "";
+}
+
+function diffAndLogMakePlan(prev, data) {
+  if (!prev) {
+    logLine(data.plan_name, data.started ? `resumed at cycle ${data.cycle} (${data.phase})` : "run starting...");
+    return;
+  }
+  if (prev.phase !== data.phase) {
+    logLine(data.plan_name, `entered ${data.phase} phase`);
+  } else if (prev.cycle !== data.cycle) {
+    logLine(data.plan_name, `cycle ${data.cycle} checkpointed (${data.phase}, verdict ${data.verdict || "-"})`);
+  } else if (prev.final_pass !== data.final_pass) {
+    logLine(data.plan_name, `final-audit pass ${data.final_pass}`);
+  } else if (prev.verdict !== data.verdict && data.verdict) {
+    logLine(data.plan_name, `verdict: ${data.verdict}`);
+  } else if (prev.escalated_keys.length !== data.escalated_keys.length) {
+    logLine(data.plan_name, `escalated (${data.escalated_keys.length} total)`);
+  }
+}
+
+function renderMakePlan(data) {
+  document.getElementById("plan-name").textContent = data.plan_name;
+  document.getElementById("clock").textContent = fmtClock(new Date());
+  document.getElementById("graph").style.display = "none";
+  const loop = document.getElementById("loop");
+  loop.style.display = "block";
+
+  if (!data.started) {
+    loop.innerHTML = `<div id="empty-state">No make-plan run recorded yet for "${escapeHtml(data.plan_name)}".</div>`;
+    return;
+  }
+
+  const timeline = data.timeline.map(c => {
+    const cls = c.phase === "final" ? "final" : "";
+    return `<div class="cycle-chip ${cls} ${verdictClass(c.verdict)}" title="cycle ${c.cycle} (${c.phase}): ${c.verdict}, ${c.blocking_count} blocking">
+      <div class="n">c${c.cycle}</div>
+      <div>${c.phase === "final" ? "final" : "review"}</div>
+    </div>`;
+  }).join("");
+
+  const reviewers = data.reviewer_prior.map((r, i) => {
+    const v = r ? r.verdict : "-";
+    return `<div class="reviewer-chip">
+      <span class="badge ${verdictClass(v) === "pass" ? "shipped" : (verdictClass(v) === "fail" ? "failed" : "pending")}">${v}</span>
+      reviewer ${i + 1}${r && r.blocking && r.blocking.length ? ` (${r.blocking.length} blocking)` : ""}
+    </div>`;
+  }).join("") || `<span class="dim" style="color:var(--dim)">no reviewers resolved yet</span>`;
+
+  const kv = (items) => items.length
+    ? `<ul class="kv-list">${items.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`
+    : `<div class="empty" style="color:var(--dim)">(none)</div>`;
+
+  loop.innerHTML = `
+    <div class="stat-row">
+      <div class="stat-card"><div class="label">cycle</div><div class="value">${data.cycle} / ${data.max_cycles}</div></div>
+      <div class="stat-card"><div class="label">phase</div><div class="value small">${data.phase || "-"}</div></div>
+      <div class="stat-card"><div class="label">verdict</div><div class="value small"><span class="badge ${verdictClass(data.verdict) === "pass" ? "shipped" : (verdictClass(data.verdict) === "fail" ? "failed" : "pending")}">${data.verdict || "-"}</span></div></div>
+      <div class="stat-card"><div class="label">final-audit passes</div><div class="value">${data.final_pass}</div></div>
+      <div class="stat-card"><div class="label">escalated keys</div><div class="value">${data.escalated_keys.length}</div></div>
+    </div>
+
+    <h2>Reviewers</h2>
+    <div class="reviewer-row">${reviewers}</div>
+
+    <div id="timeline-wrap">
+      <h2>Cycle timeline</h2>
+      <div id="timeline">${timeline || '<span style="color:var(--dim)">no cycles recorded yet</span>'}</div>
+    </div>
+
+    <div class="section-title">Current blocking</div>
+    ${kv(data.last_blocking)}
+    <div class="section-title">Escalated keys</div>
+    ${kv(data.escalated_keys)}
+    <div class="section-title">Unaddressed non-blocking</div>
+    ${kv(data.unaddressed_non_blocking)}
+  `;
+}
+
 let lastData = null;
 
 async function poll() {
@@ -284,14 +405,20 @@ async function poll() {
     const res = await fetch("/api/state", {cache: "no-store"});
     const data = await res.json();
     if (data.error) throw new Error(data.error);
-    const byIndex = {};
-    for (const u of data.units) {
-      byIndex[u.index] = u;
-      diffAndLog(prevByIndex[u.index], u);
+    if (data.mode === "make-plan") {
+      diffAndLogMakePlan(prevMakePlan, data);
+      prevMakePlan = data;
+      renderMakePlan(data);
+    } else {
+      const byIndex = {};
+      for (const u of data.units) {
+        byIndex[u.index] = u;
+        diffAndLog(prevByIndex[u.index], u);
+      }
+      prevByIndex = byIndex;
+      lastData = data;
+      render(data);
     }
-    prevByIndex = byIndex;
-    lastData = data;
-    render(data);
   } catch (e) {
     document.getElementById("clock").textContent = "disconnected";
   } finally {

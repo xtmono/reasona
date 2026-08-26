@@ -1,5 +1,7 @@
 from reasona import ledger
-from reasona.dashboard_state import collect_state
+from reasona.dashboard_state import collect_make_plan_state, collect_state
+from reasona.plan import finding_key
+from reasona.plan import state as plan_state
 
 PLAN = """\
 ---
@@ -108,3 +110,71 @@ def test_collect_state_surfaces_pr_url_and_issue_number(tmp_path):
     unit = next(u for u in state["units"] if u["index"] == "1")
     assert unit["pr_url"] == "https://github.com/x/y/pull/9"
     assert unit["issue_number"] == 42
+
+
+def test_collect_state_tags_its_own_mode(tmp_path):
+    assert collect_state(tmp_path, "sample", PLAN)["mode"] == "run-plan"
+
+
+# ---- collect_make_plan_state -- the single dev<->review loop, no PR graph ---
+
+
+def _rundir(workdir):
+    return workdir / ".reasona" / "log" / "plan" / "draft"
+
+
+def test_collect_make_plan_state_reports_not_started_before_any_run(tmp_path):
+    state = collect_make_plan_state(tmp_path, "draft")
+    assert state["mode"] == "make-plan"
+    assert state["plan_name"] == "draft"
+    assert state["started"] is False
+    assert state["cycle"] == 0
+    assert state["timeline"] == []
+
+
+def test_collect_make_plan_state_reflects_a_live_state_json(tmp_path):
+    rundir = _rundir(tmp_path)
+    st = plan_state.State(
+        plan_file="draft.md", repo_root=str(tmp_path), plan_name="draft", max_cycles=8,
+        cycle=2, phase="review", verdict="FAIL",
+        escalated_keys=["k1"], unaddressed_non_blocking=["nit: rename x"],
+        last_blocking=["fix the thing"],
+    )
+    plan_state.save(st, rundir / "state.json")
+
+    state = collect_make_plan_state(tmp_path, "draft")
+    assert state["started"] is True
+    assert state["cycle"] == 2
+    assert state["phase"] == "review"
+    assert state["verdict"] == "FAIL"
+    assert state["escalated_keys"] == ["k1"]
+    assert state["unaddressed_non_blocking"] == ["nit: rename x"]
+    assert state["last_blocking"] == ["fix the thing"]
+
+
+def test_collect_make_plan_state_reads_the_cycles_jsonl_tail(tmp_path):
+    rundir = _rundir(tmp_path)
+    cycles_path = rundir / "cycles.jsonl"
+    finding_key.append_cycle(
+        "draft.md", str(cycles_path), 0, "review", "FAIL",
+        [{"ref": "PR 1", "desc": "missing test coverage for the happy path"}],
+    )
+    finding_key.append_cycle("draft.md", str(cycles_path), 1, "final", "PASS", [])
+
+    state = collect_make_plan_state(tmp_path, "draft")
+    assert [c["cycle"] for c in state["timeline"]] == [0, 1]
+    assert state["timeline"][0]["phase"] == "review"
+    assert state["timeline"][0]["verdict"] == "FAIL"
+    assert state["timeline"][0]["blocking_count"] == 1
+    assert state["timeline"][1]["verdict"] == "PASS"
+    assert state["timeline"][1]["blocking_count"] == 0
+
+
+def test_collect_make_plan_state_skips_malformed_cycles_lines(tmp_path):
+    rundir = _rundir(tmp_path)
+    cycles_path = rundir / "cycles.jsonl"
+    cycles_path.parent.mkdir(parents=True, exist_ok=True)
+    cycles_path.write_text("not json\n", encoding="utf-8")
+
+    state = collect_make_plan_state(tmp_path, "draft")
+    assert state["timeline"] == []

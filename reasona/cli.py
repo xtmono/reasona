@@ -248,15 +248,35 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _detect_dashboard_mode(plan_text: str, workdir: Path) -> str:
+    """`--mode auto`'s own detector: `run-plan`'s own `p_run` help text
+    calls its `plan_file` "manifest form" -- i.e. it declares its PR units
+    in `pr_units:` YAML frontmatter (`parse_manifest_units()`). A
+    `make-plan` DRAFT document -- authored before any of that exists yet
+    -- has none, since producing that frontmatter (via `compile-plan`,
+    downstream of a converged `make-plan` run) is the whole point of the
+    loop. `workdir` is unused here (both parsers are pure text parses) but
+    kept for symmetry with `resolve_plan_units()`'s own signature and in
+    case a future signal needs it.
+    """
+    from reasona.plan_compile import parse_manifest_units
+
+    units, errors = parse_manifest_units(plan_text)
+    return "run-plan" if units and not errors else "make-plan"
+
+
 def _cmd_dashboard(args: argparse.Namespace) -> int:
     from reasona.dashboard_server import run_dashboard
 
     workdir = _workdir(args)
     plan_text = Path(args.plan_file).read_text(encoding="utf-8")
     plan_name = Path(args.plan_file).stem
+    mode = args.mode
+    if mode == "auto":
+        mode = _detect_dashboard_mode(plan_text, workdir)
     run_dashboard(
         workdir, plan_name, plan_text,
-        host=args.host, port=args.port, open_browser=not args.no_open,
+        host=args.host, port=args.port, open_browser=not args.no_open, mode=mode,
     )
     return 0
 
@@ -283,8 +303,10 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     """`make-plan` -- the former standalone `reasona-plan run`, merged into
     this CLI. See `reasona.plan.orchestrate.run()`'s own docstring for
     the dev<->review(s)<->final-audit convergence loop this drives."""
+    from reasona import console
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
+    console.set_enabled(not args.quiet)
     workdir = _workdir(args)
     result = plan_orchestrate.run(
         args.plan_file, workdir=workdir,
@@ -418,10 +440,19 @@ def build_parser() -> argparse.ArgumentParser:
         "dashboard",
         help="Serve a live graph of a plan run's PR units in a browser",
     )
-    p_dashboard.add_argument("plan_file", help="Path to the plan document (manifest form)")
+    p_dashboard.add_argument("plan_file", help="Path to the plan document -- either a run-plan manifest or a make-plan DRAFT")
     p_dashboard.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
     p_dashboard.add_argument("--host", default="127.0.0.1")
     p_dashboard.add_argument("--port", type=int, default=8765)
+    p_dashboard.add_argument(
+        "--mode", choices=["auto", "run-plan", "make-plan"], default="auto",
+        help=(
+            "Which run this plan_file belongs to: run-plan's PR-unit graph "
+            "(.reasona/log/dev/<plan>/) or make-plan's single dev<->review "
+            "convergence loop (.reasona/log/plan/<plan>/). 'auto' (default) "
+            "detects by whether plan_file itself resolves any PR units."
+        ),
+    )
     p_dashboard.add_argument(
         "--no-open", action="store_true",
         help="Do not auto-open the browser -- just print the URL and serve.",
@@ -471,6 +502,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_make_plan.add_argument(
         "--restart", action="store_true",
         help="Clear state.json/cycles.jsonl/draft.orig.md and start over.",
+    )
+    p_make_plan.add_argument(
+        "--quiet", action="store_true",
+        help=(
+            "Suppress the per-cycle progress lines this prints to stderr as "
+            "the run's state changes (worktree ready, each review/final-audit "
+            "cycle dispatched and checkpointed, terminal outcome). On by "
+            "default, matching run-plan's own --quiet."
+        ),
     )
     p_make_plan.set_defaults(func=_cmd_make_plan)
 

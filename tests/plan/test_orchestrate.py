@@ -146,6 +146,31 @@ def test_converges_with_zero_cycles_when_everything_passes_immediately(tmp_path,
     assert result.cycles == 0
 
 
+def test_run_reports_progress_to_the_console_as_state_changes(tmp_path, monkeypatch, capsys):
+    """make-plan drove the same dev<->review loop as run-plan with NO
+    console output at all -- an operator watching a long `make-plan`
+    invocation saw nothing between start and the final `plan_report`
+    summary. `console.report()` calls threaded through `run()` fix that,
+    matching `run-plan`'s own per-unit progress lines."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+
+    err = capsys.readouterr().err
+    assert "[plan]" in err
+    assert "dispatching review cycle 0" in err
+    assert "review cycle 0 verdict: PASS" in err
+    assert "entering final-audit phase" in err
+    assert "converged" in err
+
+
 def test_run_never_touches_legacy_yaml(tmp_path, monkeypatch):
     """PR 7 (docs/plans/01-native-agent-provider.md) removes the
     legacy.yaml regen+sync `run()` used to do at the top of every run --

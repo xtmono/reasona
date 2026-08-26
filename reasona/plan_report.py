@@ -90,6 +90,7 @@ class ScopeReport:
     undeclared: dict[str, list[str]] = field(default_factory=dict)  # unit index -> paths
     undeclared_units: int = 0
     measured_units: int = 0
+    conflicts: dict[str, list[str]] = field(default_factory=dict)  # path -> stage_names
 
     @property
     def clean(self) -> bool:
@@ -161,6 +162,58 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     return report
 
 
+def _fold_touched_and_declared(outcome, touched_by, declared_by) -> list[str]:
+    """Fold one measured outcome's source-ext `changed_files` into
+    `touched_by` and its `unit.files` into `declared_by`, in place.
+
+    Shared by `cross_unit_conflicts()` (which owns its own walk over
+    `outcomes`) and `scope_divergence()` (which folds this into its own
+    existing per-unit walk instead of calling `cross_unit_conflicts()`
+    with the same `outcomes` a second time -- an iterator that is not a
+    list would already be exhausted by the first pass). Returns the
+    outcome's own `changed_files` list so callers that already need it
+    (the per-unit `undeclared` check) do not re-derive it.
+    """
+    tail = getattr(outcome, "tail", None)
+    changed = list(getattr(tail, "changed_files", []) or []) if tail else []
+    if not changed:
+        return changed
+    stage_name = outcome.stage_name
+    for path in changed:
+        if Path(path).suffix.lower() in _SOURCE_EXT:
+            touched_by.setdefault(path, set()).add(stage_name)
+    declared = set(getattr(getattr(outcome, "unit", None), "files", None) or [])
+    for path in declared:
+        declared_by.setdefault(path, set()).add(stage_name)
+    return changed
+
+
+def _filter_conflicts(touched_by, declared_by) -> dict[str, list[str]]:
+    return {
+        path: sorted(stage_names)
+        for path, stage_names in touched_by.items()
+        if len(stage_names) >= 2 and len(declared_by.get(path, set())) < 2
+    }
+
+
+def cross_unit_conflicts(outcomes) -> dict[str, list[str]]:
+    """Source files two or more PRs touched while fewer than two declared.
+
+    A path with 2+ touchers is exactly the case `check_plan.py`'s implicit
+    DAG edge (shared `files:` membership) has nothing to infer an edge
+    from unless at least two units' own `files:` name it -- see the
+    module's cross-PR design notes. `outcomes` is walked once, gating
+    both `touched_by` and `declared_by` on the same "did this unit record
+    `changed_files`" measurement `scope_divergence()` uses, so a unit that
+    never reached the merge step contributes to neither side.
+    """
+    touched_by: dict[str, set[str]] = {}
+    declared_by: dict[str, set[str]] = {}
+    for outcome in outcomes:
+        _fold_touched_and_declared(outcome, touched_by, declared_by)
+    return _filter_conflicts(touched_by, declared_by)
+
+
 def scope_divergence(outcomes) -> ScopeReport:
     """Source files each unit changed but never declared in its `files:`.
 
@@ -168,11 +221,18 @@ def scope_divergence(outcomes) -> ScopeReport:
     actually recorded `changed_files` are measured -- a unit that never
     reached the merge step has nothing to compare, and is counted out
     rather than silently reported clean.
+
+    `conflicts` is folded into this SAME walk (via `_fold_touched_and_
+    declared()`) rather than produced by a separate call to
+    `cross_unit_conflicts(outcomes)` after the loop -- `outcomes` may be a
+    one-shot iterator, and a second pass over an already-exhausted one
+    would silently report zero conflicts.
     """
     report = ScopeReport()
+    touched_by: dict[str, set[str]] = {}
+    declared_by: dict[str, set[str]] = {}
     for outcome in outcomes:
-        tail = getattr(outcome, "tail", None)
-        changed = list(getattr(tail, "changed_files", []) or []) if tail else []
+        changed = _fold_touched_and_declared(outcome, touched_by, declared_by)
         if not changed:
             continue
         report.measured_units += 1
@@ -184,6 +244,7 @@ def scope_divergence(outcomes) -> ScopeReport:
         if extra:
             report.undeclared[outcome.stage_name] = extra
             report.undeclared_units += 1
+    report.conflicts = _filter_conflicts(touched_by, declared_by)
     return report
 
 
@@ -217,6 +278,14 @@ def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -
         )
         for stage_name, paths in sorted(scope_report.undeclared.items()):
             lines.append(f"    {stage_name}: {', '.join(paths)}")
+
+    if scope_report.conflicts:
+        lines.append(
+            f"  conflict: {len(scope_report.conflicts)} source file(s) touched by 2+ PRs "
+            "while fewer than 2 declared them (the plan DAG could not have serialized these)"
+        )
+        for path, stage_names in sorted(scope_report.conflicts.items()):
+            lines.append(f"    {path}: {', '.join(stage_names)}")
 
     return "\n".join(lines)
 

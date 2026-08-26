@@ -5,6 +5,8 @@ parity re-check (docs/ARCHITECTURE.md §3.14.7). Ports dev-ralf's
 report and never block.
 """
 
+from types import SimpleNamespace
+
 from reasona import plan_report
 from reasona.final_phase import MERGED, TailResult
 from reasona.orchestrate import UnitOutcome
@@ -132,6 +134,95 @@ def test_a_unit_that_declared_nothing_reports_every_source_file_it_touched():
     assert r.undeclared["pr-1"] == ["src/a.py"]
 
 
+# --- cross-unit conflicts --------------------------------------------------
+
+def test_two_units_sharing_an_undeclared_path_is_a_conflict():
+    outcomes = [
+        _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    conflicts = plan_report.cross_unit_conflicts(outcomes)
+    assert conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
+
+
+def test_two_units_sharing_a_path_ONE_of_which_declared_it_is_still_a_conflict():
+    """Fewer than two declarers means the DAG could not have inferred the
+    edge -- one declarer is still not enough."""
+    outcomes = [
+        _outcome("pr-1", ["src/shared.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    conflicts = plan_report.cross_unit_conflicts(outcomes)
+    assert conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
+
+
+def test_two_units_sharing_a_path_BOTH_declared_is_not_a_conflict():
+    """Both units named the path in their own `files:` -- the DAG could
+    have inferred the edge from that, so this is not the gap being
+    reported."""
+    outcomes = [
+        _outcome("pr-1", ["src/shared.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/shared.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    assert plan_report.cross_unit_conflicts(outcomes) == {}
+
+
+def test_a_single_toucher_is_not_a_conflict_even_if_undeclared():
+    """Needs two touchers, not one -- a lone undeclared file is
+    `scope_divergence()`'s per-unit signal, not this cross-unit one."""
+    outcomes = [_outcome("pr-1", ["src/a.py"], ["src/a.py", "src/only.py"])]
+    assert plan_report.cross_unit_conflicts(outcomes) == {}
+
+
+def test_a_unit_with_no_changed_files_is_excluded_from_both_sides():
+    """A unit that never reached the merge step contributes to neither
+    `touched_by` nor `declared_by`, exactly as `scope_divergence()`
+    already excludes it from `measured_units`."""
+    never_merged = UnitOutcome(
+        stage_name="pr-1", profile="rust-dev", status="failed", reason="x",
+        unit=_unit(index="pr-1", files=["src/shared.py"]),
+    )
+    merged = _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"])
+    assert plan_report.cross_unit_conflicts([never_merged, merged]) == {}
+
+
+def test_a_non_source_extension_never_enters_touched_by():
+    outcomes = [
+        _outcome("pr-1", [], ["README.md"]),
+        _outcome("pr-2", [], ["README.md"]),
+    ]
+    assert plan_report.cross_unit_conflicts(outcomes) == {}
+
+
+def test_scope_divergence_populates_conflicts_from_a_one_shot_iterator():
+    """`scope_divergence()` must fold conflicts into its own single walk,
+    not call `cross_unit_conflicts(outcomes)` again afterwards -- a plain
+    `for outcome in outcomes` loop already exhausts a one-shot iterator, so
+    a second pass over the same `outcomes` argument would silently see
+    nothing and always report zero conflicts."""
+    outcomes = [
+        _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    r = plan_report.scope_divergence(iter(outcomes))
+    assert r.conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
+
+
+def test_scope_divergence_populates_conflicts_alongside_undeclared():
+    """A file can appear in BOTH reports at once -- each unit individually
+    under-declared it (the existing per-unit `undeclared` field), and
+    together they form a cross-unit conflict (the new `conflicts`
+    field)."""
+    outcomes = [
+        _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    r = plan_report.scope_divergence(outcomes)
+    assert r.undeclared["pr-1"] == ["src/shared.py"]
+    assert r.undeclared["pr-2"] == ["src/shared.py"]
+    assert r.conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
+
+
 # --- render / build -------------------------------------------------------
 
 def test_render_names_both_axes_when_clean(tmp_path):
@@ -154,9 +245,62 @@ def test_render_lists_the_offenders_when_not_clean(tmp_path):
     assert "src/b.py" in out
 
 
+def test_render_omits_the_conflict_line_when_conflicts_is_empty(tmp_path):
+    (tmp_path / "src.py").write_text("def foo_bar():\n    pass\n")
+    out = plan_report.render(
+        plan_report.completeness(tmp_path, [_unit(section="Add `foo_bar`.")]),
+        plan_report.scope_divergence([_outcome("pr-1", ["src/a.py"], ["src/a.py"])]),
+    )
+    assert "conflict:" not in out
+
+
+def test_render_scope_line_is_unchanged_when_conflicts_is_added_but_empty(tmp_path):
+    """The `conflicts` field is additive -- the existing `scope:` line's own
+    output must stay byte-for-byte the same whether or not `conflicts` is
+    populated elsewhere in the report."""
+    scope_report = plan_report.scope_divergence([_outcome("pr-1", ["src/a.py"], ["src/a.py"])])
+    completeness_report = plan_report.completeness(tmp_path, [])
+    scope_line = next(
+        ln for ln in plan_report.render(completeness_report, scope_report).splitlines()
+        if ln.startswith("  scope:")
+    )
+    assert scope_line == "  scope: 1 unit(s) measured, none touched an undeclared source file"
+
+
+def test_render_shows_a_conflict_line_naming_the_prs_and_path(tmp_path):
+    outcomes = [
+        _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/shared.py"]),
+        _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"]),
+    ]
+    out = plan_report.render(plan_report.completeness(tmp_path, []), plan_report.scope_divergence(outcomes))
+    lines = out.splitlines()
+    conflict_line = next(ln for ln in lines if ln.startswith("  conflict:"))
+    assert "1 source file(s) touched by 2+ PRs" in conflict_line
+    detail_line = next(ln for ln in lines if ln.startswith("    src/shared.py:"))
+    assert "pr-1" in detail_line and "pr-2" in detail_line
+
+
 def test_build_never_raises_even_on_a_broken_input(tmp_path):
     """This runs after every unit has already merged -- a reporting bug
     must not turn a finished run into a traceback."""
     out = plan_report.build(tmp_path, [object()], [object()])
     assert isinstance(out, str)
     assert out  # either a real report or a "skipped (...)" line, never an exception
+
+
+def test_build_catches_a_failure_confined_to_the_new_conflict_code_path(tmp_path):
+    """`completeness()` succeeds (well-formed `units`) and the pre-existing
+    `undeclared` check never touches `outcome.stage_name` (the touched path
+    is fully declared, so `extra` is empty) -- but conflict accumulation
+    needs `stage_name` unconditionally whenever `changed_files` is
+    non-empty. `build()`'s `except Exception` must still catch that
+    failure, exactly as it already catches one in the old per-unit path."""
+    (tmp_path / "src.py").write_text("def foo_bar():\n    pass\n")
+    units = [_unit(index="1", section="Add `foo_bar`.", files=["src/a.py"])]
+    broken_outcome = SimpleNamespace(
+        unit=SimpleNamespace(files=["src/a.py"]),
+        tail=SimpleNamespace(changed_files=["src/a.py"]),
+    )  # no stage_name -- old undeclared check never needs one here, new one does
+    out = plan_report.build(tmp_path, units, [broken_outcome])
+    assert isinstance(out, str)
+    assert out

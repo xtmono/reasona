@@ -71,6 +71,7 @@ _BODY_CHANGES_RE = re.compile(r"^## Changes\s*$", re.MULTILINE)
 _BODY_WHY_RE = re.compile(r"^## Why we need this\s*$", re.MULTILINE)
 _BODY_TEST_RE = re.compile(r"^## Test\s*$", re.MULTILINE)
 _BODY_PLAN_REF_RE = re.compile(r"^## Plan reference\s*$", re.MULTILINE)
+_BODY_CLOSES_LAST_LINE_RE = re.compile(r"^closes\s+#(?P<n>\d+)$", re.IGNORECASE)
 
 
 @dataclass
@@ -326,6 +327,9 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
 #: sections is the whole skeleton: this pipeline files an issue for work it has
 #: already done, so a separate requirements/scope split has nothing to hold.
 ISSUE_SECTIONS = ("배경", "변경 사항", "검증")
+_ISSUE_BACKGROUND_RE = re.compile(r"^## 배경\s*$", re.MULTILINE)
+_ISSUE_CHANGES_RE = re.compile(r"^## 변경 사항\s*$", re.MULTILINE)
+_ISSUE_TEST_RE = re.compile(r"^## 검증\s*$", re.MULTILINE)
 
 
 def build_issue_body(*, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
@@ -367,6 +371,32 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
     return "\n".join(out)
 
 
+def validate_issue_meta(*, body: str) -> list[str]:
+    """Independent re-derivation of `/gh-pr` SKILL.md §4's I2-I4 checks --
+    never consults `build_issue_body()`'s own logic, the same
+    `validate_pr_meta()` re-derives the PR body's rather than trusting it.
+    Returns the violated check codes, `[]` if clean.
+
+    **I1 (title grammar) is not re-derived here.** `run_gh_pr()` files the
+    issue under the exact same title string `validate_pr_meta()`'s P1-P3
+    already check for the PR (worker.md's own convention: an issue and the
+    PR that closes it share one title), so a second title check on the
+    issue would just repeat the PR's.
+
+    `_demote_headings()` guarantees an injected plan section's own heading
+    never collides with the skeleton's -- see its docstring -- so a match
+    here is always the real section header, not a false positive from
+    prose that happens to contain the same words."""
+    violations = []
+    if not _ISSUE_BACKGROUND_RE.search(body):
+        violations.append("I2")
+    if not _ISSUE_CHANGES_RE.search(body):
+        violations.append("I3")
+    if not _ISSUE_TEST_RE.search(body):
+        violations.append("I4")
+    return violations
+
+
 def _title_from_summary(summary: dict[str, str] | None) -> str | None:
     """Extract and sanitize an LLM-proposed `TITLE:` line, splitting `type:
     subject` the same way a caller building one by hand would, then reusing
@@ -388,7 +418,7 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
 
 
 def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P8 checks --
+    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P9 checks --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
     trusting it. Returns the violated check codes, `[]` if clean.
@@ -401,7 +431,15 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     THAT repository's history, not a preference either tool gets to make
     on its own. Only the header's presence is required; its content is not
     -- a PR with no plan behind it writes `none`, same as a real plan name
-    (`build_pr_body()`'s own fallback), so both pass."""
+    (`build_pr_body()`'s own fallback), so both pass.
+
+    **P9 (`Closes #N` is the LAST non-blank line) is independent of P4**
+    (`Closes #N` present, with the right N, ANYWHERE in the body) --
+    `build_pr_body()` always places it last by construction, but nothing
+    before this re-derived it, so a body assembled a different way (a
+    future caller, a hand-edited repair) could satisfy P4 while still
+    reading like a reference buried mid-description rather than the
+    closing line."""
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
@@ -420,6 +458,10 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
         violations.append("P7")
     if not _BODY_PLAN_REF_RE.search(body):
         violations.append("P8")
+    non_blank = [line.strip() for line in body.splitlines() if line.strip()]
+    last_m = _BODY_CLOSES_LAST_LINE_RE.match(non_blank[-1]) if non_blank else None
+    if not last_m or int(last_m.group("n")) != issue_num:
+        violations.append("P9")
     return violations
 
 
@@ -501,6 +543,26 @@ def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, s
     if not m:
         return None, f"could not parse issue number from gh output: {line[:200]!r}"
     return int(m.group(1)), "issue created"
+
+
+def repair_issue(
+    workdir: Path, *, issue_num: int, body: str, max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
+) -> tuple[bool, str]:
+    """Push the correctly-built body via `gh issue edit`, re-validating
+    after each attempt -- the issue-body analogue of `repair_pr()`, same
+    bound and same reason: still failing after `max_attempts` is reported
+    to the caller as `blocked`, not retried forever."""
+    violations: list[str] = []
+    for attempt in range(1, max_attempts + 1):
+        code, _, err = _shell.run(
+            ["gh", "issue", "edit", str(issue_num), "--body", body], workdir, timeout=60,
+        )
+        if code != 0:
+            return False, f"gh issue edit failed (attempt {attempt}): {err.strip()[:200]}"
+        violations = validate_issue_meta(body=body)
+        if not violations:
+            return True, f"repaired after {attempt} attempt(s)"
+    return False, f"issue-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
 
 
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
@@ -617,6 +679,14 @@ def run_gh_pr(
             return GhPrResult(passed=False, reason=issue_reason)
         if plan_name:
             ledger.mark_issue_created(workdir, plan_name, stage_name, issue_num)
+        issue_violations = validate_issue_meta(body=issue_body)
+        if issue_violations:
+            repaired, repair_reason = repair_issue(workdir, issue_num=issue_num, body=issue_body)
+            if not repaired:
+                return GhPrResult(
+                    passed=False, reason=f"issue-meta violation: {issue_violations}; {repair_reason}",
+                    issue_num=issue_num,
+                )
 
     branch, branch_reason = rename_branch_for_pr(workdir, issue_num=issue_num, subject=subject)
     if branch is None:

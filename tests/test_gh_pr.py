@@ -163,7 +163,7 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
 # --- validate_pr_meta (P1-P7) --------------------------------------------------
 
 def _valid_body(issue_num=1):
-    return "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
+    return "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n"
 
 
 def test_validate_pr_meta_clean_title_and_body():
@@ -210,7 +210,29 @@ def test_validate_pr_meta_p8_missing_plan_reference():
 def test_validate_pr_meta_p8_passes_with_a_none_plan_reference():
     """P8 only requires the header to exist -- a PR with no plan behind it
     writes `none` under it, same as a real plan name, and both pass."""
-    body = "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n"
+    assert gh_pr.validate_pr_meta(title="feat: x", body=_valid_body(), issue_num=1) == []
+
+
+def test_validate_pr_meta_p9_closes_not_the_last_line():
+    """`Closes #N` present and correct (P4 clean) is not enough -- P9 also
+    requires it to be the LAST non-blank line, so the body reads as a
+    description that ends by naming what it closes."""
+    body = (
+        "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n"
+        "## Test\nz\n\n## Plan reference\nnone\n"
+    )
+    v = gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1)
+    assert "P9" in v
+    assert "P4" not in v  # P4 (present, correct N) is satisfied independently of position
+
+
+def test_validate_pr_meta_p9_passes_when_closes_is_last():
+    body = _valid_body()
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == []
+
+
+def test_validate_pr_meta_p9_trailing_blank_lines_after_closes_are_ignored():
+    body = _valid_body() + "\n\n"
     assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == []
 
 
@@ -565,6 +587,50 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
     assert result.passed
 
 
+def test_run_gh_pr_repairs_a_broken_issue_body_and_still_passes(tmp_path, monkeypatch):
+    """`build_issue_body()` is deterministic and should not normally violate
+    I2-I4, but if `validate_issue_meta()` ever reports one (a `gh` mangling
+    the body in flight, say), `repair_issue()` should push a corrected
+    version rather than failing the unit outright -- the issue-body
+    analogue of the PR-body repair test above. `validate_issue_meta()` is
+    faked rather than `build_issue_body()`, matching that test's own
+    reasoning: a genuinely wrong body can't be fixed by re-pushing the
+    SAME wrong body, so this exercises the wiring (repair is attempted,
+    and a repair that succeeds lets the unit pass), not content recovery."""
+    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/7", "PR created"))
+
+    checks = []
+
+    def _fake_validate(*, body):
+        checks.append(1)
+        return ["I2"] if len(checks) == 1 else []
+
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", _fake_validate)
+
+    edits = []
+    calls = []
+
+    def _fake_run(cmd, workdir, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            edits.append(1)
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    assert edits == [1]
+    assert any(c[:3] == ["gh", "issue", "edit"] for c in calls)
+
+
 def _unit():
     from reasona.plan_compile import PRUnit
     return PRUnit(index="2", title="rayon 워크스페이스 의존성을 추가", unit_type="deps",
@@ -622,6 +688,47 @@ def test_issue_body_demotes_headings_in_injected_prose():
     lines = body.splitlines()
     assert [l for l in lines if l.startswith("## ")] == ["## 배경", "## 변경 사항", "## 검증"]
     assert "### PR 2" in lines
+
+
+# --- validate_issue_meta (I2-I4) / repair_issue --------------------------------
+
+def test_validate_issue_meta_clean_body():
+    from reasona.gh_pr import build_issue_body
+    body = build_issue_body(plan_name="p", unit=_unit(), summary=None)
+    assert gh_pr.validate_issue_meta(body=body) == []
+
+
+def test_validate_issue_meta_missing_sections():
+    v = gh_pr.validate_issue_meta(body="## 배경\nx\n")
+    assert {"I3", "I4"} <= set(v)
+    assert "I2" not in v
+
+
+def test_validate_issue_meta_all_missing():
+    assert set(gh_pr.validate_issue_meta(body="nothing here")) == {"I2", "I3", "I4"}
+
+
+def test_repair_issue_pushes_the_corrected_body(tmp_path, monkeypatch):
+    calls = []
+
+    def _fake_run(cmd, workdir, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n")
+    assert ok, reason
+    assert calls[0][:3] == ["gh", "issue", "edit"]
+    assert "42" in calls[0]
+
+
+def test_repair_issue_reports_gh_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "gh: not authenticated"))
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n")
+    assert not ok
+    assert "not authenticated" in reason
 
 
 def test_issue_and_pr_carry_the_same_title():

@@ -23,6 +23,7 @@ from pathlib import Path
 
 from reasona import ledger
 from reasona.orchestrate import UnitPlan, resolve_plan_units
+from reasona.plan import parse_plan
 from reasona.plan import state as plan_state
 
 #: Statuses a unit ledger's own `status` field never carries -- assigned
@@ -140,6 +141,49 @@ def _read_cycles(cycles_path: Path, limit: int = 50) -> list[dict]:
     return records[-limit:]
 
 
+def _read_run_meta(rundir: Path) -> dict:
+    """`orchestrate._write_run_meta()`'s own file -- this process's
+    pid/started_at/paths, refreshed every `run()` invocation. Missing or
+    corrupt is "no meta yet" (a run that has not reached `setup()`), same
+    tolerance as `plan_state.load()`."""
+    path = rundir / "run_meta.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _pr_units(plan_file: str) -> list[dict]:
+    """Best-effort PR table (index/title/type/depends_on/files/acceptance
+    counts) parsed straight off the ACTIVE draft (`run_meta["plan_file"]`,
+    inside the run worktree once one exists) -- empty before the
+    consolidation pass has produced a `pr_units:` manifest, which
+    `parse_plan.parse()` reports as `has_manifest: False` rather than
+    raising."""
+    if not plan_file or not Path(plan_file).is_file():
+        return []
+    try:
+        parsed = parse_plan.parse(plan_file)
+    except (OSError, ValueError):
+        return []
+    if not parsed.get("has_manifest"):
+        return []
+    return [
+        {
+            "pr_index": u.get("pr_index"),
+            "pr_title": u.get("pr_title"),
+            "pr_type": u.get("pr_type"),
+            "pr_depends_on": u.get("pr_depends_on") or [],
+            "files_count": len(u.get("pr_files") or []),
+            "acceptance_count": len(u.get("pr_acceptance") or []),
+        }
+        for u in parsed.get("pr_units", [])
+    ]
+
+
 def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
     """`{"mode": "make-plan", "plan_name": ..., "started": bool, ...}` --
     the dev<->review(s)<->final-audit loop has no PR-unit graph of its
@@ -155,6 +199,12 @@ def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
     """
     rundir = _make_plan_rundir(workdir, plan_name)
     st = plan_state.load(rundir / "state.json")
+    meta = _read_run_meta(rundir)
+    if meta.get("plan_file"):
+        try:
+            meta["plan_file_size"] = Path(meta["plan_file"]).stat().st_size
+        except OSError:
+            pass
     timeline = [
         {
             "cycle": rec.get("cycle"),
@@ -163,20 +213,25 @@ def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
             "blocking_count": len(rec.get("blocking") or []),
             "reviewers_answered": rec.get("reviewers_answered"),
             "reviewers_configured": rec.get("reviewers_configured"),
+            "findings": [
+                {"ref": f.get("ref"), "desc": f.get("desc", ""), "reviewer": f.get("reviewer")}
+                for f in (rec.get("blocking") or [])
+            ],
         }
         for rec in _read_cycles(rundir / "cycles.jsonl")
     ]
+    pr_units = _pr_units(meta.get("plan_file", ""))
 
     if st is None:
         return {
             "mode": "make-plan", "plan_name": plan_name, "started": False,
-            "cycle": 0, "max_cycles": 0, "phase": "", "verdict": "",
+            "cycle": 0, "max_cycles": meta.get("max_cycles", 0), "phase": "", "verdict": "",
             "consolidated": False, "reviewer_prior": [], "final_pass": 0,
             "final_last_verdict": None, "final_last_blocking": [],
             "escalated_keys": [], "unaddressed_non_blocking": [],
             "last_blocking": [], "total_blocking_raised": 0,
             "reviewers_answered": 0, "reviewers_configured": 0,
-            "timeline": timeline,
+            "timeline": timeline, "meta": meta, "pr_units": pr_units,
         }
 
     return {
@@ -192,5 +247,5 @@ def collect_make_plan_state(workdir: str | Path, plan_name: str) -> dict:
         "total_blocking_raised": st.total_blocking_raised,
         "reviewers_answered": st.reviewers_answered,
         "reviewers_configured": st.reviewers_configured,
-        "timeline": timeline,
+        "timeline": timeline, "meta": meta, "pr_units": pr_units,
     }

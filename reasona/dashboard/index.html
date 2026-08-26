@@ -117,6 +117,18 @@
   .kv-list { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; }
   .kv-list li { padding: 4px 0; border-bottom: 1px dotted rgba(255,255,255,.06); word-break: break-word; }
   .section-title { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 4px; }
+
+  #run-info {
+    display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 16px;
+    padding: 8px 12px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; font-size: 11.5px; color: var(--dim);
+  }
+  #run-info .item span { color: var(--text); }
+  #run-info .item .k { color: var(--dim); margin-right: 4px; }
+  .pr-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+  .pr-table th, .pr-table td { text-align: left; padding: 5px 8px; border-bottom: 1px dotted rgba(255,255,255,.08); }
+  .pr-table th { color: var(--dim); font-weight: 600; font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em; }
+  .pr-table td.mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 </style>
 </head>
 <body>
@@ -322,6 +334,25 @@ function verdictClass(v) {
   return "";
 }
 
+function fmtElapsed(startedAt) {
+  if (!startedAt) return "-";
+  let s = Math.max(0, Math.floor(Date.now() / 1000 - startedAt));
+  const h = Math.floor(s / 3600); s -= h * 3600;
+  const m = Math.floor(s / 60); s -= m * 60;
+  return h > 0 ? `${h}h ${m}m ${s}s` : (m > 0 ? `${m}m ${s}s` : `${s}s`);
+}
+
+function fmtBytes(n) {
+  if (!n) return "0B";
+  if (n < 1024) return `${n}B`;
+  return `${(n / 1024).toFixed(1)}K`;
+}
+
+function basename(p) {
+  if (!p) return "-";
+  return p.split("/").pop();
+}
+
 function diffAndLogMakePlan(prev, data) {
   if (!prev) {
     logLine(data.plan_name, data.started ? `resumed at cycle ${data.cycle} (${data.phase})` : "run starting...");
@@ -354,7 +385,11 @@ function renderMakePlan(data) {
 
   const timeline = data.timeline.map(c => {
     const cls = c.phase === "final" ? "final" : "";
-    return `<div class="cycle-chip ${cls} ${verdictClass(c.verdict)}" title="cycle ${c.cycle} (${c.phase}): ${c.verdict}, ${c.blocking_count} blocking">
+    const shown = (c.findings || []).slice(0, 5).map(f => (f.ref ? `${f.ref} — ${f.desc}` : f.desc));
+    const more = (c.findings || []).length > 5 ? `\n+${c.findings.length - 5} more` : "";
+    const detail = shown.length ? `:\n${shown.join("\n")}${more}` : "";
+    const title = `cycle ${c.cycle} (${c.phase}): ${c.verdict}, ${c.blocking_count} blocking${detail}`;
+    return `<div class="cycle-chip ${cls} ${verdictClass(c.verdict)}" title="${escapeHtml(title)}">
       <div class="n">c${c.cycle}</div>
       <div>${c.phase === "final" ? "final" : "review"}</div>
     </div>`;
@@ -372,7 +407,34 @@ function renderMakePlan(data) {
     ? `<ul class="kv-list">${items.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`
     : `<div class="empty" style="color:var(--dim)">(none)</div>`;
 
+  const meta = data.meta || {};
+  const runInfo = meta.pid ? `
+    <div id="run-info">
+      <div class="item"><span class="k">plan</span><span title="${escapeHtml(meta.plan_file || "")}">${escapeHtml(basename(meta.plan_file))} (${fmtBytes(meta.plan_file_size)})</span></div>
+      <div class="item"><span class="k">repo_root</span><span>${escapeHtml(meta.repo_root || "-")}</span></div>
+      <div class="item"><span class="k">worktree</span><span>${escapeHtml(meta.worktree || "-")}</span></div>
+      <div class="item"><span class="k">pid</span><span>${meta.pid}</span></div>
+      <div class="item"><span class="k">elapsed</span><span id="run-elapsed">${fmtElapsed(meta.started_at)}</span></div>
+    </div>` : "";
+
+  const prTable = (data.pr_units || []).length ? `
+    <div class="section-title">PR 구성</div>
+    <table class="pr-table">
+      <thead><tr><th>PR</th><th>title</th><th>type</th><th>depends_on</th><th>files</th><th>acceptance</th></tr></thead>
+      <tbody>
+        ${data.pr_units.map(u => `<tr>
+          <td class="mono">${escapeHtml(u.pr_index)}</td>
+          <td>${escapeHtml(u.pr_title || "")}</td>
+          <td class="mono">${escapeHtml(u.pr_type || "-")}</td>
+          <td class="mono">${(u.pr_depends_on || []).join(", ") || "-"}</td>
+          <td>${u.files_count}</td>
+          <td>${u.acceptance_count}</td>
+        </tr>`).join("")}
+      </tbody>
+    </table>` : "";
+
   loop.innerHTML = `
+    ${runInfo}
     <div class="stat-row">
       <div class="stat-card"><div class="label">cycle</div><div class="value">${data.cycle} / ${data.max_cycles}</div></div>
       <div class="stat-card"><div class="label">phase</div><div class="value small">${data.phase || "-"}</div></div>
@@ -395,6 +457,7 @@ function renderMakePlan(data) {
     ${kv(data.escalated_keys)}
     <div class="section-title">Unaddressed non-blocking</div>
     ${kv(data.unaddressed_non_blocking)}
+    ${prTable}
   `;
 }
 

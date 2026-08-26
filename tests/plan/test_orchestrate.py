@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -166,9 +167,33 @@ def test_run_reports_progress_to_the_console_as_state_changes(tmp_path, monkeypa
     err = capsys.readouterr().err
     assert "[plan]" in err
     assert "dispatching review cycle 0" in err
-    assert "review cycle 0 verdict: PASS" in err
+    assert "review cycle 0 verdict: PASS (BLOCKING 0, NON_BLOCKING 0)" in err
     assert "entering final-audit phase" in err
     assert "converged" in err
+    assert "pid=" in err
+    assert "max_cycles=8" in err
+    assert "1 PR unit(s) declared" in err
+
+
+def test_run_writes_a_run_meta_file_with_this_processs_pid_and_paths(tmp_path, monkeypatch):
+    import os
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    meta_path = tmp_path / ".reasona" / "log" / "plan" / "plan" / "run_meta.json"
+    assert meta_path.is_file()
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert meta["pid"] == os.getpid()
+    assert meta["max_cycles"] == 8
+    assert meta["repo_root"] == str(tmp_path)
 
 
 def test_run_never_touches_legacy_yaml(tmp_path, monkeypatch):

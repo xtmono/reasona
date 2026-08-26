@@ -40,6 +40,8 @@ field (a real, observed failure mode) does not either -- see
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -52,7 +54,7 @@ from reasona import console, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
-from reasona.plan import check_plan, finding_key, format_gate, model_config, roles, state as state_mod
+from reasona.plan import check_plan, finding_key, format_gate, model_config, parse_plan, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
@@ -123,6 +125,7 @@ class RunPaths:
     draft_orig: Path
     cycles_path: Path
     state_path: Path
+    run_meta_path: Path  # `_write_run_meta()`'s target -- this process's own pid/started_at, never part of resumable `state.json`
     is_git_repo: bool
     worktree: Path  # `dispatch_role()`'s own default cwd -- `repo_root` until `setup()` replaces it with the run worktree (git targets only)
 
@@ -183,8 +186,39 @@ def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
         plan_file=plan_file, operator_plan_file=plan_file, repo_root=repo_root, workdir=workdir, plan_name=plan_name,
         rundir=rundir, logdir=logdir, draft_orig=rundir / "draft.orig.md",
         cycles_path=rundir / "cycles.jsonl", state_path=rundir / "state.json",
+        run_meta_path=rundir / "run_meta.json",
         is_git_repo=is_git_repo, worktree=repo_root,
     )
+
+
+def _write_run_meta(paths: RunPaths, max_cycles: int) -> None:
+    """This process's own pid/started_at/paths -- read back by
+    `dashboard_state.collect_make_plan_state()` for the dashboard's "Run
+    info" panel. Deliberately NOT part of `state.py`'s `State`: that is
+    resumable run progress, while a pid/start-time is this ONE process
+    invocation's own identity and must be overwritten every time `run()`
+    starts, resumed or not -- a stale pid from an earlier (possibly now-
+    dead) process would otherwise linger and mislead an operator watching
+    the dashboard. Best-effort: a write failure here (e.g. an unwritable
+    rundir) must never abort the run over a convenience file.
+    """
+    meta = {
+        "pid": os.getpid(),
+        "started_at": time.time(),
+        "plan_name": paths.plan_name,
+        "operator_plan_file": str(paths.operator_plan_file),
+        "plan_file": str(paths.plan_file),
+        "repo_root": str(paths.repo_root),
+        "worktree": str(paths.worktree),
+        "max_cycles": max_cycles,
+    }
+    try:
+        paths.rundir.mkdir(parents=True, exist_ok=True)
+        tmp = paths.run_meta_path.with_suffix(paths.run_meta_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        tmp.replace(paths.run_meta_path)
+    except OSError:
+        pass
 
 
 def _git_toplevel(start: Path) -> Path | None:
@@ -1119,6 +1153,9 @@ def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: Resolved
     _drive_format_gate(paths, dev_model, 0, max_attempts=MAX_FORMAT_ONLY_FIXES)
     st.consolidated = True
     st.consolidate_changes = dr.changes
+    parsed = parse_plan.parse(str(paths.plan_file))
+    if parsed.get("has_manifest"):
+        console.report(paths.plan_name, f"consolidation done -- {len(parsed['pr_units'])} PR unit(s) declared")
 
 
 def _findings_to_desc_lines(findings: list[Finding]) -> list[str]:
@@ -1222,7 +1259,14 @@ def run(
         )
 
     setup_warnings = setup(paths)
-    console.report(paths.plan_name, "run worktree ready" if _has_run_worktree(paths) else "setup complete")
+    _write_run_meta(paths, max_cycles)
+    plan_size = paths.operator_plan_file.stat().st_size if paths.operator_plan_file.is_file() else 0
+    console.report(
+        paths.plan_name,
+        f"{'run worktree ready' if _has_run_worktree(paths) else 'setup complete'} -- "
+        f"plan={paths.operator_plan_file} ({plan_size}B), repo_root={paths.repo_root}, "
+        f"worktree={paths.worktree}, pid={os.getpid()}, max_cycles={max_cycles}",
+    )
 
     st = state_mod.load(paths.state_path) or state_mod.State(
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=max_cycles,
@@ -1252,7 +1296,12 @@ def run(
                     prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
                 )
                 run_warnings.extend(review.warnings)
-                console.report(paths.plan_name, f"review cycle {st.cycle} verdict: {review.verdict}")
+                non_blocking_count = sum(len(r.non_blocking) for r in review.reviewer_results)
+                console.report(
+                    paths.plan_name,
+                    f"review cycle {st.cycle} verdict: {review.verdict} "
+                    f"(BLOCKING {len(review.blocking) + len(review.demoted)}, NON_BLOCKING {non_blocking_count})",
+                )
                 # PR 6: persisted (not just carried on `ReviewAllResult`) so
                 # a resumed run does not lose it -- report.py's outcome line
                 # reads this straight from `state.json`.
@@ -1310,7 +1359,10 @@ def run(
                 st.final_last_verdict = fr.verdict
                 st.final_last_blocking = fr.blocking
                 st.verdict = fr.verdict
-                console.report(paths.plan_name, f"final-audit pass {st.final_pass} verdict: {fr.verdict}")
+                console.report(
+                    paths.plan_name,
+                    f"final-audit pass {st.final_pass} verdict: {fr.verdict} (BLOCKING {len(fr.blocking)})",
+                )
                 if fr.verdict == "PASS":
                     state_mod.save(st, paths.state_path)
                     _finish_converged(paths)

@@ -6,7 +6,7 @@ import urllib.request
 
 import pytest
 
-from reasona import ledger
+from reasona import dashboard_server, ledger
 from reasona.dashboard_server import _display_host, run_dashboard, start_background
 
 PLAN = """\
@@ -154,11 +154,22 @@ def test_make_plan_mode_reflects_a_live_state_json(tmp_path, make_plan_server_ur
 # ---- start_background() -- run-plan/make-plan's own auto-start path -------
 
 
-def test_display_host_shows_localhost_for_every_interface_binds():
-    assert _display_host("0.0.0.0") == "localhost"
-    assert _display_host("::") == "localhost"
+def test_display_host_uses_the_lan_ip_for_every_interface_binds(monkeypatch):
+    monkeypatch.setattr(dashboard_server, "_lan_ip", lambda: "192.168.1.42")
+    assert _display_host("0.0.0.0") == "192.168.1.42"
+    assert _display_host("::") == "192.168.1.42"
     assert _display_host("127.0.0.1") == "127.0.0.1"
     assert _display_host("192.168.1.5") == "192.168.1.5"
+
+
+def test_display_host_falls_back_to_localhost_when_no_lan_ip_is_found(monkeypatch):
+    monkeypatch.setattr(dashboard_server, "_lan_ip", lambda: None)
+    assert _display_host("0.0.0.0") == "localhost"
+
+
+def test_lan_ip_returns_a_real_looking_address_or_none():
+    ip = dashboard_server._lan_ip()
+    assert ip is None or ip.count(".") == 3
 
 
 def test_start_background_returns_immediately_and_serves_on_a_daemon_thread(tmp_path):

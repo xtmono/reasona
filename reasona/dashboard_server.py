@@ -21,6 +21,7 @@ convenience for one operator watching their own run, not a service.
 from __future__ import annotations
 
 import json
+import socket
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -96,12 +97,38 @@ def _bind_handler(host: str, port: int, handler_cls: type[BaseHTTPRequestHandler
     raise OSError(f"could not bind {host}:{port}-{port + _MAX_PORT_ATTEMPTS - 1}") from last_exc
 
 
+def _lan_ip() -> str | None:
+    """Best-effort outbound-facing IP address for this machine.
+
+    Opens no real connection -- `connect()` on a UDP socket only asks the
+    OS to pick the local address it would route a packet to `8.8.8.8`
+    through, so nothing is actually sent and this works even with no
+    internet access as long as SOME network interface has a route. Only a
+    fully offline machine (no interface at all) fails, in which case
+    there is no LAN-reachable address to print anyway.
+    """
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
 def _display_host(host: str) -> str:
     """`0.0.0.0`/`::` (the default `run-plan`/`make-plan` auto-start binds,
     "every interface, reachable from the LAN") are not themselves valid
-    URLs to click -- the printed link uses `localhost`, which resolves to
-    the same server for the operator's own machine."""
-    return "localhost" if host in ("0.0.0.0", "::") else host
+    URLs to click -- the printed link uses this machine's own
+    LAN-facing IP address instead, so the URL actually works from
+    another machine on the network (the whole point of binding every
+    interface rather than just loopback), not only from the machine the
+    command ran on. Falls back to `localhost` only when no such address
+    could be determined (offline, no network interface)."""
+    if host not in ("0.0.0.0", "::"):
+        return host
+    return _lan_ip() or "localhost"
 
 
 def run_dashboard(

@@ -230,6 +230,57 @@ def test_a_reviewer_failure_triggers_one_dev_fix_cycle_then_converges(tmp_path, 
     assert result.cycles == 1
 
 
+def test_a_review_verdict_is_checkpointed_before_dev_fix_starts(tmp_path, monkeypatch):
+    """Regression for a resumed run re-dispatching an already-completed
+    review: a kill -9 mid dev_fix used to lose the review's own verdict
+    entirely (state.json was only saved AFTER dev_fix finished), forcing a
+    full reviewer re-dispatch on restart even though `cycles.jsonl` already
+    had the FAIL recorded. `state.dev_pending`/`pending_dev_findings` now
+    checkpoint the verdict the moment it is computed, before dev_fix is
+    ever dispatched."""
+    from reasona.plan import state as plan_state
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def crash_before_dev(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer":
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        if label == "consolidate":
+            return DEV_PASS
+        raise RuntimeError("simulated kill -9 mid dev_fix")
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", crash_before_dev)
+    try:
+        orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+        assert False, "expected the simulated crash to propagate"
+    except RuntimeError:
+        pass
+
+    st = plan_state.load(tmp_path / ".reasona" / "log" / "plan" / "plan" / "state.json")
+    assert st.dev_pending is True
+    assert st.cycle == 0
+    assert st.phase == "review"
+    assert st.pending_dev_findings  # the FAIL verdict's own findings, not lost
+
+    review_calls = []
+
+    def resume(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer":
+            review_calls.append((label, cycle))
+            return REVIEW_PASS
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", resume)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    # cycle 0's review is never re-dispatched (it was already checkpointed
+    # before the crash) -- only cycle 1's review + the final-audit pass.
+    assert all(label != "review-0" or c != 0 for label, c in review_calls)
+    assert any(label == "review-0" and c == 1 for label, c in review_calls)
+
+
 def test_incomplete_when_max_cycles_exhausted_with_a_persistent_finding(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

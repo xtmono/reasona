@@ -70,6 +70,20 @@ class State:
     # one reached on the full set (docs/plans/01-1-model-spec-parser.md PR 6).
     reviewers_answered: int = 0
     reviewers_configured: int = 0
+    # SKILL.md "State & recovery": a review/final-audit verdict is durable
+    # the moment it is computed, but `run()` used to only persist it
+    # bundled with the FOLLOWING dev_fix's own result -- a kill -9 mid
+    # dev_fix then lost an already-completed (and already `cycles.jsonl`-
+    # logged) review/final-audit entirely, forcing a full re-dispatch on
+    # resume. `dev_pending`/`pending_dev_findings` checkpoint the verdict
+    # BEFORE dev_fix starts: `run()` saves state right after computing
+    # `blocking` (pre-advisories, since `_advisory_findings()` is cheap and
+    # deterministic to recompute on resume) with `dev_pending=True`, and a
+    # resumed run whose phase's own review/final-audit step already ran
+    # (`dev_pending` still true) skips straight to dev_fix using these
+    # findings instead of re-dispatching the reviewer(s).
+    dev_pending: bool = False
+    pending_dev_findings: list[dict] = field(default_factory=list)
 
 
 def load(path: str | Path) -> State | None:

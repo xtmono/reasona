@@ -47,7 +47,7 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from reasona import console, session_store, worktree
@@ -1289,97 +1289,127 @@ def run(
 
         while st.cycle < st.max_cycles:
             if st.phase == "review":
-                console.report(paths.plan_name, f"dispatching review cycle {st.cycle} ({len(reviewers)} reviewer(s))...")
-                escalated_keys = _effective_escalated_keys(paths, st)
-                review = review_all(
-                    paths=paths, reviewers=reviewers, cycle=st.cycle,
-                    prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
-                )
-                run_warnings.extend(review.warnings)
-                non_blocking_count = sum(len(r.non_blocking) for r in review.reviewer_results)
-                console.report(
-                    paths.plan_name,
-                    f"review cycle {st.cycle} verdict: {review.verdict} "
-                    f"(BLOCKING {len(review.blocking) + len(review.demoted)}, NON_BLOCKING {non_blocking_count})",
-                )
-                # PR 6: persisted (not just carried on `ReviewAllResult`) so
-                # a resumed run does not lose it -- report.py's outcome line
-                # reads this straight from `state.json`.
-                st.reviewers_answered = len(review.answered_indices)
-                st.reviewers_configured = len(reviewers)
-                # An INCONCLUSIVE reviewer this cycle keeps its LAST real
-                # prior rather than being overwritten with
-                # `parse_review_result()`'s "FAIL, no blocking" fallback --
-                # that reviewer will simply be re-dispatched next cycle, and
-                # a stale-but-real prior is more useful to its confirm+
-                # regression prompt than a synthetic empty one.
-                answered_idx = set(review.answered_indices)
-                st.reviewer_prior = [
-                    {"verdict": r.verdict, "blocking": r.blocking} if i in answered_idx
-                    else (st.reviewer_prior[i] if i < len(st.reviewer_prior) else None)
-                    for i, r in enumerate(review.reviewer_results)
-                ]
-                st.total_blocking_raised += len(review.blocking) + len(review.demoted)
-                # B-6/F: accumulate, never overwrite -- reviewer NON_BLOCKING
-                # suggestions AND code-scope-demoted findings both belong in
-                # the Report's "Unaddressed NON_BLOCKING" section.
-                new_non_blocking = {item for r in review.reviewer_results for item in r.non_blocking}
-                new_non_blocking |= {f"{f.ref} — {f.desc} (code-scope demoted)" if f.ref else f"{f.desc} (code-scope demoted)" for f in review.demoted}
-                st.unaddressed_non_blocking = sorted(set(st.unaddressed_non_blocking) | new_non_blocking)
-                st.verdict = review.verdict
-                if review.verdict == "PASS":
-                    st.phase = "final"
-                    state_mod.save(st, paths.state_path)
-                    console.report(paths.plan_name, "review PASS -- entering final-audit phase")
-                    continue
+                if st.dev_pending:
+                    # Resumed after a kill mid dev_fix -- the review that
+                    # produced this cycle's blocking set already ran (and is
+                    # already in `cycles.jsonl`); re-dispatching it would
+                    # just burn reviewer tokens for the same verdict. Jump
+                    # straight to dev_fix with the findings checkpointed
+                    # just before it was first dispatched.
+                    blocking = [Finding(**f) for f in st.pending_dev_findings]
+                    console.report(paths.plan_name, f"resuming cycle {st.cycle}: dev fix pending from an earlier run (review already recorded)")
+                else:
+                    console.report(paths.plan_name, f"dispatching review cycle {st.cycle} ({len(reviewers)} reviewer(s))...")
+                    escalated_keys = _effective_escalated_keys(paths, st)
+                    review = review_all(
+                        paths=paths, reviewers=reviewers, cycle=st.cycle,
+                        prior=st.reviewer_prior, escalated_keys=escalated_keys, dev_changes=st.dev_last_changes or None,
+                    )
+                    run_warnings.extend(review.warnings)
+                    non_blocking_count = sum(len(r.non_blocking) for r in review.reviewer_results)
+                    console.report(
+                        paths.plan_name,
+                        f"review cycle {st.cycle} verdict: {review.verdict} "
+                        f"(BLOCKING {len(review.blocking) + len(review.demoted)}, NON_BLOCKING {non_blocking_count})",
+                    )
+                    # PR 6: persisted (not just carried on `ReviewAllResult`) so
+                    # a resumed run does not lose it -- report.py's outcome line
+                    # reads this straight from `state.json`.
+                    st.reviewers_answered = len(review.answered_indices)
+                    st.reviewers_configured = len(reviewers)
+                    # An INCONCLUSIVE reviewer this cycle keeps its LAST real
+                    # prior rather than being overwritten with
+                    # `parse_review_result()`'s "FAIL, no blocking" fallback --
+                    # that reviewer will simply be re-dispatched next cycle, and
+                    # a stale-but-real prior is more useful to its confirm+
+                    # regression prompt than a synthetic empty one.
+                    answered_idx = set(review.answered_indices)
+                    st.reviewer_prior = [
+                        {"verdict": r.verdict, "blocking": r.blocking} if i in answered_idx
+                        else (st.reviewer_prior[i] if i < len(st.reviewer_prior) else None)
+                        for i, r in enumerate(review.reviewer_results)
+                    ]
+                    st.total_blocking_raised += len(review.blocking) + len(review.demoted)
+                    # B-6/F: accumulate, never overwrite -- reviewer NON_BLOCKING
+                    # suggestions AND code-scope-demoted findings both belong in
+                    # the Report's "Unaddressed NON_BLOCKING" section.
+                    new_non_blocking = {item for r in review.reviewer_results for item in r.non_blocking}
+                    new_non_blocking |= {f"{f.ref} — {f.desc} (code-scope demoted)" if f.ref else f"{f.desc} (code-scope demoted)" for f in review.demoted}
+                    st.unaddressed_non_blocking = sorted(set(st.unaddressed_non_blocking) | new_non_blocking)
+                    st.verdict = review.verdict
+                    if review.verdict == "PASS":
+                        st.phase = "final"
+                        state_mod.save(st, paths.state_path)
+                        console.report(paths.plan_name, "review PASS -- entering final-audit phase")
+                        continue
 
-                blocking = _tag_recurrence(paths, review.blocking, escalated_keys)
-                if review.codedepth.get("boundary_reached") and not st.codedepth_deferred:
-                    # demoted repo-scope findings were dropped from `blocking`
-                    # already (`kept` excludes them) -- feed them back in so
-                    # the collapse below actually has repo-scope findings to
-                    # fold into the single deferral entry (A-2).
-                    blocking = _collapse_codedepth(blocking + review.demoted)
-                    st.codedepth_deferred = True
-                st.last_blocking = _findings_to_desc_lines(blocking)
+                    blocking = _tag_recurrence(paths, review.blocking, escalated_keys)
+                    if review.codedepth.get("boundary_reached") and not st.codedepth_deferred:
+                        # demoted repo-scope findings were dropped from `blocking`
+                        # already (`kept` excludes them) -- feed them back in so
+                        # the collapse below actually has repo-scope findings to
+                        # fold into the single deferral entry (A-2).
+                        blocking = _collapse_codedepth(blocking + review.demoted)
+                        st.codedepth_deferred = True
+                    st.last_blocking = _findings_to_desc_lines(blocking)
+                    # Checkpoint the verdict BEFORE dev_fix starts -- see
+                    # `State.dev_pending`'s own docstring.
+                    st.dev_pending = True
+                    st.pending_dev_findings = [asdict(f) for f in blocking]
+                    state_mod.save(st, paths.state_path)
+
                 blocking_with_advisories = blocking + _advisory_findings(paths)
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (cycle {st.cycle})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories)
                 _record_escalations(st, dr.escalated)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
+                st.dev_pending = False
+                st.pending_dev_findings = []
                 state_mod.save(st, paths.state_path)
                 console.report(paths.plan_name, f"review cycle {st.cycle} checkpointed" + (" (escalated)" if dr.escalated else ""))
             else:  # phase == "final"
-                st.final_pass += 1
-                console.report(paths.plan_name, f"dispatching final-audit pass {st.final_pass}...")
-                prior = ReviewResult(verdict=st.final_last_verdict, blocking=st.final_last_blocking) if st.final_last_verdict else None
-                fr, final_warnings = final_review(paths=paths, final_model=final_model, pass_number=st.final_pass, prior=prior, dev_changes=st.dev_last_changes or None)
-                run_warnings.extend(final_warnings)
-                st.final_last_verdict = fr.verdict
-                st.final_last_blocking = fr.blocking
-                st.verdict = fr.verdict
-                console.report(
-                    paths.plan_name,
-                    f"final-audit pass {st.final_pass} verdict: {fr.verdict} (BLOCKING {len(fr.blocking)})",
-                )
-                if fr.verdict == "PASS":
-                    state_mod.save(st, paths.state_path)
-                    _finish_converged(paths)
-                    console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
-                    return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
+                if st.dev_pending:
+                    blocking = [Finding(**f) for f in st.pending_dev_findings]
+                    console.report(paths.plan_name, f"resuming final-audit pass {st.final_pass}: dev fix pending from an earlier run (audit already recorded)")
+                else:
+                    st.final_pass += 1
+                    console.report(paths.plan_name, f"dispatching final-audit pass {st.final_pass}...")
+                    prior = ReviewResult(verdict=st.final_last_verdict, blocking=st.final_last_blocking) if st.final_last_verdict else None
+                    fr, final_warnings = final_review(paths=paths, final_model=final_model, pass_number=st.final_pass, prior=prior, dev_changes=st.dev_last_changes or None)
+                    run_warnings.extend(final_warnings)
+                    st.final_last_verdict = fr.verdict
+                    st.final_last_blocking = fr.blocking
+                    st.verdict = fr.verdict
+                    console.report(
+                        paths.plan_name,
+                        f"final-audit pass {st.final_pass} verdict: {fr.verdict} (BLOCKING {len(fr.blocking)})",
+                    )
+                    if fr.verdict == "PASS":
+                        state_mod.save(st, paths.state_path)
+                        _finish_converged(paths)
+                        console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
+                        return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
 
-                escalated_keys = _effective_escalated_keys(paths, st)
-                parsed = [_parse_finding(b, None) for b in fr.blocking]
-                st.total_blocking_raised += len(parsed)
-                blocking = _tag_recurrence(paths, parsed, escalated_keys)
-                st.last_blocking = _findings_to_desc_lines(blocking)
+                    escalated_keys = _effective_escalated_keys(paths, st)
+                    parsed = [_parse_finding(b, None) for b in fr.blocking]
+                    st.total_blocking_raised += len(parsed)
+                    blocking = _tag_recurrence(paths, parsed, escalated_keys)
+                    st.last_blocking = _findings_to_desc_lines(blocking)
+                    # Checkpoint the verdict BEFORE dev_fix starts -- same
+                    # rationale as the review-phase branch above.
+                    st.dev_pending = True
+                    st.pending_dev_findings = [asdict(f) for f in blocking]
+                    state_mod.save(st, paths.state_path)
+
                 blocking_with_advisories = blocking + _advisory_findings(paths)
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (final-audit pass {st.final_pass})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, from_final_review=True)
                 _record_escalations(st, dr.escalated)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
+                st.dev_pending = False
+                st.pending_dev_findings = []
                 if dr.scope == "substantive":
                     st.phase = "review"
                     console.report(paths.plan_name, "substantive fix during final-audit -- back to review phase")

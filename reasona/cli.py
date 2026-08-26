@@ -54,6 +54,7 @@ _ROLE_FLAGS = ("dev", "review", "recheck", "bugbot", "compliance", "final_audit"
 def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> None:
     for role in roles:
         flag_name = "--final-audit" if role == "final_audit" else f"--{role}"
+        env_var = f"REASONA_DEV_{role.upper()}_MODEL"
         if role == "review":
             # Repeatable -- dev-ralf's own convention: `--review` is the
             # only role flag it allows more than once, to run independent
@@ -65,8 +66,8 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
                 action="append",
                 default=None,
                 metavar="MODEL",
-                help="Force the review role's model (repeatable for multiple independent "
-                     "reviewers; highest priority -- overrides env var and config file).",
+                help=f"Force the review role's model (repeatable for multiple independent "
+                     f"reviewers; highest priority -- overrides {env_var} and config file).",
             )
             continue
         parser.add_argument(
@@ -74,7 +75,7 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
             dest=role,
             default=None,
             metavar="MODEL",
-            help=f"Force the {role} role's model (highest priority -- overrides env var and config file).",
+            help=f"Force the {role} role's model (highest priority -- overrides {env_var} and config file).",
         )
 
 
@@ -369,8 +370,38 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+#: Shown verbatim on `reasona --help` -- every role-model env var this
+#: project reads, in one place, since each subcommand's own `--help` only
+#: names the ones relevant to it. Priority for all of them is the same
+#: chain: flag > env var > project `.reasona/reasona.yaml` > global
+#: `~/.reasona/reasona.yaml` > hardcoded default (`README.md`'s own
+#: "Model spec grammar" section explains the `agent[:model[:effort]]`
+#: shape every one of these values, the flags, and the config file entries
+#: share).
+_ENV_VAR_EPILOG = """\
+Environment variables (model override, by half):
+
+  run-plan / compile-plan (REASONA_DEV_*_MODEL):
+    REASONA_DEV_DEV_MODEL             REASONA_DEV_COMPLIANCE_MODEL
+    REASONA_DEV_REVIEW_MODEL          REASONA_DEV_FINAL_AUDIT_MODEL
+    REASONA_DEV_RECHECK_MODEL         REASONA_DEV_DEV_ESCALATION_MODEL
+    REASONA_DEV_BUGBOT_MODEL
+
+  make-plan (REASONA_PLAN_*_MODEL):
+    REASONA_PLAN_DEV_MODEL
+    REASONA_PLAN_REVIEW_MODEL         (comma-separated -- one entry per reviewer)
+    REASONA_PLAN_FINAL_AUDIT_MODEL
+
+Each value is `agent[:model[:effort]]` (see README.md's "Model spec
+grammar"). Priority: --flag > env var > project .reasona/reasona.yaml >
+global ~/.reasona/reasona.yaml > hardcoded default.
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="reasona")
+    parser = argparse.ArgumentParser(
+        prog="reasona", epilog=_ENV_VAR_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_plan = sub.add_parser("compile-plan", help="Parse and validate a plan document, writing its acceptance criteria")
@@ -546,12 +577,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_make_plan.add_argument("plan_file", help="Path to the DRAFT plan document (.md)")
     p_make_plan.add_argument("--workdir", default=None, help="Target repo the plan reconciles against (default: cwd)")
-    p_make_plan.add_argument("--dev", default=None, metavar="MODEL")
+    p_make_plan.add_argument(
+        "--dev", default=None, metavar="MODEL",
+        help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
+    )
     p_make_plan.add_argument(
         "--review", action="append", default=None, metavar="MODEL",
-        help="Repeatable -- each adds one independent reviewer.",
+        help="Repeatable -- each adds one independent reviewer. Highest priority -- "
+             "overrides REASONA_PLAN_REVIEW_MODEL (comma-separated list) and config file.",
     )
-    p_make_plan.add_argument("--final-audit", dest="final_audit", default=None, metavar="MODEL")
+    p_make_plan.add_argument(
+        "--final-audit", dest="final_audit", default=None, metavar="MODEL",
+        help="Highest priority -- overrides REASONA_PLAN_FINAL_AUDIT_MODEL and config file.",
+    )
     p_make_plan.add_argument("--max-cycles", dest="max_cycles", type=int, default=8)
     p_make_plan.add_argument(
         "--restart", action="store_true",

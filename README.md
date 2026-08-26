@@ -154,6 +154,24 @@ model, with this effort". A comma separates a list of specs, but only
 `review` and `recheck` interpret a raw string that way; every other role
 rejects a comma as a malformed spec.
 
+### Environment variables
+
+Every role-model env var this project reads, by half -- also printed by
+`reasona --help`'s own epilog:
+
+| half | env var |
+|---|---|
+| `run-plan` / `compile-plan` | `REASONA_DEV_DEV_MODEL`, `REASONA_DEV_REVIEW_MODEL`, `REASONA_DEV_RECHECK_MODEL`, `REASONA_DEV_BUGBOT_MODEL`, `REASONA_DEV_COMPLIANCE_MODEL`, `REASONA_DEV_FINAL_AUDIT_MODEL`, `REASONA_DEV_DEV_ESCALATION_MODEL` |
+| `make-plan` | `REASONA_PLAN_DEV_MODEL`, `REASONA_PLAN_REVIEW_MODEL` (comma-separated -- one entry per reviewer), `REASONA_PLAN_FINAL_AUDIT_MODEL` |
+
+Each value is the same `agent[:model[:effort]]` grammar above. Priority is
+`--flag > env var > project .reasona/reasona.yaml > global
+~/.reasona/reasona.yaml > hardcoded default`, resolved independently per
+role -- `reasona/model_config.py` for the `run-plan` half,
+`reasona/plan/model_config.py` for `make-plan` (two separate env
+namespaces on purpose, `REASONA_DEV_*` vs `REASONA_PLAN_*`, so the same-
+named `review` role on both halves never collides).
+
 ## CLI
 
 ```bash

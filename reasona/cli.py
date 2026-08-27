@@ -163,6 +163,25 @@ def _workdir(args: argparse.Namespace) -> Path:
     return Path(args.workdir or ".").resolve()
 
 
+class PlanFileNotFoundError(Exception):
+    """Raised by `_read_plan_file()` instead of letting a missing path
+    reach `Path.read_text()` and surface as a raw `FileNotFoundError`
+    traceback. Real incident (project-e 51-identity-attribute-model-plan,
+    2026-08-27): `plan_file` is resolved against the CWD, not `--workdir`
+    (unlike every other path this CLI takes -- see `_workdir()`'s own
+    docstring on why that split exists), so a relative `plan_file` handed
+    alongside a `--workdir` pointing elsewhere silently misses and the
+    operator sees a Python stack trace instead of a message naming the
+    path it looked for."""
+
+
+def _read_plan_file(path: str) -> str:
+    p = Path(path)
+    if not p.is_file():
+        raise PlanFileNotFoundError(f"plan file not found: {path}")
+    return p.read_text(encoding="utf-8")
+
+
 def _cmd_compile_plan(args: argparse.Namespace) -> int:
     """Parse and validate the plan, writing acceptance-criteria files as a
     side effect (`plan_compile.compile_plan_units()`'s own docstring). No
@@ -174,7 +193,11 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
     """
     from reasona.plan_compile import PlanError, compile_plan_units
 
-    plan_text = Path(args.plan_file).read_text(encoding="utf-8")
+    try:
+        plan_text = _read_plan_file(args.plan_file)
+    except PlanFileNotFoundError as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     try:
         units = compile_plan_units(plan_text, workdir=_workdir(args))
     except PlanError as exc:
@@ -233,7 +256,11 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
 
     console.set_enabled(not args.quiet)
     workdir = _workdir(args)
-    plan_text = Path(args.plan_file).read_text(encoding="utf-8")
+    try:
+        plan_text = _read_plan_file(args.plan_file)
+    except PlanFileNotFoundError as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     flags = _collect_flags(args, _ROLE_FLAGS)
     review_flags = _collect_review_flags(args)
     resolved = resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
@@ -315,7 +342,11 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
     from reasona.dashboard_server import run_dashboard
 
     workdir = _workdir(args)
-    plan_text = Path(args.plan_file).read_text(encoding="utf-8")
+    try:
+        plan_text = _read_plan_file(args.plan_file)
+    except PlanFileNotFoundError as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     plan_name = Path(args.plan_file).stem
     mode = args.mode
     if mode == "auto":

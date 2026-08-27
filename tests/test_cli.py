@@ -57,6 +57,38 @@ def test_compile_plan_without_out_just_validates(tmp_path):
     assert not (workdir / ".legacy").exists()
 
 
+def test_compile_plan_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
+    """Real incident (project-e 51-identity-attribute-model-plan, 2026-08-27): a
+    relative `plan_file` given alongside a `--workdir` pointing elsewhere
+    resolves against the CWD, not `--workdir` -- `FileNotFoundError` from
+    the unguarded `Path(args.plan_file).read_text(...)` reached the user
+    as a raw traceback instead of a message naming the path."""
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["compile-plan", "does/not/exist.md", "--workdir", str(workdir)])
+    assert rc == 1
+    assert "does/not/exist.md" in capsys.readouterr().err
+
+
+def test_run_plan_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["run-plan", "does/not/exist.md", "--workdir", str(workdir)])
+    assert rc == 1
+    assert "does/not/exist.md" in capsys.readouterr().err
+
+
+def test_dashboard_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["dashboard", "does/not/exist.md", "--workdir", str(workdir), "--no-open"])
+    assert rc == 1
+    assert "does/not/exist.md" in capsys.readouterr().err
+
+
 # --- run-plan dispatches cycle-0 itself --------------------------------------
 
 def _plan(tmp_path):

@@ -244,6 +244,43 @@ def test_a_unit_with_no_changed_files_is_excluded_from_both_sides():
     assert plan_report.cross_unit_conflicts([never_merged, merged]) == {}
 
 
+def test_cross_unit_conflicts_ignores_a_blocked_units_worktree_diff(tmp_path, monkeypatch):
+    """`scope_divergence()`'s per-unit `undeclared` check reads a
+    blocked/failed unit's own worktree (the fix for the real incident:
+    01-4-review-ship-hardening / project-e 51-identity-attribute-model-plan,
+    2026-08-27), but `cross_unit_conflicts()` must not count that same
+    unsettled diff toward a CROSS-unit collision -- an unshipped unit's
+    diff can still change on its next retry, so treating a coincidental
+    overlap with it as a real conflict is noise (`target-dev-plugins`' own
+    `scope_report.py` scopes its equivalent check to `COMPLETED` PRs for
+    the identical reason, confirmed independently the same day)."""
+    from reasona import worktree
+
+    blocked = UnitOutcome(
+        stage_name="pr-1", profile="rust-dev", status="blocked", reason="x",
+        unit=_unit(index="pr-1", files=["src/a.py"]),
+    )
+    shipped = _outcome("pr-2", ["src/c.py"], ["src/c.py", "src/shared.py"])
+
+    wt_path = worktree.unit_worktree_path(tmp_path / "repo", "myplan", "pr-1")
+    wt_path.mkdir(parents=True)
+    monkeypatch.setattr(
+        plan_report.final_phase, "capture_changed_files",
+        lambda path, **kw: ["src/shared.py"] if Path(path) == wt_path else [],
+    )
+
+    conflicts = plan_report.cross_unit_conflicts(
+        [blocked, shipped], workdir=tmp_path / "repo", plan_name="myplan",
+    )
+    assert conflicts == {}  # only pr-2 (shipped) touched src/shared.py -- one toucher, no conflict
+
+    r = plan_report.scope_divergence(
+        [blocked, shipped], workdir=tmp_path / "repo", plan_name="myplan",
+    )
+    assert r.undeclared["pr-1"] == ["src/shared.py"]  # but the per-unit check still sees it
+    assert r.conflicts == {}  # and scope_divergence()'s own conflicts stays gated the same way
+
+
 def test_a_non_source_extension_never_enters_touched_by():
     outcomes = [
         _outcome("pr-1", [], ["README.md"]),

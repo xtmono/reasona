@@ -187,9 +187,34 @@ def _worktree_changed_files(outcome, workdir, plan_name) -> list[str]:
     return final_phase.capture_changed_files(path)
 
 
-def _fold_touched_and_declared(outcome, touched_by, declared_by, *, workdir=None, plan_name=None) -> list[str]:
+def _fold_touched_and_declared(
+    outcome, touched_by, declared_by, conflict_touched_by, conflict_declared_by,
+    *, workdir=None, plan_name=None,
+) -> list[str]:
     """Fold one measured outcome's source-ext `changed_files` into
-    `touched_by` and its `unit.files` into `declared_by`, in place.
+    `touched_by` and its `unit.files` into `declared_by`, in place -- and,
+    only when `outcome.status == "shipped"`, the SAME into
+    `conflict_touched_by`/`conflict_declared_by` too.
+
+    That split exists because a per-unit undeclared-file check
+    (`scope_divergence()`'s own `undeclared`) and a cross-unit conflict
+    check (`cross_unit_conflicts()`) have different tolerance for an
+    unsettled diff. A blocked/failed unit's OWN scope creep is real and
+    stable regardless of whether it ever ships -- the incident that
+    motivated reading its worktree at all (01-4-review-ship-hardening /
+    project-e 51-identity-attribute-model-plan, 2026-08-27) was exactly this,
+    a single unit touching a file its own manifest never declared. A
+    CROSS-unit collision is a different claim: it says two units'
+    landed code will race on the same file, and a still-failing/
+    retrying unit's diff can still change on its very next cycle, so
+    treating that coincidental, unsettled overlap as a real conflict is
+    mostly noise -- `target-dev-plugins`' own `scope_report.py` scopes its
+    equivalent check to `COMPLETED` PRs for the identical reason
+    (`test_only_completed_prs_are_read`), confirmed independently by a
+    peer session the same day. `scope_divergence()`'s per-unit measurement
+    stays wide (every unit with `changed_files`, `workdir`/`plan_name`
+    fallback included); only the cross-unit conflict dicts gate on
+    `shipped`.
 
     Shared by `cross_unit_conflicts()` (which owns its own walk over
     `outcomes`) and `scope_divergence()` (which folds this into its own
@@ -210,12 +235,17 @@ def _fold_touched_and_declared(outcome, touched_by, declared_by, *, workdir=None
     if not changed:
         return changed
     stage_name = outcome.stage_name
+    is_shipped = getattr(outcome, "status", None) == "shipped"
     for path in changed:
         if Path(path).suffix.lower() in _SOURCE_EXT:
             touched_by.setdefault(path, set()).add(stage_name)
+            if is_shipped:
+                conflict_touched_by.setdefault(path, set()).add(stage_name)
     declared = set(getattr(getattr(outcome, "unit", None), "files", None) or [])
     for path in declared:
         declared_by.setdefault(path, set()).add(stage_name)
+        if is_shipped:
+            conflict_declared_by.setdefault(path, set()).add(stage_name)
     return changed
 
 
@@ -233,18 +263,24 @@ def cross_unit_conflicts(outcomes, *, workdir=None, plan_name=None) -> dict[str,
     A path with 2+ touchers is exactly the case `check_plan.py`'s implicit
     DAG edge (shared `files:` membership) has nothing to infer an edge
     from unless at least two units' own `files:` name it -- see the
-    module's cross-PR design notes. `outcomes` is walked once, gating
-    both `touched_by` and `declared_by` on the same "did this unit record
-    `changed_files`" measurement `scope_divergence()` uses, so a unit that
-    never reached the merge step contributes to neither side -- unless
-    `workdir`/`plan_name` are given, letting `_worktree_changed_files()`
-    read its still-present worktree instead.
+    module's cross-PR design notes. Only `shipped` units contribute --
+    `_fold_touched_and_declared()`'s own docstring on why an unsettled
+    (still failing/retrying) unit's diff is treated as noise here even
+    though `scope_divergence()`'s per-unit check reads that same diff.
+    `workdir`/`plan_name`, when given, still let a shipped-but-tail-less
+    outcome (defensive; `final_phase` always sets `changed_files` before a
+    real squash-merge) read `_worktree_changed_files()`'s fallback.
     """
     touched_by: dict[str, set[str]] = {}
     declared_by: dict[str, set[str]] = {}
+    conflict_touched_by: dict[str, set[str]] = {}
+    conflict_declared_by: dict[str, set[str]] = {}
     for outcome in outcomes:
-        _fold_touched_and_declared(outcome, touched_by, declared_by, workdir=workdir, plan_name=plan_name)
-    return _filter_conflicts(touched_by, declared_by)
+        _fold_touched_and_declared(
+            outcome, touched_by, declared_by, conflict_touched_by, conflict_declared_by,
+            workdir=workdir, plan_name=plan_name,
+        )
+    return _filter_conflicts(conflict_touched_by, conflict_declared_by)
 
 
 def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
@@ -264,13 +300,22 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
     declared()`) rather than produced by a separate call to
     `cross_unit_conflicts(outcomes)` after the loop -- `outcomes` may be a
     one-shot iterator, and a second pass over an already-exhausted one
-    would silently report zero conflicts.
+    would silently report zero conflicts. Unlike `undeclared`/
+    `measured_units` (every unit with `changed_files`), `conflicts` itself
+    only counts `shipped` units -- see `_fold_touched_and_declared()`'s
+    own docstring on why an unsettled unit's diff is noise for a
+    CROSS-unit claim even though it is real signal for this per-unit one.
     """
     report = ScopeReport()
     touched_by: dict[str, set[str]] = {}
     declared_by: dict[str, set[str]] = {}
+    conflict_touched_by: dict[str, set[str]] = {}
+    conflict_declared_by: dict[str, set[str]] = {}
     for outcome in outcomes:
-        changed = _fold_touched_and_declared(outcome, touched_by, declared_by, workdir=workdir, plan_name=plan_name)
+        changed = _fold_touched_and_declared(
+            outcome, touched_by, declared_by, conflict_touched_by, conflict_declared_by,
+            workdir=workdir, plan_name=plan_name,
+        )
         if not changed:
             continue
         report.measured_units += 1
@@ -282,7 +327,7 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
         if extra:
             report.undeclared[outcome.stage_name] = extra
             report.undeclared_units += 1
-    report.conflicts = _filter_conflicts(touched_by, declared_by)
+    report.conflicts = _filter_conflicts(conflict_touched_by, conflict_declared_by)
     return report
 
 

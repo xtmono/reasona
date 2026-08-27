@@ -164,8 +164,10 @@ def fix_task(
     """
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
-        "this same pass -- every one, not just the most severe. Do not address "
-        "anything not listed here.",
+        "this same pass -- every one, not just the most severe. Do not invent new issues unrelated "
+        "to these contracts, but for each finding's contract also sweep the repository for sibling "
+        "occurrences of the same pattern and fix them in this same pass — a finding that appears in "
+        "two places with the same contract should not require two cycles.",
         "",
         *_render_findings(findings),
         "",

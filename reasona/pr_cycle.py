@@ -39,6 +39,8 @@ eventually be re-derived from measurement instead of inherited on faith.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
@@ -1257,6 +1259,53 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "pr"
 
 
+def _manifest_fingerprint(files: list[str] | None, section: str | None) -> str:
+    """A cheap fingerprint of this unit's own declared scope -- its
+    manifest `files:` list plus its `## PR <N>:` prose -- used to tell a
+    checkpoint written under the OLD contract apart from one written under
+    the current one. See `_recurrence_from_progress()`'s own docstring for
+    why that distinction matters."""
+    payload = json.dumps({"files": sorted(files or []), "section": section or ""}, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _recurrence_from_progress(
+    progress: dict | None, *, files: list[str] | None, section: str | None,
+) -> RecurrenceTracker:
+    """`RecurrenceTracker.from_dict(progress["recurrence"])`, EXCEPT when
+    this unit's own declared scope (`files`/`section`) changed since that
+    checkpoint was written.
+
+    Real incident (project-e 51-identity-attribute-model-plan, 2026-08-27): a
+    finding recurred every cycle because dev could not actually fix it --
+    the file it named was outside this unit's declared scope -- and once
+    the plan's manifest was edited mid-run to legitimately widen that
+    scope, the SAME accumulated `survived`/`escalation_count` state from
+    BEFORE the edit kept treating dev's first REAL attempt under the new
+    contract as an already-chronic, already-escalated finding, blocking
+    the very retry the widened scope was supposed to unblock.
+
+    `budget`'s own spend is deliberately NOT reset here -- real cost
+    already paid stays paid, the same principle the sibling fix for
+    `final_cycles` (orchestrate.py's `_persist_final_stage_budget()`)
+    protects from the opposite direction (losing real spend, not keeping
+    stale judgment). Only `RecurrenceTracker`'s judgment state, which
+    presumed the OLD contract, resets.
+
+    A `progress` with no stored fingerprint at all (every checkpoint
+    written before this fix existed) is NOT treated as a mismatch --
+    an in-flight run upgraded to this fix mid-run must not lose real
+    accumulated state on its very next checkpoint just because that
+    checkpoint predates fingerprinting.
+    """
+    if progress is None:
+        return RecurrenceTracker()
+    stored = progress.get("manifest_fingerprint")
+    if stored is not None and stored != _manifest_fingerprint(files, section):
+        return RecurrenceTracker()
+    return RecurrenceTracker.from_dict(progress.get("recurrence") or {})
+
+
 def run_pr_cycle(
     *,
     workdir: str | Path,
@@ -1418,7 +1467,7 @@ def run_pr_cycle(
 
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if (resume and plan_name) else None
 
-    recurrence = RecurrenceTracker.from_dict(progress["recurrence"]) if progress else RecurrenceTracker()
+    recurrence = _recurrence_from_progress(progress, files=files, section=pr_section)
     # ONE shared pool across review, scan, final, sync and ship -- worker.md
     # -> *Fix budget*: "review, scan, /gh-pr retries, final-audit, sync, ship
     # fixes are ALL drawn from the same pool." `FixBudget` already tracks all
@@ -1517,6 +1566,7 @@ def run_pr_cycle(
             review_convergence=review_convergence.to_dict(), scan_convergence=scan_convergence.to_dict(),
             review_inconclusive=review_inconclusive, scan_inconclusive=scan_inconclusive,
             recurrence=recurrence.to_dict(),
+            manifest_fingerprint=_manifest_fingerprint(files, pr_section),
         )
 
     try:

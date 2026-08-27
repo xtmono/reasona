@@ -13,7 +13,9 @@ from reasona.pr_cycle import (
     RoleRunResult,
     _build_role_description,
     _is_docs_only,
+    _manifest_fingerprint,
     _number_reviewer_elements,
+    _recurrence_from_progress,
     _session_index_for,
     _warmup_targets,
     resolve_unit_session,
@@ -186,6 +188,61 @@ def test_review_budget_exhausted_fails(tmp_path, rust_dev_prompts):
     )
     assert result.verdict == "FAIL"
     assert result.stage == "review"
+
+
+# --- _manifest_fingerprint / _recurrence_from_progress ------------------------
+
+def test_manifest_fingerprint_is_stable_for_the_same_files_and_section():
+    assert _manifest_fingerprint(["b.py", "a.py"], "sec") == _manifest_fingerprint(["a.py", "b.py"], "sec")
+
+
+def test_manifest_fingerprint_changes_with_files_or_section():
+    base = _manifest_fingerprint(["a.py"], "sec")
+    assert _manifest_fingerprint(["a.py", "b.py"], "sec") != base
+    assert _manifest_fingerprint(["a.py"], "different sec") != base
+
+
+def test_recurrence_from_progress_with_no_progress_is_fresh():
+    tracker = _recurrence_from_progress(None, files=["a.py"], section="sec")
+    assert tracker.survived == {}
+    assert tracker.escalation_count == 0
+
+
+def test_recurrence_from_progress_resets_when_the_manifest_changed():
+    """Real incident (project-e 51-identity-attribute-model-plan, 2026-08-27): a
+    finding recurred every cycle because dev could not fix it under the
+    OLD declared scope; once the plan's manifest was widened to legitimately
+    allow the file, the stale `survived`/`escalation_count` state must not
+    carry over and treat the first REAL attempt as already chronic."""
+    progress = {
+        "manifest_fingerprint": _manifest_fingerprint(["a.py"], "old section"),
+        "recurrence": {"survived": {"key1": 3}, "escalated": 2, "previous_keys": ["key1"]},
+    }
+    tracker = _recurrence_from_progress(progress, files=["a.py", "b.py"], section="old section")
+    assert tracker.survived == {}
+    assert tracker.escalation_count == 0
+    assert tracker.previous_keys == set()
+
+
+def test_recurrence_from_progress_keeps_state_when_the_manifest_is_unchanged():
+    fp = _manifest_fingerprint(["a.py"], "sec")
+    progress = {
+        "manifest_fingerprint": fp,
+        "recurrence": {"survived": {"key1": 3}, "escalated": 1, "previous_keys": ["key1"]},
+    }
+    tracker = _recurrence_from_progress(progress, files=["a.py"], section="sec")
+    assert tracker.survived == {"key1": 3}
+    assert tracker.escalation_count == 1
+
+
+def test_recurrence_from_progress_without_a_stored_fingerprint_keeps_old_behavior():
+    """A checkpoint written before this fix has no `manifest_fingerprint`
+    key at all -- treated as "no mismatch detected", not "always reset",
+    so a run already in flight when this fix ships doesn't lose real
+    accumulated state on its very next checkpoint."""
+    progress = {"recurrence": {"survived": {"key1": 2}, "escalated": 0, "previous_keys": []}}
+    tracker = _recurrence_from_progress(progress, files=["a.py"], section="sec")
+    assert tracker.survived == {"key1": 2}
 
 
 def test_missing_review_prompt_aborts(tmp_path):

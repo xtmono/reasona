@@ -60,6 +60,16 @@ straight out of the raw output already written for `pr_cycle`'s own
 file-handoff convention. No `FIXED:` line (a flaky/truncated dispatch) --
 `_post_reply()` falls back to its bare "fixed in <sha>" line, same as
 before this existed.
+
+**Every actionable cycle syncs with `base` first** (`_sync_with_origin_
+main()`, default `origin/main`, same `base` `run_final_stage()` threads
+through `run_sync_cycle()`/`run_gh_pr()`), before the cycle budget check
+and before `prompts` is built -- a dispatched fix should never target a
+tree `base` has already moved past. A conflict there is a different PR's
+changes overlapping this one's, which the plan DAG is supposed to
+prevent; resolving it is out of scope for this loop, so it fails the
+whole call immediately (same "dev agent error" shape as a `git push`
+failure) rather than spending a fix cycle on it.
 """
 
 from __future__ import annotations
@@ -187,6 +197,47 @@ def _post_reply(
     )
 
 
+def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str | None:
+    """Fetch `base` and merge it in when it has moved ahead of `HEAD` --
+    called at the top of every actionable cycle so a dispatched fix always
+    lands on an already-current tree, instead of a bot re-flagging content
+    this PR never touched (because `base` moved while this PR waited)
+    costing a whole extra cycle to discover.
+
+    `base` defaults to `origin/main` but is caller-supplied, matching
+    every other base-branch operation in this codebase (`final_phase.
+    sync_main()`, `is_up_to_date()`, `capture_changed_files()` all take the
+    same `base: str = "origin/main"`) -- `reasona run-plan <plan>
+    --base origin/develop --ship` must sync THIS loop against develop too,
+    not silently check main regardless of what the rest of the run does.
+
+    A merge conflict here means a DIFFERENT PR's changes overlap this
+    one's -- the plan DAG is supposed to prevent that, so resolving it (the
+    way `final_phase.run_sync_cycle()` dispatches dev against a genuine
+    same-PR conflict) is out of scope for this loop. Returns a reason
+    string for the caller to fail on immediately, the same "dev agent
+    error" shape the `git push` failure a few lines below already uses.
+    Returns `None` on a clean sync -- nothing to merge, or a merge that
+    concluded without conflict.
+    """
+    remote = base.split("/", 1)[0] if "/" in base else "origin"
+    code, _, err = _shell.run(["git", "fetch", remote, "--quiet"], workdir, timeout=60)
+    if code != 0:
+        return f"dev agent error: git fetch {remote} failed: {err.strip()[:200]}"
+
+    code, out, err = _shell.run(["git", "rev-list", "--count", f"HEAD..{base}"], workdir, timeout=30)
+    if code != 0:
+        return f"dev agent error: git rev-list failed: {(err or out).strip()[:200]}"
+    if out.strip() in ("", "0"):
+        return None
+
+    code, out, err = _shell.run(["git", "merge", "--no-edit", base], workdir, timeout=180)
+    if code == 0:
+        return None
+    _shell.run(["git", "merge", "--abort"], workdir, timeout=30)
+    return f"dev agent error: sync conflict with {base}"
+
+
 def _progress_signature(snap: dict) -> tuple:
     """A cheap fingerprint of what one watcher poll actually observed --
     each signal's state plus whatever identifies THIS instance of it (CI's
@@ -215,6 +266,7 @@ def run_gh_review(
     poll_interval_seconds: int = POLL_INTERVAL_SECONDS,
     run_role_fn=run_role,
     configured_gates: dict | None = None,
+    base: str = "origin/main",
 ) -> GhReviewResult:
     workdir = Path(workdir)
     rundir = Path(rundir)
@@ -292,6 +344,13 @@ def run_gh_review(
             continue
 
         # status == "actionable"
+        sync_failure = _sync_with_origin_main(workdir, base=base)
+        if sync_failure is not None:
+            return GhReviewResult(
+                passed=False, reason=sync_failure, fix_commits=fix_commits,
+                watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+            )
+
         if cycle >= max_cycles:
             approved = sum(1 for s in (snap["compliance"]["state"], snap["bugbot"]["state"]) if s in ("pass", "clean"))
             unfixable = sum(1 for s in (snap["compliance"]["state"], snap["bugbot"]["state"]) if s in ("fail", "found"))

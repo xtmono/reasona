@@ -999,6 +999,7 @@ def run_final_stage(
     review_result = gh_review_mod.run_gh_review(
         workdir=workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
+        base=base,
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:

@@ -701,6 +701,22 @@ def _pr_unit_context_block(
     can miss it; a real incident did (a diff edited a file declared by a
     DIFFERENT unit's manifest entry, and internal review/scan never flagged
     it -- `compliance.md`'s poc-scope check item consumes this list).
+
+    **The list carries a scope-note exception for a routine merge.** A
+    second real incident (01-4-review-ship-hardening, 2026-08-27): a file
+    with no relation to any of this plan's units (`.reasona/reasona.yaml`)
+    was edited on `origin/main` while several units were still in flight.
+    Every unit's own sync step merges `origin/main` in, so that file
+    appeared in EVERY unit's diff even though no unit's own commits ever
+    touched it -- and with the list read literally ("only these are in
+    scope"), `poc-scope` flagged it as a CRITICAL violation on every single
+    cycle, in a unit that never declared OR edited it. The fix a dev role
+    pushed to silence one cycle's flag was itself then undone by the next
+    routine sync, forever. The note tells a role apart: a file that
+    arrived ONLY via a merge is never a violation, declared or not: only a
+    file THIS unit's own commits actually changed counts, and even that is
+    advisory, never blocking -- matching `target-dev-plugins`' own fix for
+    the identical failure mode (shared reviewer-prompt block, 2026-08-27).
     """
     lines = [
         "\n\n---",
@@ -713,6 +729,14 @@ def _pr_unit_context_block(
             "outside this list belongs to a DIFFERENT unit's manifest entry, not this one):"
         )
         lines.extend(f"- {f}" for f in files)
+        lines.append(
+            "\nScope note: a file outside this list that shows up in the diff ONLY because "
+            "of a routine merge from origin/main -- this unit's own commits never touched "
+            "its content -- is NOT a scope violation, declared or not; do not flag it. Only "
+            "a file this unit's OWN commits actually changed relative to origin/main "
+            "qualifies, and even then it is advisory, never a blocking MUST_FIX, unless it "
+            "directly conflicts with this unit's own declared work."
+        )
     if section and section.strip():
         lines.append(
             "\nThe plan's own `## PR " + (pr_index or "<N>") + ":` section for THIS unit "

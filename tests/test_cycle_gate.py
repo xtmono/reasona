@@ -74,7 +74,7 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     """
     assert MAX_REVIEW_CYCLES == 8       # budget.py STAGE_CAPS["review"]
     assert MAX_SCAN_CYCLES == 8         # budget.py STAGE_CAPS["scan"]
-    assert MAX_FINAL_CYCLES == 3        # budget.py STAGE_CAPS["final"]  (was 2 before dev-ralf 5ff9641)
+    assert MAX_FINAL_CYCLES == 5        # budget.py STAGE_CAPS["final"]  (3 -> 2 -> 3 -> 5, both projects together)
     assert MAX_SYNC_CYCLES == 3         # budget.py STAGE_CAPS["sync"]
     assert MAX_SHIP_CYCLES == 3         # budget.py STAGE_CAPS["ship"]
     assert MAX_TOTAL_FIX_CYCLES == 16   # cycle_gate.py TOTAL_FIX_BUDGET, imported by budget.py
@@ -361,8 +361,8 @@ def test_omitting_dev_model_keeps_the_escalated_dispatch_unconditional():
 
 def test_the_total_is_what_actually_bounds_a_pr_not_the_stage_caps():
     """budget.py's own docstring: "The total is the actual bound: the caps
-    alone sum to 24, past 16." Still true at final=3 (they sum to 25), so
-    the extra final-audit cycle is only reachable by a PR that has not
+    alone sum to 24, past 16." Still true at final=5 (they sum to 27), so
+    the extra final-audit cycles are only reachable by a PR that has not
     already spent its pool elsewhere."""
     assert (
         MAX_REVIEW_CYCLES + MAX_SCAN_CYCLES + MAX_FINAL_CYCLES

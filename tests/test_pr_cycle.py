@@ -737,6 +737,32 @@ def test_manifest_files_are_listed_in_the_compliance_prompt(tmp_path, rust_dev_p
     assert "crates/target-plan/src/scaling_fixture.rs" in seen["compliance"]
     assert "crates/target-plan/src/lib.rs" in seen["compliance"]
     assert "[Manifest files for this PR unit]" in seen["compliance"]
+    assert "routine merge from origin/main" in seen["compliance"]
+
+
+def test_manifest_files_scope_note_exempts_a_routine_merge_from_origin_main():
+    """Real incident (01-4-review-ship-hardening, live run 2026-08-27): a
+    file totally unrelated to this plan (`.reasona/reasona.yaml`) was
+    edited on `origin/main` while several PR units were still in flight.
+    Every unit's own sync step merges `origin/main` in, so that file shows
+    up in EVERY unit's diff even though no unit's own commits ever touched
+    it -- and with no exception stated, `poc-scope` flagged it as a
+    CRITICAL out-of-scope violation on every single review/scan/final-audit
+    cycle, in a unit whose manifest never declared it and whose own commits
+    never edited it. The scope note must tell a role apart: a file that
+    arrived ONLY via a routine merge (this unit's own commits never
+    touched its content) is not a violation regardless of declaration,
+    and even a file this unit's own commits DID touch outside its manifest
+    is advisory, never a blocking MUST_FIX."""
+    from reasona.pr_cycle import _pr_unit_context_block
+
+    block = _pr_unit_context_block(
+        pr_index="4", pr_title="PR 4", workdir=Path("/tmp/w"), section=None,
+        files=["reasona/squash.py", "reasona/gh_pr.py"],
+    )
+    assert "routine merge from origin/main" in block
+    assert "this unit's own commits never touched" in block
+    assert "advisory" in block and "never a blocking MUST_FIX" in block
 
 
 def test_role_description_no_longer_instructs_a_task_id_commit_stamp():

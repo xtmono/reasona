@@ -30,9 +30,19 @@ from reasona.finding_adapter import Finding, ReviewResult
 # §3.14.6), and both projects were then raised back to 3 by the same
 # operator decision -- dev-ralf in `5ff9641`, reasona here (§3.14.8).
 # The two are consistent at 3; nothing here is a deliberate divergence.
+#
+# 3 -> 5: 01-4-review-ship-hardening (2026-08-27) hit this cap while
+# `final_audit` was still finding genuinely different real findings each
+# cycle (not repeating the same one) -- 3 attempts was not always enough
+# room to converge before "budget exhausted" gave up. This ledger's own
+# progress never persists `final_cycles` across a resumed run (unlike
+# review/scan), so the cap is the only thing bounding how many real
+# attempts one invocation gets; raised to match `target-dev-plugins`'
+# `budget.py STAGE_CAPS["final"]`, itself raised for the identical reason
+# on the identical plan the same day.
 MAX_REVIEW_CYCLES = 8
 MAX_SCAN_CYCLES = 8
-MAX_FINAL_CYCLES = 3
+MAX_FINAL_CYCLES = 5
 MAX_SYNC_CYCLES = 3
 MAX_TOTAL_FIX_CYCLES = 16
 

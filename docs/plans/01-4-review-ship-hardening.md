@@ -47,11 +47,13 @@ pr_units:
     files:
       - reasona/squash.py
       - reasona/gh_pr.py
+      - reasona/orchestrate.py
       - tests/test_squash.py
       - tests/test_gh_pr.py
+      - tests/test_orchestrate.py
     acceptance:
       - id: AC-4-1
-        cmd: "uv run pytest tests/test_squash.py tests/test_gh_pr.py -q"
+        cmd: "uv run pytest tests/test_squash.py tests/test_gh_pr.py tests/test_orchestrate.py -q"
         expect: exit0
   - index: 5
     title: "Validate and repair the issue title independently"

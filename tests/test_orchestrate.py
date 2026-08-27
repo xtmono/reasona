@@ -409,6 +409,79 @@ def _tail_blocked(stage_name):
     return TailResult(stage_name=stage_name, status=BLOCKED, reason="merge conflict")
 
 
+def test_final_stage_spend_persists_to_the_ledger_across_a_resume(tmp_path):
+    """Real incident (01-4-review-ship-hardening / project-e
+    51-identity-attribute-model-plan, 2026-08-27, both the same day):
+    `final_stage_fn()` spends `final`/`sync`/`ship` cycles on the SAME
+    `FixBudget` it was given, but nothing used to persist that spend back
+    to the ledger -- unlike `run_pr_cycle()`'s own review/scan loop,
+    which checkpoints after every cycle. A unit blocked in the final
+    stage (not shipped, so `mark_unit_terminal()` preserves `progress`)
+    always found `final_cycles` back at whatever review/scan last
+    checkpointed it at on a later resumed run -- 0, since final had not
+    spent anything at that point -- regardless of how many final-stage
+    cycles a PRIOR run of this same unit actually spent. This made
+    `MAX_FINAL_CYCLES` a per-invocation cap in practice, not a per-unit
+    one, silently unbounded by however many times a human re-ran the
+    command."""
+    from reasona import ledger
+    from reasona.cycle_gate import FixBudget
+
+    workdir = _repo(tmp_path)
+    # The state review/scan's OWN loop would have already checkpointed by
+    # the time this unit reaches the ship stage -- scan_cycles=1 here is
+    # the fact this fix must not clobber.
+    ledger.save_progress(
+        workdir, "testplan", "pr-1",
+        {"phase": "scan", "budget": FixBudget(scan_cycles=1, total_used=1).to_dict()},
+    )
+
+    def cycle_fn(**kw):
+        return CycleResult(
+            verdict="PASS", stage="scan", reason="clean",
+            budget=FixBudget(scan_cycles=1, total_used=1),
+        )
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    def tail_fn(*, budget, **kw):
+        budget.spend("final")
+        budget.spend("final")
+        return _tail_blocked(kw["stage_name"])
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, ship=True, final_stage_fn=tail_fn)
+    outcome = next(o for o in result.outcomes if o.stage_name == "pr-1")
+    assert outcome.status == "blocked"
+
+    saved = ledger.load_progress(workdir, "testplan", "pr-1")["budget"]
+    assert saved["final_cycles"] == 2
+    assert saved["scan_cycles"] == 1  # review/scan's own checkpoint, not clobbered
+    assert saved["total_used"] == 3
+
+
+def test_final_stage_spend_is_not_persisted_without_resume(tmp_path):
+    """`resume=False` writes no ledger state anywhere else in this module
+    either -- the final-stage budget persist must follow the same rule,
+    not silently write regardless."""
+    from reasona import ledger
+
+    workdir = _repo(tmp_path)
+
+    def cycle_fn(**kw):
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    def tail_fn(*, budget, **kw):
+        budget.spend("final")
+        return _tail_blocked(kw["stage_name"])
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, ship=True, final_stage_fn=tail_fn, resume=False)
+    assert ledger.load_progress(workdir, "testplan", "pr-1") is None
+
+
 def test_the_tail_is_not_run_unless_ship_is_requested(tmp_path):
     cycle_fn, ship_fn = _recorder()
     called = []

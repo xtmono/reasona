@@ -451,6 +451,44 @@ def dispatch_unit_cycle0(
     return True, "ok"
 
 
+def _persist_final_stage_budget(
+    workdir: Path, plan_name: str, stage_name: str, budget: FixBudget, *, resume: bool,
+) -> None:
+    """`final_stage_fn()` spends `final`/`sync`/`ship` cycles on the SAME
+    `FixBudget` object passed in (mutated in place), but -- unlike
+    `run_pr_cycle()`'s own review/scan loop, which checkpoints via
+    `ledger.save_progress()` after every cycle -- nothing inside
+    `final_phase.py` ever persists that spend back to the ledger. A unit
+    that reaches `final_stage_fn()` again on a LATER resumed run (blocked,
+    not shipped -- `mark_unit_terminal()` preserves `progress` for exactly
+    that unit) therefore always finds `final_cycles`/`sync_cycles`/
+    `ship_cycles` at whatever the review/scan loop last checkpointed them
+    at -- 0, since none of the three had spent anything yet -- REGARDLESS
+    of how many final-stage cycles a prior run actually spent. Real
+    incident: `MAX_FINAL_CYCLES` (cycle_gate.py) is a per-INVOCATION cap
+    in practice, not a per-UNIT one, because a human re-running the same
+    command keeps handing it a fresh budget for free
+    (01-4-review-ship-hardening / project-e 51-identity-attribute-model-plan,
+    2026-08-27 -- both hit this the same day).
+
+    Loads whatever `progress` review/scan already checkpointed (phase,
+    review_cycle, recurrence, ...) and overwrites only its `budget` key,
+    rather than reconstructing the whole dict -- `ledger.save_progress()`
+    replaces `progress` wholesale, and this must not discard state the
+    review/scan loop still owns. A no-op when `resume` is false (no
+    ledger writes happen anywhere else in that mode either) or when
+    review/scan never checkpointed anything for this unit yet (`progress`
+    is `None` -- nothing here to merge into).
+    """
+    if not resume:
+        return
+    progress = ledger.load_progress(workdir, plan_name, stage_name)
+    if progress is None:
+        return
+    progress["budget"] = budget.to_dict()
+    ledger.save_progress(workdir, plan_name, stage_name, progress)
+
+
 def _process_unit(
     *,
     up: UnitPlan,
@@ -660,6 +698,7 @@ def _process_unit(
             # final_phase.run_final_phase() on why it can no longer be
             # evaluated up front here.
             console.report(up.stage_name, "entering ship stage (sync/audit/gate/gh-pr/gh-review)...")
+            final_stage_budget = cycle.budget or FixBudget()
             try:
                 tail = final_stage_fn(
                     workdir=unit_workdir, repo_workdir=workdir, stage_name=up.stage_name,
@@ -667,7 +706,7 @@ def _process_unit(
                     profile=up.profile, resolved=resolved,
                     rundir=log_base / up.stage_name,
                     cycle_verdict=cycle.verdict, ship_gate_fn=ship_gate_fn,
-                    budget=cycle.budget or FixBudget(),
+                    budget=final_stage_budget,
                     recurrence=cycle.recurrence or RecurrenceTracker(),
                     base=base, merge=merge,
                     plan_name=plan_name if resume else None,
@@ -688,11 +727,17 @@ def _process_unit(
                 # judgment" outcome every other environment failure in this
                 # function already reports -- `ledger.mark_unit_terminal()`
                 # below still runs for it, same as any other blocked unit.
+                _persist_final_stage_budget(
+                    workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
+                )
                 outcome = UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                     reason=f"final stage: {exc.reason}", cycle_result=cycle,
                 )
                 break
+            _persist_final_stage_budget(
+                workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
+            )
             if tail.status == final_phase_mod.NEEDS_REVIEW:
                 # `run_sync_cycle()` resolved a SUBSTANTIVE conflict this
                 # unit's own review/scan never saw (worker.md's mechanical/

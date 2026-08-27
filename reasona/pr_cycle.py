@@ -572,9 +572,22 @@ def run_role(
         )
 
     if not raw_output_path.is_file():
+        # A clean exit (dispatch.returncode == 0) with no MODEL_UNAVAILABLE
+        # classification above already ruled out is ambiguous, not evidence
+        # the role/model is down: a real incident (01-4-review-ship-hardening
+        # pr-1, 2026-08-27, independently reproduced on project-e's own ocr
+        # reviewer the same day) showed the process completing a full turn
+        # -- real, substantive content in its own log -- but never writing
+        # this file-handoff step. `RoleStatus.ERROR` earns the immediate
+        # `cycle_gate.evaluate()` "role/model unavailable -- hard blocker,
+        # never swap" abort with zero retries; `INCONCLUSIVE` gets the same
+        # bounded retry a verification failure already does, which is what
+        # an ambiguous one-off miss deserves. A nonzero exit stays ERROR --
+        # a real crash is not this ambiguous case.
+        role_status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
         return RoleRunResult(
             role=file_key, cycle=cycle,
-            review_result=ReviewResult(role_status=RoleStatus.ERROR),
+            review_result=ReviewResult(role_status=role_status),
             raw_output_path=raw_output_path,
             error_detail=(
                 f"no output at {raw_output_path.name}; "

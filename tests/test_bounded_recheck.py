@@ -327,7 +327,7 @@ def test_model_unavailable_from_a_second_consecutive_empty_dispatch_names_the_co
         workdir=tmp_path, role="reviewer", title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1, tracker=tracker,
     )
-    assert first.review_result.role_status.value == "ERROR"  # 1st empty -- TRANSIENT, not the hard blocker
+    assert first.review_result.role_status.value == "INCONCLUSIVE"  # 1st empty -- TRANSIENT, not the hard blocker
 
     with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
         pc.run_role(

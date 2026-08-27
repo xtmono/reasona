@@ -1159,6 +1159,55 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
     assert new2 is False
 
 
+def test_run_role_missing_output_after_a_clean_exit_is_inconclusive_not_error(tmp_path, monkeypatch):
+    """Real incident (01-4-review-ship-hardening pr-1, 2026-08-27; the
+    identical pattern independently reproduced on project-e's own ocr reviewer,
+    2026-08-27): the dispatch completed a full turn -- `dispatch exit=0`,
+    real substantive content in its own log -- but never wrote its
+    `raw_output_path` handoff file. `dispatch.classification.kind is
+    MODEL_UNAVAILABLE` (marker match / repeated-empty-dispatch pattern) is
+    the confident signal for a genuinely unavailable model, checked above
+    this branch and absent here. Without that marker, a clean exit with a
+    missing handoff file is an ambiguous one-off (the agent's own miss on
+    the file-handoff step, not evidence the role/model itself is down),
+    so it must get the SAME bounded retry `INCONCLUSIVE` already gives a
+    verification failure -- never the immediate `role/model unavailable
+    -- hard blocker, never swap` abort `RoleStatus.ERROR` earns via
+    `cycle_gate.evaluate()`'s `gate == "ERROR"` branch."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        log_path.write_text("substantive completed output, but no raw_output_path written\n=== REASONA-AGENT DONE 0 ===\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="compliance", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=4,
+    )
+    assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert "compliance-c4.raw.txt" in result.error_detail
+
+
+def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, monkeypatch):
+    """The other half of the same distinction -- a genuinely nonzero exit
+    with no output file is still treated as ERROR (unchanged), since a
+    real crash is not the ambiguous "agent forgot the handoff step" case
+    the fix above carves out."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        log_path.write_text("crashed\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="compliance", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1,
+    )
+    assert result.review_result.role_status is RoleStatus.ERROR
+
+
 def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, rust_dev_prompts, monkeypatch):
     from reasona import cycles_log
 

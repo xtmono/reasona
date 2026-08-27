@@ -80,7 +80,13 @@ class OcrProvider(Provider):
             "--timeout", str(timeout_minutes),
         ]
         if model and model != "default":
-            cmd += ["--model", model]
+            if "/" in model:
+                provider, model_name = model.split("/", 1)
+                cmd += ["--provider", provider, "--model", model_name]
+            else:
+                cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
         if prompt:
             cmd += ["--background", prompt]
         return cmd

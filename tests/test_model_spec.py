@@ -53,7 +53,7 @@ def test_parse_spec_rejects_internal_with_its_own_message():
     assert "dev" in message
 
 
-@pytest.mark.parametrize("raw", ["ocr:claude-opus-4-6:high", "cursor::high"])
+@pytest.mark.parametrize("raw", ["cursor:claude-opus-4-6:high", "cursor::high"])
 def test_parse_spec_rejects_effort_on_agent_with_no_effort_parameter(raw):
     agent = raw.split(":")[0]
     with pytest.raises(ModelSpecError, match="review") as exc_info:

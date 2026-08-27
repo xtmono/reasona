@@ -57,10 +57,10 @@ AGENT_NAMES: frozenset[str] = frozenset(
 #: structural fact instead, worth restating here even though the providers
 #: already encode it in their own `build_command()` -- this module cannot
 #: import `reasona.agent.providers` without inverting the package
-#: layering (see the module docstring). `cursor` and `ocr` have none; the
-#: other five do. Pinned by a test that drives every provider with a
-#: non-empty effort and asserts this table agrees with whether the value
-#: reached the argv, so the two cannot silently drift apart.
+#: layering (see the module docstring). `cursor` has none; the other six do.
+#: Pinned by a test that drives every provider with a non-empty effort and
+#: asserts this table agrees with whether the value reached the argv, so the
+#: two cannot silently drift apart.
 HAS_EFFORT: dict[str, bool] = {
     "claude": True,
     "codex": True,
@@ -68,7 +68,7 @@ HAS_EFFORT: dict[str, bool] = {
     "cursor": False,
     "opencode": True,
     "omp": True,
-    "ocr": False,
+    "ocr": True,
 }
 
 

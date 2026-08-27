@@ -49,7 +49,7 @@ def test_build_command_differs_with_and_without_effort(name, effort_value):
     assert bare != with_effort
 
 
-@pytest.mark.parametrize("name", ["cursor", "ocr"])
+@pytest.mark.parametrize("name", ["cursor"])
 def test_effort_is_ignored_by_tools_with_no_effort_concept(name):
     provider = registry.get(name)
     bare = provider.build_command(prompt="do the thing", workdir=".", timeout_seconds=600)

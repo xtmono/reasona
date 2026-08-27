@@ -125,6 +125,7 @@ class RunPaths:
     draft_orig: Path
     cycles_path: Path
     state_path: Path
+    nb_closed_path: Path  # `_load_nb_closed_log()`/`_save_nb_closed_log()`'s own backing file -- `RunResult.non_blocking_closed`'s persisted record, same lifetime as `state.unaddressed_non_blocking`
     run_meta_path: Path  # `_write_run_meta()`'s target -- this process's own pid/started_at, never part of resumable `state.json`
     is_git_repo: bool
     worktree: Path  # `dispatch_role()`'s own default cwd -- `repo_root` until `setup()` replaces it with the run worktree (git targets only)
@@ -138,6 +139,20 @@ class RunResult:
     final_verdict: str | None = None
     remaining_blocking: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # one entry per cycle whose dev RESULT reported a non-"none"
+    # `NON_BLOCKING_CLOSED:` -- report.py's own answer to "was any of
+    # `state.unaddressed_non_blocking` actually addressed". Populated from
+    # `paths.nb_closed_path` (`_load_nb_closed_log()`), a small runtime
+    # artifact under `paths.rundir` alongside `cycles.jsonl`/`draft.orig.md`
+    # -- never a `state.State` field, since that dataclass lives in a file
+    # this PR's own manifest does not list as touched. It still needs the
+    # SAME lifetime as `state.unaddressed_non_blocking` (the list it
+    # annotates): an INCOMPLETE run resumed by a LATER `run()` call must
+    # still report what an EARLIER invocation's cycles closed, not just
+    # whatever this call's own local dev-fix cycles added -- so every
+    # `_record_non_blocking_closed()` call persists it immediately, the
+    # same way `state_mod.save(st, paths.state_path)` does for `state.State`.
+    non_blocking_closed: list[str] = field(default_factory=list)
     paths: RunPaths | None = None
     # the flags this run actually used -- report.py's re-run command echoes
     # them so INCOMPLETE/ABORT is actionable without the operator having to
@@ -186,6 +201,7 @@ def paths_for(plan_file: str | Path, workdir: str | Path) -> RunPaths:
         plan_file=plan_file, operator_plan_file=plan_file, repo_root=repo_root, workdir=workdir, plan_name=plan_name,
         rundir=rundir, logdir=logdir, draft_orig=rundir / "draft.orig.md",
         cycles_path=rundir / "cycles.jsonl", state_path=rundir / "state.json",
+        nb_closed_path=rundir / "non-blocking-closed.json",
         run_meta_path=rundir / "run_meta.json",
         is_git_repo=is_git_repo, worktree=repo_root,
     )
@@ -231,8 +247,9 @@ def _git_toplevel(start: Path) -> Path | None:
 
 
 def clear_run(paths: RunPaths) -> list[str]:
-    """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md` -- never
-    the plan file itself, which is the durable artifact -- and, per
+    """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md`/
+    `non-blocking-closed.json` -- never the plan file itself, which is the
+    durable artifact -- and, per
     `docs/plans/01-2-session-reuse.md` PR 6, this run's session ids too, so
     a restart does not resume conversations that remember a plan revision
     the restart exists to discard. Also drops any run worktree left over
@@ -252,6 +269,7 @@ def clear_run(paths: RunPaths) -> list[str]:
     state_mod.clear(paths.state_path)
     paths.cycles_path.unlink(missing_ok=True)
     paths.draft_orig.unlink(missing_ok=True)
+    paths.nb_closed_path.unlink(missing_ok=True)
     session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
     worktree.remove_run_worktree(paths.workdir, paths.plan_name)
     leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name)
@@ -764,11 +782,15 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     return dr
 
 
-def dev_fix(*, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], from_final_review: bool = False) -> DevResult:
+def dev_fix(
+    *, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding],
+    from_final_review: bool = False, non_blocking: list[str] | None = None,
+) -> DevResult:
     result_path = paths.logdir / f"dev-c{cycle}.result.txt"
     prompt = roles.dev_fix_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
         blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
+        non_blocking=non_blocking,
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
@@ -1098,6 +1120,39 @@ def _record_escalations(st: state_mod.State, escalated_field: str) -> None:
             st.escalated_keys.append(key)
 
 
+def _load_nb_closed_log(paths: RunPaths) -> list[str]:
+    """`RunResult.non_blocking_closed`'s persisted backing store -- a
+    missing or corrupt file is "nothing closed yet", the same "no state
+    yet" convention `state_mod.load()` itself uses, never raised as an
+    error (a resumed run must still be able to proceed)."""
+    try:
+        data = json.loads(paths.nb_closed_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _save_nb_closed_log(paths: RunPaths, log: list[str]) -> None:
+    paths.nb_closed_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.nb_closed_path.write_text(json.dumps(log, ensure_ascii=False), encoding="utf-8")
+
+
+def _record_non_blocking_closed(paths: RunPaths, sink: list[str], non_blocking_closed: str, cycle: int) -> None:
+    """report.py's own answer to "was any of `state.unaddressed_non_blocking`
+    actually addressed" -- that accumulation is untouched by this cycle's
+    closure (PR 1 does not touch it), so this is the only place the fact of
+    a closure survives to the Report. `sink` is `run()`'s own local
+    `nb_closed_log`, threaded into the eventual `RunResult`; persisted to
+    `paths.nb_closed_path` on every real append so an INCOMPLETE/ABORT run
+    resumed by a LATER `run()` call still reports what an EARLIER
+    invocation's cycles closed -- the same lifetime `state.State`'s own
+    `state_mod.save()` calls give `state.unaddressed_non_blocking`."""
+    if non_blocking_closed == "none":
+        return
+    sink.append(f"cycle {cycle}: {non_blocking_closed}")
+    _save_nb_closed_log(paths, sink)
+
+
 def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int) -> dict:
     """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE: 3
     per cycle) -- and, within EACH attempt, retry a dev RESULT FAIL once
@@ -1123,10 +1178,13 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
     return report
 
 
-def _dev_fix_and_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], *, from_final_review: bool = False) -> DevResult:
-    dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review)
+def _dev_fix_and_gate(
+    paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], *,
+    from_final_review: bool = False, non_blocking: list[str] | None = None,
+) -> DevResult:
+    dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
     if dr.result != "PASS":
-        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review)
+        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
         if dr.result != "PASS":
             raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
     _drive_format_gate(paths, dev_model, cycle, max_attempts=MAX_FORMAT_ONLY_FIXES)
@@ -1275,6 +1333,7 @@ def run(
     if not st.reviewer_prior:
         st.reviewer_prior = [None] * len(reviewers)
     run_warnings = list(resolved["warnings"]) + clear_warnings + setup_warnings
+    nb_closed_log = _load_nb_closed_log(paths)
 
     try:
         # Setup: one format-only fix before the first REVIEW_ALL, only when
@@ -1289,6 +1348,19 @@ def run(
 
         while st.cycle < st.max_cycles:
             if st.phase == "review":
+                # `reviewer_non_blocking` is kept SEPARATE from the demoted
+                # union below -- PR 1 item 1 names the list threaded into
+                # `dev_fix()` exactly as `{item for r in
+                # review.reviewer_results for item in r.non_blocking}`, never
+                # including code-scope-demoted findings: those are repo-scope
+                # BLOCKING items the codedepth boundary demoted for policy
+                # reasons of its own (and, once `boundary_reached` fires, are
+                # fed back into `blocking` itself below), not free-standing
+                # suggestions a dev can take-or-leave in the same pass the
+                # way a reviewer's own NON_BLOCKING is. Stays empty on a
+                # `dev_pending` resume -- there is no `review` object to draw
+                # it from, the same as any other resume-vs-fresh-dispatch gap.
+                reviewer_non_blocking: set[str] = set()
                 if st.dev_pending:
                     # Resumed after a kill mid dev_fix -- the review that
                     # produced this cycle's blocking set already ran (and is
@@ -1333,8 +1405,8 @@ def run(
                     # B-6/F: accumulate, never overwrite -- reviewer NON_BLOCKING
                     # suggestions AND code-scope-demoted findings both belong in
                     # the Report's "Unaddressed NON_BLOCKING" section.
-                    new_non_blocking = {item for r in review.reviewer_results for item in r.non_blocking}
-                    new_non_blocking |= {f"{f.ref} — {f.desc} (code-scope demoted)" if f.ref else f"{f.desc} (code-scope demoted)" for f in review.demoted}
+                    reviewer_non_blocking = {item for r in review.reviewer_results for item in r.non_blocking}
+                    new_non_blocking = reviewer_non_blocking | {f"{f.ref} — {f.desc} (code-scope demoted)" if f.ref else f"{f.desc} (code-scope demoted)" for f in review.demoted}
                     st.unaddressed_non_blocking = sorted(set(st.unaddressed_non_blocking) | new_non_blocking)
                     st.verdict = review.verdict
                     if review.verdict == "PASS":
@@ -1360,8 +1432,9 @@ def run(
 
                 blocking_with_advisories = blocking + _advisory_findings(paths)
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (cycle {st.cycle})...")
-                dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories)
+                dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, non_blocking=sorted(reviewer_non_blocking))
                 _record_escalations(st, dr.escalated)
+                _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
                 st.dev_pending = False
@@ -1389,7 +1462,10 @@ def run(
                         state_mod.save(st, paths.state_path)
                         _finish_converged(paths)
                         console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
-                        return RunResult(outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings, paths=paths, **result_kwargs)
+                        return RunResult(
+                            outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings,
+                            non_blocking_closed=nb_closed_log, paths=paths, **result_kwargs,
+                        )
 
                     escalated_keys = _effective_escalated_keys(paths, st)
                     parsed = [_parse_finding(b, None) for b in fr.blocking]
@@ -1406,6 +1482,7 @@ def run(
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (final-audit pass {st.final_pass})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, from_final_review=True)
                 _record_escalations(st, dr.escalated)
+                _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
                 st.dev_pending = False
@@ -1422,12 +1499,14 @@ def run(
         return RunResult(
             outcome="INCOMPLETE", cycles=st.cycle, final_verdict=st.verdict or None,
             remaining_blocking=st.last_blocking, reason=f"max_cycles ({st.max_cycles}) exhausted while still {st.verdict or 'FAIL'}",
-            warnings=run_warnings, paths=paths, worktree_path=_kept_worktree_path(paths), **result_kwargs,
+            warnings=run_warnings, non_blocking_closed=nb_closed_log, paths=paths,
+            worktree_path=_kept_worktree_path(paths), **result_kwargs,
         )
     except AbortRun as e:
         state_mod.save(st, paths.state_path)
         console.report(paths.plan_name, f"ABORT -- {str(e)[:160]}")
         return RunResult(
             outcome="ABORT", cycles=st.cycle, reason=str(e), remaining_blocking=st.last_blocking,
-            warnings=run_warnings, paths=paths, worktree_path=_kept_worktree_path(paths), **result_kwargs,
+            warnings=run_warnings, non_blocking_closed=nb_closed_log, paths=paths,
+            worktree_path=_kept_worktree_path(paths), **result_kwargs,
         )

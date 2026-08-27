@@ -104,6 +104,7 @@ class DevResult:
     conflict: str = "none"
     escalated: str = "none"
     scope: str = "n/a"
+    non_blocking_closed: str = "none"
     parsed: bool = True
 
     @property
@@ -183,6 +184,11 @@ def parse_dev_result(text: str) -> DevResult:
         conflict=_kv(body, "CONFLICT") or "none",
         escalated=_kv(body, "ESCALATED") or "none",
         scope=_kv(body, "SCOPE") or "n/a",
+        # report-only (never `role_status`/`readable`) -- an older prompt
+        # profile, or a dev that simply never writes the line, defaults to
+        # "none" the same way an absent CONFLICT/ESCALATED does, and never
+        # blocks parsing.
+        non_blocking_closed=_kv(body, "NON_BLOCKING_CLOSED") or "none",
         parsed=readable,
     )
 
@@ -223,6 +229,7 @@ def consolidate_prompt(*, plan_file: str, repo_root: str, result_path: str, work
 def dev_fix_prompt(
     *, plan_file: str, repo_root: str, cycle: int, blocking: list[Finding], result_path: str,
     workdir: str | Path, profile: str = prompt_profile.DEFAULT_PROFILE, from_final_review: bool = False,
+    non_blocking: list[str] | None = None,
 ) -> str:
     template = prompt_profile.resolve("dev_fix", workdir=workdir, profile=profile)
     findings_block = "\n".join(f.line() for f in blocking) if blocking else "(none)"
@@ -233,9 +240,18 @@ def dev_fix_prompt(
             "report the SCOPE field above as mechanical or substantive per the rule stated earlier "
             "in this prompt, not \"n/a\"."
         )
+    non_blocking_block = ""
+    if non_blocking:
+        items = "\n".join(f"- {item}" for item in non_blocking)
+        non_blocking_block = (
+            "\nThis cycle's reviewers also raised these NON_BLOCKING items -- close as many as fit at "
+            "the same low risk as the BLOCKING findings above, in this same pass. Closing none of them "
+            f"is never a failure and never gates RESULT:\n{items}\n"
+        )
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         cycle=cycle, findings_block=findings_block, scope_clause=scope_clause, result_path=result_path,
+        non_blocking_block=non_blocking_block,
     ), "doc")
 
 

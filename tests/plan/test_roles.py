@@ -67,6 +67,22 @@ def test_a_finding_with_a_key_renders_the_key_tag_so_the_dev_can_escalate_it(tmp
     assert "ESCALATE:" in p
 
 
+def test_dev_fix_prompt_renders_the_non_blocking_block_when_given_items(tmp_path):
+    p = dev_fix_prompt(
+        plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], result_path="/x/r.txt", workdir=tmp_path,
+        non_blocking=["plan.md:5 — a nit worth fixing while here"],
+    )
+    assert "plan.md:5 — a nit worth fixing while here" in p
+    assert "never a failure and never gates RESULT" in p
+
+
+def test_dev_fix_prompt_renders_no_non_blocking_block_when_the_list_is_empty(tmp_path):
+    p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=[], result_path="/x/r.txt", workdir=tmp_path)
+    assert "close as many as fit" not in p
+    assert "never gates RESULT" not in p
+    assert "NON_BLOCKING_CLOSED:" in p  # the RESULT-block field itself is unconditional
+
+
 def test_consolidate_prompt_mentions_both_goals(tmp_path):
     p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
     assert "MERGE OVERLAPPING PRs" in p
@@ -161,6 +177,39 @@ SCOPE: mechanical
     assert r.result == "PASS"
     assert r.changes == "added rollback note to PR 1"
     assert r.scope == "mechanical"
+
+
+def test_parse_dev_result_reads_non_blocking_closed_when_present():
+    text = """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: added rollback note to PR 1
+CONFLICT: none
+ESCALATED: none
+SCOPE: mechanical
+NON_BLOCKING_CLOSED: folded the plan.md:5 nit into PR 1
+=== END ===
+"""
+    r = parse_dev_result(text)
+    assert r.non_blocking_closed == "folded the plan.md:5 nit into PR 1"
+    assert r.parsed is True  # a present NON_BLOCKING_CLOSED never affects readability
+
+
+def test_parse_dev_result_defaults_non_blocking_closed_to_none_when_absent():
+    """An older prompt profile, or a dev that simply never writes the line
+    -- report-only, so its absence must never demote a real RESULT/CHANGES
+    answer to INCONCLUSIVE, matching CONFLICT/ESCALATED's own default."""
+    r = parse_dev_result(
+        """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: added rollback note to PR 1
+CONFLICT: none
+ESCALATED: none
+SCOPE: mechanical
+=== END ==="""
+    )
+    assert r.non_blocking_closed == "none"
+    assert r.parsed is True
+    assert r.role_status is RoleStatus.COMPLETE
 
 
 def test_parse_dev_result_missing_block_is_inconclusive_not_a_finding():

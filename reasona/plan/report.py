@@ -231,6 +231,8 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         lines.append("Unaddressed NON_BLOCKING (never folded in, accumulated across the whole run):")
         for nb in st.unaddressed_non_blocking:
             lines.append(f"  - {nb}")
+        if result.non_blocking_closed:
+            lines.append("Some of the above were, in fact, closed during the run: " + "; ".join(result.non_blocking_closed))
 
     od = rep.get("open_decisions", {})
     escalated_count = od.get("escalated", 0)

@@ -552,6 +552,10 @@ def test_codedepth_boundary_dispatches_one_deferral_entry_to_dev_and_only_once(t
     # the plan-level finding is untouched by the collapse and keeps
     # reaching the dev on every cycle.
     assert all("the plan omits an edge case" in p for p in dev_prompts)
+    # PR 1 item 1: a code-scope-demoted finding (present at cycle 1, before
+    # the boundary fires) is never threaded into the dev-fix prompt's
+    # NON_BLOCKING block -- only a reviewer's own `r.non_blocking` items are.
+    assert not any("(code-scope demoted)" in p for p in dev_prompts)
 
 
 def test_advisories_are_threaded_into_the_dev_fix_prompt(tmp_path, monkeypatch):
@@ -606,6 +610,231 @@ NON_BLOCKING:
     st = orchestrate.state_mod.load(result.paths.state_path)
     assert "suggestion A" in st.unaddressed_non_blocking
     assert "suggestion B" in st.unaddressed_non_blocking
+
+
+def test_this_cycles_non_blocking_is_threaded_into_the_dev_fix_prompt_not_the_backlog(tmp_path, monkeypatch):
+    """PR 1: `dev_fix()` gets THIS cycle's fresh NON_BLOCKING list, never the
+    accumulated `st.unaddressed_non_blocking` backlog -- cycle 0 raises
+    BLOCKING + "suggestion A", cycle 1's review still FAILs on a fresh
+    BLOCKING item and raises "suggestion B" instead. Cycle 1's dev prompt
+    must see "suggestion B" but never "suggestion A" -- re-presenting the
+    whole backlog every cycle is exactly what item 5 rules out."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_prompts_by_cycle = {}
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            dev_prompts_by_cycle[cycle] = prompt
+            return DEV_PASS
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- suggestion A
+=== END ==="""
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 1:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something else to fix
+NON_BLOCKING:
+- suggestion B
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert "suggestion A" in dev_prompts_by_cycle[0]
+    assert "suggestion B" in dev_prompts_by_cycle[1]
+    assert "suggestion A" not in dev_prompts_by_cycle[1]
+
+
+def test_dev_fix_prompt_carries_no_non_blocking_block_when_the_cycle_raised_none(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_prompts = []
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            dev_prompts.append(prompt)
+            return DEV_PASS
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return review_fail("missing a negative test")
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert dev_prompts  # at least one dev-fix cycle happened
+    assert all("never gates RESULT" not in p for p in dev_prompts)
+
+
+def test_non_blocking_closed_is_recorded_on_the_result_and_named_in_the_report(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            return """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed the blocking item
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+NON_BLOCKING_CLOSED: folded suggestion A into PR 1
+=== END ==="""
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- suggestion A
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert result.non_blocking_closed == ["cycle 0: folded suggestion A into PR 1"]
+    st = orchestrate.state_mod.load(result.paths.state_path)
+    assert "suggestion A" in st.unaddressed_non_blocking  # PR 1 does not touch this accumulation
+
+    from reasona.plan import report
+
+    text = report.render(result)
+    assert "Some of the above were, in fact, closed during the run: cycle 0: folded suggestion A into PR 1" in text
+
+
+def test_non_blocking_closed_survives_a_resumed_run_after_max_cycles(tmp_path, monkeypatch):
+    """MEDIUM review finding on orchestrate.py:1260: `non_blocking_closed`
+    must have the same lifetime as `state.unaddressed_non_blocking`, the
+    list it annotates. `reasona make-plan draft.md --max-cycles 1`:
+    cycle 0's reviewer FAILs with BLOCKING + NON_BLOCKING, the dev fixes
+    the BLOCKING item and closes the NON_BLOCKING one in the same pass, and
+    the run goes INCOMPLETE right there (`max_cycles` exhausted) before
+    ever converging. A LATER `run()` call resuming from that same
+    `state.json` must still report cycle 0's closure -- not silently drop
+    it because THIS invocation's own local list started empty."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            return """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed the blocking item
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+NON_BLOCKING_CLOSED: folded suggestion A into PR 1
+=== END ==="""
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- suggestion A
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+
+    first = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=1)
+    assert first.outcome == "INCOMPLETE"
+    assert first.non_blocking_closed == ["cycle 0: folded suggestion A into PR 1"]
+
+    second = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert second.outcome == "CONVERGED"
+    assert second.non_blocking_closed == ["cycle 0: folded suggestion A into PR 1"]
+
+    from reasona.plan import report
+
+    text = report.render(second)
+    assert "Some of the above were, in fact, closed during the run: cycle 0: folded suggestion A into PR 1" in text
+
+
+def test_a_restart_clears_the_non_blocking_closed_log_too(tmp_path, monkeypatch):
+    """`--restart` drops every runtime artifact this run wrote, including
+    the new persisted closure log -- otherwise a restarted run would report
+    a closure from a cycle the restart exists to discard."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            return """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed the blocking item
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+NON_BLOCKING_CLOSED: folded suggestion A into PR 1
+=== END ==="""
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- suggestion A
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+
+    first = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=1)
+    assert first.non_blocking_closed == ["cycle 0: folded suggestion A into PR 1"]
+
+    restarted = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=1, restart=True)
+    assert restarted.non_blocking_closed == ["cycle 0: folded suggestion A into PR 1"]  # rewritten fresh by cycle 0, not doubled
+
+
+def test_non_blocking_closed_never_affects_dev_result_or_retry_behavior(tmp_path, monkeypatch):
+    """Negative path: a non-empty `NON_BLOCKING_CLOSED` alongside a RESULT
+    FAIL is retried exactly as a plain RESULT FAIL is -- the field is
+    report-only and must never influence `dr.result`/retry."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_calls = []
+    fail_with_non_blocking_closed = """=== plan-ralf-dev RESULT ===
+RESULT: FAIL
+CHANGES: could not apply the change
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+NON_BLOCKING_CLOSED: folded suggestion A into PR 1
+=== END ==="""
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            dev_calls.append(1)
+            return fail_with_non_blocking_closed
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- suggestion A
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "ABORT"
+    assert len(dev_calls) == 2  # one attempt + one retry, same as a plain RESULT FAIL
 
 
 def test_an_unkeyable_finding_surfaces_a_warning_in_the_run_result(tmp_path, monkeypatch):

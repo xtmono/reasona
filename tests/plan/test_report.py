@@ -86,6 +86,70 @@ ESCALATED: none
     assert "consolidation: PR count 2 -> 1" in text
 
 
+def test_a_reported_non_blocking_closure_is_named_under_the_unaddressed_section(tmp_path, monkeypatch):
+    """PR 1 item 6: `report.py`'s "Unaddressed NON_BLOCKING" section keeps
+    listing everything ever raised (`unaddressed_non_blocking` is never
+    pruned), but a cycle whose dev RESULT reported a real
+    `NON_BLOCKING_CLOSED` must be named separately, under the same section
+    -- guarding on `result.non_blocking_closed`, never dropped silently."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and label == "dev":
+            return """=== plan-ralf-dev RESULT ===
+RESULT: PASS
+CHANGES: fixed the blocking item
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+NON_BLOCKING_CLOSED: folded the nit into PR 1
+=== END ==="""
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- a nit worth fixing while here
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    text = report.render(result)
+    assert "Unaddressed NON_BLOCKING (never folded in, accumulated across the whole run):" in text
+    assert "  - a nit worth fixing while here" in text
+    assert "Some of the above were, in fact, closed during the run: cycle 0: folded the nit into PR 1" in text
+
+
+def test_no_closure_line_when_every_cycle_reported_none(tmp_path, monkeypatch):
+    """Negative path: `NON_BLOCKING_CLOSED` defaults to "none" on every dev
+    RESULT here, so the closure line must not render at all -- the section
+    stays exactly as it read before PR 1."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
+            return """=== plan-ralf-review RESULT ===
+VERDICT: FAIL
+BLOCKING:
+- something to fix
+NON_BLOCKING:
+- a nit worth fixing while here
+=== END ==="""
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    text = report.render(result)
+    assert "  - a nit worth fixing while here" in text
+    assert "were, in fact, closed" not in text
+
+
 def test_an_incomplete_run_reports_remaining_blocking_and_a_rerun_command_with_flags(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

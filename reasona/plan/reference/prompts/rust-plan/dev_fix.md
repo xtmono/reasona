@@ -65,6 +65,7 @@ Standing rules while revising:
   where doing so costs nothing (a free re-scope or an obviously-missing edge), never force a change on
   their account.
 $scope_clause
+$non_blocking_block
 
 End with:
 === plan-ralf-dev RESULT ===
@@ -74,6 +75,7 @@ CONFLICT: <mutually-exclusive finding pairs you escalated as `X ⊥ Y`, or "none
 ESCALATED: <the edit-invariant `[key: ...]` values you moved to Open decisions this cycle (matching their
   Open-decisions tags), or "none">
 SCOPE: <mechanical|substantive — only when this cycle's BLOCKING came from the final review; otherwise "n/a">
+NON_BLOCKING_CLOSED: <one line naming which NON_BLOCKING items above you closed this pass, or "none">
 === END ===
 Write your result EXACTLY to this file (create it, overwrite if present): $result_path
 RESULT = FAIL only if you could not apply the changes (explain in CHANGES). [Plan]: $plan_file  [Cycle]: $cycle

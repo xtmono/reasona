@@ -24,10 +24,13 @@ pr_units:
     depends_on: []
     files:
       - reasona/gh_review.py
+      - reasona/_shell.py
+      - reasona/final_phase.py
       - tests/test_gh_review.py
+      - tests/test_final_phase.py
     acceptance:
       - id: AC-2-1
-        cmd: "uv run pytest tests/test_gh_review.py -q"
+        cmd: "uv run pytest tests/test_gh_review.py tests/test_final_phase.py -q"
         expect: exit0
   - index: 3
     title: "Sweep sibling occurrences, track deferred backlog"
@@ -272,19 +275,32 @@ being present.
 ## PR 2: Sync gh-review's auto-fix loop with origin/main
 
 **Items**:
-- [ ] Add a sync step at the top of the `status == "actionable"` branch in
-      `gh_review.run_gh_review()`, before `prompts` is built and before the cycle budget check that
-      follows it: `git fetch origin --quiet`, then `git rev-list --count HEAD..origin/main`; a
-      nonzero count merges with `git merge --no-edit origin/main`.
-- [ ] A clean merge falls through into the existing actionable-cycle body unchanged -- the fix
-      dispatch that follows now runs against an already-current tree, so a bot re-flagging content
-      this PR never touched (because `main` moved while this PR waited) does not happen on the NEXT
-      poll, instead of costing a whole cycle to discover after the fact.
+- [ ] Add `_sync_with_origin_main()` and call it at the top of the `status == "actionable"` branch in
+      `gh_review.run_gh_review()`, **after** the cycle budget check and **before** `prompts` is built
+      -- an exhausted `FixBudget.gh_review_cap()` returns `blocked` without ever fetching `base`,
+      since syncing a tree this call is about to give up on anyway would merge commits it will never
+      push. The sync itself: `git fetch <remote> --quiet`, then `git rev-list --count HEAD..<base>`; a
+      nonzero count merges with `git merge --no-edit <base>`. `base` defaults to `origin/main` but is
+      caller-supplied (matching `final_phase.sync_main()`/`is_up_to_date()`/`capture_changed_files()`),
+      so `--base origin/develop --ship` syncs this loop against develop too.
+- [ ] A clean merge (or nothing to merge, or a fetch that fails) falls through into the existing
+      actionable-cycle body unchanged -- the fix dispatch that follows now runs against an
+      already-current tree, so a bot re-flagging content this PR never touched (because `base` moved
+      while this PR waited) does not happen on the NEXT poll, instead of costing a whole cycle to
+      discover after the fact. A failed `git fetch` is a transient blip, not fatal: skip the sync for
+      this cycle and retry on the next actionable cycle.
 - [ ] A merge conflict is a different PR's changes overlapping this one's -- the plan DAG is supposed
-      to prevent that, so it is out of scope for this loop to resolve. Return
-      `GhReviewResult(passed=False, reason="dev agent error: sync conflict with origin/main", ...)`
-      immediately, the same shape `git push failed` already returns a few lines further down, and
-      spend nothing from `budget` -- no fix was attempted this cycle.
+      to prevent that, but when it still happens this loop does not own resolving it:
+      `final_phase.run_sync_cycle()`'s dev dispatch (plus `parse_conflict_kind()`'s mechanical/
+      substantive gate) already runs after this loop returns and already owns conflict resolution.
+      Abort the merge (`git merge --abort`) and return, the same as "nothing to merge" -- **not** a
+      terminal failure of this loop, and the cycle's fix budget is still spent as normal. Distinguish
+      a genuine conflict (`_shell.conflicted_files()` non-empty) from a merge that failed before it
+      started, e.g. a dirty tree from a prior dispatch that failed to commit/push (no `MERGE_HEAD`, no
+      conflicted paths) or a non-conflict failure that does leave `MERGE_HEAD` set (a hook rejecting
+      the commit, a killed merge) -- the latter two abort the merge too, then return a fatal
+      `"dev agent error: sync with {base} failed: ..."` distinct from the deferred-conflict case.
+      `git rev-list` itself failing is likewise fatal (`"dev agent error: git rev-list failed: ..."`).
 - [ ] Run the sync check on every actionable cycle, not once per `run_gh_review()` call -- a second
       or third cycle can encounter the same base-move mid-run, and the fetch/rev-list pair is cheap
       relative to a full fix dispatch.
@@ -292,17 +308,27 @@ being present.
 **Design / cross-PR notes**: the sync runs inside the `actionable` branch, never inside `continue`/
 `terminal`/timeout handling, so a run that never needs a fix never pays for a fetch either -- syncing
 is conditioned on there being work to do this cycle, matching the source's own placement ("before
-touching any finding this cycle").
+touching any finding this cycle"), adjusted to run after this loop's OWN budget check rather than
+before it (see Items above). The conflicted-paths check moves out of `final_phase.py` into a shared
+`_shell.conflicted_files()` so both `_sync_with_origin_main()` and `final_phase.sync_main()` draw the
+conflict/non-conflict line the same way; `final_phase.run_final_stage()` threads its own `base`
+argument into `run_gh_review()` so both sync points agree on which branch is "current".
 
 **Tests (positive + negative)**: `origin/main` ahead of `HEAD` merging cleanly before the fix dispatch
-runs, verified by asserting the merge happens before `run_role_fn` is called; `origin/main` unchanged
-skipping the merge (no `git merge` invocation) and proceeding straight to the existing dispatch; a
-conflicting merge returning `passed=False` with the stated reason and never calling `run_role_fn` for
-that cycle. On the negative path: the sync never runs on a `continue`/`terminal`/timeout poll; a
-conflict never spends `budget`; the sync failure is distinguishable in `reason` from a push failure
-and from a timeout, so a caller reading `GhReviewResult.reason` can tell the three apart.
+runs, verified by asserting the merge happens after the budget check and before `run_role_fn` is
+called; `origin/main` unchanged skipping the merge (no `git merge` invocation) and proceeding straight
+to the existing dispatch; a failed `git fetch` skipping the sync without failing the cycle. On the
+negative path: the sync never runs once `FixBudget.gh_review_cap()` is already `0` (no `git fetch`
+call recorded); a genuine conflict aborts the merge, does NOT fail the cycle, and the fix dispatch
+still runs (deferred to `final_phase.run_sync_cycle()`, not resolved here); a dirty-tree or other
+non-conflict merge failure aborts the merge and fails the cycle with a reason starting
+`"dev agent error: sync with {base} failed:"`, distinguishable from the conflict case, from a
+`git rev-list` failure, and from a `git push` failure, so a caller reading `GhReviewResult.reason` can
+tell all of them apart.
 
-**Rollback**: one new function and one call site inside an existing branch. Reverting removes both;
+**Rollback**: one new function (`_sync_with_origin_main()`), one call site inside an existing branch,
+one extracted-but-behavior-preserving helper (`_shell.conflicted_files()`, replacing
+`final_phase._conflicted_files()`), and one threaded `base` parameter. Reverting removes all of them;
 the loop returns to dispatching fixes against whatever `HEAD` happens to be, exactly as today.
 
 ## PR 3: Sweep sibling occurrences, track deferred backlog

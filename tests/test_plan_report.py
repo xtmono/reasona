@@ -5,6 +5,7 @@ parity re-check (docs/ARCHITECTURE.md §3.14.7). Ports dev-ralf's
 report and never block.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 
 from reasona import plan_report
@@ -110,6 +111,63 @@ def test_a_unit_that_touched_an_undeclared_source_file_is_reported():
     assert not r.clean
     assert r.undeclared["pr-1"] == ["src/b.py"]
     assert r.undeclared_units == 1
+
+
+def test_a_unit_with_no_tail_falls_back_to_its_own_worktree(tmp_path, monkeypatch):
+    """Real incident (01-4-review-ship-hardening / project-e
+    51-identity-attribute-model-plan, 2026-08-27): a unit blocked before
+    ever reaching `final_phase` (cycle-0 CI failure, scan
+    non-convergence, a final-audit budget exhaustion) never constructs a
+    `TailResult` at all, so it used to be silently counted out of scope
+    measurement entirely -- even with 40 real changed files sitting in
+    its still-present worktree. Given `workdir`/`plan_name`,
+    `scope_divergence()` must read that worktree instead."""
+    from reasona import worktree
+
+    stage = "pr-1"
+    workdir = tmp_path / "repo"
+    wt_path = worktree.unit_worktree_path(workdir, "myplan", stage)
+    wt_path.mkdir(parents=True)
+
+    def _fake_capture(path, **kw):
+        return ["src/a.py", "src/b.py"] if Path(path) == wt_path else []
+
+    monkeypatch.setattr(plan_report.final_phase, "capture_changed_files", _fake_capture)
+
+    outcome = UnitOutcome(
+        stage_name=stage, profile="rust-dev", status="blocked",
+        reason="scan: no net reduction in MUST_FIX over 5 cycles",
+        unit=_unit(index=stage, files=["src/a.py"]),
+    )
+    r = plan_report.scope_divergence([outcome], workdir=workdir, plan_name="myplan")
+    assert r.measured_units == 1
+    assert not r.clean
+    assert r.undeclared["pr-1"] == ["src/b.py"]
+
+
+def test_a_shipped_units_removed_worktree_still_reads_zero_not_an_error(tmp_path):
+    """The other half of the same fallback: a SHIPPED unit's worktree is
+    removed right after merging (`orchestrate.py`'s own teardown), and by
+    then `tail.changed_files` already has the real answer -- the fallback
+    must never be reached, let alone raise, for that ordinary case."""
+    outcome = _outcome("pr-1", ["src/a.py"], ["src/a.py"])
+    r = plan_report.scope_divergence(
+        [outcome], workdir=tmp_path / "repo", plan_name="myplan",
+    )
+    assert r.clean
+    assert r.measured_units == 1
+
+
+def test_scope_divergence_without_workdir_keeps_the_old_no_tail_behavior():
+    """Omitted `workdir`/`plan_name` (every caller written before this
+    fallback existed) -- a no-`tail` unit is still counted out, not
+    measured, exactly as before."""
+    outcome = UnitOutcome(
+        stage_name="pr-1", profile="rust-dev", status="blocked", reason="x",
+        unit=_unit(index="pr-1", files=["src/a.py"]),
+    )
+    r = plan_report.scope_divergence([outcome])
+    assert r.measured_units == 0
 
 
 def test_an_undeclared_NON_source_file_is_not_reported():

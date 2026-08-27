@@ -33,6 +33,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reasona import final_phase, worktree
+
 # Backtick-quoted spans are how a plan document names a concrete artifact.
 # Bounded length so a backticked prose sentence is not mistaken for an
 # identifier.
@@ -162,7 +164,30 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     return report
 
 
-def _fold_touched_and_declared(outcome, touched_by, declared_by) -> list[str]:
+def _worktree_changed_files(outcome, workdir, plan_name) -> list[str]:
+    """Best-effort fallback for a unit whose `tail` carries no
+    `changed_files` -- every outcome that never reached `final_phase`'s
+    squash-merge step (blocked at cycle-0 CI, a scan stage that never
+    converged, a final-audit budget exhaustion -- none of these ever
+    construct a `TailResult` at all, so `outcome.tail` is `None`) used to
+    read as "nothing to compare" even though its worktree is left in
+    place deliberately for exactly this kind of inspection (a real
+    incident measured 40 changed files invisible to this report because
+    the unit never shipped: 01-4-review-ship-hardening / project-e
+    51-identity-attribute-model-plan, 2026-08-27). Never raises -- this
+    feeds a report that must never block anything; a worktree that is
+    gone (a shipped unit's, already torn down) or that `git diff` cannot
+    read yields `[]`, same as `final_phase.capture_changed_files()`'s own
+    contract."""
+    if workdir is None or plan_name is None:
+        return []
+    path = worktree.unit_worktree_path(workdir, plan_name, outcome.stage_name)
+    if not path.is_dir():
+        return []
+    return final_phase.capture_changed_files(path)
+
+
+def _fold_touched_and_declared(outcome, touched_by, declared_by, *, workdir=None, plan_name=None) -> list[str]:
     """Fold one measured outcome's source-ext `changed_files` into
     `touched_by` and its `unit.files` into `declared_by`, in place.
 
@@ -173,9 +198,15 @@ def _fold_touched_and_declared(outcome, touched_by, declared_by) -> list[str]:
     list would already be exhausted by the first pass). Returns the
     outcome's own `changed_files` list so callers that already need it
     (the per-unit `undeclared` check) do not re-derive it.
+
+    `workdir`/`plan_name`, when given, drive `_worktree_changed_files()`'s
+    fallback when `tail` has nothing -- omitted (the default), behavior is
+    unchanged from before that fallback existed.
     """
     tail = getattr(outcome, "tail", None)
     changed = list(getattr(tail, "changed_files", []) or []) if tail else []
+    if not changed:
+        changed = _worktree_changed_files(outcome, workdir, plan_name)
     if not changed:
         return changed
     stage_name = outcome.stage_name
@@ -196,7 +227,7 @@ def _filter_conflicts(touched_by, declared_by) -> dict[str, list[str]]:
     }
 
 
-def cross_unit_conflicts(outcomes) -> dict[str, list[str]]:
+def cross_unit_conflicts(outcomes, *, workdir=None, plan_name=None) -> dict[str, list[str]]:
     """Source files two or more PRs touched while fewer than two declared.
 
     A path with 2+ touchers is exactly the case `check_plan.py`'s implicit
@@ -205,22 +236,29 @@ def cross_unit_conflicts(outcomes) -> dict[str, list[str]]:
     module's cross-PR design notes. `outcomes` is walked once, gating
     both `touched_by` and `declared_by` on the same "did this unit record
     `changed_files`" measurement `scope_divergence()` uses, so a unit that
-    never reached the merge step contributes to neither side.
+    never reached the merge step contributes to neither side -- unless
+    `workdir`/`plan_name` are given, letting `_worktree_changed_files()`
+    read its still-present worktree instead.
     """
     touched_by: dict[str, set[str]] = {}
     declared_by: dict[str, set[str]] = {}
     for outcome in outcomes:
-        _fold_touched_and_declared(outcome, touched_by, declared_by)
+        _fold_touched_and_declared(outcome, touched_by, declared_by, workdir=workdir, plan_name=plan_name)
     return _filter_conflicts(touched_by, declared_by)
 
 
-def scope_divergence(outcomes) -> ScopeReport:
+def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
     """Source files each unit changed but never declared in its `files:`.
 
-    `outcomes` is `orchestrate.PlanRunResult.outcomes`. Only units that
-    actually recorded `changed_files` are measured -- a unit that never
-    reached the merge step has nothing to compare, and is counted out
-    rather than silently reported clean.
+    `outcomes` is `orchestrate.PlanRunResult.outcomes`. A unit's
+    `changed_files` normally comes from `tail` (set once, right before a
+    squash-merge); `workdir`/`plan_name`, when given, add a fallback for
+    every unit that never reached that point at all -- `_worktree_changed_
+    files()`'s own docstring on why that used to mean "nothing to
+    compare" for exactly the units (blocked, failed) a scope check most
+    needs to cover. Omitted, only units with a `changed_files`-bearing
+    `tail` are measured, same as before that fallback existed -- still
+    counted out, never silently reported clean.
 
     `conflicts` is folded into this SAME walk (via `_fold_touched_and_
     declared()`) rather than produced by a separate call to
@@ -232,7 +270,7 @@ def scope_divergence(outcomes) -> ScopeReport:
     touched_by: dict[str, set[str]] = {}
     declared_by: dict[str, set[str]] = {}
     for outcome in outcomes:
-        changed = _fold_touched_and_declared(outcome, touched_by, declared_by)
+        changed = _fold_touched_and_declared(outcome, touched_by, declared_by, workdir=workdir, plan_name=plan_name)
         if not changed:
             continue
         report.measured_units += 1
@@ -298,8 +336,10 @@ def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None 
     every unit has already merged.
     """
     try:
+        plan_name = Path(plan_path).stem if plan_path is not None else None
         return render(
-            completeness(workdir, units, plan_path=plan_path), scope_divergence(outcomes)
+            completeness(workdir, units, plan_path=plan_path),
+            scope_divergence(outcomes, workdir=workdir, plan_name=plan_name),
         )
     except Exception as exc:  # noqa: BLE001 -- reporting only, never fatal
         return f"plan report: skipped ({type(exc).__name__}: {exc})"

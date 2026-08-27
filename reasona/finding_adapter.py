@@ -415,9 +415,17 @@ def parse_ocr_result(payload: dict) -> ReviewResult:
     verification failure (INCONCLUSIVE), never a synthetic finding -- this
     was the actual bug in the pre-renewal contract (dev-ralf-renewal-claude.md
     §1.3).
+
+    Only ``failed[]`` gates INCONCLUSIVE -- the top-level ``status`` string
+    is NOT checked against a fixed value like ``"success"``. ocr has been
+    observed returning ``"complete"`` on a clean run with an empty
+    ``failed[]``; gating on an exact ``status`` string would misclassify
+    that as INCONCLUSIVE and discard real findings (2026-08-27, cross-
+    checked against dev-ralf's ``finding_adapter.py`` hitting the same
+    class of bug).
     """
     failed = payload.get("failed") or []
-    if failed or payload.get("status") != "success":
+    if failed:
         return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
 
     findings: list[Finding] = []

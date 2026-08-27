@@ -79,6 +79,20 @@ def test_ocr_failed_becomes_inconclusive_not_finding():
     assert r.findings == []
 
 
+def test_ocr_non_success_status_with_empty_failed_is_not_inconclusive():
+    """ocr's top-level `status` may read e.g. "complete" on a clean run
+    (not just "success") -- only a non-empty `failed[]` marks a genuine
+    per-item verification failure, per this function's own docstring."""
+    payload = {
+        "status": "complete",
+        "comments": [{"path": "a.rs", "start_line": 1, "content": "x", "severity": "low"}],
+        "failed": [],
+    }
+    r = parse_ocr_result(payload)
+    assert r.role_status is RoleStatus.COMPLETE
+    assert len(r.findings) == 1
+
+
 def test_ocr_severity_maps_to_disposition():
     payload = {
         "status": "success",

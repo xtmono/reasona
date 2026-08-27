@@ -906,6 +906,38 @@ def test_run_role_still_forwards_model_effort_and_timeout_unchanged_alongside_se
     assert spy.calls[0]["timeout"] == dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS
 
 
+# ---- ocr's --background: the same review prompt every other reviewer gets --
+#
+# ocr has no worktree access and no session to steer turn by turn, so a
+# pointer at some doc for it to go read is inert -- it can only act on argv
+# content directly. `-b/--background` ("optional requirement/business
+# context for the review") is the one place that content can go, so
+# `OcrProvider.build_command()` forwards the SAME `prompt` string every
+# session-based reviewer role already receives, verbatim.
+
+
+def test_run_role_passes_the_review_prompt_as_ocrs_background_text(tmp_path):
+    spy = _Spy()
+    dispatch.run_role(
+        role="reviewer", prompt="Review this diff for correctness.", model=_model(adapter="ocr"),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    cmd = spy.calls[0]["cmd"]
+    assert "--background" in cmd
+    assert "Review this diff for correctness." in cmd
+    assert "--background-file" not in cmd
+
+
+def test_run_role_omits_ocrs_background_flag_when_prompt_is_empty(tmp_path):
+    spy = _Spy()
+    dispatch.run_role(
+        role="reviewer", prompt="", model=_model(adapter="ocr"),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    cmd = spy.calls[0]["cmd"]
+    assert "--background" not in cmd
+
+
 # ---- resolve_session(): one place decides warm-or-reuse (PR 4) ---------------
 
 

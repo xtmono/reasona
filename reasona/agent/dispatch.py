@@ -53,10 +53,12 @@ FINAL_AUDIT_ROLE = "final_audit"
 
 # dev-ralf's own per-role dispatch timeouts (`reference/dispatch.md`): dev
 # 3600s (60 min, including an escalated dev-shaped fix cycle), every other
-# role (review/recheck/bugbot/compliance/final_audit) 900s (15 min). Ported
+# role (review/recheck/bugbot/compliance/final_audit) 900s (15 min), ported
 # from `legacy_dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS` /
-# `DEV_ROLE_DISPATCH_TIMEOUT_SECONDS` unchanged.
-ROLE_DISPATCH_TIMEOUT_SECONDS = 900
+# `DEV_ROLE_DISPATCH_TIMEOUT_SECONDS` unchanged. Review-shaped roles raised
+# to 1200s (20 min) here -- observed review dispatches timing out under
+# 900s on this project's own runs; dev-ralf's 900s is unchanged upstream.
+ROLE_DISPATCH_TIMEOUT_SECONDS = 1200
 DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 
 #: No dispatch failure is retried automatically yet -- `## Open decisions

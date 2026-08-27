@@ -3,7 +3,20 @@
 Command construction ported unchanged from `reasona/adapters/ocr.py`'s
 `build_ocr_command` (that module is left in place for PR 9 to remove -- see
 the plan's PR 2 items). Stateless: `ocr` re-diffs `origin/main..HEAD` itself,
-so `prompt` is accepted (interface contract) but never placed in argv.
+so `prompt` never steers it turn by turn the way it steers a session-based
+provider -- there is no conversation for it to have.
+
+`prompt` DOES go to `-b/--background` verbatim -- the same review prompt
+every other reviewer role receives (`dispatch.run_role()` builds it once
+and passes it to every provider identically; `ocr` is the one that
+previously dropped it on the floor entirely). This was a real bug, not a
+design choice: `ocr` has no worktree access, so a pointer at some doc for
+it to go read (`AGENTS.md`, `docs/ARCHITECTURE.md`, ...) hands it a path
+it structurally cannot open -- `ocr` reviews only the diff it re-computes
+plus whatever argv gives it directly. Passing the same prompt text every
+session-based reviewer already gets is the one thing `ocr`'s own
+`-b/--background` ("optional requirement/business context for the
+review") can actually use.
 
 `--timeout` is ocr's own per-file budget in MINUTES, independent of the
 outer wall-clock timeout in SECONDS that PR 1's runner enforces. Left
@@ -56,7 +69,6 @@ class OcrProvider(Provider):
         workdir = extra.get("workdir", ".")
         timeout_seconds = int(extra.get("timeout_seconds", 0) or 0)
         timeout_minutes = max(1, timeout_seconds // 60) if timeout_seconds else 10
-        background = extra.get("background", "")
 
         cmd = [
             binary, "review",
@@ -69,8 +81,8 @@ class OcrProvider(Provider):
         ]
         if model and model != "default":
             cmd += ["--model", model]
-        if background:
-            cmd += ["--background", str(background)]
+        if prompt:
+            cmd += ["--background", prompt]
         return cmd
 
     def extract_result(self, raw_output: str) -> str:

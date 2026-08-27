@@ -108,9 +108,10 @@ def test_ocr_derives_minute_budget_from_outer_second_budget():
     assert cmd[i + 1] == "10"  # 600s / 60
 
 
-def test_ocr_argv_carries_no_prompt():
-    cmd = registry.get("ocr").build_command(prompt="ignored entirely", workdir="/repo", timeout_seconds=120)
-    assert "ignored entirely" not in cmd
+def test_ocr_argv_carries_the_prompt_as_background_text():
+    cmd = registry.get("ocr").build_command(prompt="review context here", workdir="/repo", timeout_seconds=120)
+    assert "--background" in cmd
+    assert "review context here" in cmd
 
 
 # ---- exec_spec declarations ------------------------------------------------

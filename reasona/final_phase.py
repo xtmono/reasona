@@ -600,31 +600,30 @@ def run_final_audit(
 
     dispatches: list[RoleRunResult] = []
     cycle = 0
-    # Counts consecutive `worktree_guard` trips on THIS step only -- kept
-    # separate from a genuine role-reported INCONCLUSIVE (see below, still
-    # refused outright: this stage is the last gate, and re-auditing an
-    # uncertain verification indefinitely is cheaper to simply refuse).
-    # A guard trip is different: it is an environment problem, the same
-    # "verification did not run" condition `MAX_INCONCLUSIVE_ATTEMPTS`
-    # already bounds for review/scan, so it earns the same bounded retry
-    # rather than an immediate fail (`worktree_guard`/PR 10).
+    prev_must: list = []
     guard_inconclusive = 0
     while True:
         cycle += 1
-        # One snapshot/check pair for this step -- final_audit dispatches
-        # exactly one role, but a single-role step still gets its own pair
-        # rather than being skipped (`worktree_guard`/PR 10). `enforce()`
-        # runs in `finally` -- `run_role_fn` can raise `ModelUnavailableAbort`
-        # AFTER the dispatched agent already wrote to the worktree (the
-        # classification comes back only once the process exits), and the
-        # revert must still happen on that path.
+        # Narrowing for cycle 2+: only verify previous findings + regression, not whole PR
+        if cycle == 1:
+            cycle_prompt = prompt
+        else:
+            findings_block = "\n".join(f"- {f.path}:{f.line} {f.symbol}" for f in prev_must) if prev_must else "(none)"
+            cycle_prompt = (
+                prompt
+                + f"\n\n---\nFollow-up audit (cycle {cycle}). Previous cycle found {len(prev_must)} MUST_FIX. "
+                + "Do NOT rescan the whole PR from scratch. Only verify:\n"
+                + "1) each previous MUST_FIX is now fixed,\n"
+                + "2) the latest fix introduced no regression.\n"
+                + f"Previous MUST_FIX:\n{findings_block}\n"
+            )
         guard_before = worktree_guard.capture(workdir)
         result = None
         try:
             result = run_role_fn(
                 workdir=workdir, role="compliance",
                 title=f"{pr_title} -- final audit c{cycle}",
-                prompt=prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
+                prompt=cycle_prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
                 )
         finally:
             guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -644,6 +643,7 @@ def run_final_audit(
         # runs no recheck routing, so no `scope_exceeded` either: its only
         # available trigger is `observed_recurrence`.
         recurrence.record_cycle(result.review_result.must_fix)
+        prev_must = list(result.review_result.must_fix)
 
         if result.guard_tripped:
             guard_inconclusive += 1

@@ -677,6 +677,25 @@ def test_a_failing_gh_review_blocks_before_squash_message_is_built(tmp_path, mon
     assert r.pr_url == "https://gh/pr/1"  # the PR itself still exists, just not merge-ready
 
 
+def test_gh_review_receives_the_units_own_base_not_a_hardcoded_default(tmp_path, monkeypatch):
+    """`run_final_stage`'s own `base` -- the unit's real merge target,
+    already threaded to `sync_main`/`is_up_to_date`/`gh_pr.run_gh_pr` --
+    must reach `gh_review.run_gh_review()` too. Without it, a worktree run
+    against a non-default base (`--base origin/release-2026.09`) would
+    have its gh-review fix dispatches sweep against a hardcoded
+    `origin/main` instead of the branch this PR actually diverged from."""
+    _stub(monkeypatch)
+    captured = {}
+
+    def _capture_base(**kw):
+        captured["base"] = kw.get("base")
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _capture_base)
+    _tail(tmp_path, base="origin/release-2026.09")
+    assert captured["base"] == "origin/release-2026.09"
+
+
 def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monkeypatch, rust_dev_prompts):
     """The actual defect this reorder fixes: gh-review's own fix commit
     (a CI failure / compliance fail / bugbot found repair) used to reach

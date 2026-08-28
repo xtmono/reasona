@@ -61,6 +61,105 @@ file-handoff convention. No `FIXED:` line (a flaky/truncated dispatch) --
 `_post_reply()` falls back to its bare "fixed in <sha>" line, same as
 before this existed.
 
+**A standing, self-reported backlog.** The same fixing dispatch also ends
+its output with one `DEFERRED:` line per non-blocking item it saw but did
+not close (`_parse_deferred_bullets()`), lifted the same way `FIXED:` is.
+`run_gh_review()` carries these forward in a `deferred_notes` local --
+in-process scratch state, not a file -- offering them back on the next
+actionable cycle's prompt, and even spending one extra cycle to close them
+once every gating signal is already green AND both budgets can still cover
+what that cycle costs: one push-and-verify round of wall-clock
+(`_backlog_cycle_floor()`, both halves measured from THIS run rather
+than guessed once it has actually paid them), and one cycle with a second still
+held back for the repair its push may force (`cycle + 1 < max_cycles`) --
+a cleanup that breaks the head it was cleaning and has no cycle left to
+repair it returns `passed=False` on a PR every gating signal had already
+passed. The repair is reserved in cycles rather than in wall-clock
+precisely because reserving wall-clock for it would double the floor past
+what the ordinary path into this branch ever leaves, deleting the
+behaviour the guard exists to protect (`terminal` is otherwise the only
+status that does not return immediately). A non-empty backlog at return is never
+a failure: it rides into `GhReviewResult.deferred_notes` for the caller to
+see, exactly the way an exhausted fix budget already does for MUST_FIX
+findings elsewhere in this pipeline.
+
+**The backlog-only cycle itself must never be what turns a pass into a
+failure, either.** The poll that authorizes it already proved every
+gating signal green -- `reached_terminal` latches that fact the instant
+`status == "terminal"` is seen, before the (not cheap) dispatch runs, so
+the outer timeout check can read a pass off the latch instead of the
+generic pending-state timeout, and a push that fails to land is reported
+in `reason` rather than turned into a `dev agent error`. A failed
+OPTIONAL cleanup attempt is not a new, different way for something the
+plan already calls non-blocking to block the PR.
+
+**But the latch is only sound for the EXACT head it certified.** A
+`terminal` classification is a verdict on ONE specific head; the instant
+this call pushes a DIFFERENT head (the backlog-only cycle's own cleanup
+commit), that verdict no longer describes the code now sitting at HEAD --
+the new head could be anything, including broken, and simply has not been
+examined yet. So the latch is invalidated the moment a push actually
+lands (both push sites, the same instant `last_pushed_sha` itself moves
+on) and again the moment a FRESH classification comes back `actionable`
+(a re-triggered workflow can flip an already-certified head's own verdict
+without any push from this call at all). `continue` does NOT clear it --
+still-pending CI/bot workflows on the SAME, unmoved head are not evidence
+the certification was wrong, only evidence GitHub has not finished
+reporting yet, the identical uncertainty `_awaiting_verdict_for_push()`
+already treats as "not known to be bad" rather than as a failure. Clearing
+on it anyway would fail a run over nothing more than re-polling too fast
+on code already proven good -- exactly the kind of "backlog is never a
+reason to fail" violation this whole latch exists to prevent, just from
+the classification side instead of the backlog side. Once cleared, a
+genuinely NEW `terminal` classification re-earns it -- for the head that
+classification actually examined, never for the one before it.
+
+**Every verdict is pinned to the SHA it actually examined.** The whole
+reason these three signals are a genuinely separate check -- rather than a
+duplicate of the LOCAL review/scan/ship_gate that already passed -- is
+that they run against the PR's *current head SHA* on GitHub's own
+infrastructure. That guarantee is not free: for a window after a fix push,
+`take_snapshot()` still describes the PREVIOUS head, because GitHub has
+not yet observed the new commit or has not yet started its workflows on
+it. Those stale signals are green for the pre-fix code, and taking them at
+face value would return `passed=True` on a verdict that never saw the fix
+at all -- exactly the check this module exists to perform, skipped. So the
+short SHA of the most recent landed fix push is remembered, and a
+snapshot is held as `continue` (keep polling) rather than classified --
+no matter which status `watch.classify()` would have assigned it -- until
+it is a verdict ON that push.
+
+**Matching the SHA is necessary but not sufficient for that.** GitHub
+publishes the new head well before any workflow has been created for it,
+and a `passing` CI verdict from that window is indistinguishable, from the
+snapshot alone, from a genuine SUCCESS -- both show the same empty
+failing/pending lists. Since `classify()` treats CI as the prerequisite
+signal precisely because the compliance and BugBot workflows are
+themselves part of CI, trusting that ambiguous green drags the two stale
+bot artefacts from the PREVIOUS head straight through to `terminal`:
+`passed=True` on a verdict produced before the fix existed. So a `passing`
+snapshot on the right head is still held for up to
+`POST_PUSH_SETTLE_SECONDS` of real wall-clock time, measured by
+`_settle_window_exhausted()` from the first poll that saw the pushed head
+(a poll COUNT cannot express that bound at all: `n` polls span only
+`n - 1` sleeps, and each poll's own `gh` round trip adds an unknown amount
+on top, so a count derived from the cadence releases the ambiguous verdict
+a whole interval early), giving
+GitHub a bounded window to either resolve it into something unambiguous
+(`failing`/`pending` IS real; no rollup ever produces those) or simply
+exhaust the grace period, at which point it is accepted at face value --
+exactly as a `passing` snapshot with real checks already visible always
+has been. This is deliberately a small, EXPLICIT cap distinct from
+`max_wait_seconds`: a repo whose workflow creation is merely slow (or a
+repo with no CI configured at all, where this ambiguity never resolves)
+must not be allowed to re-poll one uncertain state for the caller's
+*entire* remaining wall-clock budget.
+
+`max_wait_seconds` still bounds the OVERALL wait exactly as it bounds any
+other pending state, so a push GitHub never observes times out rather than
+hanging. A snapshot with no resolvable `head_sha` is accepted as before --
+unverifiable, but never worse than the behaviour that predates this.
+
 **Every actionable cycle syncs with `base` first** (`_sync_with_origin_
 main()`, default `origin/main`, same `base` `run_final_stage()` threads
 through `run_sync_cycle()`/`run_gh_pr()`), before the cycle budget check
@@ -91,6 +190,123 @@ POLL_INTERVAL_SECONDS = 30
 #: already bounds separately.
 DEFAULT_MAX_WAIT_SECONDS = 1200
 
+# Wall-clock GitHub actually needs to create a workflow run for a newly
+# observed head, before a `passing`-but-just-pushed CI verdict is trusted --
+# see the module docstring's "Matching the SHA is necessary but not
+# sufficient" section. This is a REAL-WORLD duration, and it is spent as
+# one: `_settle_window_exhausted()` measures `time.monotonic()` from the
+# first poll that saw the pushed head, never a count of polls standing in
+# for it.
+POST_PUSH_SETTLE_SECONDS = 60
+
+# Degenerate fallback for a caller that does not sleep between polls at all
+# (`poll_interval_seconds <= 0` -- tests, which poll a fake watcher back to
+# back). There is no cadence there and no real time to wait on without
+# spinning, so the settle window collapses to this many consecutive
+# matching polls.
+POST_PUSH_SETTLE_POLLS = 2
+
+
+def _settle_window_exhausted(
+    *, matching_polls: int, settle_elapsed_seconds: float, poll_interval_seconds: int
+) -> bool:
+    """True once the post-push settle window has really elapsed.
+
+    The bound is WALL-CLOCK: `POST_PUSH_SETTLE_SECONDS` measured from the
+    first poll that observed the pushed head -- the earliest moment GitHub
+    is known to have published it. A poll COUNT cannot express that bound.
+    `n` consecutive polls span only `n - 1` sleeps, so a count sized as
+    `POST_PUSH_SETTLE_SECONDS / poll_interval_seconds` releases the
+    ambiguous `passing` verdict a full interval early -- at the module's
+    own default 30s cadence, after 30 real seconds of the 60 GitHub needs,
+    which is exactly the vacuous-green false-pass this guard exists to
+    close, reopened by the proxy meant to bound it.
+
+    `poll_interval_seconds <= 0` is a caller that never sleeps, so there is
+    no real time to wait on and waiting on it would spin. That mode alone
+    falls back to `POST_PUSH_SETTLE_POLLS`.
+    """
+    if poll_interval_seconds <= 0:
+        return matching_polls >= POST_PUSH_SETTLE_POLLS
+    return settle_elapsed_seconds >= POST_PUSH_SETTLE_SECONDS
+
+
+# Wall-clock the full backend fix dispatch and its push are expected to
+# cost -- the dominant term (minutes) in what the backlog-only cycle pays
+# before its result can even be polled. Only a BASELINE guess, used before
+# this run has ever timed a real `_dispatch_fix_and_push()` call: see
+# `_backlog_cycle_floor()` below for why this is not left as the guess
+# once the loop has actually measured it.
+_BACKLOG_DISPATCH_AND_PUSH_SECONDS = 240
+
+# What ONE push-and-verify round through this loop costs, ASSUMING both
+# halves pay exactly their default -- the dispatch and its push, then the
+# post-push settle window every push in this loop pays before its own
+# verdict can be trusted. Only a baseline: see `_backlog_cycle_floor()`
+# below for why neither half is left as this guess once the loop has
+# actually measured it.
+_PUSH_AND_VERIFY_ROUND_SECONDS = _BACKLOG_DISPATCH_AND_PUSH_SECONDS + POST_PUSH_SETTLE_SECONDS
+
+
+def _backlog_cycle_floor(
+    settle_elapsed_seconds: float, dispatch_and_push_seconds: float = 0.0
+) -> float:
+    """Wall-clock the backlog-only cycle must have left before entering is
+    worth it: one push-and-verify round -- its dispatch and push, then the
+    settle window that push pays like any other -- what this branch
+    actually spends before it can return.
+
+    Neither half is left as a pure guess once the loop has something
+    better. `_BACKLOG_DISPATCH_AND_PUSH_SECONDS` and `POST_PUSH_SETTLE_SECONDS`
+    are only the BASELINE, used when nothing has run yet this call (a
+    `terminal` poll on the very first cycle, before any dispatch has ever
+    timed itself). By the time this is called, `status == "terminal"` has
+    already been reached for the PRECEDING push (the actionable cycle's,
+    ordinarily), so the loop already measured, in `dispatch_and_push_seconds`
+    and `settle_elapsed_seconds`, how long THIS run's own dispatch-and-push
+    and settle window actually took -- see `dispatch_and_push_elapsed` in
+    `run_gh_review()`, timed around every `_dispatch_fix_and_push()` call,
+    both call sites. Guessing either again when a real, possibly worse
+    number for the SAME repo, SAME PR, SAME fixing model is sitting right
+    there reopens the exact underestimate the guess exists to approximate,
+    just moved from the constant side to the floor side: a repo (or a fix
+    that touches a lot of files) that genuinely runs long already proved
+    it will not be faster next round, and entering on a floor that assumes
+    it will risks a real fix push timing out mid-verification --
+    `elapsed >= max_wait_seconds` with `reached_terminal` already cleared
+    by that push landing (see the push sites below) -- which fails the run
+    over backlog the plan calls non-blocking. `max()` never LOWERS either
+    half below its baseline guess: an unmeasured or fast half (0.0, e.g.
+    no dispatch/push has run yet this call) is not evidence the next one
+    will be fast too.
+
+    Not two rounds. Reserving a second one for the repair the cleanup push
+    might force reads as prudent and is in fact self-defeating: the
+    ordinary path into this branch is an actionable cycle first, which
+    itself costs a full round, so a `terminal` poll on the default
+    `max_wait_seconds` (900) arrives with roughly 600s left. A two-round
+    floor sits exactly at that figure and skips the branch essentially
+    every time -- the plan's fifth item ("a `terminal` poll with backlog
+    and budget remaining dispatches one more cycle") would be unreachable
+    in the only path that reaches it at all, and a guard that deletes the
+    behaviour it guards is worse than the contingency it was hedging. That
+    contingency is reserved where it costs nothing to reserve:
+    `cycle + 1 < max_cycles` at the entry check keeps one CYCLE for the
+    repair.
+
+    One round is also one third of the default budget, which is the most
+    an optional, non-gating cleanup should be able to demand of a caller.
+    Below it the branch is genuinely unaffordable: a ~30s remainder (the
+    `POLL_INTERVAL_SECONDS` floor this used to carry, covering only the
+    cheapest step) would start a multi-minute role dispatch and overshoot
+    the caller's deadline outright. Derived from its terms, not
+    independently guessed, so a change to either cost cannot silently
+    leave this floor stale.
+    """
+    dispatch_and_push = max(_BACKLOG_DISPATCH_AND_PUSH_SECONDS, dispatch_and_push_seconds)
+    settle = max(POST_PUSH_SETTLE_SECONDS, settle_elapsed_seconds)
+    return dispatch_and_push + settle
+
 
 @dataclass
 class GhReviewResult:
@@ -104,6 +320,12 @@ class GhReviewResult:
     watcher_calls: int = 0
     elapsed_sec: float = 0.0
     dispatches: list[RoleRunResult] = field(default_factory=list)
+    # Non-blocking items a fixing dispatch self-reported (`DEFERRED:`,
+    # `_parse_deferred_bullets()`) but did not close, still open when this
+    # call returned. Never a reason `passed` is False -- see `run_gh_review()`
+    # below: budget exhaustion rides these out unresolved, exactly like any
+    # other backlog this pipeline defers rather than fails on.
+    deferred_notes: list[str] = field(default_factory=list)
 
 
 def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
@@ -118,7 +340,32 @@ def _current_branch(workdir: Path) -> str | None:
     return out.strip() if code == 0 else None
 
 
-def _ci_fix_prompt(workdir: Path, failing_checks: list[str]) -> str:
+# Appended to each per-signal fix prompt below. A reviewer/bot names ONE
+# `file:line`, but the underlying fact, pattern, or defect it corrects is
+# very often stated or repeated elsewhere in the SAME PR's own changed
+# files -- this asks the fixing dispatch to treat the flagged line as a
+# starting point, not the whole scope, and sweep for those siblings in one
+# pass rather than leaving them for a later cycle to rediscover one at a
+# time. Bounded to `git diff --name-only <base>...HEAD` -- this PR's own
+# changed files, never a license to touch files the PR did not already
+# touch. `base` is threaded in from the caller (`run_gh_review()`'s own
+# `base` parameter, ultimately the unit's `--base`), never hardcoded here
+# -- a worktree run against a non-default base (e.g. `--base
+# origin/release-2026.09`) must sweep against the branch it actually
+# diverged from, or the sweep's own diff range silently includes every
+# file `origin/main` differs on top of the real base, far beyond this PR.
+def _sweep_instruction(base: str) -> str:
+    return (
+        " Treat the file:line(s) above as a starting point, not the full scope: "
+        "identify the underlying fact, pattern, or defect each one corrects, "
+        f"then run `git diff --name-only {base}...HEAD` and sweep this "
+        "PR's own changed files for the same thing stated or repeated "
+        "elsewhere. Fix every occurrence found in this one pass, not only the "
+        "flagged line."
+    )
+
+
+def _ci_fix_prompt(workdir: Path, failing_checks: list[str], *, base: str = "origin/main") -> str:
     branch = _current_branch(workdir) or "HEAD"
     excerpts = []
     for name in failing_checks[:5]:  # cap -- context economy, matches the original skill's own note
@@ -138,38 +385,47 @@ def _ci_fix_prompt(workdir: Path, failing_checks: list[str]) -> str:
         [
             "CI is failing on the following checks. Apply the smallest "
             "targeted fix for each and reproduce locally where possible. "
-            "Do not touch anything unrelated to these failures.",
+            "Do not touch anything unrelated to these failures." + _sweep_instruction(base),
             *excerpts,
         ]
     )
 
 
-def _compliance_fix_prompt(body: str) -> str:
+def _compliance_fix_prompt(body: str, *, base: str = "origin/main") -> str:
     return (
         "A GitHub Compliance Review bot found blocking issues on this PR. "
         "Apply minimal, repo-rule-compliant fixes for every blocking finding "
-        "below; non-blocking items may be left as-is.\n\n" + body
+        "below; non-blocking items may be left as-is." + _sweep_instruction(base) + "\n\n" + body
     )
 
 
-def _bugbot_fix_prompt(body: str) -> str:
+def _bugbot_fix_prompt(body: str, *, base: str = "origin/main") -> str:
     return (
         "A GitHub BugBot review found issues on this PR. Fix every finding "
-        "below, touching only the added/modified lines it points at.\n\n" + body
+        "below." + _sweep_instruction(base) + "\n\n" + body
     )
 
 
 _FIXED_LINE_RE = re.compile(r"(?im)^\s*FIXED:\s*(.+)$")
+_DEFERRED_LINE_RE = re.compile(r"(?im)^\s*DEFERRED:\s*(.+)$")
 
 # Appended once to the combined fix prompt (never per-signal -- one dispatch,
 # one push, matches the module's own "one push per cycle" rule above) so the
 # same fixing agent that already writes the commit message freely also
 # writes what becomes the bot-reply bullets, instead of `_post_reply()`
-# posting a bare "fixed in <sha>" line with no description of the fix.
+# posting a bare "fixed in <sha>" line with no description of the fix. Also
+# asks for one `DEFERRED:` line per non-blocking item the dispatch saw in
+# the bot bodies above but did not close this cycle -- `run_gh_review()`
+# carries those forward as `deferred_notes`, self-reported the same way
+# `FIXED:` already is (this module has no independent verifier for either
+# claim).
 _FIXED_BULLETS_INSTRUCTION = (
     "\n\n---\n\nAfter making the fix(es) above, end your output with one "
     "`FIXED: <what you changed and why, one line>` line per distinct fix -- "
-    "these become the reply comment posted back to the bot(s) above."
+    "these become the reply comment posted back to the bot(s) above. Also "
+    "end with one `DEFERRED: <item, one line>` line per non-blocking item "
+    "you saw above but did not close this cycle -- these carry forward as "
+    "backlog for a later cycle to pick up."
 )
 
 
@@ -179,6 +435,15 @@ def _parse_fixed_bullets(text: str) -> list[str]:
     output has none, `_post_reply()`'s cue to fall back to its bare
     "fixed in <sha>" line rather than posting an empty bullet list."""
     return [m.group(1).strip() for m in _FIXED_LINE_RE.finditer(text) if m.group(1).strip()]
+
+
+def _parse_deferred_bullets(text: str) -> list[str]:
+    """Extract `DEFERRED:` lines the fixing dispatch wrote per
+    `_FIXED_BULLETS_INSTRUCTION`. Returns `[]` -- never raises -- when the
+    output has none, the same as `_parse_fixed_bullets()` for the symmetric
+    case; `run_gh_review()` treats that as "no backlog reported this
+    cycle", replacing whatever `deferred_notes` held before."""
+    return [m.group(1).strip() for m in _DEFERRED_LINE_RE.finditer(text) if m.group(1).strip()]
 
 
 def _post_reply(
@@ -195,6 +460,163 @@ def _post_reply(
         ["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/issues/{pr_num}/comments", "-f", f"body={body}"],
         workdir, timeout=30,
     )
+
+
+def _awaiting_verdict_for_push(
+    snap: dict, last_pushed_sha: str, *, matching_polls: int,
+    settle_elapsed_seconds: float = 0.0, poll_interval_seconds: int = 0,
+) -> bool:
+    """True when `snap` is not yet a verdict ON our last fix push.
+
+    Two distinct ways that happens, both of which must hold the loop:
+
+    1. `snap` describes an OLDER head -- GitHub has not observed the push
+       yet, so every signal in it is a verdict on code the push replaced.
+       `last_pushed_sha` is the SHORT sha `git rev-parse --short HEAD`
+       returned and `snap["head_sha"]` is GitHub's full 40-char `oid`, so
+       this is a prefix test, not equality.
+    2. `snap` is on the RIGHT head, its CI reads `passing`, and the
+       post-push settle window has not yet elapsed on that head --
+       GitHub publishes a new head before creating
+       its workflow run, and a `passing` verdict from that window is
+       indistinguishable, from this snapshot alone, from a genuine SUCCESS
+       (both carry empty failing/pending lists). `failing`/`pending` are
+       NOT held here -- no rollup ever produces either from the
+       no-workflow-yet shape, so they are unambiguous evidence CI already
+       ran for this head. Merely matching the SHA is what made this
+       reachable, so matching the SHA is not on its own enough to accept a
+       `passing` snapshot.
+
+    `settle_elapsed_seconds` -- real `time.monotonic()` seconds since the
+    caller's first poll that saw `last_pushed_sha` at HEAD -- is what keeps
+    case 2 BOUNDED (see `POST_PUSH_SETTLE_SECONDS`): once
+    `_settle_window_exhausted()` says the window is spent, a
+    still-ambiguous `passing` verdict is accepted anyway rather than held
+    for the caller's entire remaining `max_wait_seconds`. This is what also
+    keeps a repo with no CI configured at all from hanging -- its `passing`
+    verdict never becomes anything else, so without a cap this case would
+    never resolve on its own. `matching_polls` and `poll_interval_seconds`
+    serve only the no-cadence caller that never sleeps, for which no real
+    time can accumulate at all -- see `_settle_window_exhausted()`.
+
+    Two cases deliberately answer False -- "not known to be premature" --
+    rather than blocking on something unverifiable: no push has landed yet
+    (`last_pushed_sha` empty), and a snapshot whose `head_sha` did not
+    parse (`parse_ci()` yields None when the commit node is absent). Both
+    leave the classification exactly as it was before this guard existed.
+    """
+    if not last_pushed_sha:
+        return False
+    head_sha = snap.get("head_sha")
+    if not head_sha:
+        return False
+    if not head_sha.startswith(last_pushed_sha):
+        return True
+    if (snap.get("ci") or {}).get("state") != "passing":
+        return False
+    return not _settle_window_exhausted(
+        matching_polls=matching_polls,
+        settle_elapsed_seconds=settle_elapsed_seconds,
+        poll_interval_seconds=poll_interval_seconds,
+    )
+
+
+def _dispatch_fix_and_push(
+    *, workdir: Path, pr_title: str, cycle: int, prompt: str,
+    resolved: dict[str, ResolvedModel], rundir: Path, budget: FixBudget, run_role_fn,
+) -> tuple[RoleRunResult, list[str], list[str] | None, str, bool, str | None]:
+    """One backend fix dispatch + one push, charging the `review`-stage
+    budget when (and only when) the push actually landed a NEW commit --
+    shared by an ordinary actionable cycle and the backlog-only cycle
+    `run_gh_review()` spends on a standing `deferred_notes` once every
+    gating signal is already green. Same stage, same `can_spend`/`spend`
+    gating either way -- a push landing a commit is what the budget rule
+    keys on, not what kind of finding produced it, so the backlog-closing
+    cycle earns no separate, unbounded allowance.
+
+    **"Landed a commit" is verified against the SHA captured before the
+    dispatch ran, never inferred from `git push` alone.** A dispatch that
+    made no change (plausible for the backlog-only cycle in particular --
+    its findings are non-blocking by definition, so "nothing fit at this
+    low risk" is a legitimate outcome) still pushes the CURRENT head with
+    exit 0 ("Everything up-to-date"), and `git rev-parse --short HEAD`
+    afterward still resolves to a real SHA -- the same SHA as before the
+    dispatch. Trusting that non-empty output alone, as this used to, reads
+    a no-op cycle as a landed fix: it both over-charges the `review`-stage
+    budget for zero actual work and would record a phantom entry in
+    `fix_commits` for a commit that was never new. `pre_fix_head` closes
+    that gap the same way `cycle_gate.recheck_route()`'s own `pre_fix_head`
+    parameter does for its diff -- compare before/after, never assume.
+
+    Returns `(result, fixed_bullets, deferred_bullets, post_sha,
+    landed_new_commit, push_error)`.
+
+    **`post_sha` and `landed_new_commit` answer two DIFFERENT questions
+    and must never be collapsed back into one value.** A prior shape
+    returned a single `short_sha`, `""` whenever `landed_new_commit` was
+    `False` -- which silently broke `run_gh_review()`'s
+    `last_pushed_sha`, what `_awaiting_verdict_for_push()` pins every
+    later verdict against: an ACTIONABLE cycle syncs `base` in first
+    (`_sync_with_origin_main()`), which can leave a genuinely new,
+    still-UNPUSHED merge commit sitting at HEAD before this function's own
+    `pre_fix_head` is even captured; if THIS cycle's dispatch then makes
+    no further change of its own, `pre_fix_head == post_sha` and
+    `landed_new_commit` reads `False` even though the push a few lines
+    below still genuinely moves origin's head forward by that merge
+    commit. Collapsing the two meant `last_pushed_sha` was never re-pinned
+    to it, so every subsequent -- correct, fresh -- snapshot read as
+    "predates the push" (`_awaiting_verdict_for_push()`'s case 1) and was
+    held, spinning the loop until `max_wait_seconds` timed out a PR that
+    was actually done. `post_sha` is the sha now genuinely at origin HEAD
+    after ANY successful push, whether or not this cycle's OWN dispatch
+    added a commit on top of it -- `run_gh_review()` must always re-pin
+    `last_pushed_sha` to it. `landed_new_commit` answers the separate
+    question of whether THIS cycle's dispatch is why, which is what
+    gates the budget charge, `fix_commits`, and the bot-reply's "fixed in
+    <sha>" claim.
+
+    `post_sha` is `""` only when the push itself failed -- `push_error` is
+    then set, and nothing reached origin to pin against.
+
+    `deferred_bullets` is `None`, not `[]`, when the dispatch produced no
+    account at all -- `result.error_detail` set, or its raw output file
+    missing. `run_gh_review()`'s `deferred_notes` is documented as always
+    the fixing dispatch's own MOST RECENT `DEFERRED:` account; an errored
+    dispatch that never ran or never wrote output gave no account, so it
+    must not be read as one that reported zero backlog -- doing so would
+    silently wipe still-open items nothing examined this cycle. `[]` is
+    reserved for the genuine case: the dispatch ran, wrote output, and
+    that output had no `DEFERRED:` lines in it -- a real report that
+    everything is closed, which does replace `deferred_notes`.
+    """
+    _, pre_sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
+    pre_fix_head = pre_sha_out.strip()
+
+    result = run_role_fn(
+        workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
+        prompt=prompt, model=resolved["dev"], rundir=rundir, cycle=cycle,
+    )
+    has_account = not result.error_detail and result.raw_output_path.is_file()
+    text = result.raw_output_path.read_text(encoding="utf-8") if has_account else ""
+    fixed_bullets = _parse_fixed_bullets(text)
+    deferred_bullets = _parse_deferred_bullets(text) if has_account else None
+
+    code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180)
+    if code != 0:
+        return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]
+
+    _, sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
+    post_sha = sha_out.strip()
+    landed_new_commit = bool(post_sha) and post_sha != pre_fix_head
+    if landed_new_commit:
+        # Charged per FIX_COMMIT, to the `review` stage -- see the module
+        # docstring. `can_spend` was already satisfied by `gh_review_cap()`
+        # bounding `max_cycles` at entry, but the review stage's OWN cap
+        # can still be full even when the pool is not, so it is re-checked
+        # rather than assumed.
+        if budget.can_spend("review"):
+            budget.spend("review")
+    return result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, None
 
 
 def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str | None:
@@ -264,9 +686,9 @@ def run_gh_review(
     budget: FixBudget,
     max_wait_seconds: int = DEFAULT_MAX_WAIT_SECONDS,
     poll_interval_seconds: int = POLL_INTERVAL_SECONDS,
+    base: str = "origin/main",
     run_role_fn=run_role,
     configured_gates: dict | None = None,
-    base: str = "origin/main",
 ) -> GhReviewResult:
     workdir = Path(workdir)
     rundir = Path(rundir)
@@ -291,16 +713,69 @@ def run_gh_review(
     dispatches: list[RoleRunResult] = []
     fix_commits: list[str] = []
     cycle = 0
+    # In-process scratch state, not a file -- the review-cycle loop's own
+    # `cycles.jsonl` equivalent, scoped to this one call. Always the fixing
+    # dispatch's own most recent `DEFERRED:` account, never independently
+    # re-derived from bot-comment markdown.
+    deferred_notes: list[str] = []
+    # Short sha of the most recent push that actually landed a commit --
+    # what `_snapshot_predates_push()` pins every later verdict against.
+    # Empty until the first fix lands, which is why a run whose first poll
+    # is already `terminal` classifies exactly as it did before this
+    # existed. Updated from BOTH push sites (ordinary actionable cycle and
+    # backlog-only cycle) -- the staleness window is a property of pushing,
+    # not of what kind of finding prompted the push.
+    last_pushed_sha = ""
+    # How many CONSECUTIVE polls have seen `head_sha == last_pushed_sha`.
+    # Only the no-cadence caller (`poll_interval_seconds <= 0`, which never
+    # sleeps and so accrues no real time) settles on this -- see
+    # `_settle_window_exhausted()`.
+    matching_polls = 0
+    # `time.monotonic()` at the FIRST of those polls -- the earliest moment
+    # GitHub is known to have published the push, and what
+    # `POST_PUSH_SETTLE_SECONDS` of real wall-clock is measured from. 0.0
+    # means "the pushed head has not been observed yet". Both this and
+    # `matching_polls` reset alongside `last_pushed_sha` every time a NEW
+    # push actually lands, so a later cycle's push does not inherit an
+    # earlier push's settle progress.
+    head_first_seen_at = 0.0
+    # True from the instant a poll classifies `terminal` -- but ONLY until
+    # either a fresh classification comes back non-`terminal`, or a NEW
+    # push actually lands (both mean the head this was certified for is no
+    # longer HEAD, or no longer known-good). Never assume: cleared at every
+    # site that can invalidate it, re-earned only by a classification that
+    # examined the CURRENT head. Consulted by the timeout check right below
+    # and the backlog-only push-failure return further down -- see the
+    # module docstring's matching section.
+    reached_terminal = False
+    # Real `time.monotonic()` cost of the most recent `_dispatch_fix_and_push()`
+    # call -- dispatch plus its push -- from EITHER call site (ordinary
+    # actionable cycle or backlog-only cycle): the same real-world cost
+    # `_BACKLOG_DISPATCH_AND_PUSH_SECONDS` guesses at, now measured instead
+    # of guessed once this run has actually paid it once. 0.0 means "no
+    # dispatch has run yet this call" -- `_backlog_cycle_floor()` falls
+    # back to the guess in that case, same as it does for an unmeasured
+    # settle window.
+    dispatch_and_push_elapsed = 0.0
 
     while True:
         now = time.monotonic()
         elapsed = now - start
         stalled = now - last_progress
         if stalled >= max_wait_seconds:
+            if reached_terminal:
+                return GhReviewResult(
+                    passed=True,
+                    reason="ci green, compliance pass, bugbot clean "
+                    "(backlog cleanup still in flight when max_wait_seconds elapsed)",
+                    ci_green=True, bots_approved=2, fix_commits=fix_commits,
+                    watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
+                    deferred_notes=deferred_notes,
+                )
             return GhReviewResult(
                 passed=False, reason=f"timeout: no progress for {max_wait_seconds}s (pending state)",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
-                dispatches=dispatches,
+                dispatches=dispatches, deferred_notes=deferred_notes,
             )
 
         watcher_calls += 1
@@ -312,6 +787,7 @@ def run_gh_review(
                 return GhReviewResult(
                     passed=False, reason=msg, fix_commits=fix_commits,
                     watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                    deferred_notes=deferred_notes,
                 )
             time.sleep(poll_interval_seconds)
             continue
@@ -324,7 +800,46 @@ def run_gh_review(
         status = watch.classify(snap, configured=configured)
         elapsed = time.monotonic() - start
 
+        head_sha = snap.get("head_sha")
+        if last_pushed_sha and head_sha and head_sha.startswith(last_pushed_sha):
+            matching_polls += 1
+            if not head_first_seen_at:
+                head_first_seen_at = time.monotonic()
+
+        # Guarded so a run that never observes its pushed head reads the
+        # clock exactly as often as it did before the settle window
+        # existed.
+        settle_elapsed = time.monotonic() - head_first_seen_at if head_first_seen_at else 0.0
+
+        # A snapshot that is not yet a verdict ON our last fix push -- an
+        # older head, or the right head with an ambiguous `passing` CI
+        # verdict still within its settle window -- describes code that
+        # push replaced or cannot yet be trusted. Held as `continue`
+        # regardless of what `classify()` said, so `max_wait_seconds`
+        # bounds the wait the same way it bounds any other pending state.
+        if _awaiting_verdict_for_push(
+            snap, last_pushed_sha, matching_polls=matching_polls,
+            settle_elapsed_seconds=settle_elapsed, poll_interval_seconds=poll_interval_seconds,
+        ):
+            time.sleep(poll_interval_seconds)
+            continue
+
+        # An `actionable` classification of the CURRENT head is actual
+        # evidence `reached_terminal` was certified for a head that is no
+        # longer known-good (a re-triggered workflow can flip an already-
+        # certified head's own verdict with no push from this call at all)
+        # -- see the module docstring's "only sound for the EXACT head"
+        # section. `continue` is deliberately NOT included: still-pending
+        # CI/bot workflows on the SAME, unmoved head are not evidence of
+        # anything wrong, only of GitHub not having finished reporting yet
+        # -- clearing on that too would fail a run over nothing more than
+        # re-polling too fast on code already proven good, itself a
+        # violation of "the backlog is never a reason to fail."
+        if status == "actionable":
+            reached_terminal = False
+
         if status == "terminal":
+            reached_terminal = True
             approved = sum(1 for s in (snap["compliance"]["state"], snap["bugbot"]["state"]) if s in ("pass", "clean"))
             skipped = [
                 gate for gate, is_configured in (("compliance", configured["compliance"]), ("bugbot", configured["bugbot"]))
@@ -333,10 +848,118 @@ def run_gh_review(
             reason = "ci green, compliance pass, bugbot clean"
             if skipped:
                 reason += f" (skipped, not configured on this repo: {', '.join(skipped)})"
+
+            # Every gating signal has passed. A non-empty backlog is still
+            # not a reason to fail -- but while cycle budget remains AND a
+            # meaningful amount of the wall-clock budget remains, it is
+            # worth one more cycle to close before returning: this is the
+            # one case `terminal` does not return immediately. The wall-
+            # clock gate matters on its own, separate from the cycle gate:
+            # a role dispatch is not cheap, and entering one with barely
+            # any of `max_wait_seconds` left would blow well past the
+            # caller's timeout for a purely non-blocking cleanup that
+            # gates nothing. The floor is `_backlog_cycle_floor()` -- one
+            # push-and-verify round, what this branch spends before it can
+            # return, with both halves read from what THIS run already
+            # measured rather than re-guessed -- never merely one poll
+            # interval, which covers only its cheapest step, and never a
+            # second round on top, which would price the branch out of the
+            # very path that reaches it. `max()` keeps it coherent for a
+            # caller polling more slowly than that floor.
+            #
+            # The repair the cleanup push may force is reserved in CYCLES
+            # instead, where reserving costs nothing: `cycle + 1 <
+            # max_cycles`, not `cycle < max_cycles`. This push can break a
+            # head every gating signal had already passed, and spending the
+            # LAST cycle on it leaves the `actionable` classification of
+            # that broken head with no cycle to repair it -- `fix budget
+            # exhausted`, `passed=False`, caused entirely by optional
+            # cleanup the plan calls non-blocking.
+            #
+            # `remaining` is computed against `stalled`, the SAME stall
+            # clock the timeout check at the top of this loop uses -- never
+            # `elapsed`, cumulative time since this call started. A PR
+            # needing several ordinary fix cycles to converge legitimately
+            # spends real wall-clock on each one, but `last_progress`
+            # resets on every one of them (`_progress_signature()` change,
+            # or a landed push); `elapsed` does not know that and keeps
+            # growing regardless, so a PR that took three genuine, fully
+            # progressing cycles to reach `terminal` could see `elapsed`
+            # already near `max_wait_seconds` while `stalled` -- the
+            # budget the loop is ACTUALLY bounded by -- is still near
+            # zero. Gating entry on `elapsed` would starve exactly the
+            # well-converging PRs this stall clock exists to stop
+            # penalizing, for a purely optional cleanup cycle.
+            remaining = max_wait_seconds - stalled
+            floor = max(
+                _backlog_cycle_floor(settle_elapsed, dispatch_and_push_elapsed), poll_interval_seconds
+            )
+            if deferred_notes and cycle + 1 < max_cycles and remaining > floor:
+                cycle += 1
+                prompt = (
+                    "Every gating signal on this PR (CI, compliance, "
+                    "bugbot) has already passed. The following non-blocking "
+                    "items are also still open from an earlier cycle -- "
+                    "close what fits at the same low risk:\n\n"
+                    + "\n".join(f"- {n}" for n in deferred_notes)
+                )
+                dispatch_started_at = time.monotonic()
+                result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
+                    workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
+                    resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+                )
+                dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
+                dispatches.append(result)
+                if deferred_bullets is not None:
+                    deferred_notes = deferred_bullets
+                if push_err is not None:
+                    # Non-fatal HERE ONLY -- the poll that authorized this
+                    # cycle already proved CI/compliance/bugbot green, so a
+                    # push failure on the OPTIONAL backlog cleanup is not
+                    # the same event as a push failure on a real content
+                    # fix (which still fails the run, below and in the
+                    # actionable branch). The backlog item(s) simply ride
+                    # out unresolved, exactly like an unattempted backlog
+                    # already does elsewhere in this branch.
+                    return GhReviewResult(
+                        passed=True,
+                        reason=f"{reason} (backlog cleanup push failed: {push_err})",
+                        ci_green=True, bots_approved=approved, fix_commits=fix_commits,
+                        watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start,
+                        dispatches=dispatches, deferred_notes=deferred_notes,
+                    )
+                if landed_new_commit:
+                    fix_commits.append(post_sha)
+                if post_sha and post_sha != last_pushed_sha:
+                    # Re-pinned whenever origin's head actually MOVED, not
+                    # only when this cycle's OWN dispatch is why -- see
+                    # `_dispatch_fix_and_push()`'s own docstring: a
+                    # `landed_new_commit=False` push can still carry an
+                    # earlier, still-unpushed commit to origin, and
+                    # `last_pushed_sha` must track wherever origin's head
+                    # actually is. Guarded on `!= last_pushed_sha` (not
+                    # `post_sha` alone) so a GENUINE no-op -- this exact sha
+                    # already pinned, HEAD provably unmoved across the
+                    # whole call -- does not needlessly invalidate a
+                    # certification that is still perfectly sound.
+                    last_pushed_sha = post_sha
+                    matching_polls = 0
+                    head_first_seen_at = 0.0
+                    last_progress = time.monotonic()  # a push just landed -- do not charge it as a stall
+                    # This push supersedes the head `reached_terminal` was
+                    # certified for -- the certification does not carry
+                    # over to code nobody has examined yet.
+                    reached_terminal = False
+                # Loop -- the push above produced a new head SHA, re-poll
+                # from the top exactly as an ordinary actionable cycle
+                # does, and do not accept a verdict predating it.
+                continue
+
             return GhReviewResult(
                 passed=True, reason=reason,
                 ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
+                deferred_notes=deferred_notes,
             )
 
         if status == "continue":
@@ -349,6 +972,7 @@ def run_gh_review(
             return GhReviewResult(
                 passed=False, reason=sync_failure, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                deferred_notes=deferred_notes,
             )
 
         if cycle >= max_cycles:
@@ -358,59 +982,86 @@ def run_gh_review(
                 passed=False, reason=f"fix budget exhausted ({max_cycles} cycles)",
                 ci_green=snap["ci"]["state"] == "passing", bots_approved=approved, bots_unfixable=unfixable,
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
+                deferred_notes=deferred_notes,
             )
 
         cycle += 1
         prompts = []
+        if deferred_notes:
+            prompts.append(
+                "The following non-blocking items are also still open from "
+                "an earlier cycle -- close what fits at the same low "
+                "risk:\n\n" + "\n".join(f"- {n}" for n in deferred_notes)
+            )
         if snap["ci"]["state"] == "failing":
-            prompts.append(_ci_fix_prompt(workdir, snap["ci"]["failing_checks"]))
+            prompts.append(_ci_fix_prompt(workdir, snap["ci"]["failing_checks"], base=base))
         if snap["compliance"]["state"] == "fail":
-            prompts.append(_compliance_fix_prompt(snap["compliance"]["body"]))
+            prompts.append(_compliance_fix_prompt(snap["compliance"]["body"], base=base))
         if snap["bugbot"]["state"] == "found":
-            prompts.append(_bugbot_fix_prompt(snap["bugbot"]["body"]))
+            prompts.append(_bugbot_fix_prompt(snap["bugbot"]["body"], base=base))
 
-        result = run_role_fn(
-            workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
+        dispatch_started_at = time.monotonic()
+        result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
+            workdir=workdir, pr_title=pr_title, cycle=cycle,
             prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
-            model=resolved["dev"], rundir=rundir, cycle=cycle,
+            resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
         )
+        dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
         dispatches.append(result)
-        fixed_bullets = (
-            _parse_fixed_bullets(result.raw_output_path.read_text(encoding="utf-8"))
-            if not result.error_detail and result.raw_output_path.is_file()
-            else []
-        )
-
-        code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180)
-        if code != 0:
+        if deferred_bullets is not None:
+            deferred_notes = deferred_bullets
+        if push_err is not None:
             return GhReviewResult(
-                passed=False, reason=f"dev agent error: git push failed: {err.strip()[:200]}",
+                passed=False, reason=f"dev agent error: git push failed: {push_err}",
                 fix_commits=fix_commits, watcher_calls=watcher_calls,
                 elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                deferred_notes=deferred_notes,
             )
-        last_progress = time.monotonic()  # a fix just landed -- do not charge the dispatch+push itself as a stall
-        _, sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
-        short_sha = sha_out.strip()
-        if short_sha:
-            fix_commits.append(short_sha)
-            # Charged per FIX_COMMIT, to the `review` stage -- see the
-            # module docstring. `can_spend` was already satisfied by
-            # `gh_review_cap()` bounding `max_cycles` at entry, but the
-            # review stage's OWN cap can still be full even when the pool
-            # is not, so it is re-checked rather than assumed.
-            if budget.can_spend("review"):
-                budget.spend("review")
+        if landed_new_commit:
+            fix_commits.append(post_sha)
+        if post_sha and post_sha != last_pushed_sha:
+            # Re-pinned whenever origin's head actually MOVED, not only
+            # when this cycle's OWN dispatch is why -- see
+            # `_dispatch_fix_and_push()`'s own docstring: this cycle synced
+            # `base` in first (`_sync_with_origin_main()`), which can leave
+            # a genuinely new, still-unpushed merge commit at HEAD before
+            # the dispatch even ran; a dispatch that then adds nothing of
+            # its own still pushes that merge commit to origin, and
+            # `last_pushed_sha` must track wherever origin's head actually
+            # is. Guarded on `!= last_pushed_sha` (not `post_sha` alone) so
+            # a GENUINE no-op -- this exact sha already pinned, HEAD
+            # provably unmoved across the whole call -- does not needlessly
+            # invalidate a certification that is still perfectly sound.
+            last_pushed_sha = post_sha
+            matching_polls = 0
+            head_first_seen_at = 0.0
+            last_progress = time.monotonic()  # a push just landed -- do not charge it as a stall
+            # Same invalidation as the backlog-only push site above --
+            # `reached_terminal` is already False here in every reachable
+            # case (only a `terminal` classification sets it, and this
+            # branch only runs for `actionable`), but cleared explicitly
+            # so the invariant ("any landed push supersedes the latch")
+            # holds by construction rather than by relying on this
+            # branch's own status check never changing.
+            reached_terminal = False
 
-        if snap["compliance"]["state"] == "fail" and snap["compliance"]["comment_id"] is not None:
+        # Both replies are "fixed in <sha>" claims, so both are gated on
+        # `landed_new_commit`, never on `post_sha` alone -- a push that
+        # only carried an EARLIER, unrelated merge commit forward (this
+        # cycle's own dispatch changed nothing) is not this cycle's fix,
+        # and posting "fixed in <sha>" for it would tell the bot a fix
+        # landed when none did, permanently, in a comment nothing later
+        # retracts.
+        if landed_new_commit and snap["compliance"]["state"] == "fail" and snap["compliance"]["comment_id"] is not None:
             _post_reply(
                 workdir, owner_repo=owner_repo, pr_num=pr_num, label="Compliance Review",
-                anchor=f"issuecomment-{snap['compliance']['comment_id']}", short_sha=short_sha,
+                anchor=f"issuecomment-{snap['compliance']['comment_id']}", short_sha=post_sha,
                 bullets=fixed_bullets,
             )
-        if snap["bugbot"]["state"] == "found" and snap["bugbot"]["review_id"] is not None:
+        if landed_new_commit and snap["bugbot"]["state"] == "found" and snap["bugbot"]["review_id"] is not None:
             _post_reply(
                 workdir, owner_repo=owner_repo, pr_num=pr_num, label="Claude BugBot Analysis",
-                anchor=f"pullrequestreview-{snap['bugbot']['review_id']}", short_sha=short_sha,
+                anchor=f"pullrequestreview-{snap['bugbot']['review_id']}", short_sha=post_sha,
                 bullets=fixed_bullets,
             )
         # Loop -- the push above produced a new head SHA, re-poll from scratch.

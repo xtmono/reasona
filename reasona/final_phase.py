@@ -643,7 +643,8 @@ def run_final_audit(
         # runs no recheck routing, so no `scope_exceeded` either: its only
         # available trigger is `observed_recurrence`.
         recurrence.record_cycle(result.review_result.must_fix)
-        prev_must = list(result.review_result.must_fix)
+        if not result.guard_tripped:
+            prev_must = list(result.review_result.must_fix)
 
         if result.guard_tripped:
             guard_inconclusive += 1

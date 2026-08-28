@@ -51,6 +51,7 @@ class OcrProvider(Provider):
     exec_spec = ExecSpec(mode=Mode.PIPE)
     supports_session = False
     warmup_required = False
+    reads_paths = False
 
     def build_command(
         self,

@@ -129,6 +129,17 @@ class Provider:
     #: default, so a caller does not have to check both attributes to learn
     #: "never call `build_warmup_command` on this one".
     warmup_required: bool = True
+    #: Whether this tool is an agent with filesystem access -- one that can
+    #: open a path the driver names in its prompt. `True` for every session
+    #: provider; `False` only for `ocr`, which reviews the diff it re-computes
+    #: itself and has no read tool pointed at the worktree. Two things in
+    #: `dispatch.run_role()`/`pr_cycle.run_role()` are conditional on it: a
+    #: long prompt may be offloaded to a file and replaced by a pointer at it
+    #: (`_prompt_for_argv`), and a role's result is collected by telling it to
+    #: write a handoff file. Both are pointers, and a provider that cannot
+    #: follow one gets neither -- its prompt goes in argv whole, and the
+    #: driver reads its stdout instead.
+    reads_paths: bool = True
 
     def build_command(
         self,

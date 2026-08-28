@@ -1265,6 +1265,82 @@ def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, m
     assert result.review_result.role_status is RoleStatus.ERROR
 
 
+_OCR_JSON = (
+    '{"status": "complete", "failed": [], "comments": '
+    '[{"path": "src/a.rs", "start_line": 7, "content": "unchecked unwrap", "severity": "high"}]}'
+)
+
+
+def test_ocr_findings_come_from_its_stdout_not_a_handoff_file(tmp_path, monkeypatch):
+    """`ocr` prints one JSON object and exits -- it has no write tool, so it
+    can never produce the `raw_output_path` handoff file every other role
+    is told to write. Waiting for one turned every ocr dispatch this
+    project ever made into an empty INCONCLUSIVE, with `parse_ocr_result()`
+    reachable only from tests."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        log_path.write_text(f"{_OCR_JSON}\n=== REASONA-AGENT DONE 0 ===\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("review", "", "ocr", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="ocr_reviewer", label="ocr_reviewer",
+        title="t", prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
+    )
+    assert result.review_result.role_status is RoleStatus.COMPLETE
+    assert len(result.review_result.must_fix) == 1
+    assert result.review_result.must_fix[0].path == "src/a.rs"
+    assert result.raw_output_path.is_file()  # materialized for cycles_log/diagnostics
+
+
+def test_ocr_unparseable_stdout_is_inconclusive_never_a_silent_pass(tmp_path, monkeypatch):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        log_path.write_text("Error: resolve LLM endpoint\n=== REASONA-AGENT DONE 0 ===\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("review", "", "ocr", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="ocr_reviewer", title="t", prompt="p",
+        model=model, rundir=tmp_path / "run", cycle=1,
+    )
+    assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert result.review_result.findings == []
+
+
+def test_ocr_background_names_no_worktree_path(tmp_path, monkeypatch):
+    """Told to read from a worktree path, ocr's review model calls its own
+    `file_read` with `<worktree>/<file>`, which ocr resolves as
+    `git show HEAD:<abs>` -- every read then fails "exists on disk, but not
+    in 'HEAD'" (project-e plan 51 PR4). Nothing ocr receives may name a path."""
+    seen = {}
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+        seen["prompt"] = prompt
+        log_path.write_text(f"{_OCR_JSON}\n=== REASONA-AGENT DONE 0 ===\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    unit = tmp_path / "unit"
+    prompt = (
+        "Review this unit.\n\n---\n[Current PR unit]: PR 1 -- add subtract()\n"
+        f"[Worktree]: {unit}\n"
+    )
+    model = ResolvedModel("review", "", "ocr", "high", "default")
+    run_role(
+        workdir=unit, role="ocr_reviewer", title="t", prompt=prompt, model=model,
+        rundir=tmp_path / "run", cycle=1,
+    )
+    assert str(unit) not in seen["prompt"]
+    assert "[Worktree]:" not in seen["prompt"]
+    assert "[Current PR unit]: PR 1 -- add subtract()" in seen["prompt"]  # kept
+    assert "STAY IN THE WORKTREE" not in seen["prompt"]  # preamble, not wrapped
+    assert "write your ENTIRE output" not in seen["prompt"]  # file handoff, dropped
+
+
 def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, rust_dev_prompts, monkeypatch):
     from reasona import cycles_log
 

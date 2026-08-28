@@ -116,6 +116,22 @@ def test_long_prompt_is_written_to_a_file_and_argv_carries_a_pointer(tmp_path):
     assert any(str(prompt_file) in arg for arg in cmd)
 
 
+def test_a_long_prompt_still_goes_whole_into_argv_for_a_tool_that_reads_no_paths(tmp_path):
+    """The offload replaces the prompt with a filename to open. `ocr`
+    (`reads_paths = False`) has nothing to open it with, and a review
+    prompt clears the threshold routinely -- offloading would hand ocr's
+    `--background` a path instead of the assignment, the same dead end
+    `--background-file` hit in `1b08b61`."""
+    spy = _Spy()
+    long_prompt = "x" * (dispatch.PROMPT_ARGV_THRESHOLD + 1)
+    dispatch.run_role(
+        role="ocr_reviewer", prompt=long_prompt, model=_model(adapter="ocr", model=""),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    assert long_prompt in spy.calls[0]["cmd"]
+    assert not (tmp_path / "r-c0.prompt.txt").exists()
+
+
 # ---- env filtering ------------------------------------------------------------
 
 

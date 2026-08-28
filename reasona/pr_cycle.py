@@ -53,6 +53,7 @@ from reasona.agent import role_prompt
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
 from reasona.agent.providers import registry
+from reasona.agent.providers.base import UnknownProviderError
 from reasona.cycle_gate import (
     ConvergenceTracker,
     FixBudget,
@@ -67,6 +68,7 @@ from reasona.finding_adapter import (
     RoleStatus,
     convergent_keys,
     merge,
+    parse_ocr_result,
     parse_role_output,
 )
 from reasona.model_config import ResolvedModel
@@ -181,6 +183,120 @@ def _build_role_description(prompt: str, raw_output_path: Path, role: str = "rev
         f"added or removed) to the file `{raw_output_path}` as your "
         "final action, then stop.",
         role_preamble.role_kind(role),
+    )
+
+
+#: The `[Worktree]:` identity line `_pr_unit_context_block()` appends to
+#: every packaged reviewer prompt.
+_WORKTREE_LINE_RE = re.compile(r"^\[Worktree\]: .*\n?", re.MULTILINE)
+
+
+def _build_ocr_background(prompt: str) -> str:
+    """The same reviewer prompt, minus everything that names a path.
+
+    `ocr` gets this instead of `_build_role_description()`'s wrap, as
+    `--background` rather than as a turn instruction. Three things that
+    wrap adds are true only of an agent with a worktree, and `ocr` is not
+    one: `role_preamble`'s invariants (STAY IN THE WORKTREE, ONE OUTPUT
+    CHANNEL, DO IT YOURSELF -- it has no worktree, no output file and no
+    subagents), the closing file-handoff instruction, and the context
+    block's `[Worktree]:` line. Everything `ocr` can actually act on --
+    the plan section, the manifest files, the evaluation criteria, the
+    `[Current PR unit]:` identity -- passes through untouched.
+
+    They are not merely inert left in. Told to read from a worktree path,
+    `ocr`'s review model calls its own `file_read` tool with
+    `<worktree>/<file>`, and `ocr` resolves that as `git show HEAD:<path>`
+    without relativizing it -- git reads the leading `/` as repo-root-
+    relative and every read fails `path '<path>' exists on disk, but not
+    in 'HEAD'` (observed on project-e plan 51 PR4: all 14 reads, across a plan
+    doc, a YAML config and a Rust test). `--repo` is not the lever there:
+    `--repo <abs>` and `--repo .` produce byte-identical `ocr review
+    --preview` output and that listing is already repo-relative, so the
+    absolute prefix could only have come from this text.
+    """
+    return _WORKTREE_LINE_RE.sub("", prompt).strip()
+
+
+def _provider_or_none(adapter: str):
+    """The registered provider, or `None` for an adapter nobody registered.
+
+    `run_role()` reads one capability off the provider (`reads_paths`)
+    before it dispatches, and an unregistered adapter has none to read. It
+    is not this function's job to reject one either: a caller injecting
+    `run_role_fn`/`run_process_fn` legitimately names a double that no
+    registry entry backs, and a genuinely misconfigured
+    `.reasona/reasona.yaml` still fails loudly one frame down in
+    `agent_dispatch.run_role()`, which looks the same name up for real.
+    `None` therefore means "assume the defaults", and the default
+    (`reads_paths = True`) is the path every provider but `ocr` takes.
+    """
+    try:
+        return registry.get(adapter)
+    except UnknownProviderError:
+        return None
+
+
+def _collect_stdout_result(
+    *, provider, dispatch, log_path: Path, raw_output_path: Path,
+    file_key: str, cycle: int, session_id: str,
+) -> RoleRunResult:
+    """Build a `RoleRunResult` for a provider that prints its result instead
+    of writing the handoff file (`reads_paths = False` -- only `ocr`).
+
+    `run_role()`'s ordinary path waits for the agent to write
+    `raw_output_path` as its final action. `ocr` never can: it is a diff
+    scanner, not an agent with a write tool, so that wait could only ever
+    time out into `INCONCLUSIVE` -- which is exactly what it did on every
+    `ocr` dispatch this project has ever made (`parse_ocr_result()` had no
+    production caller at all, and 01-4-review-ship-hardening pr-1's
+    "completed a full turn, real content in its own log, never wrote the
+    file" incident is this, not an ambiguous one-off).
+
+    The log holds one JSON object plus the runner's done marker, which
+    `provider.extract_result()` strips. It is written out to
+    `raw_output_path` so the rest of the pipeline sees the same artifact
+    shape every other role produces. Anything unparseable is
+    `INCONCLUSIVE` (verification did not run -- bounded retry), never a
+    finding and never a silent pass; a nonzero exit stays `ERROR`.
+    """
+    def _failed(status: RoleStatus, detail: str) -> RoleRunResult:
+        return RoleRunResult(
+            role=file_key, cycle=cycle,
+            review_result=ReviewResult(role_status=status),
+            raw_output_path=raw_output_path, error_detail=detail,
+            session_id=session_id,
+        )
+
+    if not log_path.is_file():
+        return _failed(
+            RoleStatus.ERROR,
+            f"no output at {log_path.name}; dispatch exit={dispatch.returncode}",
+        )
+
+    text = provider.extract_result(log_path.read_text(encoding="utf-8", errors="replace")).strip()
+    raw_output_path.write_text(text, encoding="utf-8")
+
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
+        return _failed(status, f"{provider.name} output is not JSON ({exc}); exit={dispatch.returncode}")
+
+    if not isinstance(payload, dict):
+        return _failed(
+            RoleStatus.INCONCLUSIVE,
+            f"{provider.name} output is {type(payload).__name__}, not a JSON object",
+        )
+
+    error_detail = None if dispatch.ok else (
+        f"dispatch exit={dispatch.returncode} despite producing output; "
+        f"stderr={dispatch.stderr_tail[:200]!r}"
+    )
+    return RoleRunResult(
+        role=file_key, cycle=cycle,
+        review_result=parse_ocr_result(payload), raw_output_path=raw_output_path,
+        error_detail=error_detail, session_id=session_id,
     )
 
 
@@ -538,9 +654,16 @@ def run_role(
             )
         session_id, new_session = resolution.session_id, resolution.new_session
 
+    provider = _provider_or_none(model.adapter)
+    reads_paths = provider is None or provider.reads_paths
+    description = (
+        _build_role_description(prompt, raw_output_path, role) if reads_paths
+        else _build_ocr_background(prompt)
+    )
+
     dispatch = agent_dispatch.run_role(
         role=role,
-        prompt=_build_role_description(prompt, raw_output_path, role),
+        prompt=description,
         model=model, workdir=workdir, log_path=log_path,
         tracker=tracker, tracker_key=(tracker_key or file_key),
         session_id=session_id, new_session=new_session,
@@ -571,6 +694,18 @@ def run_role(
                 error_detail=reason, session_id=session_id,
             ),
             reason=reason, model=model,
+        )
+
+    if not reads_paths:
+        # No agent wrote the handoff file and none ever will -- `ocr` has no
+        # write tool, it prints one JSON object and exits. The driver
+        # materializes the file from the log itself, so `cycles_log`,
+        # `RoleRunResult.raw_output_path` and every diagnostic path keep
+        # working unchanged; only who produces it differs.
+        return _collect_stdout_result(
+            provider=provider, dispatch=dispatch, log_path=log_path,
+            raw_output_path=raw_output_path, file_key=file_key,
+            cycle=cycle, session_id=session_id,
         )
 
     if not raw_output_path.is_file():

@@ -372,6 +372,13 @@ def _prompt_for_argv(prompt: str, log_path: Path) -> str:
     """`prompt` unchanged when short; otherwise written to a sibling file
     and replaced by a short pointer at it, so a large fix-cycle prompt
     (a long MUST_FIX findings list) never has to fit in one argv entry.
+
+    Only ever called for a provider with `reads_paths = True`. The pointer
+    is worthless to one without it (`ocr`): a review prompt clears this
+    threshold routinely, so the whole assignment would have silently
+    collapsed into a filename `ocr` cannot open -- the same dead end
+    `--background-file` hit in `1b08b61`, reached from a different
+    direction.
     """
     if len(prompt) <= PROMPT_ARGV_THRESHOLD:
         return prompt
@@ -542,7 +549,7 @@ def run_role(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     effective_timeout = timeout if timeout is not None else role_dispatch_timeout(role)
-    argv_prompt = _prompt_for_argv(prompt, log_path)
+    argv_prompt = _prompt_for_argv(prompt, log_path) if provider.reads_paths else prompt
     cmd = provider.build_command(
         prompt=argv_prompt,
         model=model.model,

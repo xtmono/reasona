@@ -509,6 +509,8 @@ def run_role(
     stage_name: str | None = None,
     repo_workdir: Path | None = None,
     session_index: int = 1,
+    session_id: str = "",
+    new_session: bool = False,
     resolve_session_fn=agent_dispatch.resolve_session,
 ) -> RoleRunResult:
     """Dispatch one role once via this project's own agent dispatcher
@@ -626,8 +628,14 @@ def run_role(
     # the stored entry. It still HANDLES a fresh warmup itself (a role this
     # project deliberately never pre-warms, `claude`/`ocr`, or a caller with
     # no warmup phase of its own) rather than assuming one already ran.
-    session_id, new_session = "", False
-    if plan_name and stage_name:
+    # An explicit `session_id` means the CALLER owns this conversation and
+    # the store has nothing to say about it -- `final_phase.run_final_audit()`
+    # keeps its audit's session across its own cycles without ever putting a
+    # per-unit, per-run conversation into a store keyed by `plan_name`
+    # (which is `None` outside `--resume`).
+    if session_id:
+        pass
+    elif plan_name and stage_name:
         resolution = resolve_unit_session(
             model=model, index=session_index, workdir=workdir,
             repo_workdir=repo_workdir if repo_workdir is not None else workdir,

@@ -48,7 +48,7 @@ def _recording_role_fn(script_by_role_key):
     """
     calls = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         key = label or role
         calls.append((role, label, model.adapter))
         result = script_by_role_key.get(key, parse_text_contract(PASS_TEXT))
@@ -293,7 +293,7 @@ def test_bounded_route_never_fans_out_to_multiple_review_all_reviewers(tmp_path,
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -332,7 +332,7 @@ def test_bounded_recheck_dispatches_every_recheck_all_element_and_merges(tmp_pat
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append((cycle, role, label, model.adapter))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -367,7 +367,7 @@ def test_review_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, r
     ]
     barrier = threading.Barrier(2, timeout=5)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "reviewer":
             barrier.wait()  # only returns once BOTH reviewers have reached it
         return RoleRunResult(
@@ -399,7 +399,7 @@ def test_recheck_all_fan_out_dispatches_concurrently_not_sequentially(tmp_path, 
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         if idx < len(script):
@@ -433,7 +433,7 @@ def test_merge_never_runs_before_the_whole_fan_out_returns(tmp_path, rust_dev_pr
     slow_started = threading.Event()
     release_slow = threading.Event()
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         key = label or role
         if key == "reviewer":
             # the fast one -- reports a MUST_FIX immediately
@@ -489,7 +489,7 @@ def test_bounded_cycle_with_fewer_dispatches_than_review_all_is_recorded_as_smal
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)

@@ -66,7 +66,7 @@ def _stub_role_fn(*, script):
     """
     calls = {"n": 0}
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         idx = calls["n"]
         calls["n"] += 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -287,7 +287,7 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, 
     ]
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         key = label or role
         calls.append(key)
         if key == "reviewer":
@@ -323,7 +323,7 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, ru
 
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append(role)
         if role == "bugbot":
             raise ModelUnavailableAbort(
@@ -671,7 +671,7 @@ def test_docs_only_unit_skips_bugbot_but_still_runs_compliance(tmp_path, rust_de
     .md/.toml/.yaml/.json) skips it. compliance always runs regardless."""
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -688,7 +688,7 @@ def test_docs_only_unit_skips_bugbot_but_still_runs_compliance(tmp_path, rust_de
 def test_a_unit_with_any_source_file_still_dispatches_bugbot(tmp_path, rust_dev_prompts):
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -705,7 +705,7 @@ def test_no_declared_files_is_not_treated_as_docs_only(tmp_path, rust_dev_prompt
     docs-only -- bugbot still runs, the safe default."""
     calls = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         calls.append(role)
         return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
@@ -753,7 +753,7 @@ def test_pr_section_is_appended_to_the_review_prompt(tmp_path, rust_dev_prompts)
     must thread that text into the review dispatch."""
     seen_prompts = []
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         seen_prompts.append(prompt)
         return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"))
 
@@ -778,7 +778,7 @@ def test_manifest_files_are_listed_in_the_compliance_prompt(tmp_path, rust_dev_p
     (`compliance.md`'s poc-scope check consumes it)."""
     seen = {}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         seen.setdefault(label or role, prompt)
         return RoleRunResult(
             role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
@@ -854,7 +854,7 @@ def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_promp
     _git_repo(tmp_path)
     (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n")
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
             (tmp_path / "a.txt").write_text("v2 -- broken fix\n")
             import subprocess

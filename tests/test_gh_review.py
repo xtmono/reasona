@@ -17,7 +17,7 @@ def _snap(ci="passing", compliance="pass", bugbot="clean", comp_body="", bug_bod
     }
 
 
-def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
     return RoleRunResult(role=role, cycle=cycle,
                          review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                          raw_output_path=Path("/dev/null"))
@@ -143,7 +143,7 @@ def test_run_gh_review_posts_the_llm_written_fixed_bullets_in_the_bot_reply(tmp_
         encoding="utf-8",
     )
 
-    def _fn_with_bullets(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_with_bullets(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         assert "FIXED:" in prompt
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -324,7 +324,7 @@ def _run_recording_shell(tmp_path, monkeypatch, snapshots, *, rev_list_count="0"
 
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
-    def _fn_recording(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_recording(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         role_calls.append(cycle)
         return _fn(workdir=workdir, role=role, title=title, prompt=prompt, model=model,
                    rundir=rundir, cycle=cycle)

@@ -74,7 +74,7 @@ from pathlib import Path
 
 from reasona import _shell, ci_gate, config_file, cycles_log, squash
 from reasona import gh_review as gh_review_mod
-from reasona.agent import worktree_guard
+from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
     MAX_FINAL_PHASE_ROUNDS,
     MAX_INCONCLUSIVE_ATTEMPTS,
@@ -544,6 +544,67 @@ def _is_merge_race_failure(reason: str) -> bool:
 
 # --- final audit ------------------------------------------------------------
 
+def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path) -> str:
+    """One session id for the whole audit, or `""` to run session-less.
+
+    The audit's independence is a per-UNIT property, not a per-CYCLE one:
+    what makes it an independent last look is that it is not a
+    continuation of the reviewer that already passed the unit, and a
+    session of its own gives exactly that. Its LATER cycles are a
+    different thing entirely -- they confirm the audit's own prior
+    finding, so having the model still remember what it found is the
+    whole point.
+
+    Not stored: `session_store` is keyed by `(plan_name, stage_name, role,
+    index)` and `plan_name` is `None` outside `--resume`, so this
+    conversation lives in a local for the length of this call and nowhere
+    else. `""` on any failure -- a warmup that could not produce an id is
+    a reason to fall back to today's fresh-session-per-cycle behaviour,
+    never a reason to block a PR at its last gate.
+    """
+    try:
+        outcome = warmup.warm(
+            model=model, workdir=Path(workdir),
+            log_path=Path(rundir) / "warmup-final_audit.log",
+        )
+    except (warmup.WarmupNotSupportedError, OSError):
+        return ""
+    return outcome.session_id if outcome.ok else ""
+
+
+def _audit_cycle_prompt(prompt: str, *, cycle: int, prev_must: list, resumed: bool) -> str:
+    """The whole-PR audit on cycle 1; a confirmation pass after that.
+
+    A fresh whole-PR audit every cycle is what exhausted the budget:
+    nondeterministic audits keep surfacing something new until
+    `MAX_FINAL_CYCLES` runs out, and the unit blocks having never
+    converged. Cycle 2+ has one job -- confirm the previous cycle's own
+    MUST_FIX are fixed, and that fixing them broke nothing.
+
+    `resumed` is what makes the short form safe. On a resumed session the
+    model already holds cycle 1's analysis, so the follow-up stands alone
+    and the whole-PR prompt is not repeated. Without a session there is no
+    such memory, so the audit prompt has to come along -- appended to, and
+    contradicted by, the narrowing instruction. That contradiction is the
+    price of having no session, not something to inflict on one that does.
+    """
+    if cycle == 1:
+        return prompt
+
+    listed = "\n".join(f"- {f.path}:{f.line} {f.symbol}" for f in prev_must) or "(none)"
+    follow_up = (
+        f"Follow-up audit (cycle {cycle}) of the PR you audited above. The previous cycle "
+        f"reported {len(prev_must)} MUST_FIX and a fix has since been committed. Verify only:\n"
+        "1) each previous MUST_FIX is now fixed,\n"
+        "2) the fix introduced no regression.\n"
+        "Do not hunt the rest of the PR again.\n"
+        f"Previous MUST_FIX:\n{listed}\n"
+    )
+    if resumed:
+        return follow_up
+    return f"{prompt}\n\n---\n{follow_up}"
+
+
 def should_run_final_audit(budget: FixBudget) -> bool:
     """True when the unit needed at least one fix. See module docstring."""
     return budget.total_used > 0
@@ -598,25 +659,19 @@ def run_final_audit(
     # full section text `pr_cycle._pr_unit_context_block()` appends there.
     prompt += f"\n\n---\n[Current PR unit]: {pr_title}\n[Worktree]: {workdir}\n"
 
+    audit_session_id = _warm_audit_session(
+        model=resolved["final_audit"], workdir=workdir, rundir=rundir,
+    )
+
     dispatches: list[RoleRunResult] = []
     cycle = 0
     prev_must: list = []
     guard_inconclusive = 0
     while True:
         cycle += 1
-        # Narrowing for cycle 2+: only verify previous findings + regression, not whole PR
-        if cycle == 1:
-            cycle_prompt = prompt
-        else:
-            findings_block = "\n".join(f"- {f.path}:{f.line} {f.symbol}" for f in prev_must) if prev_must else "(none)"
-            cycle_prompt = (
-                prompt
-                + f"\n\n---\nFollow-up audit (cycle {cycle}). Previous cycle found {len(prev_must)} MUST_FIX. "
-                + "Do NOT rescan the whole PR from scratch. Only verify:\n"
-                + "1) each previous MUST_FIX is now fixed,\n"
-                + "2) the latest fix introduced no regression.\n"
-                + f"Previous MUST_FIX:\n{findings_block}\n"
-            )
+        cycle_prompt = _audit_cycle_prompt(
+            prompt, cycle=cycle, prev_must=prev_must, resumed=bool(audit_session_id),
+        )
         guard_before = worktree_guard.capture(workdir)
         result = None
         try:
@@ -624,6 +679,7 @@ def run_final_audit(
                 workdir=workdir, role="compliance",
                 title=f"{pr_title} -- final audit c{cycle}",
                 prompt=cycle_prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
+                session_id=audit_session_id, new_session=(cycle == 1),
                 )
         finally:
             guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)

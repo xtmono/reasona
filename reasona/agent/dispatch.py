@@ -46,9 +46,15 @@ PROMPT_ARGV_THRESHOLD = 8_000
 DEV_SHAPED_ROLES = role_preamble.DEV_ROLES
 
 #: `resolve_session()`'s one role-level exemption (`docs/plans/
-#: 01-2-session-reuse.md` PR 4): always a fresh session, never read from or
-#: written to `session_store` -- what makes it an independent last look
-#: rather than a continuation of the reviewer that already passed the unit.
+#: 01-2-session-reuse.md` PR 4): never read from or written to
+#: `session_store` -- what makes it an independent last look rather than a
+#: continuation of the reviewer that already passed the unit. Independent
+#: of the reviewer, not of ITSELF: `final_phase.run_final_audit()` owns one
+#: conversation for the length of its own cycle loop and passes it to
+#: `pr_cycle.run_role()` directly (a per-unit, per-run session that a store
+#: keyed by `plan_name` -- `None` outside `--resume` -- could not hold),
+#: which is why the exemption stayed while the audit stopped starting over
+#: every cycle.
 FINAL_AUDIT_ROLE = "final_audit"
 
 # dev-ralf's own per-role dispatch timeouts (`reference/dispatch.md`): dev

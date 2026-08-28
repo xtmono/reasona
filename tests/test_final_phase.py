@@ -273,6 +273,44 @@ def test_final_audit_guard_trip_exhausts_its_budget_and_aborts_naming_the_step(t
     assert not (tmp_path / "rogue.txt").exists()
 
 
+def test_guard_trip_does_not_erase_the_previous_cycle_findings(tmp_path, rust_dev_prompts):
+    """A guard trip replaces the cycle's result with an EMPTY INCONCLUSIVE.
+    The follow-up prompt must still name the last real cycle's MUST_FIX --
+    carrying the guard's empty result forward would have the next cycle
+    verify "(none)" and pass a finding nobody ever fixed."""
+    _init_repo(tmp_path)
+    audits = {"n": 0}
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+        if role != "compliance":  # the dev fix dispatch between audit cycles
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+
+        audits["n"] += 1
+        prompts.append(prompt)
+        if audits["n"] == 2:
+            (Path(workdir) / "rogue.txt").write_text("written by final_audit\n")
+
+        text = PASS_TEXT if audits["n"] >= 3 else MUST_FIX_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True
+    assert audits["n"] == 3  # cycle 1 finds, cycle 2 guard-trips, cycle 3 confirms
+
+    third = prompts[2]
+    assert "src/a.py:1" in third  # cycle 1's finding, still listed
+    assert "(none)" not in third
+    assert "found 0 MUST_FIX" not in third
+
+
 # --- composition ------------------------------------------------------------
 
 def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),

@@ -183,14 +183,14 @@ def test_cursor_warm_fails_on_a_nonzero_exit_instead_of_returning_the_error_text
 # ---- warm(): the 120s warmup timeout, not a role timeout --------------------
 
 
-def test_warm_uses_the_120s_warmup_timeout_not_a_role_timeout(tmp_path):
+def test_warm_uses_the_60s_warmup_timeout_not_a_role_timeout(tmp_path):
     spy = _Spy(outfile_text=json.dumps({"type": "thread.started", "thread_id": "t1"}) + "\n")
     warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
         run_process_fn=spy,
     )
-    assert spy.calls[0]["timeout"] == 120
-    assert warmup.WARMUP_TIMEOUT_SECONDS == 120
+    assert spy.calls[0]["timeout"] == 60
+    assert warmup.WARMUP_TIMEOUT_SECONDS == 60
 
 
 def test_warm_builds_the_warmup_argv_not_the_cycle_argv(tmp_path):
@@ -281,7 +281,7 @@ def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path):
         run_process_fn=spy,
     )
     assert not outcome.ok
-    assert "120" in outcome.reason
+    assert "60" in outcome.reason
     assert "timed out" in outcome.reason
     assert len(spy.calls) == 1  # no retry on a timeout either
 

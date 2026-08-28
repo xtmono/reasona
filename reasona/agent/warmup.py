@@ -33,8 +33,12 @@ from reasona.model_config import ResolvedModel
 #: The sources' own warmup budget -- independent of `dispatch.py`'s
 #: per-role `ROLE_DISPATCH_TIMEOUT_SECONDS`/`DEV_ROLE_DISPATCH_TIMEOUT_SECONDS`,
 #: which bound a role's actual work and have no bearing on a throwaway
-#: dispatch whose only job is minting a session id.
-WARMUP_TIMEOUT_SECONDS = 120
+#: dispatch whose only job is minting a session id. dev-ralf's warmup
+#: dispatch is a trivial "Reply READY and do nothing else." one-liner --
+#: 120s was never needed for it, so dev-ralf dropped it to 60s (`fc8b4f1`).
+#: plan-ralf's own warmup budget was left unchanged upstream, still 120s --
+#: this constant is run-plan-side only, no `plan/orchestrate.py` mirror.
+WARMUP_TIMEOUT_SECONDS = 60
 
 #: A trivial prompt -- the warmup dispatch exists to mint a session, not to
 #: do any of the role's real work, so it asks for nothing more than an

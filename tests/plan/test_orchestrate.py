@@ -879,10 +879,36 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
     )
 
     assert len(calls) == 3  # up to 3 attempts total, worker.md:129
-    assert calls[0]["timeout"] == orchestrate.ROLE_TIMEOUT
+    assert calls[0]["timeout"] == orchestrate.DEV_ROLE_TIMEOUT
     assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
     assert "dispatch failed" in text
+
+
+def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        result_path.write_text(REVIEW_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="review", model="x", adapter="claude", effort="high", source="default")
+    result_path = paths.logdir / "never-written.txt"
+    orchestrate.dispatch_role(
+        role="plan_reviewer", label="review-1", prompt="p", model=model, result_path=result_path,
+        paths=paths, cycle=0,
+    )
+
+    assert calls[0]["timeout"] == orchestrate.REVIEW_ROLE_TIMEOUT
 
 
 def test_dispatch_role_succeeds_on_a_later_attempt_and_the_cycle_continues_normally(tmp_path, monkeypatch):

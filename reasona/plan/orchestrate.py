@@ -58,7 +58,15 @@ from reasona.plan import check_plan, finding_key, format_gate, model_config, par
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
-ROLE_TIMEOUT = 1800
+#: plan-ralf's own dispatch timeouts (`reference/dispatch.md`,
+#: `reference/rationale.md`): `dev` raised 1800s -> 3600s to match
+#: dev-ralf's own dev budget (`rationale.md` recorded dev peaking at 1423s,
+#: 79% of the old 1800s bound, with no comparable pressure on review/final)
+#: -- `review`/`final` (both dispatched under role `"plan_reviewer"`, the
+#: only other role `dispatch_role()` is ever called with -- see
+#: `_parsed_ok()`) stay at the pre-existing flat 1800s.
+DEV_ROLE_TIMEOUT = 3600
+REVIEW_ROLE_TIMEOUT = 1800
 MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
 
 #: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
@@ -451,12 +459,12 @@ def dispatch_role(
     after an attempt that never got far enough to create one must still be
     allowed to create it.
 
-    `timeout=ROLE_TIMEOUT` is passed explicitly rather than left to
+    `timeout` is passed explicitly (`DEV_ROLE_TIMEOUT` for `role == "dev"`,
+    `REVIEW_ROLE_TIMEOUT` otherwise) rather than left to
     `reasona.agent.dispatch`'s own dev-vs-review default: that default
     keys off `reasona.role_preamble.DEV_ROLES` (`{"backend"}`), a
     vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
-    never part of, and this module's pre-existing flat 1800s policy for
-    every role is preserved as-is rather than silently narrowed to 900s.
+    never part of.
 
     Retry is THIS call site's own policy now (worker.md:129, PR 6) --
     `agent_dispatch.run_role_with_retry`'s own default stays 0
@@ -532,7 +540,9 @@ def dispatch_role(
         result_path.unlink(missing_ok=True)
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
-            log_path=log_path, timeout=ROLE_TIMEOUT, tracker=tracker, tracker_key=label,
+            log_path=log_path,
+            timeout=DEV_ROLE_TIMEOUT if role == "dev" else REVIEW_ROLE_TIMEOUT,
+            tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
         )
         if new_session and session_id and log_path.is_file() and session_id in log_path.read_text(encoding="utf-8", errors="replace"):

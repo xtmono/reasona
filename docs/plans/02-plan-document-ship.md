@@ -98,12 +98,16 @@ of quietly falling out of a list nobody re-reads.
   then `_title_from_summary()` replacing the deterministic title when the
   model proposed one. Runs only when a model and a rundir are both given.
   `[key: body-source]` decides whether the document path takes an
-  equivalent step -- **decided: yes**, PR 3 dispatches one comparable
-  summary call and prefers its body/title over `plan_doc_body.py`'s
-  deterministic ones when a model and a rundir are both given, the same
-  condition `generate_pr_summary()` itself already gates on; falls back to
-  the deterministic pair otherwise, exactly as `build_pr_body()` already
-  does on the code path.
+  equivalent step for its BODY text -- **decided: yes**, PR 3 dispatches
+  one comparable summary call and prefers its body over
+  `plan_doc_body.py`'s deterministic one when a model and a rundir are
+  both given, falling back to the deterministic body otherwise, exactly as
+  `build_pr_body()` already does on the code path. **The title-override
+  half of this step is NOT mirrored** -- unlike a code PR's title, the
+  document path's title is pinned to one single deterministic value
+  everywhere it appears (PR 1's own item: "the PR title, the issue title
+  and the squash title alike"), so nothing on the document path ever
+  calls the equivalent of `_title_from_summary()`.
 - **Issue creation.** `gh_pr.create_issue()`, filed under the same title the
   PR will carry. Reused as it stands.
 - **Issue meta validation and repair.** `gh_pr.validate_issue_meta()` and
@@ -393,15 +397,22 @@ so this is a plain cross-module import with no visibility question attached
 and no reason to put `squash.py` in PR 1's `files` or an edge in its
 `depends_on`.
 
-Whether the body is built deterministically or by burning one LLM summary is
-`[key: body-source]`, **decided: burn one** -- the outer shape either way is
-the same, take a context and return four strings, so this PR 1 module is
-unaffected regardless: it stays the deterministic path, called as the
-fallback (no model/rundir given) exactly as `build_pr_body()` already is on
-the code path. `gh-plan`'s own §2.4 is explicit that the bodies must
-"summarize, never paste the plan verbatim" -- the deterministic module built
-here extracts and shortens rather than summarizes, so it is the fallback,
-not the intended common case.
+Whether the PR/issue BODY text is built deterministically or by burning one
+LLM summary is `[key: body-source]`, **decided: burn one**. This PR 1
+module is unaffected either way: `plan_doc_body.py`'s outer shape stays a
+context in, four strings out, and it stays fully deterministic -- title
+included -- regardless of what PR 3 later does with two of those four
+strings. What the decision governs is only whether PR 3, when a model and
+a rundir are both available, calls it as the FALLBACK for the PR/issue
+BODY rather than as the value it ships: `gh-plan`'s own §2.4 is explicit
+that the bodies must "summarize, never paste the plan verbatim", which the
+deterministic extraction here does not do -- it shortens, it does not
+summarize. The PR/issue TITLE this module produces is never a fallback for
+anything; nothing on the document path ever overrides it -- PR 1's own
+item above already fixes it as one single value everywhere it appears
+("the PR title, the issue title and the squash title alike"), matching
+`gh-plan`'s own title derivation in §2.4, which is deterministic with no
+model step at all.
 
 The reason for a new module rather than calling `build_pr_body()` as it
 stands is `unit: PRUnit` -- that function derives its `Changes`/`Why`
@@ -857,23 +868,34 @@ reverting does not change the behaviour of the existing commands.
     gate on a plan-only PR: §2.1's preflight is `check_plan`/`parse_plan`,
     and §3's only cited gate is `/gh-pr`'s own `make lint-md`. Nothing in
     the source touches a full CI/build step for this path at all.
-- [key: body-source] What to build the PR and issue bodies from.
+- [key: body-source] What to build the PR and issue BODY text from -- the
+  TITLE is out of this decision's scope, see PR 1's own item on it.
   - Background: `run-plan` has an LLM summarize the actual diff through
-    `gh_pr.generate_pr_summary()`, and lets the proposed title replace the
-    deterministic one. A plan document is itself prose written for a person
-    to read, so extracting deterministically from the document may be enough.
-    Whichever option is taken, PR 3's `NOT_ON_DOCUMENT_PATH` mapping records
-    it, so the skipped step stays visible in code.
-  - Options: (i) extract deterministically from the document -- zero model
-    calls; (ii) burn one LLM summary the way `generate_pr_summary()` does;
-    (iii) deterministic by default with a flag to turn the LLM summary on
+    `gh_pr.generate_pr_summary()`, whose result also replaces the
+    deterministic title through `_title_from_summary()`. A plan document is
+    itself prose written for a person to read, so extracting deterministically
+    from the document may be enough for the body. Whichever option is
+    taken, PR 3's `NOT_ON_DOCUMENT_PATH` mapping records it, so the skipped
+    step stays visible in code.
+  - Options: (i) extract the body deterministically from the document --
+    zero model calls; (ii) burn one LLM summary for the body, the way
+    `generate_pr_summary()` does for its own -- its title-override half is
+    not part of any option here, and is never taken on the document path
+    regardless of which option is chosen (see PR 1's own item); (iii)
+    deterministic by default with a flag to turn the LLM summary on
   - decided: (ii) -- `gh-plan`'s own §2.4 instructs the dispatching agent to
     "summarize, never paste the plan verbatim" when building the issue and
-    PR bodies. That is a summarization instruction, not a deterministic-
-    extraction one, so (ii) is the closer match; PR 1's `plan_doc_body.py`
-    stays exactly as designed and becomes the fallback for when no model or
-    rundir is available, mirroring how `build_pr_body()` already coexists
-    with `generate_pr_summary()` on the code path.
+    PR bodies; that same section derives the TITLE with no model step at
+    all, which is why the title stays out of this decision on both sides.
+    (ii)'s body summarization is a closer match to "summarize" than
+    deterministic extraction is; PR 1's `plan_doc_body.py` stays exactly as
+    designed and becomes the fallback for when no model or rundir is
+    available, mirroring how `build_pr_body()` already coexists with
+    `generate_pr_summary()` on the code path. Unlike the code path, the
+    document path's title stays out of reach of this summary call entirely
+    (see PR 1's own item and the Background above) -- a deliberate,
+    document-path-only deviation from `generate_pr_summary()`'s full
+    behaviour, not an oversight.
 - [key: fix-role] Which role to dispatch a fix to when gh-review picks up CI
   or bot findings.
   - Background: `reasona.role_preamble` has three kinds -- `dev`,

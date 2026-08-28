@@ -427,6 +427,47 @@ def test_validate_pr_meta_p5_p6_p7_missing_sections():
     assert {"P5", "P6", "P7"} <= set(v)
 
 
+# --- _TITLE_CC_RE is derived from squash.CC_TYPES, not independently typed out --
+
+def test_title_cc_re_alternation_is_exactly_cc_types():
+    alternation = re.match(r"^\^\(([^)]+)\)", gh_pr._TITLE_CC_RE.pattern).group(1)
+    assert set(alternation.split("|")) == set(gh_pr._CC_TYPES)
+
+
+def test_title_cc_re_rejects_a_type_not_in_cc_types():
+    assert gh_pr._TITLE_CC_RE.match("madeuptype: x") is None
+
+
+def test_validate_pr_meta_accepts_every_cc_type():
+    for cc_type in gh_pr._CC_TYPES:
+        v = gh_pr.validate_pr_meta(title=f"{cc_type}: add subtract()", body=_valid_body(), issue_num=1)
+        assert "P2" not in v
+
+
+def test_validate_pr_meta_p2_rejects_a_type_not_in_cc_types():
+    v = gh_pr.validate_pr_meta(title="madeuptype: add subtract()", body=_valid_body(), issue_num=1)
+    assert "P2" in v
+
+
+def test_title_cc_re_tracks_a_new_member_added_to_cc_types(monkeypatch):
+    """A future member added to `squash.CC_TYPES` must be picked up by
+    `_TITLE_CC_RE`'s construction with no second edit to gh_pr.py -- the whole
+    point of deriving the alternation from `_CC_TYPES` instead of typing it
+    out again. Reload gh_pr so its module-level regex is rebuilt from the
+    extended set, exactly as it would be on a fresh import."""
+    import importlib
+
+    from reasona import squash
+
+    monkeypatch.setattr(squash, "CC_TYPES", squash.CC_TYPES | {"zzznew"})
+    reloaded = importlib.reload(gh_pr)
+    try:
+        assert reloaded._TITLE_CC_RE.match("zzznew: x")
+    finally:
+        monkeypatch.undo()
+        importlib.reload(gh_pr)
+
+
 def test_validate_pr_meta_p8_missing_plan_reference():
     body = "Closes #1\n\n## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n"
     v = gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1)

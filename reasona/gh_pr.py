@@ -96,7 +96,7 @@ _TITLE_TRAILING_PERIOD_RE = re.compile(r"\.$")
 #: period", which is exactly one character of evidence.
 _TITLE_TRAILING_PERIOD_RUN_RE = re.compile(r"[.\s]+$")
 _TITLE_CC_RE = re.compile(
-    r"^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|deps|revert)"
+    r"^(" + "|".join(sorted(_CC_TYPES)) + r")"
     r"(\([a-z0-9._/-]+\))?:\s+\S"
 )
 #: A title read back from `gh <kind> view` never went through

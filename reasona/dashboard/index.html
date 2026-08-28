@@ -174,12 +174,15 @@ function cycleText(u) {
   return "";
 }
 
-function logLine(stageName, text) {
+function logLine(stageName, text, ts) {
   const row = document.createElement("div");
   row.className = "line";
   const t = document.createElement("span");
   t.className = "t";
-  t.textContent = fmtClock(new Date());
+  // `ts` is a unix-epoch-seconds float from `cycles.jsonl` (the event's own
+  // real time) when the caller has one; falls back to poll time only for a
+  // caller that has no per-event timestamp to give (make-plan mode).
+  t.textContent = fmtClock(ts ? new Date(ts * 1000) : new Date());
   const u = document.createElement("span");
   u.className = "u";
   u.textContent = `[${stageName}]`;
@@ -192,25 +195,32 @@ function logLine(stageName, text) {
   if (atBottom) logEl.scrollTop = logEl.scrollHeight;
 }
 
+function cycleInfo(u) {
+  if (u.phase === "review") return `, review c${u.review_cycle}`;
+  if (u.phase === "scan") return `, scan c${u.scan_cycle}`;
+  if (u.phase) return `, phase ${u.phase}`;
+  return "";
+}
+
 function diffAndLog(prev, unit) {
   if (!prev) {
-    logLine(unit.stage_name, `discovered (${statusClass(unit)})`);
+    logLine(unit.stage_name, `discovered (${statusClass(unit)}${cycleInfo(unit)})`, unit.last_event_ts);
     return;
   }
   if (prev.status !== unit.status) {
-    logLine(unit.stage_name, `${prev.status} -> ${unit.status}${unit.reason ? " -- " + truncate(unit.reason, 140) : ""}`);
+    logLine(unit.stage_name, `${prev.status} -> ${unit.status}${unit.reason ? " -- " + truncate(unit.reason, 140) : ""}`, unit.last_event_ts);
     return;
   }
   if (prev.phase !== unit.phase && unit.phase) {
-    logLine(unit.stage_name, `entered ${unit.phase}`);
+    logLine(unit.stage_name, `entered ${unit.phase}`, unit.last_event_ts);
   } else if (prev.review_cycle !== unit.review_cycle && unit.phase === "review") {
-    logLine(unit.stage_name, `review cycle ${unit.review_cycle}`);
+    logLine(unit.stage_name, `review cycle ${unit.review_cycle}`, unit.last_event_ts);
   } else if (prev.scan_cycle !== unit.scan_cycle && unit.phase === "scan") {
-    logLine(unit.stage_name, `scan cycle ${unit.scan_cycle}`);
+    logLine(unit.stage_name, `scan cycle ${unit.scan_cycle}`, unit.last_event_ts);
   } else if (prev.escalation !== unit.escalation && unit.escalation > 0) {
-    logLine(unit.stage_name, `escalated (${unit.escalation})`);
+    logLine(unit.stage_name, `escalated (${unit.escalation})`, unit.last_event_ts);
   } else if (prev.dev_done !== unit.dev_done && unit.dev_done) {
-    logLine(unit.stage_name, "cycle-0 dispatched, fast CI green");
+    logLine(unit.stage_name, "cycle-0 dispatched, fast CI green", unit.last_event_ts);
   }
 }
 

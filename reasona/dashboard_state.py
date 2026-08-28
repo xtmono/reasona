@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from reasona import ledger
+from reasona import cycles_log, ledger
 from reasona.orchestrate import UnitPlan, resolve_plan_units
 from reasona.plan import parse_plan
 from reasona.plan import state as plan_state
@@ -74,6 +74,27 @@ def _levels(units: list[UnitPlan]) -> dict[str, int]:
     return {u.index: level(u.index, frozenset()) for u in units}
 
 
+def _last_event_ts_by_stage(workdir: Path) -> dict[str, float]:
+    """Each unit's most recent `cycles.jsonl` record time, keyed by
+    `stage_name` -- every `record_*()` row in `cycles_log.py` carries both
+    fields, and `workdir` here is the same top-level repo every one of
+    those calls is required to log against (`record_dispatch()`'s own
+    `log_workdir` docstring), never a per-unit worktree. A unit with no
+    record yet (not dispatched this run) is simply absent from the
+    returned dict, same tolerance `ledger.read_unit()` already applies to
+    a missing ledger.
+    """
+    latest: dict[str, float] = {}
+    for record in cycles_log.read_records(workdir):
+        stage_name = record.get("stage_name")
+        ts = record.get("ts")
+        if not stage_name or not isinstance(ts, (int, float)):
+            continue
+        if ts > latest.get(stage_name, 0):
+            latest[stage_name] = ts
+    return latest
+
+
 def collect_state(workdir: str | Path, plan_name: str, plan_text: str) -> dict:
     """`{"plan_name": ..., "units": [...]}` -- one node per PR unit, its
     declared dependencies (filtered to indices this plan actually has),
@@ -86,6 +107,7 @@ def collect_state(workdir: str | Path, plan_name: str, plan_text: str) -> dict:
     units = resolve_plan_units(plan_text, workdir)
     by_index = {u.index: u for u in units}
     levels = _levels(units)
+    last_event_ts = _last_event_ts_by_stage(workdir)
 
     nodes = []
     for u in units:
@@ -108,6 +130,7 @@ def collect_state(workdir: str | Path, plan_name: str, plan_text: str) -> dict:
             "escalation": _escalation_count(progress),
             "pr_url": data.get("pr_url"),
             "issue_number": data.get("issue_number"),
+            "last_event_ts": last_event_ts.get(u.stage_name),
         })
     return {"mode": "run-plan", "plan_name": plan_name, "units": nodes}
 

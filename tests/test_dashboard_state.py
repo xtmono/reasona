@@ -1,9 +1,16 @@
 import json
 
-from reasona import ledger
+from reasona import cycles_log, ledger
 from reasona.dashboard_state import collect_make_plan_state, collect_state
 from reasona.plan import finding_key
 from reasona.plan import state as plan_state
+
+
+def _write_cycle_record(workdir, **fields):
+    path = cycles_log.cycles_path(workdir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(fields) + "\n")
 
 PLAN = """\
 ---
@@ -116,6 +123,34 @@ def test_collect_state_surfaces_pr_url_and_issue_number(tmp_path):
 
 def test_collect_state_tags_its_own_mode(tmp_path):
     assert collect_state(tmp_path, "sample", PLAN)["mode"] == "run-plan"
+
+
+def test_collect_state_reports_no_last_event_ts_before_any_cycle_record(tmp_path):
+    state = collect_state(tmp_path, "sample", PLAN)
+    unit = next(u for u in state["units"] if u["index"] == "1")
+    assert unit["last_event_ts"] is None
+
+
+def test_collect_state_surfaces_a_units_latest_cycle_record_time(tmp_path):
+    _write_cycle_record(tmp_path, stage_name="pr-1", ts=100.0)
+    _write_cycle_record(tmp_path, stage_name="pr-1", ts=200.0)
+    _write_cycle_record(tmp_path, stage_name="pr-2", ts=150.0)
+
+    state = collect_state(tmp_path, "sample", PLAN)
+    by_index = {u["index"]: u for u in state["units"]}
+    assert by_index["1"]["last_event_ts"] == 200.0  # the LATER of two records, not the first
+    assert by_index["2"]["last_event_ts"] == 150.0
+    assert by_index["3"]["last_event_ts"] is None  # no record for this unit at all
+
+
+def test_collect_state_ignores_a_malformed_cycle_record_line(tmp_path):
+    path = cycles_log.cycles_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"stage_name": "pr-1", "ts": 100.0}\nnot json at all\n')
+
+    state = collect_state(tmp_path, "sample", PLAN)
+    unit = next(u for u in state["units"] if u["index"] == "1")
+    assert unit["last_event_ts"] == 100.0
 
 
 # ---- collect_make_plan_state -- the single dev<->review loop, no PR graph ---

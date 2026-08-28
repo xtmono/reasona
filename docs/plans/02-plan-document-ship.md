@@ -27,29 +27,29 @@ pr_units:
         cmd: "uv run pytest tests/test_squash.py -q"
         expect: exit0
   - index: 3
-    title: "Add the pr-plan driver and CLI subcommand"
+    title: "Add the ship-plan driver and CLI subcommand"
     type: feat
     depends_on: [1, 2]
     files:
-      - reasona/pr_plan.py
+      - reasona/ship_plan.py
       - reasona/cli.py
-      - tests/test_pr_plan.py
+      - tests/test_ship_plan.py
       - tests/test_cli.py
       - README.md
       - docs/ARCHITECTURE.md
     acceptance:
       - id: AC-3-1
-        cmd: "uv run pytest tests/test_pr_plan.py tests/test_cli.py -q"
+        cmd: "uv run pytest tests/test_ship_plan.py tests/test_cli.py -q"
         expect: exit0
       - id: AC-3-2
-        cmd: "uv run reasona pr-plan --help"
+        cmd: "uv run reasona ship-plan --help"
         expect: exit0
       - id: AC-3-3
         cmd: "uv run pytest tests/ -q"
         expect: exit0
 ---
 
-# The plan-document ship command -- `reasona pr-plan`
+# The plan-document ship command -- `reasona ship-plan`
 
 ## Background -- why this plan holds
 
@@ -79,7 +79,7 @@ against what shipping a document needs, in the order `run_gh_pr()` runs them.
 
 **This list is a reading aid, not the authority for what the document path
 has to cover.** That authority lives in code: PR 3 keeps a
-`NOT_ON_DOCUMENT_PATH` mapping in `pr_plan.py` and derives its check from
+`NOT_ON_DOCUMENT_PATH` mapping in `ship_plan.py` and derives its check from
 `run_gh_pr()`'s own source, so a step added there later fails a test instead
 of quietly falling out of a list nobody re-reads.
 
@@ -97,9 +97,13 @@ of quietly falling out of a list nobody re-reads.
 - **Actual-diff summary and title override.** `gh_pr.generate_pr_summary()`,
   then `_title_from_summary()` replacing the deterministic title when the
   model proposed one. Runs only when a model and a rundir are both given.
-  What the document path does here is exactly `[key: body-source]`; under the
-  printed default the step is deliberately not taken, and PR 3's mapping
-  records that as the reason.
+  `[key: body-source]` decides whether the document path takes an
+  equivalent step -- **decided: yes**, PR 3 dispatches one comparable
+  summary call and prefers its body/title over `plan_doc_body.py`'s
+  deterministic ones when a model and a rundir are both given, the same
+  condition `generate_pr_summary()` itself already gates on; falls back to
+  the deterministic pair otherwise, exactly as `build_pr_body()` already
+  does on the code path.
 - **Issue creation.** `gh_pr.create_issue()`, filed under the same title the
   PR will carry. Reused as it stands.
 - **Issue meta validation and repair.** `gh_pr.validate_issue_meta()` and
@@ -145,7 +149,7 @@ the primitives underneath it directly.**
 
 **The branch rename lands on `main`.** `rename_branch_for_pr()` renames
 whichever branch is currently checked out. `run-plan` calls it on the unit
-branch of a unit-scoped worktree, so it is safe there. `pr-plan` starts on
+branch of a unit-scoped worktree, so it is safe there. `ship-plan` starts on
 the target repository's own checkout, and that checkout is usually `main`.
 Calling the same function from the same place renames `main`. So the driver
 never renames: it decides where to be -- the head branch of a PR it is taking
@@ -155,13 +159,13 @@ over, or a branch it creates -- and only then stages anything.
 `gh_review.run_gh_review()` pushes `HEAD`, `final_phase.create_pr()` pushes
 `HEAD`, and `final_phase.squash_merge()` runs `gh pr merge` with no PR
 selector. On `run-plan` that is safe because each unit owns a worktree whose
-only branch is that unit's. `pr-plan` can legitimately end up on a branch
+only branch is that unit's. `ship-plan` can legitimately end up on a branch
 that is not the PR's head -- it takes PRs over -- so it has to make the
 checkout match the PR before it calls any of the three.
 
 **The concept of a ship-set does not yet exist in this repository.** Under
 `run-plan` the dev role commits inside its own worktree, so the driver has
-never had to decide what to stage. `pr-plan` commits directly in the target
+never had to decide what to stage. `ship-plan` commits directly in the target
 repository's checkout. And a repository in the middle of planning **normally
 carries several untracked plan drafts.** Staging a sibling draft alongside
 puts an unreviewed document on `main`, where it reads as an approved one
@@ -390,11 +394,14 @@ and no reason to put `squash.py` in PR 1's `files` or an edge in its
 `depends_on`.
 
 Whether the body is built deterministically or by burning one LLM summary is
-decided by `[key: body-source]`. Either way the body builder's outer shape is
-the same -- take a context, return four strings -- so a late decision does
-not block PR 3's assembly. The default is deterministic extraction because a
-plan document is already prose written for a person to read, and running a
-summarizing model over it again buys little.
+`[key: body-source]`, **decided: burn one** -- the outer shape either way is
+the same, take a context and return four strings, so this PR 1 module is
+unaffected regardless: it stays the deterministic path, called as the
+fallback (no model/rundir given) exactly as `build_pr_body()` already is on
+the code path. `gh-plan`'s own §2.4 is explicit that the bodies must
+"summarize, never paste the plan verbatim" -- the deterministic module built
+here extracts and shortens rather than summarizes, so it is the fallback,
+not the intended common case.
 
 The reason for a new module rather than calling `build_pr_body()` as it
 stands is `unit: PRUnit` -- that function derives its `Changes`/`Why`
@@ -504,11 +511,11 @@ B2, B3, B7 and B8 tests still passing.
 **Rollback**: this adds three checks in one existing module, so reverting is
 one commit. Reverting breaks no other unit -- the guard just loosens.
 
-## PR 3: Add the pr-plan driver and CLI subcommand
+## PR 3: Add the ship-plan driver and CLI subcommand
 
 **Items**:
 
-- [ ] Create `reasona/pr_plan.py`. It is the driver that takes PR 1's
+- [ ] Create `reasona/ship_plan.py`. It is the driver that takes PR 1's
       shippability decision and its four built strings and performs the
       actual shipping in order.
 - [ ] **Take the baseline snapshot first and never restate the rule it
@@ -593,7 +600,7 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       `gh_review.run_gh_review()` accepts a `run_role_fn` parameter and
       otherwise dispatches with the role name `backend` and then pushes
       `HEAD` without committing anything itself. Pass an adapter from
-      `pr_plan.py` that: dispatches whichever role `[key: fix-role]` selects,
+      `ship_plan.py` that: dispatches whichever role `[key: fix-role]` selects,
       opening the prompt with `role_preamble.prefix()` for that kind; scopes
       the dispatch to the ship-set; verifies afterwards that
       the ship-set delta contains nothing outside the ship-set; commits
@@ -605,12 +612,12 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       `run_gh_review()` pushes `HEAD` unconditionally after the dispatch
       returns -- it reads the returned result only to decide whether to parse
       fixed-bullet lines -- so no return value can stop that push. Define
-      `FixHalted` in `pr_plan.py`, carrying the reason and the dispatch's
+      `FixHalted` in `ship_plan.py`, carrying the reason and the dispatch's
       `RoleRunResult`, and have the adapter RAISE it when the role changed
       nothing, when the role failed, and when the role wrote outside the
       ship-set. The only `except` on that path catches the snapshot fetch
       error, so `FixHalted` unwinds out of `run_gh_review()` before the push
-      runs and before the `review` stage is charged; `pr_plan` catches it
+      runs and before the `review` stage is charged; `ship_plan` catches it
       around its own `run_gh_review()` call and turns it into a terminal
       result naming the reason. No signature in `gh_review.py` changes, which
       is why that module and its tests stay out of this PR's `files`.
@@ -672,7 +679,7 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       find it. Render a human-readable summary the same way `run-plan`
       renders its result.
 - [ ] **Put the ship-path correspondence in code and derive it from live
-      code.** Keep a `NOT_ON_DOCUMENT_PATH` mapping in `pr_plan.py` naming
+      code.** Keep a `NOT_ON_DOCUMENT_PATH` mapping in `ship_plan.py` naming
       each `run_gh_pr()` step the document path deliberately skips, with its
       reason. Add a test that walks the syntax tree of
       `inspect.getsource(gh_pr.run_gh_pr)`, collects the primitives it calls,
@@ -680,7 +687,7 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       mapping. A step added to `run_gh_pr()` later then fails the test until
       someone decides where it belongs, which a test reading this plan's
       prose list could never do.
-- [ ] Add a `pr-plan` subcommand to `reasona/cli.py`. It takes the plan
+- [ ] Add a `ship-plan` subcommand to `reasona/cli.py`. It takes the plan
       file as a positional argument plus `--workdir`, `--base`, `--no-merge`,
       `--gh-review-max-wait`, and the role model flag used for fixing
       findings. Follow the same absolute-path `_workdir()` convention the
@@ -775,7 +782,7 @@ deletion separately; the terminal branch
 rule asserted as one outcome per path
 -- the starting branch on rejection, on failure and on open-PR success, and
 base after a merge that deleted the ship branch; the CLI normalizing
-`--workdir` to an absolute path; `pr-plan --help` exiting 0. On the negative
+`--workdir` to an absolute path; `ship-plan --help` exiting 0. On the negative
 path: no branch even created when preflight rejects; no branch and no second
 PR created when a duplicate exists but its head cannot be fetched; a mismatch
 between the checked-out branch and the PR head failing before the watch,
@@ -813,7 +820,11 @@ reverting does not change the behaviour of the existing commands.
     `run-plan`'s own "ship" vocabulary (`--no-ship` opts out of it now, but
     the word is `run-plan`'s); (iii) `pr-plan` as the canonical name
     with `ship-plan` as an alias
-  - Default if unresolved: (i)
+  - decided: (ii) -- `target-dev-plugins`' own command is `/gh-plan`, a noun,
+    so there is no literal name to match here; the choice is between
+    `reasona`'s two existing shapes. `ship-plan` keeps every command a
+    `<verb>-plan` (`run-plan`, `make-plan`, `ship-plan`), where `pr-plan`
+    would be the one noun-slot exception.
 - [key: merge-optin] Whether merging should be the default behaviour.
   - Background: the port source `gh-plan` finishes through the merge in one
     call. `run-plan` used to make PR creation and merging opt-in via `--ship`
@@ -825,8 +836,13 @@ reverting does not change the behaviour of the existing commands.
     `--no-merge` to opt out -- the same behaviour as `gh-plan`, and now also
     `run-plan`'s own; (iii) merge by default but stop without merging when the
     document still carries undecided decisions
-  - Default if unresolved: (ii) -- matches `run-plan`'s current convention,
-    which is the reason the earlier default of (i) had been given.
+  - decided: (ii) -- matches `run-plan`'s current convention, which is the
+    reason the earlier default of (i) had been given. It also matches
+    `gh-plan` itself more closely than any other option: `gh-plan`'s own §1
+    flag table has no merge opt-out AT ALL -- a run that reaches its merge
+    step (§5.3) always merges -- so (ii)'s "merge unless told not to" is
+    the closer reading of the source, and (i)'s "merge only when told to"
+    is the one that actually diverges from it.
 - [key: ci-gate] Whether to run the target repository's full CI on a
   document-only PR.
   - Background: `gh_pr.run_gh_pr()` runs `ci_gate.run_full()` right before
@@ -837,7 +853,10 @@ reverting does not change the behaviour of the existing commands.
   - Options: (i) run the markdown lint only -- `format_gate.gate()`;
     (ii) run `ci.full` too; (iii) lint only by default, with a `--full-ci`
     flag for the full run
-  - Default if unresolved: (i)
+  - decided: (i) -- `gh-plan` itself never runs anything but the markdown
+    gate on a plan-only PR: §2.1's preflight is `check_plan`/`parse_plan`,
+    and §3's only cited gate is `/gh-pr`'s own `make lint-md`. Nothing in
+    the source touches a full CI/build step for this path at all.
 - [key: body-source] What to build the PR and issue bodies from.
   - Background: `run-plan` has an LLM summarize the actual diff through
     `gh_pr.generate_pr_summary()`, and lets the proposed title replace the
@@ -848,7 +867,13 @@ reverting does not change the behaviour of the existing commands.
   - Options: (i) extract deterministically from the document -- zero model
     calls; (ii) burn one LLM summary the way `generate_pr_summary()` does;
     (iii) deterministic by default with a flag to turn the LLM summary on
-  - Default if unresolved: (i)
+  - decided: (ii) -- `gh-plan`'s own §2.4 instructs the dispatching agent to
+    "summarize, never paste the plan verbatim" when building the issue and
+    PR bodies. That is a summarization instruction, not a deterministic-
+    extraction one, so (ii) is the closer match; PR 1's `plan_doc_body.py`
+    stays exactly as designed and becomes the fallback for when no model or
+    rundir is available, mirroring how `build_pr_body()` already coexists
+    with `generate_pr_summary()` on the code path.
 - [key: fix-role] Which role to dispatch a fix to when gh-review picks up CI
   or bot findings.
   - Background: `reasona.role_preamble` has three kinds -- `dev`,
@@ -864,7 +889,13 @@ reverting does not change the behaviour of the existing commands.
     itself -- the same behaviour as `run-plan`; (iii) do no automatic fixing
     on a document PR: the adapter is not installed and the driver reports the
     findings for a person
-  - Default if unresolved: (i)
+  - decided: (i) -- `gh-plan` runs in-process in the SAME agent for its
+    whole flow (its own line 27: "It spawns no sub-agents and needs no
+    `run.py`") and that agent only ever edits the one plan file it is
+    shipping. The `doc` kind's own constraint -- edit exactly one named
+    document, never run `git` -- is the closer match to that behaviour
+    than `dev`'s open-ended commit access, which exists in this project for
+    a role editing arbitrary source across a whole worktree.
 - [key: scope-guard] Whether to allow markdown outside `docs/plans/`.
   - Background: the port source rejects markdown outside `docs/plans/` too.
     There are real cases, though, of wanting to fix one line of `README.md`'s
@@ -872,7 +903,10 @@ reverting does not change the behaviour of the existing commands.
   - Options: (i) `docs/plans/` only -- reject any path outside it; (ii) do
     not ask about the path as long as it is markdown; (iii) `docs/plans/`
     only by default, with `--allow <path>` to name an exception
-  - Default if unresolved: (i)
+  - decided: (i) -- `gh-plan` §2.3 states this exactly: "any markdown
+    outside `docs/plans/`" is a hard stop, on the same line as the
+    non-markdown check, with no exception mechanism of its own. (i) is a
+    verbatim match, not an approximation.
 - [key: md-lint-config] Which markdownlint configuration the format gate
   judges a plan document against.
   - Background: `plan.format_gate.gate()` runs `markdownlint-cli2` with

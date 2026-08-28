@@ -6,17 +6,20 @@ the plan's PR 2 items). Stateless: `ocr` re-diffs `origin/main..HEAD` itself,
 so `prompt` never steers it turn by turn the way it steers a session-based
 provider -- there is no conversation for it to have.
 
-`prompt` DOES go to `-b/--background` verbatim -- the same review prompt
-every other reviewer role receives (`dispatch.run_role()` builds it once
-and passes it to every provider identically; `ocr` is the one that
-previously dropped it on the floor entirely). This was a real bug, not a
-design choice: `ocr` has no worktree access, so a pointer at some doc for
-it to go read (`AGENTS.md`, `docs/ARCHITECTURE.md`, ...) hands it a path
-it structurally cannot open -- `ocr` reviews only the diff it re-computes
-plus whatever argv gives it directly. Passing the same prompt text every
+`prompt` DOES go to `-b/--background` -- the review prompt every other
+reviewer role receives, minus the parts that name a path
+(`pr_cycle._build_ocr_background()` strips them; `ocr` is the one
+provider that previously dropped the prompt on the floor entirely).
+Handing it that text was a real bug fix, not a design choice: `ocr` has
+no worktree access, so a pointer at some doc for it to go read
+(`AGENTS.md`, `docs/ARCHITECTURE.md`, ...) hands it a path it
+structurally cannot open -- `ocr` reviews only the diff it re-computes
+plus whatever argv gives it directly. The business context every
 session-based reviewer already gets is the one thing `ocr`'s own
 `-b/--background` ("optional requirement/business context for the
-review") can actually use.
+review") can use; a worktree path in the same text is the one thing that
+breaks it, since `ocr`'s `file_read` resolves whatever path it is given
+as `git show HEAD:<path>` without relativizing it first.
 
 `--timeout` is ocr's own per-file budget in MINUTES, independent of the
 outer wall-clock timeout in SECONDS that PR 1's runner enforces. Left

@@ -1141,3 +1141,39 @@ def test_every_manifest_type_survives_to_a_squash_message():
     for t in sorted(_CC_TYPES):
         msg, reason = build_squash_message(unit_type=t, title="do the thing", body_lines=[])
         assert msg is not None, f"{t}: {reason}"
+
+def test_squash_fallback_adopted_when_primary_title_exceeds_limit():
+    """Derived title >100 columns must fail T3 first, then the deterministic
+    fallback (gh_pr.build_pr_title truncated at a word boundary) is adopted
+    and returned with width <=100. Covers the fallback-not-wired regression."""
+    from reasona.final_phase import build_squash_message
+    from reasona import gh_pr, squash
+    # Primary title: an oversized subject that bypasses gh_pr truncation.
+    overlong_subject = "word " * 30  # ~150 columns with prefix
+    primary_title = f"feat: {overlong_subject.strip()}"
+    assert squash.display_width(primary_title) > squash._TITLE_WIDTH_LIMIT
+    # Fallback is the deterministic truncated title split into (type, subject).
+    fallback_title = gh_pr.build_pr_title("feat", overlong_subject.strip())
+    assert squash.display_width(fallback_title) <= squash._TITLE_WIDTH_LIMIT
+    ft, _, fs = fallback_title.partition(":")
+    fallback = (ft.strip(), fs.strip())
+    msg, reason = build_squash_message(
+        unit_type="feat", title=overlong_subject.strip(), body_lines=["- ok"],
+        fallback=fallback,
+    )
+    assert msg is not None, reason
+    assert squash.display_width(msg.title) <= squash._TITLE_WIDTH_LIMIT
+    assert msg.title == fallback_title
+    # CJK variant: same fallback adoption with wide glyphs.
+    cjk_overlong = "한 " * 60  # each "한" = 2 cols
+    cjk_fallback_title = gh_pr.build_pr_title("feat", cjk_overlong.strip())
+    assert squash.display_width(cjk_fallback_title) <= squash._TITLE_WIDTH_LIMIT
+    cft, _, cfs = cjk_fallback_title.partition(":")
+    cjk_fallback = (cft.strip(), cfs.strip())
+    cjk_msg, cjk_reason = build_squash_message(
+        unit_type="feat", title=cjk_overlong.strip(), body_lines=["- ok"],
+        fallback=cjk_fallback,
+    )
+    assert cjk_msg is not None, cjk_reason
+    assert squash.display_width(cjk_msg.title) <= squash._TITLE_WIDTH_LIMIT
+    assert cjk_msg.title == cjk_fallback_title

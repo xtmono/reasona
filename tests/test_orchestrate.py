@@ -1254,9 +1254,11 @@ def test_a_merged_github_pr_marks_the_unit_shipped_without_dispatching(tmp_path,
 
     fetch_calls = []
 
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+
     def _fake_list_merged(workdir, **kw):
         fetch_calls.append(1)
-        return {"feat: shared contract": (5, "https://gh/pr/5")}
+        return {"feat: shared contract": [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference}")]}
 
     monkeypatch.setattr(gh_pr, "list_merged_pr_titles", _fake_list_merged)
 
@@ -1269,6 +1271,207 @@ def test_a_merged_github_pr_marks_the_unit_shipped_without_dispatching(tmp_path,
     assert "GitHub already shows PR #5" in next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
     # pr-1 was never actually dispatched -- only pr-2/pr-3 (which depend on it) were
     assert {c["stage_name"] for c in cycle_fn.calls} == {"pr-2", "pr-3"}
+
+
+def test_a_merged_pr_with_a_colliding_title_does_not_mark_a_different_unit_shipped(tmp_path, monkeypatch):
+    """`build_pr_title()` truncates an overlong subject, so two different
+    units can build the identical title. A merged PR with THAT title but a
+    `## Plan reference` for some OTHER unit must not be mistaken for this
+    unit's own merge -- pr-1 still needs to be dispatched."""
+    from reasona import gh_pr
+
+    other_reference = gh_pr.plan_unit_reference("testplan", "99")
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(5, "https://gh/pr/5", f"## Plan reference\n\n{other_reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    # pr-1 was actually dispatched (and shipped via the real cycle, not via
+    # a false GitHub-already-merged match against the OTHER unit's PR)
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "GitHub already shows" not in reason
+
+
+def test_a_merged_pr_with_no_reference_at_all_still_marks_the_unit_shipped(tmp_path, monkeypatch):
+    """`build_pr_body()` writes `none` under `## Plan reference` when the PR
+    was opened with `plan_name` falsy -- the case a `--restart` run's ship
+    stage hits (`orchestrate.py` passes `plan_name=None` there). Such a PR
+    carries no per-unit identity to compare against, so a title match must
+    still count as this unit's own merge, not be dismissed as unrelated."""
+    from reasona import gh_pr
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(5, "https://gh/pr/5", "## Plan reference\n\nnone")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert "GitHub already shows PR #5" in next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert {c["stage_name"] for c in cycle_fn.calls} == {"pr-2", "pr-3"}
+
+
+def test_a_referenceless_merged_pr_does_not_mark_a_truncated_title_unit_shipped(tmp_path, monkeypatch):
+    """3d218fb: the referenceless fallback trusts the title as identity, but
+    `build_pr_title()` truncates an overlong subject -- a title collision
+    from truncation alone must not stand in for this unit's own identity.
+    Without gating the fallback on `identity is TitleIdentity.UNIQUE`, this
+    unit would be marked shipped from a body naming no unit at all, and its
+    dev cycle would never dispatch."""
+    from reasona import gh_pr
+
+    long_subject = " ".join(f"word{i}" for i in range(30))  # over 100 display columns
+    assert gh_pr.title_identity("feat", long_subject) is gh_pr.TitleIdentity.TRUNCATED
+    title = gh_pr.build_pr_title("feat", long_subject)
+
+    plan = MIXED_PLAN.replace('    title: "shared contract"', f'    title: "{long_subject}"', 1)
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {title: [(5, "https://gh/pr/5", "## Plan reference\n\nnone")]},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=plan)
+
+    # pr-1 was actually dispatched (and shipped via the real cycle, not via
+    # a false GitHub-already-merged match against a truncation collision)
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "GitHub already shows" not in reason
+
+
+def test_a_prefix_merged_pr_with_reference_marks_a_truncated_title_unit_shipped(tmp_path, monkeypatch):
+    """Prefix branch of `_shipped_on_github()`: a PR merged before
+    `build_pr_title()` truncated carries the full, untruncated subject as its
+    key -- the truncated title this run builds is only a prefix of it. The
+    body still carries this unit's `plan_unit_reference()`, so it must still
+    be recognised as shipped without re-dispatching dev/review."""
+    from reasona import gh_pr
+
+    long_subject = " ".join(f"word{i}" for i in range(30))  # over 100 display columns
+    assert gh_pr.title_identity("feat", long_subject) is gh_pr.TitleIdentity.TRUNCATED
+    full_title = f"feat: {long_subject}"
+    truncated = gh_pr.build_pr_title("feat", long_subject)
+    assert full_title.startswith(truncated)
+    assert full_title != truncated
+
+    plan = MIXED_PLAN.replace('    title: "shared contract"', f'    title: "{long_subject}"', 1)
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {full_title: [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference}")]},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=plan)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert "GitHub already shows PR #5" in next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "pr-1" not in {c["stage_name"] for c in cycle_fn.calls}
+
+
+def test_a_prefix_referenceless_merged_pr_does_not_mark_a_truncated_title_unit_shipped(tmp_path, monkeypatch):
+    """Prefix branch + referenceless fallback gated on UNIQUE: a longer,
+    untruncated title that merely has this unit's truncated title as a prefix
+    must not be mistaken for this unit already shipped when the body carries
+    no reference line at all. Without the identity gate, the prefix match
+    alone would report the OTHER unit's merged PR as this one already
+    shipped."""
+    from reasona import gh_pr
+
+    long_subject = " ".join(f"word{i}" for i in range(30))  # over 100 display columns
+    assert gh_pr.title_identity("feat", long_subject) is gh_pr.TitleIdentity.TRUNCATED
+    full_title = f"feat: {long_subject}"
+    truncated = gh_pr.build_pr_title("feat", long_subject)
+    assert full_title.startswith(truncated)
+
+    plan = MIXED_PLAN.replace('    title: "shared contract"', f'    title: "{long_subject}"', 1)
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {full_title: [(5, "https://gh/pr/5", "## Plan reference\n\nnone")]},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=plan)
+
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "GitHub already shows" not in reason
+
+
+def test_a_merged_pr_with_none_reference_marks_the_unit_shipped(tmp_path, monkeypatch):
+    """`build_pr_body()` writes `plan `none` -- PR <index>` when `plan_name`
+    is falsy -- the `--restart` case. A later resumed run knows the real
+    `plan_name` (`testplan`) but must still recognise that merged PR as this
+    unit's own via the `none` fallback (the `384-385` branch in
+    `_shipped_on_github()`), not dismiss it as unrelated."""
+    from reasona import gh_pr
+
+    reference_none = gh_pr.plan_unit_reference("none", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference_none}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert "GitHub already shows PR #5" in next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "pr-1" not in {c["stage_name"] for c in cycle_fn.calls}
+
+
+def test_a_prefix_merged_pr_with_none_reference_does_not_mark_a_truncated_title_unit_shipped(tmp_path, monkeypatch):
+    """Same `none` fallback but on the prefix path: a truncated title whose
+    full, untruncated form is stored on GitHub, with the body carrying
+    `plan `none` -- PR 1` instead of the real plan name. The prefix scan
+    widens the title key but must not widen what counts as a match: a
+    `none -- PR <index>` body carries strictly less identity than a
+    referenceless body (it names no plan, only an index every plan reuses),
+    so only exact-key candidates may match on `none`, while prefix-derived
+    candidates must match the exact `plan <name> -- PR <index>` line."""
+    from reasona import gh_pr
+
+    long_subject = " ".join(f"word{i}" for i in range(30))
+    assert gh_pr.title_identity("feat", long_subject) is gh_pr.TitleIdentity.TRUNCATED
+    full_title = f"feat: {long_subject}"
+    truncated = gh_pr.build_pr_title("feat", long_subject)
+    assert full_title.startswith(truncated)
+    assert full_title != truncated
+
+    plan = MIXED_PLAN.replace('    title: "shared contract"', f'    title: "{long_subject}"', 1)
+    reference_none = gh_pr.plan_unit_reference("none", "1")
+
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {full_title: [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference_none}")]},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=plan)
+
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "GitHub already shows" not in reason
 
 
 def test_a_fresh_run_never_calls_the_github_merged_pr_sweep(tmp_path, monkeypatch):

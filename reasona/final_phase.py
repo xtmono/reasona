@@ -1117,9 +1117,16 @@ def run_final_stage(
         # then falls back to its OWN default squash body (every squashed
         # commit's subject line concatenated verbatim, dev-fix/bugbot noise
         # included), which is what actually landed on main before this.
+        # The fallback must be bounded the same way the primary path is:
+        # raw `pr_title` (UnitPlan.title) can be > _TITLE_WIDTH_LIMIT, so
+        # ship it through `gh_pr.build_pr_title()` which truncates at a
+        # word boundary before it ever reaches `squash.build()`.
+        _fallback_title = gh_pr.build_pr_title(unit_type, pr_title)
+        _ft, _, _fs = _fallback_title.partition(":")
+        _fallback: tuple[str | None, str] = (_ft.strip(), _fs.strip()) if _fs.strip() else (unit_type, pr_title)
         msg, msg_reason = build_squash_message(
             unit_type=squash_type, title=squash_subject, body_lines=gh_pr_result.body_lines,
-            fallback=(unit_type, pr_title),
+            fallback=_fallback,
         )
         if msg is None:
             return _blocked(msg_reason, pr_url=url, final_audit=audit,

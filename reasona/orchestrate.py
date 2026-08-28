@@ -306,7 +306,9 @@ def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
     return bool(a_src & b_src)
 
 
-def _shipped_on_github(merged_pr_titles: dict[str, tuple[int, str]], unit: PRUnit) -> tuple[int | None, str | None]:
+def _shipped_on_github(
+    merged_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+) -> tuple[int | None, str | None]:
     """B-4: a lightweight fallback for `ledger.unit_status()` -- when the
     local ledger does not know a unit shipped (lost, cleared by
     `--restart`, or simply never seen on this machine), check whether
@@ -315,10 +317,76 @@ def _shipped_on_github(merged_pr_titles: dict[str, tuple[int, str]], unit: PRUni
     already shows a MERGED PR with this unit's exact title before
     re-developing it from scratch. Pure dict lookup, no `gh` call of its
     own, safe to call for every unit on every run.
+
+    A title match alone is not enough: `gh_pr.build_pr_title()` truncates
+    an overlong subject, so a DIFFERENT unit's merged PR can carry this
+    unit's exact (truncated) title. Every title match is checked against
+    `gh_pr.plan_unit_reference()` -- the untruncated `plan `<name>` -- PR
+    <index>` line `build_pr_body()` always writes -- so a title collision
+    with another unit's PR is never mistaken for this unit already shipped.
+
+    `build_pr_body()` now writes `gh_pr.plan_unit_reference("none", unit.index)`
+    -- not a bare `none` -- when `plan_name` is falsy (the case a `--restart`
+    run's ship stage hits by passing `plan_name=None`), so such a PR still
+    carries a per-unit identity line even though it names no real plan: a
+    `gh_pr.body_has_reference()` match on `plan_unit_reference("none",
+    unit.index)` catches it regardless of `identity`, alongside the exact
+    `plan_unit_reference(plan_name, unit.index)` this caller can name -- the
+    only two references that belong to this unit, not any ` -- PR <index>`
+    suffix from another plan.
+    A body with NO reference line at all only remains possible for PRs
+    written before that fallback was per-unit; it is accepted on title alone
+    instead of rejected, gated the same way `find_duplicate_pr()` gates it:
+    on `gh_pr.title_identity()` being `UNIQUE`. A `TRUNCATED` title is not
+    this unit's identity at all -- two units whose subjects differ only past
+    `_TITLE_WIDTH_LIMIT` build the identical title, so accepting a
+    referenceless body under a truncated title would report the OTHER
+    unit's merged PR as this one already shipped.
+
+    `merged_pr_titles` is keyed on each PR's own recorded title, so a PR
+    merged before `gh_pr.build_pr_title()` started truncating carries the
+    full, untruncated subject as its key -- never an exact match for the
+    truncated `title` this run builds. When `title` has no exact key, this
+    falls back to every key that STARTS WITH `title` (a word-boundary
+    truncation is always a prefix of the untruncated original), same as
+    `find_duplicate_pr()` does for open PRs. The body-identity checks below
+    still run on every candidate this fallback turns up, so widening the
+    title key never widens what counts as a match.
     """
     unit_type, subject = gh_pr.resolve_type_subject(unit)
     title = gh_pr.build_pr_title(unit_type, subject)
-    return merged_pr_titles.get(title, (None, None))
+    reference = gh_pr.plan_unit_reference(plan_name, unit.index)
+    none_reference = gh_pr.plan_unit_reference("none", unit.index)
+    identity = gh_pr.title_identity(unit_type, subject)
+    norm_title = " ".join(title.split())
+    # Track which candidates came from the exact-key branch and which from
+    # the TRUNCATED prefix branch (contract: widening the title key must
+    # never widen what counts as a match). `plan `none` -- PR <index>`
+    # carries strictly less identity than a referenceless body (it names no
+    # plan at all, only an index every plan reuses), yet it was accepted
+    # with no identity gate over candidates the prefix scan turned up: plans
+    # `alpha` and `beta` both defining unit index `4` with titles that share
+    # a truncated prefix would have `beta`'s merged PR #77 (`none -- PR 4`)
+    # satisfy `alpha`'s lookup. Prefix-derived candidates may only match the
+    # exact `plan_unit_reference(plan_name, unit.index)` line.
+    exact_candidates: list[tuple[int, str, str]] = []
+    prefix_candidates: list[tuple[int, str, str]] = []
+    for key, entries in merged_pr_titles.items():
+        norm_key = " ".join(key.split())
+        if norm_key == norm_title:
+            exact_candidates.extend(entries)
+        elif identity is gh_pr.TitleIdentity.TRUNCATED and norm_key.startswith(norm_title):
+            prefix_candidates.extend(entries)
+    for number, url, body in exact_candidates + prefix_candidates:
+        if gh_pr.body_has_reference(body, reference):
+            return number, url
+    for number, url, body in exact_candidates:
+        if gh_pr.body_has_reference(body, none_reference):
+            return number, url
+    for number, url, body in exact_candidates + prefix_candidates:
+        if identity is gh_pr.TitleIdentity.UNIQUE and not gh_pr.body_has_any_reference(body):
+            return number, url
+    return None, None
 
 
 def _blocking_dependency(unit: UnitPlan, outcomes: dict[str, UnitOutcome], known: set[str]) -> str | None:
@@ -837,7 +905,7 @@ def _run_units_concurrently(
     final_stage_fn,
     warm_sessions_fn,
     known: set[str],
-    merged_pr_titles: dict[str, tuple[int, str]],
+    merged_pr_titles: dict[str, list[tuple[int, str, str]]],
     plan_path: str | None = None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
@@ -924,7 +992,7 @@ def _run_units_concurrently(
             ))
             return True
         if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit)
+            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name)
             if gh_pr_num is not None:
                 _settle(up, UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
@@ -1151,7 +1219,7 @@ def run_plan(
             continue
 
         if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit)
+            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name)
             if gh_pr_num is not None:
                 outcome = UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",

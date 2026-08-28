@@ -117,3 +117,35 @@ def test_korean_body_wraps_at_display_columns():
     w = lambda s: sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
     assert all(w(line) <= 100 for line in msg.body.splitlines())
     assert classify(guard(msg)) == "PASS"
+
+def test_t3_oversized_title_triggers_fail():
+    """T3 fires when the title exceeds _TITLE_WIDTH_LIMIT display columns."""
+    from reasona.squash import SquashMessage, display_width, _TITLE_WIDTH_LIMIT
+    # >100 columns must be FAIL; covers the >= vs > off-by-one and the
+    # deleted-check regression described in the review finding.
+    title = "feat: " + "a" * (_TITLE_WIDTH_LIMIT)  # 6 + 100 = 106 > 100
+    assert display_width(title) > _TITLE_WIDTH_LIMIT
+    msg = SquashMessage(title=title, body="- ok")
+    v = guard(msg)
+    assert any(c.startswith("T3") for c in v), v
+    assert classify(v) == "FAIL"
+
+
+def test_t3_does_not_fire_at_exactly_limit_with_ascii_and_cjk():
+    """Exactly 100 columns must NOT fire T3 -- boundary for both widths."""
+    from reasona.squash import SquashMessage, display_width, _TITLE_WIDTH_LIMIT
+    # ASCII boundary: "feat: " is 6 columns, so 94 "a" fills exactly 100.
+    ascii_title = "feat: " + "a" * 94
+    assert display_width(ascii_title) == _TITLE_WIDTH_LIMIT
+    v = guard(SquashMessage(title=ascii_title, body="- ok"))
+    assert not any(c.startswith("T3") for c in v), v
+    # CJK boundary: "feat: " is 6, each "한" is 2 columns -> 47*2=94, same 100.
+    cjk_title = "feat: " + "한" * 47
+    assert display_width(cjk_title) == _TITLE_WIDTH_LIMIT
+    v2 = guard(SquashMessage(title=cjk_title, body="- ok"))
+    assert not any(c.startswith("T3") for c in v2), v2
+    # Just over with CJK must fire.
+    cjk_over = "feat: " + "한" * 48  # 6 + 96 = 102 > 100
+    assert display_width(cjk_over) > _TITLE_WIDTH_LIMIT
+    v3 = guard(SquashMessage(title=cjk_over, body="- ok"))
+    assert any(c.startswith("T3") for c in v3), v3

@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from reasona import _shell, ci_gate, config_file, final_phase, ledger
@@ -60,8 +61,22 @@ MAX_PR_REPAIR_ATTEMPTS = 3
 # `deps`/`revert`/`style` were accepted here and rejected there, which dead-ended
 # a unit at squash time after every earlier stage had already passed.
 from reasona.squash import CC_TYPES as _CC_TYPES
+from reasona.squash import display_width as _display_width
+
+# Same value and the same unit (display columns) `squash.py`'s `_BODY_LINE_LIMIT`
+# uses, and the source skill's own default `--title-limit 100` -- one number,
+# not three things meaning the same thing across this pipeline.
+_TITLE_WIDTH_LIMIT = 100
+
 _TITLE_HASH_PREFIX_RE = re.compile(r"^#\d+\s+")
 _TITLE_TRAILING_PERIOD_RE = re.compile(r"\.$")
+#: What the BUILDER strips, as opposed to what `P3` detects. `\.$` matches one
+#: character, so a subject ending in an ellipsis (`...`) or in a period followed
+#: by whitespace (`. `) kept a period after a single substitution -- the builder
+#: then handed `validate_pr_meta()` a title its own `P3` check rejected. `P3`
+#: itself keeps the one-character form: it asks "does this title end in a
+#: period", which is exactly one character of evidence.
+_TITLE_TRAILING_PERIOD_RUN_RE = re.compile(r"[.\s]+$")
 _TITLE_CC_RE = re.compile(
     r"^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|deps|revert)"
     r"(\([a-z0-9._/-]+\))?:\s+\S"
@@ -114,14 +129,121 @@ def resolve_type_subject(unit: PRUnit) -> tuple[str, str]:
     return unit.unit_type or "feat", unit.title
 
 
+def _truncate_subject(prefix: str, subject: str) -> str:
+    """Truncate `subject` at a word boundary so `prefix + subject` stays
+    within `_TITLE_WIDTH_LIMIT` display columns -- hard-splitting an
+    OVERLONG token (one wider than the whole budget on its own, not merely
+    wider than whatever is left of it) by column into whatever budget
+    remains, the same fallback `squash._wrap()` already applies -- its own
+    `while display_width(word) > budget:` gate is the condition restored
+    here. An earlier version of this function gated the hard-split on `out`
+    being empty instead, which silently dropped a later overlong word
+    rather than using the columns still available for it; a version after
+    that dropped the gate entirely, which hard-split ANY word that merely
+    didn't fit the remaining space -- turning ordinary prose truncation
+    into mid-word cuts and breaking the word-boundary contract this
+    docstring's first sentence states.
+
+    An accumulation of nothing but periods/whitespace counts as no
+    accumulation at all: `build_pr_title()`'s post-truncation strip erases
+    exactly that text, so returning it yields an empty subject (`P2`) even
+    though the caller supplied real content. A leading `...` token is the
+    live case -- it fits the budget, the word after it does not, and the
+    whole 93-column subject behind it is lost."""
+    budget = _TITLE_WIDTH_LIMIT - _display_width(prefix)
+    if _display_width(subject) <= budget:
+        return subject
+    out, used = "", 0
+    for word in subject.split():
+        sep = " " if out else ""
+        added = _display_width(sep + word)
+        if used + added <= budget:
+            out += sep + word
+            used += added
+            continue
+        # `word` overruns the budget. Punctuation held onto here would be
+        # stripped back to `""` anyway, so spend its columns on `word`.
+        if out and not _TITLE_TRAILING_PERIOD_RUN_RE.sub("", out):
+            out, used, sep = "", 0, ""
+            added = _display_width(word)
+            if added <= budget:
+                out, used = word, added
+                continue
+        if _display_width(word) > budget:
+            head, head_used = "", 0
+            for ch in sep + word:
+                cw = _display_width(ch)
+                if used + head_used + cw > budget:
+                    break
+                head += ch
+                head_used += cw
+            out += head
+        break
+    return out
+
+
+def _sanitize_subject(subject: str) -> str:
+    """The subject text `build_pr_title()` truncates -- stray `#N` prefix and
+    trailing period run already removed. Shared with `title_identity()` so
+    both agree on what "the whole subject" is: text the sanitizer erases was
+    never going to reach the title, and must not read as truncation."""
+    subject = _TITLE_HASH_PREFIX_RE.sub("", subject.strip())
+    return _TITLE_TRAILING_PERIOD_RUN_RE.sub("", subject)
+
+
+def _title_prefix(unit_type: str) -> str:
+    return f"{unit_type if unit_type in _CC_TYPES else 'feat'}: "
+
+
+class TitleIdentity(Enum):
+    """Whether a built title still identifies ONE unit.
+
+    `UNIQUE` -- `build_pr_title()` kept the whole (sanitized) subject, so the
+    title carries everything that distinguishes this unit's heading text.
+    `TRUNCATED` -- the subject was cut at `_TITLE_WIDTH_LIMIT`, so two units
+    whose subjects differ only past that column build the SAME title and the
+    title is no longer an identity at all.
+    """
+
+    UNIQUE = "unique"
+    TRUNCATED = "truncated"
+
+
+def title_identity(unit_type: str, subject: str) -> TitleIdentity:
+    """Re-derives whether `build_pr_title(unit_type, subject)` had to
+    truncate, without the caller keeping the pre-truncation text around."""
+    sanitized = _sanitize_subject(subject)
+    if _truncate_subject(_title_prefix(unit_type), sanitized) == sanitized:
+        return TitleIdentity.UNIQUE
+    return TitleIdentity.TRUNCATED
+
+
 def build_pr_title(unit_type: str, subject: str) -> str:
     """Deterministic construction, sanitized the same way `squash.build()`
     sanitizes commit text -- never emits a leading `#N` or trailing period,
-    and only ever a recognized Conventional Commits type."""
-    subject = _TITLE_HASH_PREFIX_RE.sub("", subject.strip())
-    subject = _TITLE_TRAILING_PERIOD_RE.sub("", subject).strip()
-    cc_type = unit_type if unit_type in _CC_TYPES else "feat"
-    return f"{cc_type}: {subject}"
+    and only ever a recognized Conventional Commits type. `subject` is
+    truncated at a word boundary, if needed, so the whole title stays
+    within `_TITLE_WIDTH_LIMIT` display columns.
+
+    A subject that is nothing BUT trailing periods/whitespace (an LLM title
+    line of `fix: ...`) has the period-run strip below erase it down to
+    `""`. This function does not paper over that with a pre-strip fallback
+    -- restoring the stripped text would just hand back the P3 violation
+    (trailing period) this strip exists to remove. Callers that can still
+    fall back to a different title source when the subject was punctuation-
+    only (`_title_from_summary()`) must check for that BEFORE calling this
+    function; a subject that reaches here empty-after-strip surfaces as a
+    `""` subject (`validate_pr_meta()`'s P2), a stable, honest failure
+    instead of a silently restored P3 title."""
+    subject = _sanitize_subject(subject)
+    prefix = _title_prefix(unit_type)
+    truncated = _truncate_subject(prefix, subject)
+    # Truncation can land right after a word that itself ends in a period
+    # (an abbreviation, a mid-subject clause) even though the untruncated
+    # subject's own trailing period was already stripped above -- re-strip
+    # so the returned title never ends in a period either way.
+    truncated = _TITLE_TRAILING_PERIOD_RUN_RE.sub("", truncated)
+    return prefix + truncated
 
 
 _SUMMARY_LABEL_RE = re.compile(r"(?im)^\s*(TITLE|CHANGES|WHY|TEST)\s*:\s*")
@@ -265,6 +387,78 @@ def generate_pr_summary(
     return _parse_pr_summary(text)
 
 
+def plan_unit_reference(plan_name: str, unit_index: str) -> str:
+    """The exact `## Plan reference` line `build_pr_body()` writes for this
+    unit -- an untruncated, per-unit identity fingerprint a PR/issue body
+    carries that `build_pr_title()`'s title text does not: `build_pr_title()`
+    truncates an overlong subject at `_TITLE_WIDTH_LIMIT`, so two units with
+    different subjects that happen to share the same truncated prefix build
+    the SAME title. `find_duplicate_pr()` and `orchestrate._shipped_on_github()`
+    both need this to disambiguate a title match from an actual identity match.
+    """
+    return f"plan `{plan_name}` -- PR {unit_index}"
+
+
+def body_has_reference(body: str, reference: str) -> bool:
+    """Whether `reference` (a `plan_unit_reference()` line) is present in
+    `body` as a WHOLE LINE, not merely a substring.
+
+    Unit `1`'s reference (`plan `name` -- PR 1`) is a substring of unit
+    `10`'s (`plan `name` -- PR 10`), and likewise `1` is a substring of
+    `1.1` -- plain `in` matching would treat a different unit's PR body as
+    this unit's own. `build_pr_body()` always writes the reference on its
+    own line, so exact-line membership is the correct identity check.
+    """
+    return reference in body.splitlines()
+
+
+_ANY_PLAN_REF_RE = re.compile(r"^plan `.+` -- PR \S+$")
+
+
+def body_has_any_reference(body: str) -> bool:
+    """Whether `body` carries a `plan_unit_reference()`-shaped line for ANY
+    unit, not necessarily the one being checked against.
+
+    `build_pr_body()` writes `plan_unit_reference("none", unit.index)` under
+    `## Plan reference` when `plan_name` is falsy -- the case `orchestrate.py`
+    hits on a `--restart` run (`resume=False`), where the ship stage is
+    called with `plan_name=None` -- so that case now carries a per-unit
+    reference too and this function still returns `True` for it. A body with
+    NO reference line at all only remains possible for PRs written before
+    that fallback was per-unit (a bare `none`); it is NOT evidence the PR
+    belongs to a different unit, so the caller falls back to trusting the
+    title match instead of rejecting it. Only a body that names a DIFFERENT
+    unit's reference is real evidence of a mismatch.
+
+    Splits `body` with `str.splitlines()` -- the same rule `body_has_reference()`
+    uses -- and matches each line individually instead of `re.MULTILINE`
+    against the whole string. `splitlines()` breaks on line boundaries (e.g.
+    `\\x1c`-`\\x1e`, `\\x85`, `\\u2028/\\u2029`) that `re.MULTILINE`'s `^`/`$`
+    do not treat as line breaks, so the two helpers disagreed on where a
+    line starts and ended up building different truncated identities for
+    the same body. One rule for both closes that gap.
+    """
+    return any(_ANY_PLAN_REF_RE.match(line) for line in body.splitlines())
+
+
+def body_has_reference_for_index(body: str, unit_index: str) -> bool:
+    """Whether `body` carries a `plan_unit_reference()`-shaped line ending in
+    `-- PR {unit_index}`, for ANY plan name -- the identity check available
+    to a caller that knows `unit_index` but not `plan_name` (`find_duplicate_pr()`
+    when `orchestrate._process_unit()` calls the ship stage with
+    `plan_name=None` while `unit.index` is still known, `resume=False`).
+
+    Narrower than `body_has_any_reference()` (any unit, any plan) and looser
+    than `body_has_reference()` (this exact plan and unit): it rules out a
+    title collision with a DIFFERENT unit's reference even when the plan
+    name half of the identity is unavailable here.
+    """
+    suffix = f"-- PR {unit_index}"
+    return any(
+        _ANY_PLAN_REF_RE.match(line) and line.endswith(suffix) for line in body.splitlines()
+    )
+
+
 def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
     """The four sections this repository settled on, then the `Closes #N`
     line P4 checks for -- `## Changes`, `## Why we need this`, `## Test`,
@@ -284,11 +478,16 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
     `docs/plans/*.md` path.** A path is exactly the kind of statement
     `plan-format.md`'s own drift discipline rules out -- it goes stale when a
     plan is renamed or moved, and this function is not given the plan's
-    location anyway, only its identity. `plan_name` falsy writes `none`
-    under the header instead -- `validate_pr_meta()`'s `P8` requires the
-    header itself to always exist, never its content, so a PR with nothing
-    to cite still gets the same four-section skeleton as every other PR in
-    the target repository, not a one-off shape.
+    location anyway, only its identity. `plan_name` falsy writes
+    `plan_unit_reference("none", unit.index)` under the header instead of a
+    bare `none` -- `unit.index` is still known even when `plan_name` is not
+    (`orchestrate._process_unit()`'s `--restart` call), so the body keeps a
+    per-unit identity line that `find_duplicate_pr()` and
+    `orchestrate._shipped_on_github()` can match against a TRUNCATED title,
+    instead of losing identity entirely. `validate_pr_meta()`'s `P8`
+    requires the header itself to always exist, never its content, so a PR
+    with nothing to cite still gets the same four-section skeleton as every
+    other PR in the target repository, not a one-off shape.
 
     `summary`, when given (`generate_pr_summary()`'s parsed output), fills
     all three sections with the actual-diff description an LLM wrote.
@@ -307,7 +506,7 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
             "own executable acceptance criteria (ship_gate) before this PR "
             "was opened."
         )
-    reference = f"plan `{plan_name}` -- PR {unit.index}" if plan_name else "none"
+    reference = plan_unit_reference(plan_name or "none", unit.index)
     return "\n\n".join(
         [
             "## Changes", changes,
@@ -403,8 +602,13 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
     `build_pr_title()`'s own sanitization (strip a stray `#N` prefix, a
     trailing period, an unrecognized type) rather than duplicating it.
     Returns `None` -- the caller's cue to keep the deterministic
-    `build_pr_title()` title -- when `summary` has no title, or the line
-    has no `:` to split into type/subject at all."""
+    `build_pr_title()` title -- when `summary` has no title, the line has
+    no `:` to split into type/subject at all, or the subject collapses to
+    nothing once stripped of a leading `#N` prefix and trailing periods/
+    whitespace the same way `build_pr_title()` strips it (`fix: ...`,
+    `fix: #12 ...`) -- checking only the raw period-run case would miss a
+    subject that is empty once the hash prefix is gone too, and hand
+    `build_pr_title()` a subject that still collapses to `""` there."""
     if not summary or not summary.get("title"):
         return None
     raw = summary["title"].strip()
@@ -412,13 +616,15 @@ def _title_from_summary(summary: dict[str, str] | None) -> str | None:
         return None
     cc_type, _, subject = raw.partition(":")
     subject = subject.strip()
-    if not subject:
+    stripped = _TITLE_HASH_PREFIX_RE.sub("", subject)
+    stripped = _TITLE_TRAILING_PERIOD_RUN_RE.sub("", stripped)
+    if not subject or not stripped:
         return None
     return build_pr_title(cc_type.strip().lower(), subject)
 
 
 def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P9 checks --
+    """Independent re-derivation of `/gh-pr` SKILL.md §8's P1-P10 checks --
     never consults `build_pr_title()`/`build_pr_body()`'s own logic, the
     same `squash.guard()` re-derives `squash.build()`'s output rather than
     trusting it. Returns the violated check codes, `[]` if clean.
@@ -439,7 +645,12 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     before this re-derived it, so a body assembled a different way (a
     future caller, a hand-edited repair) could satisfy P4 while still
     reading like a reference buried mid-description rather than the
-    closing line."""
+    closing line.
+
+    **P10 (title within `_TITLE_WIDTH_LIMIT` display columns) continues the
+    numbering after P8/P9 rather than reusing either** -- both are already
+    the body/template-conflict checks above, and giving P10 either number
+    would make it mean two things."""
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
@@ -462,13 +673,65 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     last_m = _BODY_CLOSES_LAST_LINE_RE.match(non_blank[-1]) if non_blank else None
     if not last_m or int(last_m.group("n")) != issue_num:
         violations.append("P9")
+    if _display_width(title) > _TITLE_WIDTH_LIMIT:
+        violations.append("P10")
     return violations
 
 
-def find_duplicate_pr(workdir: Path, *, title: str) -> tuple[int | None, str | None]:
+def _body_identifies_unit(body: str, reference: str, unit_index: str, identity: TitleIdentity) -> bool:
+    """Whether a candidate PR body belongs to the unit `reference` names,
+    given how much identity the matched title itself carries.
+
+    A body that fails the exact `reference` match can still name THIS
+    unit under the `none` plan identity -- `build_pr_body()` writes
+    `plan_unit_reference("none", unit.index)` when a `--restart` run's
+    ship stage calls it with `plan_name=None`, so a PR opened that way
+    carries `none -- PR <unit_index>` rather than this call's real
+    `plan_name -- PR <unit_index>`. That one alternative (`none`) is the
+    only other line this caller can name, so the check is narrowed to
+    those two exact references rather than any ` -- PR <unit_index>` suffix
+    from another plan, the same way `orchestrate._shipped_on_github()`
+    matches a merged PR's body before falling back to the referenceless/title-only check.
+    """
+    if body_has_reference(body, reference):
+        return True
+
+    none_reference = plan_unit_reference("none", unit_index)
+    if body_has_reference(body, none_reference):
+        return True
+
+    # No reference at all -- only the title is left to go on, and it is
+    # trustworthy only when it survived untruncated.
+    return identity is TitleIdentity.UNIQUE and not body_has_any_reference(body)
+
+
+def _body_identifies_unit_index(body: str, unit_index: str, identity: TitleIdentity) -> bool:
+    """Same policy as `_body_identifies_unit()`, for the case `find_duplicate_pr()`
+    knows `unit_index` but not `plan_name`: matches a reference line for
+    THIS unit index regardless of which plan it names, instead of skipping
+    body verification entirely."""
+    if body_has_reference_for_index(body, unit_index):
+        return True
+
+    return identity is TitleIdentity.UNIQUE and not body_has_any_reference(body)
+
+
+def find_duplicate_pr(
+    workdir: Path, *, title: str, plan_name: str | None = None, unit_index: str | None = None,
+    identity: TitleIdentity = TitleIdentity.UNIQUE,
+) -> tuple[int | None, str | None]:
     """worker.md's DUP-WORKER guard: before creating anything, search open
-    PRs for this unit's EXACT `<type>: <subject>` title. Returns
+    PRs for this unit's `<type>: <subject>` title, matching either that
+    exact title or a PR whose title STARTS WITH it. Returns
     `(pr_number, pr_url)` on a match, else `(None, None)`.
+
+    The prefix branch exists because `build_pr_title()` truncates an
+    overlong subject at a word boundary -- a PR opened before that
+    truncation existed (or a `--restart`-lost ledger's original PR) still
+    carries the full, untruncated title on GitHub, which is always a
+    prefix of the truncated title this run builds. Matching only the exact
+    string would miss that PR and open a second one for the same unit; see
+    `list_merged_pr_titles()` for the identical gap on the merged-PR path.
 
     Guards against `create_pr()`'s own idempotency check
     (`existing_pr_url()`, branch-scoped: "does THIS branch already have an
@@ -476,10 +739,58 @@ def find_duplicate_pr(workdir: Path, *, title: str) -> tuple[int | None, str | N
     SAME logical unit -- the case a `--restart` after a lost/cleared ledger
     can produce, when a prior run's PR still exists on GitHub but this
     run's ledger no longer remembers it.
+
+    `title` alone is not a safe identity key: `build_pr_title()` truncates
+    an overlong subject at a word boundary, so two DIFFERENT units in the
+    same plan can build the identical title once truncated. When both
+    `plan_name` and `unit_index` are given (the normal, plan-driven call),
+    a title match is only treated as a real duplicate when the candidate
+    PR's body also carries this unit's `plan_unit_reference()` line --
+    `build_pr_body()` always writes it, untruncated. A body carrying THIS
+    unit's index under the `none` plan still counts -- the exact
+    `--restart` case below (`plan_name=None`, body cites `none
+    -- PR <unit_index>`) can be the CANDIDATE PR here too, so
+    `_body_identifies_unit()` also checks `plan_unit_reference("none",
+    unit_index)` before giving up on the exact match, the same way
+    `orchestrate._shipped_on_github()` does for a merged PR. A body
+    carrying the same index under a different real plan does not count --
+    only those two references belong to this unit, not any ` -- PR
+    <index>` suffix from another plan.
+
+    `orchestrate._process_unit()` can call the ship stage with `plan_name=None`
+    while `unit_index` is still known (`plan_name=plan_name if resume else
+    None`, `resume=False`): dropping identity checking entirely in that case
+    would over-trust the title match exactly where a truncated title makes
+    it unsafe. When `plan_name` is absent but `unit_index` is known, this
+    matches on the unit-index suffix of the reference line instead
+    (`body_has_reference_for_index()`), regardless of which plan it names --
+    narrower than title-only, even though the plan name half of the identity
+    is unavailable here. Only with NEITHER given (a standalone invocation)
+    does this fall back to title-only matching, the sole identity available.
+
+    A body with NO reference line at all (`## Plan reference` / `none` --
+    `build_pr_body()`'s own fallback when `plan_name` is falsy, e.g. a
+    `--restart` run) is treated the same as "no plan context": the title
+    match is accepted rather than rejected. Rejecting it would make
+    `--restart`-created PRs permanently invisible to this guard, since they
+    never carry their own reference line to match against. Only a body
+    naming a DIFFERENT unit's reference is real evidence of a mismatch.
+
+    That referenceless fallback rests entirely on the title being this
+    unit's identity, so `identity` gates it: a `TRUNCATED` title is exactly
+    the case where it is NOT -- two units of one plan whose subjects differ
+    only past `_TITLE_WIDTH_LIMIT` build the same title, and accepting a
+    referenceless body under it would report the OTHER unit's PR as this
+    one's duplicate and skip creating this unit's PR entirely. Truncation
+    only disables the fallback; a body carrying this unit's own reference
+    still matches, because that line is untruncated. The default is
+    `UNIQUE`, the correct reading for a standalone caller whose title is
+    the whole subject; the plan-driven caller (`create_pr()`) derives it
+    from the same `(unit_type, subject)` it built the title from.
     """
     code, out, _ = _shell.run(
         ["gh", "pr", "list", "--state", "open", "--search", f"{title} in:title",
-         "--json", "number,title,url"],
+         "--json", "number,title,url,body"],
         workdir, timeout=60,
     )
     if code != 0 or not out.strip():
@@ -488,15 +799,75 @@ def find_duplicate_pr(workdir: Path, *, title: str) -> tuple[int | None, str | N
         items = json.loads(out)
     except json.JSONDecodeError:
         return None, None
+    reference = plan_unit_reference(plan_name, unit_index) if plan_name and unit_index else None
+    norm_title = " ".join(title.split())
+    # Mirror of `orchestrate._shipped_on_github()`'s exact/prefix split:
+    # `none -- PR <index>` carries strictly less identity than a referenceless
+    # body, so it is accepted only for exact-key candidates. Prefix-derived
+    # candidates (TRUNCATED title's prefix scan) must match the exact
+    # `plan_unit_reference(plan_name, unit_index)` line, never `none`.
+    exact_candidates: list[dict] = []
+    prefix_candidates: list[dict] = []
     for item in items:
-        if item.get("title") == title:
-            return item.get("number"), item.get("url")
-    return None, None
+        item_title = item.get("title") or ""
+        # Whitespace-normalized comparison: a heading with an accidental
+        # double-space or trailing whitespace builds a single-space title,
+        # but a GitHub-stored title can still carry the unnormalized form.
+        # Comparing raw strings would miss an exact match and its prefix
+        # fallback alike.
+        norm_item_title = " ".join(item_title.split())
+        if norm_item_title == norm_title:
+            exact_candidates.append(item)
+        elif identity is TitleIdentity.TRUNCATED and norm_item_title.startswith(norm_title):
+            prefix_candidates.append(item)
+        else:
+            continue
+    if reference is not None:
+        none_reference = plan_unit_reference("none", unit_index)  # type: ignore[arg-type]
+        for item in exact_candidates + prefix_candidates:
+            body = item.get("body") or ""
+            if body_has_reference(body, reference):
+                return item.get("number"), item.get("url")
+        for item in exact_candidates:
+            body = item.get("body") or ""
+            if body_has_reference(body, none_reference):
+                return item.get("number"), item.get("url")
+        for item in exact_candidates + prefix_candidates:
+            body = item.get("body") or ""
+            if identity is TitleIdentity.UNIQUE and not body_has_any_reference(body):
+                return item.get("number"), item.get("url")
+        return None, None
+    elif unit_index:
+        for item in exact_candidates:
+            body = item.get("body") or ""
+            if body_has_reference_for_index(body, unit_index):
+                return item.get("number"), item.get("url")
+        for item in exact_candidates + prefix_candidates:
+            body = item.get("body") or ""
+            if identity is TitleIdentity.UNIQUE and not body_has_any_reference(body):
+                return item.get("number"), item.get("url")
+        return None, None
+    else:
+        if exact_candidates + prefix_candidates:
+            return (exact_candidates + prefix_candidates)[0].get("number"), (exact_candidates + prefix_candidates)[0].get("url")
+        return None, None
+def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[tuple[int, str, str]]]:
+    """B-4 (a scoped-down GitHub-state sweep): title -> a list of
+    `(pr_number, pr_url, pr_body)` for every recently-merged PR carrying
+    that exact title, in ONE `gh` call for a whole plan run. Keyed on each
+    PR's own recorded title -- `orchestrate._shipped_on_github()` looks up
+    this dict by the title THIS run builds, and falls back to scanning for
+    a key that STARTS WITH it when no exact key exists, so a PR merged
+    before `build_pr_title()` started truncating (whose recorded title is
+    the full, untruncated subject) still matches.
 
-
-def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, tuple[int, str]]:
-    """B-4 (a scoped-down GitHub-state sweep): title -> (pr_number, pr_url)
-    for every recently-merged PR, in ONE `gh` call for a whole plan run.
+    A list, not a single tuple, because `build_pr_title()` truncates an
+    overlong subject -- two DIFFERENT units in the same (or a different)
+    plan can legitimately merge PRs that build the same truncated title.
+    Collapsing those into one dict entry would silently drop one of them;
+    keeping every merged PR under its title lets `orchestrate._shipped_on_
+    github()` disambiguate by body (`plan_unit_reference()`) instead of
+    trusting the title alone as identity.
 
     Reused deliberately as a single batch fetch rather than dev-ralf's own
     per-PR title-normalization + body-scoring heuristic (execution-plan.md)
@@ -516,7 +887,7 @@ def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, tuple
     before this existed.
     """
     code, out, _ = _shell.run(
-        ["gh", "pr", "list", "--state", "merged", "--limit", str(limit), "--json", "number,title,url"],
+        ["gh", "pr", "list", "--state", "merged", "--limit", str(limit), "--json", "number,title,url,body"],
         workdir, timeout=60,
     )
     if code != 0 or not out.strip():
@@ -525,10 +896,15 @@ def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, tuple
         items = json.loads(out)
     except json.JSONDecodeError:
         return {}
-    return {
-        item["title"]: (item.get("number"), item.get("url"))
-        for item in items if item.get("title")
-    }
+    merged: dict[str, list[tuple[int, str, str]]] = {}
+    for item in items:
+        title = item.get("title")
+        if not title:
+            continue
+        merged.setdefault(title, []).append(
+            (item.get("number"), item.get("url"), item.get("body") or "")
+        )
+    return merged
 
 
 def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, str]:
@@ -650,7 +1026,10 @@ def run_gh_pr(
     base_branch = base.split("/", 1)[1] if "/" in base else base
 
     title = build_pr_title(unit_type, subject)
-    dup_num, dup_url = find_duplicate_pr(workdir, title=title)
+    dup_num, dup_url = find_duplicate_pr(
+        workdir, title=title, plan_name=plan_name, unit_index=unit.index,
+        identity=title_identity(unit_type, subject),
+    )
     if dup_num is not None:
         return GhPrResult(
             passed=False,

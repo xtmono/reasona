@@ -2462,12 +2462,21 @@ ends the unit `blocked`), but wasted review/scan cycles. `gh_pr.list_merged_pr_t
 every merged PR's title in ONE `gh pr list --state merged` call per `run_plan()` invocation (never
 per unit -- an N-unit plan making N separate searches, on every single run including a fresh one
 with nothing to find, was rejected as the wrong shape for what is meant to be a rare-path safety
-net); `orchestrate._shipped_on_github()` looks up each unit's exact expected title
-(`gh_pr.build_pr_title()`) against that one fetched map. Only runs when `resume=True`, and the fetch
-itself degrades to an empty map (proceed as if unknown) on any `gh` failure. Deliberately NOT
-ported: dev-ralf's own title-normalization + body-scoring fuzzy-match heuristic
-(execution-plan.md) -- an exact-title match is enough for the local-ledger-lost case this closes,
-and the fuzzy heuristic's own fragility is not worth importing for it.
+net); `orchestrate._shipped_on_github()` looks up each unit's expected title
+(`gh_pr.build_pr_title()`) against that one fetched map -- exact-key lookup
+always, plus a prefix scan for any longer key starting with it when
+`gh_pr.title_identity()` is `TRUNCATED` (a word-boundary truncation is always a
+prefix of the untruncated original, same fallback `gh_pr.find_duplicate_pr()`
+uses for open PRs); every title candidate is still gated on body identity
+(`plan_unit_reference()` -- the exact `plan_name -- PR <index>` or the
+`none -- PR <index>` fallback, plus the referenceless-title-only fallback gated
+on `UNIQUE`), so widening the title key never widens what counts as shipped.
+Only runs when `resume=True`, and the fetch itself degrades to an empty map
+(proceed as if unknown) on any `gh` failure. Deliberately NOT ported:
+dev-ralf's own title-normalization + body-scoring fuzzy-match heuristic
+(execution-plan.md) -- an exact-title (and, when truncated, prefix) match plus
+body-identity checks are enough for the local-ledger-lost case this closes, and
+the fuzzy heuristic's own fragility is not worth importing for it.
 
 **B-1 (the Open Decisions Gate).** plan-ralf's own Report already tells the human "reasona
 refuses to start while [an Open-decisions] entry lacks an explicit `decided: <choice>` tag" -- a

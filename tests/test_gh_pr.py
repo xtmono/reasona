@@ -1,8 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
-from reasona import final_phase, gh_pr
+from reasona import final_phase, gh_pr, squash
 from reasona.plan_compile import PRUnit
 
 UNIT = PRUnit(
@@ -40,6 +41,135 @@ def test_build_pr_title_falls_back_to_feat_for_an_unrecognized_type():
     assert gh_pr.build_pr_title("bogus", "x").startswith("feat: ")
 
 
+# --- build_pr_title (title width limit, P10) -----------------------------------
+
+def test_build_pr_title_leaves_a_title_already_under_the_limit_unchanged():
+    title = gh_pr.build_pr_title("feat", "add subtract()")
+    assert title == "feat: add subtract()"
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+
+
+def test_build_pr_title_truncates_an_overlong_subject_at_a_word_boundary():
+    subject = " ".join(f"word{i}" for i in range(30))  # well over 100 columns
+    title = gh_pr.build_pr_title("feat", subject)
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
+    # truncated at a word boundary -- no partial word in the output
+    trimmed_subject = title.split(": ", 1)[1]
+    assert all(word in subject.split() for word in trimmed_subject.split())
+    assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
+
+
+def test_build_pr_title_hard_splits_a_single_word_wider_than_the_whole_budget():
+    subject = "x" * 200
+    title = gh_pr.build_pr_title("feat", subject)
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
+
+
+def test_build_pr_title_hard_splits_a_later_overlong_word_into_the_remaining_budget():
+    """A short first word must not stop a later overlong word from being
+    hard-split -- the remaining columns after the first word are still
+    columns available to fill, not budget to drop on the floor."""
+    subject = "hi " + "x" * 200
+    title = gh_pr.build_pr_title("feat", subject)
+    assert squash.display_width(title) == gh_pr._TITLE_WIDTH_LIMIT
+    assert title.startswith("feat: hi x")
+    assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
+
+
+def test_build_pr_title_stops_at_a_word_boundary_for_ordinary_prose():
+    """Only a genuinely OVERLONG token (wider than the whole budget on its
+    own) gets hard-split -- an ordinary word that merely doesn't fit the
+    columns left over must stop the truncation at the word before it, not
+    get cut mid-word. This is the function's own first-sentence contract
+    ("Truncate `subject` at a word boundary")."""
+    subject = (
+        "lorem ipsum dolor sit amet consectetur adipiscing elit sed do "
+        "eiusmod tempor incididunt ut labore et dolore magna aliqua ut "
+        "enim ad minim veniam"
+    )
+    title = gh_pr.build_pr_title("feat", subject)
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
+    trimmed_subject = title.split(": ", 1)[1]
+    assert all(word in subject.split() for word in trimmed_subject.split())
+    assert not trimmed_subject.endswith("lab")  # the mid-word cut a prior bug produced
+    assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
+
+
+def test_build_pr_title_truncates_a_korean_subject_by_columns_not_codepoints():
+    subject = "한" * 80  # each glyph is 2 display columns -- 160 columns total
+    title = gh_pr.build_pr_title("feat", subject)
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
+    assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
+
+
+def test_build_pr_title_strips_a_trailing_period_created_by_truncation():
+    """Truncation can land right after a word that itself ends in a period
+    (an abbreviation, mid-subject) even though the untruncated subject's own
+    trailing period was already stripped before truncation ran -- the
+    returned title must never end in a period either way."""
+    subject = "e.g. " + "y" * 91  # fits the 94-col budget alone, so the cut lands right after "e.g."
+    title = gh_pr.build_pr_title("feat", subject)
+    assert not title.endswith(".")
+    assert "P3" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
+
+
+@pytest.mark.parametrize(
+    "subject",
+    [
+        "ellipsis ending...",             # a run of periods, not one
+        "trailing space then period. ",   # a period the trailing whitespace hides from `\\.$`
+        "double period..",
+        "period then dots . . .",
+        " ".join(f"word{i}" for i in range(30)) + "...",  # a run surviving truncation too
+    ],
+)
+def test_build_pr_title_strips_a_whole_trailing_period_run(subject):
+    """`\\.$` strips one character, so an ellipsis or a period followed by
+    whitespace left a period behind -- the builder then handed
+    `validate_pr_meta()` a title its own `P3` check rejected."""
+    title = gh_pr.build_pr_title("feat", subject)
+    assert not title.endswith(".")
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+
+
+def test_build_pr_title_keeps_content_when_truncation_leaves_only_punctuation():
+    """A leading punctuation-only token (`...`, an ellipsis an LLM title
+    line opens with) can be the ONLY word that fits before the next word
+    overruns the budget -- the trailing-period-run strip then erases the
+    truncation back to `""` and the builder returns an empty subject
+    (`P2`), even though the subject it was handed carried 93 columns of
+    real content. A punctuation-only accumulation carries no subject, so
+    it is dropped in favour of the word that does."""
+    subject = "... " + "y" * 93  # "..." fits the 95-col budget; the y-run does not
+    title = gh_pr.build_pr_title("fix", subject)
+    assert title.split(": ", 1)[1]  # a non-empty subject, not `"fix: "`
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+
+
+def test_build_pr_title_hard_splits_past_a_punctuation_only_accumulation():
+    """Same drop, with the content word itself wider than the whole budget
+    -- the columns the punctuation held must go to the hard-split word
+    rather than back to the empty-subject path."""
+    subject = "... " + "y" * 200
+    title = gh_pr.build_pr_title("fix", subject)
+    assert title == "fix: " + "y" * 95
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+
+
+def test_build_pr_title_strips_a_period_run_subject_to_empty():
+    """A subject that is nothing but periods/whitespace (`fix: ...`) has the
+    trailing-period-run strip erase it to `""` unconditionally -- the
+    builder does not restore the pre-strip subject to dodge `P2` (no
+    Conventional Commits subject at all), because that would just hand back
+    the `P3` trailing-period violation the strip means to fix. Callers that
+    have a fallback title source available (`_title_from_summary()`) must
+    catch a period-run subject before it ever reaches this function."""
+    title = gh_pr.build_pr_title("fix", "...")
+    assert title == "fix: "
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == ["P2"]
+
+
 # --- _title_from_summary (LLM-proposed title, sanitized via build_pr_title) ---
 
 def test_title_from_summary_splits_and_sanitizes_the_llm_title():
@@ -55,6 +185,36 @@ def test_title_from_summary_none_when_summary_has_no_title():
 def test_title_from_summary_none_when_the_title_has_no_colon():
     summary = {"changes": "x", "why": "y", "test": "z", "title": "just a subject with no type"}
     assert gh_pr._title_from_summary(summary) is None
+
+
+def test_title_from_summary_none_when_subject_is_a_period_run():
+    """A subject that is nothing but periods/whitespace (`fix: ...`) must be
+    caught here, before `build_pr_title()` strips it to `""` -- the caller's
+    cue to keep the deterministic title instead of shipping a title with no
+    subject at all."""
+    summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: ..."}
+    assert gh_pr._title_from_summary(summary) is None
+
+
+def test_title_from_summary_none_when_subject_is_hash_prefix_and_period_run():
+    """A subject that is a leading `#N` prefix followed by nothing but
+    periods/whitespace (`fix: #12 ...`) must also be caught here --
+    `build_pr_title()` strips the hash prefix before the period-run strip,
+    so this guard has to test the subject the same way, not just the raw
+    period-run case, or it hands `build_pr_title()` a subject that still
+    collapses to `""` there."""
+    summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: #12 ..."}
+    assert gh_pr._title_from_summary(summary) is None
+
+
+def test_title_from_summary_truncates_an_overlong_llm_title_the_same_way():
+    """`_title_from_summary()` routes through `build_pr_title()`, so an
+    LLM-proposed title too wide for `_TITLE_WIDTH_LIMIT` is truncated
+    identically to a deterministic one -- no second truncation rule."""
+    overlong_subject = " ".join(f"word{i}" for i in range(30))
+    summary = {"changes": "x", "why": "y", "test": "z", "title": f"fix: {overlong_subject}"}
+    title = gh_pr._title_from_summary(summary)
+    assert squash.display_width(title) <= gh_pr._TITLE_WIDTH_LIMIT
 
 
 # --- build_pr_body -------------------------------------------------------------
@@ -160,7 +320,7 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
     assert summary == {"changes": "did x", "why": "needed for y", "test": "5 tests pass"}
 
 
-# --- validate_pr_meta (P1-P7) --------------------------------------------------
+# --- validate_pr_meta (P1-P10) -------------------------------------------------
 
 def _valid_body(issue_num=1):
     return "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n"
@@ -234,6 +394,21 @@ def test_validate_pr_meta_p9_passes_when_closes_is_last():
 def test_validate_pr_meta_p9_trailing_blank_lines_after_closes_are_ignored():
     body = _valid_body() + "\n\n"
     assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == []
+
+
+def test_validate_pr_meta_p10_oversized_title_bypassing_the_builder():
+    """A hand-built title reaching `validate_pr_meta()` directly (never
+    through `build_pr_title()`) must be caught independently -- `P10`
+    re-derives the limit rather than trusting the builder's own truncation."""
+    oversized = "feat: " + " ".join(f"word{i}" for i in range(30))
+    v = gh_pr.validate_pr_meta(title=oversized, body=_valid_body(), issue_num=1)
+    assert "P10" in v
+
+
+def test_validate_pr_meta_p10_never_fires_on_a_builder_produced_title():
+    for subject in ("add subtract()", " ".join(f"word{i}" for i in range(30)), "한" * 80):
+        title = gh_pr.build_pr_title("feat", subject)
+        assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
 
 
 # --- create_issue / rename_branch_for_pr (mocked subprocess) ------------------
@@ -326,20 +501,292 @@ def test_find_duplicate_pr_returns_none_on_gh_failure(tmp_path, monkeypatch):
     assert num is None and url is None
 
 
+def test_find_duplicate_pr_rejects_a_title_match_for_a_different_unit(tmp_path, monkeypatch):
+    """`build_pr_title()` can truncate two different units' subjects down
+    to the same title -- a title match for ANOTHER unit's PR must not be
+    reported as a duplicate of this one."""
+    other_reference = gh_pr.plan_unit_reference("myplan", "2")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{other_reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert num is None and url is None
+
+
+def test_find_duplicate_pr_rejects_a_reference_that_is_only_a_prefix_match(tmp_path, monkeypatch):
+    """Unit `1`'s reference (`plan `myplan` -- PR 1`) is a substring of unit
+    `10`'s (`plan `myplan` -- PR 10`) -- a plain substring check would wrongly
+    treat unit `10`'s PR as unit `1`'s own duplicate."""
+    unit_10_reference = gh_pr.plan_unit_reference("myplan", "10")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{unit_10_reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert num is None and url is None
+
+
+def test_find_duplicate_pr_accepts_a_title_match_for_the_same_unit(tmp_path, monkeypatch):
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_find_duplicate_pr_accepts_a_title_match_when_body_has_no_reference_at_all(tmp_path, monkeypatch):
+    """`build_pr_body()` writes `none` under `## Plan reference` when
+    `plan_name` is falsy -- the case a `--restart` run's ship stage hits
+    (`plan_name=None`). Such a PR carries no per-unit identity to compare
+    against, so a title match must still be accepted as this unit's own,
+    not rejected for lacking a reference it was never given."""
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": "## Plan reference\n\nnone"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_find_duplicate_pr_rejects_a_referenceless_match_when_the_title_is_truncated(tmp_path, monkeypatch):
+    """The referenceless fallback trusts the title as identity. A TRUNCATED
+    title is not an identity -- two units of one plan whose subjects differ
+    only past column 100 build the same title -- so the fallback must not
+    be taken there."""
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": "## Plan reference\n\nnone"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num is None and url is None
+
+
+def test_find_duplicate_pr_accepts_a_referenced_match_when_the_title_is_truncated(tmp_path, monkeypatch):
+    """Truncation only disables the referenceless fallback. This unit's own
+    untruncated reference line still identifies the PR positively."""
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_find_duplicate_pr_accepts_a_prefix_title_match_when_the_title_is_truncated(tmp_path, monkeypatch):
+    """Prefix fallback: a PR opened before `build_pr_title()` truncated
+    carries the full, untruncated subject as its recorded title -- the
+    truncated title is a prefix of that original, not an exact match. With
+    `identity=TRUNCATED` the guard must match on prefix plus a reference
+    line, not exact alone."""
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    truncated = "feat: shared title"
+    longer = truncated + " with extra words beyond the width limit"
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": longer, "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title=truncated, plan_name="myplan", unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_find_duplicate_pr_rejects_a_prefix_referenceless_match_when_the_title_is_truncated(tmp_path, monkeypatch):
+    """A TRUNCATED title is not an identity: a longer title that merely
+    shares the truncated prefix plus a referenceless body must not count as
+    a match, the same gate that `test_find_duplicate_pr_rejects_a_referenceless_match_when_the_title_is_truncated`
+    asserts for the exact-title case."""
+    truncated = "feat: shared title"
+    longer = truncated + " with extra words beyond the width limit"
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": longer, "url": "https://gh/pr/9",
+             "body": "## Plan reference\n\nnone"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title=truncated, plan_name="myplan", unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num is None and url is None
+
+
+
+
+def test_find_duplicate_pr_does_not_match_prefix_when_identity_is_unique(tmp_path, monkeypatch):
+    """Prefix branch is gated on `identity is TRUNCATED` (gh_pr.py:806).
+    A `UNIQUE` title that is a prefix of a longer open PR title must not
+    match, even with a correct `plan_unit_reference` line -- otherwise a short
+    subject like `fix: Update docs` would spuriously match
+    `fix: Update docs for v2` via `startswith` and suppress the current unit's
+    own PR creation."""
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    truncated_like = "feat: shared title"
+    longer = truncated_like + " with extra words beyond the width limit"
+    # "shared title" is short, so identity would be UNIQUE -- default.
+    assert gh_pr.title_identity("feat", "shared title") is gh_pr.TitleIdentity.UNIQUE
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": longer, "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title=truncated_like, plan_name="myplan", unit_index="1",
+        identity=gh_pr.TitleIdentity.UNIQUE,
+    )
+    assert num is None and url is None
+
+
+def test_find_duplicate_pr_matches_on_unit_index_alone_when_plan_name_is_unknown(tmp_path, monkeypatch):
+    """`orchestrate._process_unit()`'s `resume=False` path calls the ship
+    stage with `plan_name=None` while `unit.index` is still known -- the
+    only identity check available here is `body_has_reference_for_index()`:
+    a reference line for THIS unit index counts as a match regardless of
+    which plan name it carries."""
+    other_plan_reference = gh_pr.plan_unit_reference("otherplan", "1")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{other_plan_reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name=None, unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_find_duplicate_pr_rejects_a_different_units_index_when_plan_name_is_unknown(tmp_path, monkeypatch):
+    """Same call as above, but the candidate body names a DIFFERENT unit
+    index -- `body_has_reference_for_index()` must reject it, not accept
+    any plan-reference-shaped line as evidence of a match."""
+    other_index_reference = gh_pr.plan_unit_reference("myplan", "2")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{other_index_reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name=None, unit_index="1",
+        identity=gh_pr.TitleIdentity.TRUNCATED,
+    )
+    assert num is None and url is None
+
+
+def test_find_duplicate_pr_accepts_a_restart_bodys_reference_for_the_same_unit(tmp_path, monkeypatch):
+    """A `--restart` run's ship stage calls `create_pr()` with `plan_name=None`
+    (`orchestrate._process_unit()`), so `build_pr_body()` writes
+    `plan_unit_reference("none", unit.index)` under `## Plan reference` --
+    a real per-unit identity line, just under the `none` plan name instead
+    of this unit's actual plan. A LATER call that DOES know the real
+    `plan_name` must still recognize that PR as this unit's own: the exact
+    `reference` match fails (`none` != `myplan`), but the unit-index suffix
+    still identifies it, the same way `orchestrate._shipped_on_github()`
+    matches a merged PR written the same way."""
+    restart_reference = gh_pr.plan_unit_reference("none", "1")
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": f"## Plan reference\n\n{restart_reference}"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert num == 9 and url == "https://gh/pr/9"
+
+
+def test_title_identity_reports_whether_the_subject_survived_whole(tmp_path):
+    assert gh_pr.title_identity("feat", "add subtract()") is gh_pr.TitleIdentity.UNIQUE
+    overlong = " ".join(["word"] * 40)
+    assert gh_pr.title_identity("feat", overlong) is gh_pr.TitleIdentity.TRUNCATED
+
+
+def test_title_identity_ignores_text_the_builder_sanitizes_away(tmp_path):
+    """`build_pr_title()` strips a `#N` prefix and a trailing period run
+    before truncating -- text removed by sanitizing is not truncation."""
+    assert gh_pr.title_identity("feat", "#12 add subtract()...") is gh_pr.TitleIdentity.UNIQUE
+
+
 def test_list_merged_pr_titles_maps_title_to_number_and_url(tmp_path, monkeypatch):
     def _fake_run(cmd, workdir, **kw):
         assert cmd[:3] == ["gh", "pr", "list"]
         assert "--state" in cmd and "merged" in cmd
         return 0, (
-            '[{"number": 9, "title": "feat: add subtract()", "url": "https://gh/pr/9"},'
-            ' {"number": 11, "title": "fix: rounding error", "url": "https://gh/pr/11"}]'
+            '[{"number": 9, "title": "feat: add subtract()", "url": "https://gh/pr/9", "body": "b9"},'
+            ' {"number": 11, "title": "fix: rounding error", "url": "https://gh/pr/11", "body": "b11"}]'
         ), ""
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
     titles = gh_pr.list_merged_pr_titles(tmp_path)
     assert titles == {
-        "feat: add subtract()": (9, "https://gh/pr/9"),
-        "fix: rounding error": (11, "https://gh/pr/11"),
+        "feat: add subtract()": [(9, "https://gh/pr/9", "b9")],
+        "fix: rounding error": [(11, "https://gh/pr/11", "b11")],
+    }
+
+
+def test_list_merged_pr_titles_keeps_every_pr_sharing_a_truncated_title(tmp_path, monkeypatch):
+    """Two DIFFERENT units can build the SAME (truncated) title -- a dict
+    keyed by title alone must not let the second merged PR silently
+    overwrite the first."""
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, (
+            '[{"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9", "body": "b9"},'
+            ' {"number": 10, "title": "feat: shared title", "url": "https://gh/pr/10", "body": "b10"}]'
+        ), ""),
+    )
+    titles = gh_pr.list_merged_pr_titles(tmp_path)
+    assert titles == {
+        "feat: shared title": [(9, "https://gh/pr/9", "b9"), (10, "https://gh/pr/10", "b10")],
     }
 
 
@@ -384,6 +831,38 @@ def test_run_gh_pr_refuses_to_create_a_duplicate(tmp_path, monkeypatch):
     assert "duplicate" in result.reason
 
 
+def test_run_gh_pr_does_not_accept_a_referenceless_match_when_the_title_is_truncated(tmp_path, monkeypatch):
+    """ab1acb0: `run_gh_pr()` must pass `identity=title_identity(unit_type,
+    subject)` through to `find_duplicate_pr()`. Fixing `identity` to
+    `UNIQUE` regardless of this unit's own title would let a referenceless
+    body under a shared TRUNCATED title stand in for this unit's own
+    duplicate, so this unit's real PR would never get created."""
+    long_subject = " ".join(f"word{i}" for i in range(30))  # over 100 display columns
+    unit = PRUnit(index="1", title=long_subject, unit_type="feat", section="## PR 1\n\n- [ ] x\n")
+    assert gh_pr.title_identity("feat", long_subject) is gh_pr.TitleIdentity.TRUNCATED
+    title = gh_pr.build_pr_title("feat", long_subject)
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, json.dumps([
+                {"number": 9, "title": title, "url": "https://gh/pr/9",
+                 "body": "## Plan reference\n\nnone"},
+            ]), ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=unit, plan_name=None)
+    assert result.duplicate is False
+    assert result.passed
 
 
 def _stub_shell(monkeypatch, *, issue_out="https://github.com/o/r/issues/42\n"):
@@ -655,12 +1134,15 @@ def test_pr_body_plan_reference_names_no_path():
 
 
 def test_pr_body_plan_reference_is_none_with_no_plan_name():
-    """P8's own contract: a PR with no plan behind it writes `none` under
-    `## Plan reference`, never a bare unit reference that would read as a
-    plan citation with nothing actually named."""
-    from reasona.gh_pr import build_pr_body
-    body = build_pr_body(issue_num=1, plan_name=None, unit=_unit(), summary=None)
-    assert "## Plan reference\n\nnone" in body
+    """A PR with no plan behind it still carries a per-unit identity line
+    under `## Plan reference` -- `plan `none` -- PR <index>`, not a bare
+    `none` -- so `find_duplicate_pr()`/`_shipped_on_github()` can match it
+    against a TRUNCATED title via `body_has_reference_for_index()` instead
+    of losing identity entirely on a `--restart` run."""
+    from reasona.gh_pr import build_pr_body, plan_unit_reference
+    unit = _unit()
+    body = build_pr_body(issue_num=1, plan_name=None, unit=unit, summary=None)
+    assert f"## Plan reference\n\n{plan_unit_reference('none', unit.index)}" in body
 
 
 def test_issue_body_always_carries_all_three_sections():

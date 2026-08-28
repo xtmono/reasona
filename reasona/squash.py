@@ -57,8 +57,15 @@ _CLOSING_REF = re.compile(r"\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\s+#\d+", re.
 # this module tracks that change so one limit does not mean two things.
 _BODY_LINE_LIMIT = 100
 
+# Same budget and unit (display columns) as `_BODY_LINE_LIMIT` and
+# `gh_pr._TITLE_WIDTH_LIMIT` / `--title-limit 100` -- one number, not three.
+# The PR title path (`gh_pr.validate_pr_meta()` P10) already enforces it at
+# creation time; `squash.guard()` re-derives it here so the artifact that
+# actually lands on the default branch never exceeds it regardless of which
+# title source was used (LLM-derived vs deterministic fallback).
+_TITLE_WIDTH_LIMIT = 100
 
-def _display_width(s: str) -> int:
+def display_width(s: str) -> int:
     """Terminal columns -- East Asian Wide/Fullwidth glyphs occupy two."""
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
 
@@ -118,32 +125,32 @@ def _wrap(text: str, first: str = "- ", cont: str = "  ") -> list[str]:
     lines, never truncating -- dev-ralf squash_build.py `_wrap`. Truncation
     would silently drop what the line actually said."""
     out: list[str] = []
-    prefix, budget = first, _BODY_LINE_LIMIT - _display_width(first)
+    prefix, budget = first, _BODY_LINE_LIMIT - display_width(first)
     line = ""
     for word in text.split():
-        while _display_width(word) > budget:
+        while display_width(word) > budget:
             if line:
                 out.append(prefix + line)
-                prefix, budget = cont, _BODY_LINE_LIMIT - _display_width(cont)
+                prefix, budget = cont, _BODY_LINE_LIMIT - display_width(cont)
                 line = ""
                 continue
             head, used = "", 0
             for ch in word:
-                cw = _display_width(ch)
+                cw = display_width(ch)
                 if used + cw > budget:
                     break
                 head += ch
                 used += cw
             out.append(prefix + head)
             word = word[len(head):]
-            prefix, budget = cont, _BODY_LINE_LIMIT - _display_width(cont)
+            prefix, budget = cont, _BODY_LINE_LIMIT - display_width(cont)
         if not line:
             line = word
-        elif _display_width(line) + 1 + _display_width(word) <= budget:
+        elif display_width(line) + 1 + display_width(word) <= budget:
             line += " " + word
         else:
             out.append(prefix + line)
-            prefix, budget = cont, _BODY_LINE_LIMIT - _display_width(cont)
+            prefix, budget = cont, _BODY_LINE_LIMIT - display_width(cont)
             line = word
     if line:
         out.append(prefix + line)
@@ -198,15 +205,17 @@ def guard(msg: SquashMessage) -> list[str]:
             violations.append(f"T2: forbidden pattern in title: {pattern.pattern}")
     if _TRAILER_INLINE.search(msg.title):
         violations.append("T2: forbidden trailer in title")
+    if display_width(msg.title) > _TITLE_WIDTH_LIMIT:
+        violations.append(f"T3: title {display_width(msg.title)} columns > {_TITLE_WIDTH_LIMIT}: {msg.title[:40]!r}")
 
     if _CLOSING_REF.search(msg.body):
         violations.append("B1: body carries a closing reference (Closes/Fixes/Resolves #N)")
     if _TRAILER_INLINE.search(msg.body):
         violations.append("B2: forbidden trailer in body")
     for line in msg.body.splitlines():
-        if _display_width(line) > _BODY_LINE_LIMIT:
+        if display_width(line) > _BODY_LINE_LIMIT:
             violations.append(
-                f"B3: body line {_display_width(line)} columns > {_BODY_LINE_LIMIT}: {line[:40]!r}"
+                f"B3: body line {display_width(line)} columns > {_BODY_LINE_LIMIT}: {line[:40]!r}"
             )
             break
     # Numbered B7, not B4, to stay aligned with dev-ralf's own code list -- this

@@ -144,12 +144,42 @@ def _corpus_text(workdir: Path, plan_path: Path | None = None) -> str:
     return "\n".join(chunks)
 
 
+#: Splits a qualified/dotted name's final segment off from its qualifier --
+#: `"GhReviewResult.reason"` -> `("GhReviewResult", "reason")`. Handles both
+#: separators `_QUALIFIED_RE` accepts (`.` and `::`).
+_QUALIFIER_SPLIT_RE = re.compile(r"^(.+)[.:]([A-Za-z_][\w]*)$")
+
+
+def _qualified_name_present(name: str, corpus: str) -> bool:
+    """Fallback for a dotted/qualified name (`Class.attr`, `module::func`)
+    the plain substring check missed. Python code overwhelmingly reaches a
+    class's attribute through an INSTANCE (`result.reason`), never by
+    spelling out `ClassName.attr` verbatim -- a plan quoting the qualified
+    form for clarity (`` `GhReviewResult.reason` ``) then never matches,
+    even though both the class and the field genuinely exist. Treat the
+    name as present when its qualifier (`GhReviewResult`) appears anywhere
+    AND its bare final segment (`reason`) appears as its own word -- weaker
+    than an exact substring match, but still requires both halves of the
+    claim to show up somewhere, not just any word in the corpus.
+    """
+    m = _QUALIFIER_SPLIT_RE.match(name)
+    if m is None:
+        return False
+    qualifier, attr = m.group(1), m.group(2)
+    if qualifier not in corpus:
+        return False
+    return re.search(rf"\b{re.escape(attr)}\b", corpus) is not None
+
+
 def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = None) -> CompletenessReport:
     """Which backticked names a plan's units promised that the repo lacks.
 
     `units` is a list of `plan_compile.PRUnit`. Reports; never blocks. A
     name is "present" if it appears anywhere in the searchable corpus, by
-    ANY unit -- see the module docstring on why this is plan-level.
+    ANY unit -- see the module docstring on why this is plan-level. A
+    dotted/qualified name that fails the exact-substring check gets one
+    more chance via `_qualified_name_present()` before being reported
+    absent -- see that function's own docstring for why.
     """
     workdir = Path(workdir)
     resolved_plan = Path(plan_path).resolve() if plan_path is not None else None
@@ -158,7 +188,10 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     for unit in units:
         names = _candidate_names(unit.section or "")
         report.checked += len(names)
-        missing = sorted(n for n in names if n not in corpus)
+        missing = sorted(
+            n for n in names
+            if n not in corpus and not _qualified_name_present(n, corpus)
+        )
         if missing:
             report.absent[unit.index] = missing
     return report

@@ -308,9 +308,15 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # units touched beyond their declared `files:`. Reports only -- it can
     # neither block a merge (they already happened) nor change the exit
     # code, matching dev-ralf's own *Teardown & final report* (§3.14.7).
+    # Re-read `plan_file` from disk rather than reusing the `plan_text` read
+    # at the top of this call: a unit can amend its own manifest entry
+    # mid-run (e.g. to declare a file it turned out to need), and that
+    # amendment lands in the SAME plan file on `main` once the unit ships --
+    # scoring scope/completeness against the stale in-memory copy would flag
+    # a self-correction the run itself already recorded as a violation.
     try:
-        units = orchestrate.resolve_plan_units(plan_text, workdir)
-    except PlanError:
+        units = orchestrate.resolve_plan_units(_read_plan_file(args.plan_file), workdir)
+    except (PlanError, PlanFileNotFoundError):
         units = []
     print(
         plan_report.build(

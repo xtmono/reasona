@@ -164,6 +164,39 @@ def test_run_plan_no_ship_also_disables_merge(tmp_path, monkeypatch):
     assert seen == {"ship": False, "merge": False}
 
 
+def test_run_plan_teardown_reads_the_plan_file_a_unit_amended_mid_run(tmp_path, monkeypatch, capsys):
+    """A unit can amend its own manifest entry mid-run (e.g. to declare a
+    file it turned out to need) and land that amendment in the plan file
+    on disk before the run finishes. Teardown's completeness/scope report
+    must score against that CURRENT file, not the `plan_text` read at the
+    top of this call -- otherwise a unit's own legitimate self-correction
+    is reported as if it never happened."""
+    from reasona import orchestrate
+    from reasona.plan_report import CompletenessReport
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        # Simulate a unit amending the plan file DURING the run, after
+        # `plan_text` was already read at the top of `_cmd_run_plan()`.
+        plan.write_text(
+            "## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] `amended_mid_run`\n"
+        )
+        return _shipped_result()
+
+    def _fake_completeness(workdir, units, *, plan_path=None):
+        seen["sections"] = [u.section for u in units]
+        return CompletenessReport()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    monkeypatch.setattr("reasona.plan_report.completeness", _fake_completeness)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
+    assert rc == 0
+    assert any("amended_mid_run" in s for s in seen["sections"])
+
+
 def test_run_plan_from_pr_reaches_orchestrate(tmp_path, monkeypatch):
     from reasona import orchestrate
 

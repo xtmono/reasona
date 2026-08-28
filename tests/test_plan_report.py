@@ -43,6 +43,41 @@ def test_a_promised_file_path_counts_as_present_when_the_path_exists(tmp_path):
     assert plan_report.completeness(tmp_path, units).clean
 
 
+def test_a_qualified_attribute_reached_only_through_an_instance_is_not_reported(tmp_path):
+    """`ClassName.attr` almost never appears verbatim in Python source --
+    code reaches the field through an instance (`result.reason`). A plan
+    quoting the qualified form for clarity must not flag a field that
+    genuinely exists just because the dotted spelling itself is absent."""
+    (tmp_path / "src.py").write_text(
+        "class GhReviewResult:\n"
+        "    reason: str\n"
+        "\n"
+        "def f():\n"
+        "    result = GhReviewResult(passed=False, reason='x')\n"
+        "    return result.reason\n"
+    )
+    units = [_unit(section="A caller reading `GhReviewResult.reason` can tell them apart.")]
+    assert plan_report.completeness(tmp_path, units).clean
+
+
+def test_a_qualified_name_whose_attribute_genuinely_does_not_exist_is_still_reported(tmp_path):
+    """The fallback must not paper over a real absence -- only the
+    qualifier existing is not enough if the attribute itself is nowhere."""
+    (tmp_path / "src.py").write_text("class GhReviewResult:\n    passed: bool\n")
+    units = [_unit(section="See `GhReviewResult.reason`.")]
+    r = plan_report.completeness(tmp_path, units)
+    assert not r.clean
+    assert r.absent["1"] == ["GhReviewResult.reason"]
+
+
+def test_a_qualified_name_whose_qualifier_does_not_exist_is_still_reported(tmp_path):
+    (tmp_path / "src.py").write_text("reason = 'x'\n")
+    units = [_unit(section="See `GhReviewResult.reason`.")]
+    r = plan_report.completeness(tmp_path, units)
+    assert not r.clean
+    assert r.absent["1"] == ["GhReviewResult.reason"]
+
+
 def test_a_name_present_only_in_another_units_output_still_counts(tmp_path):
     """Plan-level, not per-PR: a plan legitimately names something a LATER
     unit builds, which is exactly why dev-ralf abandoned the per-PR variant

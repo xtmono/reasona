@@ -142,12 +142,13 @@ def test_comma_in_single_value_role_rejected_with_role_named(role):
         resolve(role, flag="claude:opus:high,codex:o1:max")
 
 
-def test_effort_segment_on_ocr_rejected_while_same_spec_without_it_resolves():
-    with pytest.raises(ModelSpecError):
-        resolve("dev", flag="ocr::high")
-    r = resolve("dev", flag="ocr")
+def test_effort_segment_on_ocr_resolves_since_ocr_grew_its_own_flag():
+    # `ocr review --effort` exists as of ocr v1.10.2; the spec grammar
+    # rejected the segment while HAS_EFFORT said otherwise.
+    r = resolve("dev", flag="ocr::high")
     assert r.adapter == "ocr"
     assert r.model == ""
+    assert r.effort == "high"
 
 
 def test_effort_segment_on_cursor_rejected_while_same_spec_without_it_resolves():

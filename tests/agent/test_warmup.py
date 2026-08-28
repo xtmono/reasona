@@ -161,7 +161,7 @@ def test_cursor_warm_returns_the_create_chat_id(tmp_path):
     )
     assert outcome.ok
     assert outcome.session_id == "cursor-chat-id-1"
-    assert spy.calls[0]["cmd"] == ["agent", "create-chat"]
+    assert spy.calls[0]["cmd"] == ["cursor-agent", "create-chat"]
 
 
 def test_cursor_warm_fails_on_a_nonzero_exit_instead_of_returning_the_error_text_as_an_id(tmp_path):

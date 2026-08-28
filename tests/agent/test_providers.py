@@ -11,7 +11,7 @@ from reasona.agent.providers.base import SessionNotSupportedError, UnknownProvid
 
 def test_registry_knows_every_target_tool():
     assert set(registry.names()) == {
-        "claude", "codex", "agy", "cursor", "opencode", "omp", "ocr",
+        "claude", "codex", "agy", "cursor", "opencode", "omp", "ocr", "muse",
     }
 
 
@@ -23,7 +23,7 @@ def test_registry_rejects_unknown_provider_name():
 # ---- argv construction: model/effort presence and absence ---------------
 
 
-@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp"])
+@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp", "muse"])
 def test_build_command_differs_with_and_without_model(name):
     provider = registry.get(name)
     bare = provider.build_command(prompt="do the thing")
@@ -40,6 +40,8 @@ def test_build_command_differs_with_and_without_model(name):
         ("opencode", "high"),
         ("agy", "high"),
         ("omp", "high"),
+        ("cursor", "high"),
+        ("muse", "high"),
     ],
 )
 def test_build_command_differs_with_and_without_effort(name, effort_value):
@@ -47,14 +49,6 @@ def test_build_command_differs_with_and_without_effort(name, effort_value):
     bare = provider.build_command(prompt="do the thing")
     with_effort = provider.build_command(prompt="do the thing", effort=effort_value)
     assert bare != with_effort
-
-
-@pytest.mark.parametrize("name", ["cursor"])
-def test_effort_is_ignored_by_tools_with_no_effort_concept(name):
-    provider = registry.get(name)
-    bare = provider.build_command(prompt="do the thing", workdir=".", timeout_seconds=600)
-    with_effort = provider.build_command(prompt="do the thing", effort="high", workdir=".", timeout_seconds=600)
-    assert bare == with_effort
 
 
 # ---- per-tool argv shape --------------------------------------------------
@@ -90,10 +84,47 @@ def test_opencode_argv_uses_variant_for_effort():
     assert "--variant" in cmd and "high" in cmd
 
 
-def test_cursor_binary_is_agent_not_cursor_agent():
+def test_cursor_binary_is_cursor_agent():
     cmd = registry.get("cursor").build_command(prompt="hi")
-    assert cmd[0] == "agent"
+    assert cmd[0] == "cursor-agent"
     assert "--force" in cmd and "--trust" in cmd
+
+
+def test_cursor_argv_appends_effort_as_a_model_suffix_not_its_own_flag():
+    cmd = registry.get("cursor").build_command(prompt="hi", model="claude-sonnet-5", effort="thinking-high")
+    assert "--reasoning-effort" not in cmd
+    assert "--effort" not in cmd
+    i = cmd.index("--model")
+    assert cmd[i + 1] == "claude-sonnet-5-thinking-high"
+
+
+def test_cursor_argv_uses_bare_effort_as_the_model_when_no_model_is_given():
+    cmd = registry.get("cursor").build_command(prompt="hi", effort="thinking-high")
+    i = cmd.index("--model")
+    assert cmd[i + 1] == "thinking-high"
+
+
+def test_muse_argv_uses_yolo_json_and_reasoning_effort_flag():
+    cmd = registry.get("muse").build_command(prompt="hi", model="m1", effort="high")
+    assert cmd[0] == "muse"
+    assert "--yolo" in cmd
+    assert "--json" in cmd
+    i = cmd.index("--reasoning-effort")
+    assert cmd[i + 1] == "high"
+    assert cmd[-1] == "hi"
+
+
+def test_muse_argv_carries_no_base_url_flag_when_env_var_is_unset(monkeypatch):
+    monkeypatch.delenv("MUSE_BASE_URL", raising=False)
+    cmd = registry.get("muse").build_command(prompt="hi")
+    assert "--base-url" not in cmd
+
+
+def test_muse_argv_carries_base_url_flag_only_when_env_var_is_set(monkeypatch):
+    monkeypatch.setenv("MUSE_BASE_URL", "https://muse.internal")
+    cmd = registry.get("muse").build_command(prompt="hi")
+    i = cmd.index("--base-url")
+    assert cmd[i + 1] == "https://muse.internal"
 
 
 def test_omp_argv_uses_thinking_for_effort():
@@ -182,15 +213,23 @@ def test_agy_and_cursor_extract_result_strip_done_marker_only():
     assert registry.get("cursor").extract_result(raw) == "plain text answer\nacross two lines"
 
 
+def test_muse_extract_result_reads_the_last_terminal_completed_event():
+    raw = "\n".join([
+        json.dumps({"payload_type": "run.reasoning", "payload": {"text": "thinking"}}),
+        json.dumps({"payload_type": "run.terminal.completed", "payload": {"text": "final answer"}}),
+    ])
+    assert registry.get("muse").extract_result(raw) == "final answer"
+
+
 # ---- result extraction: negative paths -------------------------------------
 
 
-@pytest.mark.parametrize("name", ["claude", "codex", "opencode", "omp", "ocr", "agy", "cursor"])
+@pytest.mark.parametrize("name", ["claude", "codex", "opencode", "omp", "ocr", "agy", "cursor", "muse"])
 def test_extract_result_on_empty_output_returns_empty_string(name):
     assert registry.get(name).extract_result("") == ""
 
 
-@pytest.mark.parametrize("name", ["claude", "codex"])
+@pytest.mark.parametrize("name", ["claude", "codex", "muse"])
 def test_extract_result_on_broken_json_returns_empty_string_not_an_exception(name):
     assert registry.get(name).extract_result("{not json at all") == ""
 
@@ -205,6 +244,18 @@ def test_plain_transcript_providers_expose_their_whole_log_as_diagnostic(name):
     # two failures -- so the default is to keep everything.
     raw = "starting\nERROR: out_of_credits\nthe answer\n=== REASONA-AGENT DONE 1 ==="
     assert registry.get(name).diagnostic_text(raw) == raw
+
+
+def test_muse_uses_the_default_diagnostic_text_pass_through():
+    # `muse`'s log is JSON lines like `claude`/`codex`, but this provider
+    # does not yet override `diagnostic_text` to split role- from
+    # tool-authored payloads -- the base class's verbatim pass-through
+    # applies, same as the plain-transcript providers above.
+    raw = "\n".join([
+        json.dumps({"payload_type": "run.reasoning", "payload": {"text": "out_of_credits"}}),
+        "=== REASONA-AGENT DONE 1 ===",
+    ])
+    assert registry.get("muse").diagnostic_text(raw) == raw
 
 
 def test_claude_diagnostic_text_drops_role_content_and_keeps_system_events():
@@ -340,7 +391,7 @@ def test_codex_diagnostic_text_drops_todo_list_and_web_search_payloads():
     assert "out_of_credits" in out
 
 
-@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp", "ocr"])
+@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp", "ocr", "muse"])
 def test_diagnostic_text_never_raises_on_empty_or_malformed_output(name):
     provider = registry.get(name)
     assert provider.diagnostic_text("") == ""
@@ -394,11 +445,12 @@ def test_supports_session_is_false_only_for_ocr():
     assert exempt == {"ocr"}
 
 
-def test_warmup_required_is_false_only_for_claude_and_ocr():
-    # `claude` generates its id locally; `ocr` has no session concept at
-    # all -- neither goes through a warmup dispatch to obtain one.
+def test_warmup_required_is_false_only_for_claude_ocr_and_muse():
+    # `claude` and `muse` both generate their id locally; `ocr` has no
+    # session concept at all -- none of the three goes through a warmup
+    # dispatch to obtain one.
     exempt = {n for n in registry.names() if not registry.get(n).warmup_required}
-    assert exempt == {"claude", "ocr"}
+    assert exempt == {"claude", "ocr", "muse"}
 
 
 # ---- session flags: cycle argv, one form per tool --------------------------
@@ -411,6 +463,7 @@ def test_warmup_required_is_false_only_for_claude_and_ocr():
         ("cursor", "--resume"),
         ("opencode", "--session"),
         ("omp", "--resume"),
+        ("muse", "--session-id"),
     ],
 )
 def test_cycle_argv_carries_session_in_its_own_flag(name, flag):
@@ -482,10 +535,11 @@ _SESSION_TOKENS = {
     "cursor": ["--resume", "sid-1"],
     "opencode": ["--session", "sid-1"],
     "omp": ["--resume", "sid-1"],
+    "muse": ["--session-id", "sid-1"],
 }
 
 
-@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp"])
+@pytest.mark.parametrize("name", ["claude", "codex", "agy", "cursor", "opencode", "omp", "muse"])
 def test_non_session_flags_are_unchanged_when_a_session_id_is_added(name):
     # This unit adds arguments to an argv; it must not change any existing
     # model/effort/approval-bypass/output-format flag, or their order.
@@ -541,12 +595,13 @@ def test_opencode_warmup_argv_carries_neither_session_nor_format_json():
 
 def test_cursor_warmup_argv_is_the_create_chat_command_not_a_prompt_dispatch():
     cmd = registry.get("cursor").build_warmup_command()
-    assert cmd == ["agent", "create-chat"]
+    assert cmd == ["cursor-agent", "create-chat"]
 
 
-@pytest.mark.parametrize("name", ["claude", "ocr"])
-def test_claude_and_ocr_have_no_warmup_dispatch(name):
-    # `claude` generates its id locally; `ocr` has no session concept at
-    # all -- neither goes through a warmup prompt dispatch.
+@pytest.mark.parametrize("name", ["claude", "ocr", "muse"])
+def test_claude_ocr_and_muse_have_no_warmup_dispatch(name):
+    # `claude` and `muse` generate their id locally; `ocr` has no session
+    # concept at all -- none of the three goes through a warmup prompt
+    # dispatch.
     with pytest.raises(NotImplementedError):
         registry.get(name).build_warmup_command(prompt="warmup")

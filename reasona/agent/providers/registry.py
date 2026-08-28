@@ -9,6 +9,7 @@ from .base import Provider, UnknownProviderError
 from .claude import ClaudeProvider
 from .codex import CodexProvider
 from .cursor import CursorProvider
+from .muse import MuseProvider
 from .ocr import OcrProvider
 from .omp import OmpProvider
 from .opencode import OpencodeProvider
@@ -23,6 +24,7 @@ _PROVIDERS: dict[str, Provider] = {
         OpencodeProvider(),
         OmpProvider(),
         OcrProvider(),
+        MuseProvider(),
     )
 }
 

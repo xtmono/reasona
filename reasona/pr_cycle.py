@@ -384,11 +384,11 @@ def _warmup_targets(
     this project).
 
     Filtered to `provider.warmup_required` targets only: a provider with
-    `warmup_required = False` (`claude`; also `ocr`, via its own
+    `warmup_required = False` (`claude`, `muse`; also `ocr`, via its own
     `supports_session = False`) has no THROWAWAY warmup dispatch to run
     ahead of time -- `warmup.warm()` either mints a local id instantly
-    (`claude`) or never gets called at all (`ocr`, `resolve_session()`'s own
-    exemption). Pre-resolving one of these anyway would consume
+    (`claude`, `muse`) or never gets called at all (`ocr`, `resolve_session()`'s
+    own exemption). Pre-resolving one of these anyway would consume
     `resolve_session()`'s ONE-TIME create-vs-continue decision
     (`SessionResolution.new_session`) on a call whose result is then
     discarded -- the REAL first dispatch of that role would then

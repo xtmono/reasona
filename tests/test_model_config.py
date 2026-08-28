@@ -151,12 +151,13 @@ def test_effort_segment_on_ocr_resolves_since_ocr_grew_its_own_flag():
     assert r.effort == "high"
 
 
-def test_effort_segment_on_cursor_rejected_while_same_spec_without_it_resolves():
-    with pytest.raises(ModelSpecError):
-        resolve("dev", flag="cursor::max")
-    r = resolve("dev", flag="cursor")
+def test_effort_segment_on_cursor_resolves_since_cursor_takes_it_as_a_model_suffix():
+    # `cursor-agent` has no dedicated effort flag -- the value is appended to
+    # `--model` instead (`agent/providers/cursor.py`) -- but the spec
+    # grammar still accepts it, same as any other agent's effort segment.
+    r = resolve("dev", flag="cursor::max")
     assert r.adapter == "cursor"
-    assert r.model == ""
+    assert r.effort == "max"
 
 
 # -- review/recheck list resolution --------------------------------------

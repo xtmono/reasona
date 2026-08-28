@@ -37,14 +37,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-#: The seven agents this driver can actually dispatch
+#: The eight agents this driver can actually dispatch
 #: (`reasona/agent/providers/registry.py`). `internal` -- dev-ralf's and
 #: plan-ralf's own dispatch type 0, a nested subagent through the `Agent`
 #: tool -- is deliberately absent: a Python driver has no `Agent` tool to
 #: build one on, so `parse_spec` rejects it with its own sentence below
 #: rather than folding it into this set.
 AGENT_NAMES: frozenset[str] = frozenset(
-    {"claude", "codex", "agy", "cursor", "opencode", "omp", "ocr"}
+    {"claude", "codex", "agy", "cursor", "opencode", "omp", "ocr", "muse"}
 )
 
 #: Per-agent: does this tool have an effort parameter at all? A boolean, not
@@ -57,7 +57,9 @@ AGENT_NAMES: frozenset[str] = frozenset(
 #: structural fact instead, worth restating here even though the providers
 #: already encode it in their own `build_command()` -- this module cannot
 #: import `reasona.agent.providers` without inverting the package
-#: layering (see the module docstring). `cursor` has none; the other six do.
+#: layering (see the module docstring). Every agent currently has one --
+#: `cursor` takes it as a `--model` suffix rather than its own flag, but the
+#: value still reaches the argv, so it counts as `True` here too.
 #: Pinned by a test that drives every provider with a non-empty effort and
 #: asserts this table agrees with whether the value reached the argv, so the
 #: two cannot silently drift apart.
@@ -65,10 +67,11 @@ HAS_EFFORT: dict[str, bool] = {
     "claude": True,
     "codex": True,
     "agy": True,
-    "cursor": False,
+    "cursor": True,
     "opencode": True,
     "omp": True,
     "ocr": True,
+    "muse": True,
 }
 
 

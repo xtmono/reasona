@@ -482,11 +482,13 @@ def resolve_session(
 
     A missing (or mismatched) entry is warmed through `warm_fn`
     (`warmup.warm` by default, which itself returns a locally generated id
-    with no dispatch at all for `claude` -- `provider.warmup_required` is
-    `False`), and the result is saved before being handed back.
-    `new_session` is `True` only then, and only for `claude`: the one tool
-    whose `build_command` distinguishes creating a conversation from
-    resuming one.
+    with no dispatch at all for `claude`/`muse` -- `provider.warmup_required`
+    is `False`), and the result is saved before being handed back.
+    `new_session` is `True` only then, and in practice only matters for
+    `claude`: the one tool whose `build_command` distinguishes creating a
+    conversation from resuming one (`muse` also gets `new_session=True` here,
+    but its `build_command` has no such parameter -- the same `--session-id`
+    flag serves both, so the value is simply unused).
 
     A warmup failure is returned UNCHANGED as the `WarmupOutcome` `warm_fn`
     produced -- never classified as one of `DispatchKind`'s three dispatch

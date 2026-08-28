@@ -1,10 +1,19 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from reasona import final_phase, gh_pr, squash
 from reasona.plan_compile import PRUnit
+
+def guard_title_ok(title: str) -> bool:
+    """`squash.guard()`'s own verdict on a title -- the builder and both
+    validators here must agree with it, since `final_phase` hands this very
+    string to `squash.build()` as the squash subject."""
+    codes = squash.guard(squash.SquashMessage(title=title, body=""))
+    return not any(c.startswith("T") for c in codes)
+
 
 UNIT = PRUnit(
     index="1", title="add subtract()", unit_type="feat",
@@ -47,6 +56,17 @@ def test_build_pr_title_leaves_a_title_already_under_the_limit_unchanged():
     title = gh_pr.build_pr_title("feat", "add subtract()")
     assert title == "feat: add subtract()"
     assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+
+
+def test_build_pr_title_collapses_whitespace_in_a_subject_under_the_limit():
+    """The truncation path already normalizes whitespace (`subject.split()`);
+    the under-budget early return must produce the same SHAPE, or a subject
+    carrying a newline reaches `squash.guard()` as a `T1` the builder was
+    supposed to make impossible."""
+    title = gh_pr.build_pr_title("feat", "add subtract()\n(chosen from the diff)")
+    assert title == "feat: add subtract() (chosen from the diff)"
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+    assert guard_title_ok(title)
 
 
 def test_build_pr_title_truncates_an_overlong_subject_at_a_word_boundary():
@@ -175,6 +195,21 @@ def test_build_pr_title_strips_a_period_run_subject_to_empty():
 def test_title_from_summary_splits_and_sanitizes_the_llm_title():
     summary = {"changes": "x", "why": "y", "test": "z", "title": "fix: correct the thing."}
     assert gh_pr._title_from_summary(summary) == "fix: correct the thing"  # trailing period stripped
+
+
+def test_title_from_summary_normalizes_a_multi_line_llm_title():
+    """HIGH finding: `_parse_pr_summary()` keeps everything between `TITLE:`
+    and the next label, so a model that adds a line under `TITLE:` leaves a
+    newline in the subject. Under the width limit that title used to pass
+    both `validate_pr_meta()` and `validate_issue_meta()` untouched and only
+    fail later, as `squash.guard()`'s `T1`, where `build_squash_message()`
+    silently falls back to the plan's title instead of the PR's own."""
+    raw = "feat: rayon 워크스페이스 의존성 추가\n(diff 기준으로 고른 제목)"
+    title = gh_pr._title_from_summary({"title": raw, "changes": "c", "why": "w", "test": "t"})
+    assert title == "feat: rayon 워크스페이스 의존성 추가 (diff 기준으로 고른 제목)"
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == []
+    assert gh_pr.validate_issue_meta(title=title, body=_valid_issue_body()) == []
+    assert guard_title_ok(title)
 
 
 def test_title_from_summary_none_when_summary_has_no_title():
@@ -326,6 +361,13 @@ def _valid_body(issue_num=1):
     return "## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n"
 
 
+def _clean_pr_body(issue_num):
+    """Like `_valid_body()`, but with a `Closes #N` that actually matches
+    `issue_num` -- for stubbing `gh pr view`'s response against whatever
+    issue number a given test's `run_gh_pr()` call produces."""
+    return f"## Changes\nx\n\n## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #{issue_num}\n"
+
+
 def test_validate_pr_meta_clean_title_and_body():
     assert gh_pr.validate_pr_meta(title="feat: add subtract()", body=_valid_body(), issue_num=1) == []
 
@@ -338,6 +380,15 @@ def test_validate_pr_meta_p1_hash_prefix():
 def test_validate_pr_meta_p2_not_conventional_commits():
     v = gh_pr.validate_pr_meta(title="add subtract()", body=_valid_body(), issue_num=1)
     assert "P2" in v
+
+
+def test_validate_pr_meta_p2_multi_line_title():
+    """A title read back from `gh pr view` never went through
+    `build_pr_title()` -- `P2` must reject the shape `squash.guard()`
+    rejects as `T1`, not just the head of the line."""
+    title = "feat: add subtract()\n(second line)"
+    assert gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1) == ["P2"]
+    assert not guard_title_ok(title)
 
 
 def test_validate_pr_meta_p3_trailing_period():
@@ -354,6 +405,21 @@ def test_validate_pr_meta_p4_missing_closes():
 def test_validate_pr_meta_p4_closes_the_wrong_issue():
     v = gh_pr.validate_pr_meta(title="feat: x", body=_valid_body(), issue_num=99)
     assert "P4" in v
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("## Why we need this\ny\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n", ["P5"]),
+        ("## Changes\nx\n\n## Test\nz\n\n## Plan reference\nnone\n\nCloses #1\n", ["P6"]),
+        ("## Changes\nx\n\n## Why we need this\ny\n\n## Plan reference\nnone\n\nCloses #1\n", ["P7"]),
+    ],
+)
+def test_validate_pr_meta_flags_each_missing_section_alone(body, expected):
+    """Same independence P5-P7 are written to have: one body per code, missing
+    only that code's own section, so a body missing all three cannot hide two
+    of the three regexes reading the same heading."""
+    assert gh_pr.validate_pr_meta(title="feat: x", body=body, issue_num=1) == expected
 
 
 def test_validate_pr_meta_p5_p6_p7_missing_sections():
@@ -411,6 +477,12 @@ def test_validate_pr_meta_p10_never_fires_on_a_builder_produced_title():
         assert "P10" not in gh_pr.validate_pr_meta(title=title, body=_valid_body(), issue_num=1)
 
 
+# --- validate_issue_meta (I2-I4) helper, reused across `run_gh_pr()` tests -----
+
+def _valid_issue_body():
+    return "## 배경\nb\n\n## 변경 사항\nc\n\n## 검증\nt\n"
+
+
 # --- create_issue / rename_branch_for_pr (mocked subprocess) ------------------
 
 def test_create_issue_parses_the_issue_number(tmp_path, monkeypatch):
@@ -442,10 +514,22 @@ def test_rename_branch_for_pr_builds_the_issue_slug(tmp_path, monkeypatch):
     assert calls == [["git", "branch", "-m", branch]]
 
 
-# --- repair_pr ------------------------------------------------------------------
+# --- repair_pr / repair_issue re-validate the actual `gh ... view` state,
+# not the local title/body strings they were called with -- see
+# `gh_pr._view_meta()`'s own docstring for why. `_view_json()` stubs that
+# `gh <kind> view` call's JSON output.
+
+def _view_json(title, body):
+    return json.dumps({"title": title, "body": body})
+
 
 def test_repair_pr_succeeds_immediately_when_the_edit_is_clean(tmp_path, monkeypatch):
-    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (0, "", ""))
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", _valid_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
     ok, reason = gh_pr.repair_pr(
         tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
     )
@@ -453,7 +537,12 @@ def test_repair_pr_succeeds_immediately_when_the_edit_is_clean(tmp_path, monkeyp
 
 
 def test_repair_pr_gives_up_after_max_attempts(tmp_path, monkeypatch):
-    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (0, "", ""))
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("not-conventional", ""), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
     ok, reason = gh_pr.repair_pr(
         tmp_path, pr_url="https://gh/pr/1", title="not-conventional", body="", issue_num=1, max_attempts=2,
     )
@@ -466,6 +555,277 @@ def test_repair_pr_reports_a_gh_edit_failure_immediately(tmp_path, monkeypatch):
         tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
     )
     assert not ok and "not authenticated" in reason
+
+
+def test_repair_pr_reports_a_gh_view_failure_after_a_clean_edit(tmp_path, monkeypatch):
+    """The edit itself can exit `0` while the actual PR state is still
+    unconfirmed (e.g. `gh pr view` cannot reach GitHub) -- that must not be
+    read as "repaired" just because the edit call succeeded."""
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 1, "", "rate limited"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+    )
+    assert not ok and "rate limited" in reason
+
+
+def test_repair_pr_spends_the_remaining_budget_after_a_transient_view_failure(tmp_path, monkeypatch):
+    """A confirmation read that fails once (rate limit, network blip) says
+    nothing about whether `gh pr edit` landed -- the attempt budget exists
+    to absorb exactly that, so the loop must retry instead of blocking the
+    whole unit on one bad read."""
+    views = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            views.append(cmd)
+            if len(views) == 1:
+                return 1, "", "API rate limit exceeded"
+            return 0, _view_json("feat: x", _valid_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+    )
+    assert ok and "2 attempt" in reason
+
+
+def test_repair_pr_consumes_every_attempt_when_the_view_keeps_failing(tmp_path, monkeypatch):
+    """Only after the budget is exhausted is an unconfirmable repair
+    reported as blocked, and the reason carries the last read's failure."""
+    views = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            views.append(cmd)
+            return 1, "", "rate limited"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+    )
+    assert not ok and "rate limited" in reason
+    assert len(views) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+
+
+def test_run_gh_pr_passes_through_a_transient_view_failure_during_repair(tmp_path, monkeypatch):
+    """The unit is not blocked by one unreadable confirmation: the second
+    `gh pr view` inside `repair_pr()` confirms the edit landed, so
+    `run_gh_pr()` reports the PR as created."""
+    views = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            views.append(cmd)
+            if len(views) == 1:
+                # Post-create detection read: reports a violation.
+                return 0, _view_json("not-conventional", ""), ""
+            if len(views) == 2:
+                # First confirmation read inside repair_pr() -- transient.
+                return 1, "", "API rate limit exceeded"
+            return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed is True
+    assert result.pr_url == "https://github.com/o/r/pull/7"
+
+
+# --- repair_issue -----------------------------------------------------------------
+
+def test_repair_issue_succeeds_immediately_when_the_edit_is_clean(tmp_path, monkeypatch):
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert ok and "1 attempt" in reason
+
+
+def test_repair_issue_gives_up_after_max_attempts(tmp_path, monkeypatch):
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("not-conventional", ""), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(
+        tmp_path, issue_num=42, title="not-conventional", body="", max_attempts=2,
+    )
+    assert not ok and "2 repair attempt(s)" in reason
+
+
+def test_repair_issue_reports_a_gh_edit_failure_immediately(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert not ok and "not authenticated" in reason
+
+
+def test_repair_issue_reports_a_gh_view_failure_after_a_clean_edit(tmp_path, monkeypatch):
+    """Mirrors `test_repair_pr_reports_a_gh_view_failure_after_a_clean_edit`
+    -- the same contract applies to the issue side of the same bug."""
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 1, "", "rate limited"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert not ok and "rate limited" in reason
+
+
+def test_repair_issue_spends_the_remaining_budget_after_a_transient_view_failure(tmp_path, monkeypatch):
+    """Same contract as `repair_pr()`: one unreadable confirmation consumes
+    an attempt, it does not end the loop."""
+    views = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            views.append(cmd)
+            if len(views) == 1:
+                return 1, "", "API rate limit exceeded"
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert ok and "2 attempt" in reason
+
+
+def test_repair_issue_consumes_every_attempt_when_the_view_keeps_failing(tmp_path, monkeypatch):
+    views = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            views.append(cmd)
+            return 1, "", "rate limited"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert not ok and "rate limited" in reason
+    assert len(views) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+
+
+def test_repair_issue_calls_gh_issue_edit_with_the_issue_number(tmp_path, monkeypatch):
+    calls = []
+
+    def _fake_run(cmd, workdir, **kw):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert calls[0] == ["gh", "issue", "edit", "42", "--title", "feat: x", "--body", _valid_issue_body()]
+
+
+def test_repair_issue_revalidates_the_actual_post_edit_issue_state(tmp_path, monkeypatch):
+    """HIGH finding: re-validation must target what `gh issue view` reports
+    after the edit, not the local `title`/`body` strings `repair_issue()`
+    was called with -- those never change between attempts, so validating
+    them instead of the real state would make every attempt after the
+    first dead weight regardless of what actually happened on GitHub's
+    side."""
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "view"]:
+            # The edit was called with a violating (empty) title/body, but
+            # the actual issue is reported clean (e.g. a concurrent fix
+            # landed first) -- repair_issue() must trust THIS, not the
+            # stale local strings.
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="", body="")
+    assert ok and "1 attempt" in reason
+
+
+def test_repair_issue_default_attempt_budget_matches_max_pr_repair_attempts(tmp_path, monkeypatch):
+    """No `max_attempts` override -- `repair_issue()` reuses
+    `MAX_PR_REPAIR_ATTEMPTS`, the same constant `repair_pr()` uses, as one
+    shared repair-attempt budget rather than a second one of its own."""
+    edit_calls = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            edit_calls.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=_valid_issue_body())
+    assert not ok
+    assert len(edit_calls) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+
+
+def test_repair_issue_and_repair_pr_have_independent_attempt_budgets_in_one_run(tmp_path, monkeypatch):
+    """MEDIUM finding: within ONE `run_gh_pr()` call, an issue-meta
+    violation that exhausts `repair_issue()`'s whole budget must not leave
+    `repair_pr()` with a smaller budget of its own for the same unit --
+    each spends the full `MAX_PR_REPAIR_ATTEMPTS`, independently."""
+    issue_edits, pr_edits = [], []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            issue_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            pr_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", _valid_body()), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
+    monkeypatch.setattr(gh_pr, "validate_pr_meta", lambda *, title, body, issue_num: ["P1"])
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert len(issue_edits) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+    assert len(pr_edits) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+    assert result.passed is False
+    assert "pr-meta violation" in result.reason
 
 
 # --- find_duplicate_pr (DUP-WORKER guard) ----------------------------------------
@@ -852,6 +1212,10 @@ def test_run_gh_pr_does_not_accept_a_referenceless_match_when_the_title_is_trunc
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
+        if cmd[:3] in (["gh", "issue", "view"], ["gh", "pr", "view"]):
+            # Not stubbed with real content -- `_view_meta()` falls back to
+            # the local, deterministically clean title/body either way.
+            return 1, "", "not stubbed"
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
@@ -866,11 +1230,21 @@ def test_run_gh_pr_does_not_accept_a_referenceless_match_when_the_title_is_trunc
 
 
 def _stub_shell(monkeypatch, *, issue_out="https://github.com/o/r/issues/42\n"):
+    issue_num = int(re.search(r"/issues/(\d+)", issue_out).group(1))
+
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, issue_out, ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            # run_gh_pr() detects I1-I4 against the issue's actual `gh issue
+            # view` state -- a clean one so the common-case tests using this
+            # stub never trip `repair_issue()`.
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            # Same for P1-P10 against the PR's actual `gh pr view` state.
+            return 0, _view_json("feat: x", _clean_pr_body(issue_num)), ""
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -1009,6 +1383,8 @@ def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):
             return 0, "[]", ""
         if cmd[:3] == ["gh", "issue", "create"]:
             pytest.fail("must not create a second issue -- one is already known")
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", _clean_pr_body(99)), ""
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -1054,10 +1430,14 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
             return 0, "[]", ""
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] == ["gh", "pr", "edit"]:
             return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: add subtract()", _valid_body()), ""
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run_with_edit)
@@ -1066,48 +1446,227 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
     assert result.passed
 
 
-def test_run_gh_pr_repairs_a_broken_issue_body_and_still_passes(tmp_path, monkeypatch):
-    """`build_issue_body()` is deterministic and should not normally violate
-    I2-I4, but if `validate_issue_meta()` ever reports one (a `gh` mangling
-    the body in flight, say), `repair_issue()` should push a corrected
-    version rather than failing the unit outright -- the issue-body
-    analogue of the PR-body repair test above. `validate_issue_meta()` is
-    faked rather than `build_issue_body()`, matching that test's own
-    reasoning: a genuinely wrong body can't be fixed by re-pushing the
-    SAME wrong body, so this exercises the wiring (repair is attempted,
-    and a repair that succeeds lets the unit pass), not content recovery."""
-    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/7", "PR created"))
-
-    checks = []
-
-    def _fake_validate(*, body):
-        checks.append(1)
-        return ["I2"] if len(checks) == 1 else []
-
-    monkeypatch.setattr(gh_pr, "validate_issue_meta", _fake_validate)
-
-    edits = []
-    calls = []
+def test_run_gh_pr_detects_pr_violations_from_the_actual_gh_state_and_repairs_them(tmp_path, monkeypatch):
+    """Sibling of `test_run_gh_pr_detects_issue_violations_from_the_actual_gh_state_and_repairs_them`
+    for the PR side of the same bug: detection happens against `gh pr
+    view`'s actual title/body, not the local `title`/`body` just handed to
+    `create_pr()`. Simulates the freshly created PR missing `Closes #N`
+    (e.g. GitHub's own PR template stripped it) even though the locally
+    built body carries it -- `repair_pr()` must still fire and converge
+    once its `gh pr edit` actually lands the correct body."""
+    pr_edits = []
+    view_calls = []
+    expected_body = gh_pr.build_pr_body(issue_num=42, plan_name="", unit=UNIT, summary=None)
 
     def _fake_run(cmd, workdir, **kw):
-        calls.append(cmd)
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            pr_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            view_calls.append(cmd)
+            if len(view_calls) == 1:
+                # The actual PR, right after creation, is missing `Closes
+                # #N` entirely -- as if GitHub's PR template overrode it.
+                return 0, _view_json("feat: add subtract()", "## Changes\nx\n"), ""
+            # After `repair_pr()`'s `gh pr edit` with the clean local body,
+            # the actual PR now matches it.
+            return 0, _view_json("feat: add subtract()", expected_body), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    assert len(pr_edits) == 1
+    assert pr_edits[0][pr_edits[0].index("--body") + 1] == expected_body
+    assert "pr-meta violation" not in result.reason
+
+
+# --- run_gh_pr x validate_issue_meta / repair_issue ----------------------------
+
+def test_run_gh_pr_never_calls_gh_issue_edit_when_the_issue_is_clean(tmp_path, monkeypatch):
+    """The common case: `create_issue()`'s own output already satisfies all
+    three `I2`-`I4` checks, so `validate_issue_meta()` finds nothing and
+    `repair_issue()` is never invoked."""
+    issue_edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", _valid_issue_body()), ""
         if cmd[:3] == ["gh", "issue", "edit"]:
-            edits.append(1)
+            issue_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
 
     result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
     assert result.passed
-    assert edits == [1]
-    assert any(c[:3] == ["gh", "issue", "edit"] for c in calls)
+    assert issue_edits == []
+
+
+def test_run_gh_pr_detects_issue_violations_from_the_actual_gh_state_and_repairs_them(tmp_path, monkeypatch):
+    """HIGH finding: detection happens against `gh issue view`'s actual
+    title/body, not the local `issue_title`/`issue_body` `create_issue()`
+    was called with. Simulates GitHub's own issue template altering the
+    body on creation -- the locally built body is clean, but the actual
+    issue is not, so `repair_issue()` must still fire, and it must be
+    called with the correctly-built local strings (never the corrupted
+    actual ones) -- see `_view_meta()`'s docstring on why re-sending the
+    same broken value back would never converge."""
+    issue_edits = []
+    view_calls = []
+    expected_body = gh_pr.build_issue_body(plan_name="", unit=UNIT, summary=None)
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            view_calls.append(cmd)
+            if len(view_calls) == 1:
+                # The actual issue, right after creation, carries none of
+                # the three headings -- as if GitHub's template overrode
+                # the `--body` this pipeline sent.
+                return 0, _view_json("feat: add subtract()", "no headings at all"), ""
+            # After `repair_issue()`'s `gh issue edit` with the clean local
+            # body, the actual issue now matches it -- the repair genuinely
+            # took effect, not merely re-confirmed the same broken value.
+            return 0, _view_json("feat: add subtract()", expected_body), ""
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            issue_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    assert len(issue_edits) == 1
+    assert issue_edits[0][issue_edits[0].index("--body") + 1] == expected_body
+    assert "issue-meta" not in result.reason
+
+
+def test_run_gh_pr_repairs_an_issue_violation_and_still_creates_the_pr(tmp_path, monkeypatch):
+    """A violation on the freshly created issue's own title/body does not
+    block branch rename / PR creation -- `repair_issue()` pushes a fix via
+    `gh issue edit` and the run continues exactly as if the issue had been
+    clean. The PR's own title/body, built separately, are untouched."""
+    seen = {}
+
+    def _fake_create_pr(workdir, *, title, body, head, base, known_pr_url):
+        seen["title"], seen["body"] = title, body
+        return "https://github.com/o/r/pull/7", "PR created"
+
+    issue_edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            issue_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(final_phase, "create_pr", _fake_create_pr)
+
+    calls = []
+
+    def _fake_validate_issue(*, title, body):
+        # First call (post-create) reports a violation; repair_issue()'s
+        # internal re-check (second call) reports clean.
+        calls.append(1)
+        return ["I2"] if len(calls) == 1 else []
+
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", _fake_validate_issue)
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    assert result.pr_url == "https://github.com/o/r/pull/7"
+    assert len(issue_edits) == 1
+    assert "issue-meta" not in result.reason
+    assert seen["title"] == "feat: add subtract()"
+    assert "## Changes" in seen["body"]
+    assert "## 배경" not in seen["body"]
+
+
+def test_run_gh_pr_records_a_persisting_issue_violation_without_blocking(tmp_path, monkeypatch):
+    """`repair_issue()` exhausting every attempt does not fail the unit on
+    its own -- the PR is still created, `GhPrResult.passed` stays `True`,
+    and the violation is only recorded in `GhPrResult.reason`."""
+    issue_edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:3] == ["gh", "issue", "edit"]:
+            issue_edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(gh_pr, "validate_issue_meta", lambda *, title, body: ["I2"])
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    assert result.pr_url == "https://github.com/o/r/pull/7"
+    assert len(issue_edits) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+    assert "issue-meta violation persisted" in result.reason
+    assert "I2" in result.reason
 
 
 def _unit():
@@ -1172,43 +1731,71 @@ def test_issue_body_demotes_headings_in_injected_prose():
     assert "### PR 2" in lines
 
 
-# --- validate_issue_meta (I2-I4) / repair_issue --------------------------------
+# --- validate_issue_meta (I1-I4) / repair_issue --------------------------------
 
 def test_validate_issue_meta_clean_body():
     from reasona.gh_pr import build_issue_body
     body = build_issue_body(plan_name="p", unit=_unit(), summary=None)
-    assert gh_pr.validate_issue_meta(body=body) == []
+    assert gh_pr.validate_issue_meta(title="feat: x", body=body) == []
 
 
-def test_validate_issue_meta_missing_sections():
-    v = gh_pr.validate_issue_meta(body="## 배경\nx\n")
-    assert {"I3", "I4"} <= set(v)
-    assert "I2" not in v
+def test_validate_issue_meta_i1_collapses_every_title_shape_rule_into_one_code():
+    """I1 reuses P1-P3+P10's own regexes, collapsed into one code -- any one
+    of a `#N` prefix, a non-conventional-commit type, a multi-line title, a
+    trailing period, or an oversized title must all surface as `I1`, never
+    a title-specific code of their own."""
+    for bad_title in (
+        "#42 feat: x", "not-conventional", "feat: x\n(second line)", "feat: x.",
+        "feat: " + " ".join(f"word{i}" for i in range(30)),
+    ):
+        assert gh_pr.validate_issue_meta(title=bad_title, body=_valid_issue_body()) == ["I1"]
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("## 변경 사항\nc\n\n## 검증\nt\n", ["I2"]),
+        ("## 배경\nb\n\n## 검증\nt\n", ["I3"]),
+        ("## 배경\nb\n\n## 변경 사항\nc\n", ["I4"]),
+    ],
+)
+def test_validate_issue_meta_flags_each_missing_section_alone(body, expected):
+    """I2/I3/I4 each read a different heading, so each needs a body omitting
+    exactly that one. A body missing two sections at once passes just as well
+    with two of the three regexes swapped, which is what the plan means by
+    flagging each of `I1`-`I4` independently."""
+    assert gh_pr.validate_issue_meta(title="feat: x", body=body) == expected
 
 
 def test_validate_issue_meta_all_missing():
-    assert set(gh_pr.validate_issue_meta(body="nothing here")) == {"I2", "I3", "I4"}
+    assert set(gh_pr.validate_issue_meta(title="feat: x", body="nothing here")) == {"I2", "I3", "I4"}
 
 
-def test_repair_issue_pushes_the_corrected_body(tmp_path, monkeypatch):
+def test_repair_issue_pushes_the_corrected_title_and_body(tmp_path, monkeypatch):
     calls = []
+    clean_body = "## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n"
 
     def _fake_run(cmd, workdir, **kw):
         calls.append(cmd)
         if cmd[:3] == ["gh", "issue", "edit"]:
             return 0, "", ""
+        if cmd[:3] == ["gh", "issue", "view"]:
+            return 0, _view_json("feat: x", clean_body), ""
         raise AssertionError(f"unexpected shell call: {cmd}")
 
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
-    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n")
+    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, title="feat: x", body=clean_body)
     assert ok, reason
     assert calls[0][:3] == ["gh", "issue", "edit"]
     assert "42" in calls[0]
+    assert "--title" in calls[0]
 
 
 def test_repair_issue_reports_gh_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "gh: not authenticated"))
-    ok, reason = gh_pr.repair_issue(tmp_path, issue_num=42, body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n")
+    ok, reason = gh_pr.repair_issue(
+        tmp_path, issue_num=42, title="feat: x", body="## 배경\nx\n\n## 변경 사항\ny\n\n## 검증\nz\n",
+    )
     assert not ok
     assert "not authenticated" in reason
 

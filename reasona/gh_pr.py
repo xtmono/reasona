@@ -39,6 +39,24 @@ be vanishingly rare. `validate_pr_meta()` re-derives the same P1-P7 checks
 `gh pr create` again) up to `MAX_PR_REPAIR_ATTEMPTS` times before the unit
 is reported `blocked` -- not `failed`: a PR-metadata violation is not a
 judgment about the code's quality.
+
+**The issue gets the same independent re-check, but a softer outcome.**
+`validate_issue_meta()` re-derives `I1`-`I4` against the issue's own
+title/body right after `create_issue()` succeeds (`I1` reuses the exact
+`P1`-`P3`+`P10` rules, collapsed into one code -- an issue title and a PR
+title are, in this pipeline, the exact same string), and `repair_issue()`
+pushes a fix via `gh issue edit` the same bounded way `repair_pr()` does for
+the PR. A violation that survives every repair attempt is recorded in
+`GhPrResult.reason`, never `blocked` -- the PR itself is still worth
+creating even with an imperfect issue.
+
+**Both re-checks validate the OBJECT'S ACTUAL STATE (`gh <kind> view`),
+not the local `title`/`body` strings just handed to `gh <kind> create`/
+`edit`** (`_view_meta()`) -- those are only what this process asked for,
+not necessarily what GitHub's own template or a server-side mangling
+stored, and re-validating the same local string on every repair attempt
+would just reproduce the same violation. A `gh ... view` failure falls
+back to the local strings, the best information still available.
 """
 
 from __future__ import annotations
@@ -81,6 +99,14 @@ _TITLE_CC_RE = re.compile(
     r"^(feat|fix|docs|style|refactor|test|chore|perf|build|ci|deps|revert)"
     r"(\([a-z0-9._/-]+\))?:\s+\S"
 )
+#: A title read back from `gh <kind> view` never went through
+#: `build_pr_title()`, so the validators cannot assume its shape. `_TITLE_CC_RE`
+#: anchors only the head of the line; a newline further along leaves the title
+#: matching it while `squash.guard()`'s own `T1` (`.+$`, no DOTALL) rejects the
+#: same string -- the exact builder/guard divergence these checks exist to
+#: catch. `display_width()` counts a newline as one column, so `P10`/`I1`'s
+#: width test does not see it either.
+_TITLE_MULTI_LINE_RE = re.compile(r"\n")
 _BODY_CLOSES_RE = re.compile(r"\bcloses\s+#(?P<n>\d+)\b", re.IGNORECASE)
 _BODY_CHANGES_RE = re.compile(r"^## Changes\s*$", re.MULTILINE)
 _BODY_WHY_RE = re.compile(r"^## Why we need this\s*$", re.MULTILINE)
@@ -186,8 +212,14 @@ def _sanitize_subject(subject: str) -> str:
     """The subject text `build_pr_title()` truncates -- stray `#N` prefix and
     trailing period run already removed. Shared with `title_identity()` so
     both agree on what "the whole subject" is: text the sanitizer erases was
-    never going to reach the title, and must not read as truncation."""
+    never going to reach the title, and must not read as truncation.
+
+    Also collapses internal whitespace. One title is one line: an LLM
+    `TITLE:` line with a second line under it (see `_title_from_summary()`)
+    would otherwise keep its embedded newline all the way to
+    `squash.build()`, where `guard()` rejects it as `T1`."""
     subject = _TITLE_HASH_PREFIX_RE.sub("", subject.strip())
+    subject = " ".join(subject.split())
     return _TITLE_TRAILING_PERIOD_RUN_RE.sub("", subject)
 
 
@@ -570,23 +602,32 @@ def _demote_headings(text: str, *, floor: int = 3) -> str:
     return "\n".join(out)
 
 
-def validate_issue_meta(*, body: str) -> list[str]:
-    """Independent re-derivation of `/gh-pr` SKILL.md §4's I2-I4 checks --
+def validate_issue_meta(*, title: str, body: str) -> list[str]:
+    """Independent re-derivation of `/gh-pr` SKILL.md §4's I1-I4 checks --
     never consults `build_issue_body()`'s own logic, the same
     `validate_pr_meta()` re-derives the PR body's rather than trusting it.
     Returns the violated check codes, `[]` if clean.
 
-    **I1 (title grammar) is not re-derived here.** `run_gh_pr()` files the
-    issue under the exact same title string `validate_pr_meta()`'s P1-P3
-    already check for the PR (worker.md's own convention: an issue and the
-    PR that closes it share one title), so a second title check on the
-    issue would just repeat the PR's.
+    **I1 re-checks the title against the exact `P1`-`P3`+`P10` rules**
+    (same regexes, `_TITLE_MULTI_LINE_RE`, `_display_width()`, and width
+    limit), collapsed into one code rather than four -- an issue title and
+    a PR title are, in this pipeline, the exact same string
+    (`run_gh_pr()`'s own `issue_title = title`), so there is one title
+    here to fail, not four independent ones.
 
     `_demote_headings()` guarantees an injected plan section's own heading
     never collides with the skeleton's -- see its docstring -- so a match
     here is always the real section header, not a false positive from
     prose that happens to contain the same words."""
     violations = []
+    if (
+        _TITLE_HASH_PREFIX_RE.match(title)
+        or not _TITLE_CC_RE.match(title)
+        or _TITLE_MULTI_LINE_RE.search(title)
+        or _TITLE_TRAILING_PERIOD_RE.search(title)
+        or _display_width(title) > _TITLE_WIDTH_LIMIT
+    ):
+        violations.append("I1")
     if not _ISSUE_BACKGROUND_RE.search(body):
         violations.append("I2")
     if not _ISSUE_CHANGES_RE.search(body):
@@ -654,7 +695,7 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     violations = []
     if _TITLE_HASH_PREFIX_RE.match(title):
         violations.append("P1")
-    if not _TITLE_CC_RE.match(title):
+    if not _TITLE_CC_RE.match(title) or _TITLE_MULTI_LINE_RE.search(title):
         violations.append("P2")
     if _TITLE_TRAILING_PERIOD_RE.search(title):
         violations.append("P3")
@@ -921,26 +962,6 @@ def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, s
     return int(m.group(1)), "issue created"
 
 
-def repair_issue(
-    workdir: Path, *, issue_num: int, body: str, max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
-) -> tuple[bool, str]:
-    """Push the correctly-built body via `gh issue edit`, re-validating
-    after each attempt -- the issue-body analogue of `repair_pr()`, same
-    bound and same reason: still failing after `max_attempts` is reported
-    to the caller as `blocked`, not retried forever."""
-    violations: list[str] = []
-    for attempt in range(1, max_attempts + 1):
-        code, _, err = _shell.run(
-            ["gh", "issue", "edit", str(issue_num), "--body", body], workdir, timeout=60,
-        )
-        if code != 0:
-            return False, f"gh issue edit failed (attempt {attempt}): {err.strip()[:200]}"
-        violations = validate_issue_meta(body=body)
-        if not violations:
-            return True, f"repaired after {attempt} attempt(s)"
-    return False, f"issue-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
-
-
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
     """`git branch -m issue/<N>-<slug>` -- always the rename path (see
     module docstring on why `checkout -b` never applies here)."""
@@ -951,24 +972,88 @@ def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tupl
     return branch, "branch renamed"
 
 
+def _view_meta(workdir: Path, *, kind: str, ref: str) -> tuple[str, str, str]:
+    """`gh <kind> view <ref> --json title,body` -- the actual, current
+    title/body of the edited object, as GitHub itself now has it. A repair
+    loop that re-validates the local `title`/`body` strings it was CALLED
+    with instead is checking that Python still holds the value it already
+    held, not that `gh ... edit` actually landed it -- the same string
+    trivially reproduces the same violation on every attempt, and any
+    attempt after the first is dead weight. Returns `("", "", <reason>)` on
+    a `gh` failure or unparsable JSON -- the caller treats that as "could not
+    confirm the repair," not as a clean result."""
+    code, out, err = _shell.run(["gh", kind, "view", ref, "--json", "title,body"], workdir, timeout=30)
+    if code != 0:
+        return "", "", f"gh {kind} view failed: {err.strip()[:200]}"
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return "", "", f"gh {kind} view returned unparsable output: {out.strip()[:200]!r}"
+    return data.get("title", ""), data.get("body", ""), ""
+
+
 def repair_pr(
     workdir: Path, *, pr_url: str, title: str, body: str, issue_num: int,
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
 ) -> tuple[bool, str]:
     """Push the correctly-built title/body via `gh pr edit` (never
-    `gh pr create` again), re-validating after each attempt. Bounded --
-    still failing after `max_attempts` is reported to the caller as
-    `blocked`, not retried forever."""
+    `gh pr create` again), re-validating after each attempt against the
+    PR's actual post-edit state (`gh pr view`), not the local `title`/`body`
+    this function was called with -- see `_view_meta()`. Bounded -- still
+    failing after `max_attempts` is reported to the caller as `blocked`, not
+    retried forever. A failed confirmation read spends an attempt like any
+    other -- absorbing a transient `gh` failure is what the budget is for,
+    and `run_gh_pr()`'s own detection reads treat the same failure as
+    "could not confirm," never as a verdict."""
+    violations: list[str] = []
+    view_reason = ""
     for attempt in range(1, max_attempts + 1):
         code, _, err = _shell.run(
             ["gh", "pr", "edit", pr_url, "--title", title, "--body", body], workdir, timeout=60,
         )
         if code != 0:
             return False, f"gh pr edit failed (attempt {attempt}): {err.strip()[:200]}"
-        violations = validate_pr_meta(title=title, body=body, issue_num=issue_num)
+        actual_title, actual_body, view_reason = _view_meta(workdir, kind="pr", ref=pr_url)
+        if view_reason:
+            continue
+        violations = validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
+    if view_reason:
+        return False, f"{view_reason} (after {max_attempts} repair attempt(s))"
     return False, f"pr-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
+
+
+def repair_issue(
+    workdir: Path, *, issue_num: int, title: str, body: str,
+    max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
+) -> tuple[bool, str]:
+    """Push the correctly-built title/body via `gh issue edit`, re-validating
+    after each attempt against the issue's actual post-edit state
+    (`gh issue view`), not the local `title`/`body` this function was called
+    with -- see `_view_meta()`. The same bounded, best-effort loop
+    `repair_pr()` runs for the PR, reusing `MAX_PR_REPAIR_ATTEMPTS`
+    unchanged: one repair-attempt budget for both kinds of bounded
+    `gh ... edit` loop, not a second counter of its own. A failed
+    confirmation read spends an attempt rather than ending the loop, for
+    the reason given in `repair_pr()`."""
+    violations: list[str] = []
+    view_reason = ""
+    for attempt in range(1, max_attempts + 1):
+        code, _, err = _shell.run(
+            ["gh", "issue", "edit", str(issue_num), "--title", title, "--body", body], workdir, timeout=60,
+        )
+        if code != 0:
+            return False, f"gh issue edit failed (attempt {attempt}): {err.strip()[:200]}"
+        actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
+        if view_reason:
+            continue
+        violations = validate_issue_meta(title=actual_title, body=actual_body)
+        if not violations:
+            return True, f"repaired after {attempt} attempt(s)"
+    if view_reason:
+        return False, f"{view_reason} (after {max_attempts} repair attempt(s))"
+    return False, f"issue-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
 
 
 def run_gh_pr(
@@ -1047,6 +1132,7 @@ def run_gh_pr(
         if llm_title:
             title = llm_title
 
+    issue_meta_reason: str | None = None
     known_issue = ledger.known_issue_number(workdir, plan_name, stage_name) if plan_name else None
     if known_issue is not None:
         issue_num = known_issue
@@ -1058,14 +1144,26 @@ def run_gh_pr(
             return GhPrResult(passed=False, reason=issue_reason)
         if plan_name:
             ledger.mark_issue_created(workdir, plan_name, stage_name, issue_num)
-        issue_violations = validate_issue_meta(body=issue_body)
+
+        # Detect against the issue's ACTUAL state (`gh issue view`), not the
+        # local `issue_title`/`issue_body` strings just handed to
+        # `create_issue()` -- see `_view_meta()`'s docstring. A `gh issue
+        # view` failure falls back to the local strings, the best
+        # information still available.
+        actual_title, actual_body, view_reason = _view_meta(workdir, kind="issue", ref=str(issue_num))
+        if view_reason:
+            actual_title, actual_body = issue_title, issue_body
+        issue_violations = validate_issue_meta(title=actual_title, body=actual_body)
         if issue_violations:
-            repaired, repair_reason = repair_issue(workdir, issue_num=issue_num, body=issue_body)
-            if not repaired:
-                return GhPrResult(
-                    passed=False, reason=f"issue-meta violation: {issue_violations}; {repair_reason}",
-                    issue_num=issue_num,
-                )
+            issue_repaired, _issue_repair_reason = repair_issue(
+                workdir, issue_num=issue_num, title=issue_title, body=issue_body,
+            )
+            if not issue_repaired:
+                # Recorded, never blocked: the PR itself is still worth
+                # creating even with an imperfect issue -- see module
+                # docstring's `repair_pr()`/`P1`-`P7` rationale for why a
+                # metadata violation is not a judgment about the code.
+                issue_meta_reason = f"issue-meta violation persisted: {issue_violations}"
 
     branch, branch_reason = rename_branch_for_pr(workdir, issue_num=issue_num, subject=subject)
     if branch is None:
@@ -1098,7 +1196,13 @@ def run_gh_pr(
     pr_num_match = re.search(r"/pull/(\d+)\s*$", url)
     pr_num = int(pr_num_match.group(1)) if pr_num_match else None
 
-    violations = validate_pr_meta(title=title, body=body, issue_num=issue_num)
+    # Same detection fix as the issue's own I2-I4 check above: validate the
+    # PR's ACTUAL state (`gh pr view`), not the local `title`/`body` strings
+    # just handed to `create_pr()` -- see `_view_meta()`'s docstring.
+    actual_pr_title, actual_pr_body, pr_view_reason = _view_meta(workdir, kind="pr", ref=url)
+    if pr_view_reason:
+        actual_pr_title, actual_pr_body = title, body
+    violations = validate_pr_meta(title=actual_pr_title, body=actual_pr_body, issue_num=issue_num)
     if violations:
         repaired, repair_reason = repair_pr(workdir, pr_url=url, title=title, body=body, issue_num=issue_num)
         if not repaired:
@@ -1108,6 +1212,8 @@ def run_gh_pr(
             )
 
     return GhPrResult(
-        passed=True, reason=pr_reason, pr_url=url, pr_num=pr_num, issue_num=issue_num, branch=branch,
+        passed=True,
+        reason=f"{pr_reason}; {issue_meta_reason}" if issue_meta_reason else pr_reason,
+        pr_url=url, pr_num=pr_num, issue_num=issue_num, branch=branch,
         title=title, body_lines=summary["changes"].splitlines() if summary else None,
     )

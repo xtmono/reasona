@@ -288,16 +288,21 @@ nothing in scheduling terms either way, because PR 3 already waits on PR 1.
       function of (status lines, baseline fingerprints, the same paths'
       fingerprints as they stand now, ship-set) -- PR 3 takes both snapshots
       and hands them in, and this module does no I/O to compare them.
-- [ ] Apply the scope guard on top of that one definition. Its whole test is
-      whether a NON-MARKDOWN path appears in the diff against base -- what
-      this branch already committed -- or in the ship-set delta. It adds no
-      exclusion of its own and reads no other property, so delta membership
-      by itself never trips it: a sibling plan draft is
-      `docs/plans/<name>.md`, which is markdown, so it is out of this guard's
-      reach whether it was left alone, rewritten or deleted. What a rewritten
-      or deleted sibling does trip is PR 3's adapter, which halts on any
-      delta member outside the ship-set regardless of extension -- that is
-      the one place the behaviour lives.
+- [ ] Apply the scope guard on top of that one definition. It reads two
+      sources and applies a different test to each. Against the DIFF AGAINST
+      BASE -- what this branch already committed -- a path is rejected when
+      it is NON-MARKDOWN, and equally when it is markdown outside
+      `docs/plans/`: a committed `README.md` edit is a hard stop, which is
+      what `[key: scope-guard]` decides, and this is the only place that half
+      of the rule lives. Against the SHIP-SET DELTA the test is the
+      NON-MARKDOWN property alone. On neither source does the guard add an
+      exclusion of its own or read any other property, so delta membership by
+      itself never trips it: a sibling plan draft is `docs/plans/<name>.md`,
+      which is markdown, so it is out of this half of the guard's reach
+      whether it was left alone, rewritten or deleted. What a rewritten or
+      deleted sibling does trip is PR 3's adapter, which halts on any delta
+      member outside the ship-set regardless of extension -- that is the one
+      place that behaviour lives.
 - [ ] Derive the commit subject. Take the document's first `#` heading line,
       strip a leading `Plan <n>:` prefix, and append `PRD author` (new) or
       `PRD update` (update or committed) depending on the state. Shorten the
@@ -449,8 +454,9 @@ violations carried in the result; a document whose H1 contains a
 `docs/plans/<name>.md` path rejected with that stated reason, and the same
 document accepted once the path is out of the heading; a document with no
 manifest rejected; `nothing-to-ship` rejected; a committed change outside the
-ship-set carrying a `.rs` or `.py` path rejected; markdown outside `docs/plans/`
-disposed of in the way `[key: scope-guard]` decides; no rejection when the lint
+ship-set carrying a `.rs` or `.py` path rejected; a committed `README.md` change
+rejected as markdown outside `docs/plans/`; a committed change confined to
+`docs/plans/` accepted; no rejection when the lint
 gate is skipped for want of configuration; a background one character over
 `WHY_MAX_CHARS` losing exactly its last sentence; a background exactly at the
 bound passed through unchanged; a single sentence longer than the bound cut at a

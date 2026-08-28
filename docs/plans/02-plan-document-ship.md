@@ -102,6 +102,11 @@ of quietly falling out of a list nobody re-reads.
   records that as the reason.
 - **Issue creation.** `gh_pr.create_issue()`, filed under the same title the
   PR will carry. Reused as it stands.
+- **Issue meta validation and repair.** `gh_pr.validate_issue_meta()` and
+  `gh_pr.repair_issue()`, run against the issue's own actual state (`gh issue
+  view`) right after creation. Added to `run_gh_pr()` after this plan's own
+  `## Background` was first written; reused as it stands, in the same
+  position -- right before the branch is secured.
 - **Securing a branch.** `gh_pr.rename_branch_for_pr()`, which **renames
   whichever branch is currently checked out**. Not reusable; needs new code.
 - **PR body.** `gh_pr.build_pr_body()` takes a `unit: PRUnit` and derives its
@@ -183,10 +188,12 @@ package, so no probing is needed and the "probe failed" failure path
 disappears with it.
 
 `gh-plan` finishes through the merge in one call. This plan follows
-`run-plan`'s convention instead: **PR creation is the default and merging
-happens only when `--merge` is given.** Not putting an outward-facing,
-hard-to-undo change to the target repository's real GitHub state in the
-default is a convention this repository already settled.
+`run-plan`'s own convention instead: **PR creation and merging both run by
+default, with `--no-ship`/`--no-merge` to opt out of either.** `run-plan`
+itself used to make both opt-in, then flipped to this shape (`feat: Ship and
+merge by default on run-plan`) -- opening a PR and merging it, all the way
+through, is each command's own point, and a plain invocation reaching that
+is the convention this repository has settled on, not an exception to it.
 
 ### What this plan does not adopt
 
@@ -287,10 +294,8 @@ nothing in scheduling terms either way, because PR 3 already waits on PR 1.
       strip a leading `Plan <n>:` prefix, and append `PRD author` (new) or
       `PRD update` (update or committed) depending on the state. Shorten the
       subject side so the whole thing including the `docs:` prefix stays
-      within 100 display columns. The width computation is imported from
-      `reasona.squash` and not built a second time; the Design note below
-      states exactly which name is imported and why `squash.py` is not
-      edited.
+      within 100 display columns. The width computation reuses
+      `reasona.squash.display_width` and is not built a second time.
 - [ ] Extract the context the body builder consumes, in the same pass: the
       document's H1, the prose between the H1 and the first `## PR` heading
       (the part corresponding to `## Background` or `## Context`), the
@@ -377,15 +382,12 @@ as the sentence "a second implementation of the same rules is how they drift
 apart". `squash.py` in this repository already counts display columns, so a
 second implementation is not built.
 
-**PR 1 imports `squash._display_width` as it stands and does not edit
-`squash.py`.** That is a deliberate choice with a cost on either side. The
-name is module-private, and importing a `_`-prefixed name across modules is
-not something this repository does elsewhere. Making it public is an edit to
-`squash.py`, which belongs to PR 2, and would put a second PR's file in PR 1's
-`files` and an edge in PR 1's `depends_on` that nothing else needs. The
-plan takes the import, and `[key: width-helper-visibility]` records the
-alternative so the choice is visible rather than inferred from a `files`
-list.
+**PR 1 imports `squash.display_width` and does not edit `squash.py`.**
+`display_width()` is already a public function of that module (`gh_pr.py`
+imports it the same way, as `_display_width`, for its own title truncation),
+so this is a plain cross-module import with no visibility question attached
+and no reason to put `squash.py` in PR 1's `files` or an edge in its
+`depends_on`.
 
 Whether the body is built deterministically or by burning one LLM summary is
 decided by `[key: body-source]`. Either way the body builder's outer shape is
@@ -617,19 +619,19 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
 - [ ] Apply the up-to-date gate. When `final_phase.is_up_to_date()` is false,
       merge base in, and when the head SHA changed, run the watch again.
       Repeat within the attempt limit and fail out when it is exhausted.
-- [ ] Merge only when `--merge` was given, and compose the message with
-      **`final_phase.build_squash_message()`**, not with `squash.build()` ->
-      `guard()` -> `classify()` re-assembled here. That function already
-      chains the three and already collapses each verdict: `FAIL` becomes a
-      refusal, and `TITLE_ONLY` becomes a message whose body is dropped.
-      Re-assembling them would be the second implementation of one rule this
-      plan rejects elsewhere -- and it would be wrong in exactly the case
-      PR 2 exists for, because B4, B5 and B6 are body-only codes that
-      `classify()` reports as `TITLE_ONLY` and never as `FAIL`. A driver
-      merging only on `FAIL` would hand `squash_merge()` the body intact and
-      land the very `docs/plans/*.md` path B5 rejects. Merge the returned
-      message when one comes back, report the reason when none does, and
-      without `--merge` stop at the open PR and report that.
+- [ ] Merge by default, skipped only when `--no-merge` was given, and compose
+      the message with **`final_phase.build_squash_message()`**, not with
+      `squash.build()` -> `guard()` -> `classify()` re-assembled here. That
+      function already chains the three and already collapses each verdict:
+      `FAIL` becomes a refusal, and `TITLE_ONLY` becomes a message whose body
+      is dropped. Re-assembling them would be the second implementation of
+      one rule this plan rejects elsewhere -- and it would be wrong in
+      exactly the case PR 2 exists for, because B4, B5 and B6 are body-only
+      codes that `classify()` reports as `TITLE_ONLY` and never as `FAIL`. A
+      driver merging only on `FAIL` would hand `squash_merge()` the body
+      intact and land the very `docs/plans/*.md` path B5 rejects. Merge the
+      returned message when one comes back, report the reason when none
+      does, and with `--no-merge` stop at the open PR and report that.
 - [ ] Feed `build_squash_message()` from the one place the body already
       exists. `unit_type` is `docs` and `title` is the subject PR 1 derived.
       `body_lines` are rendered from the manifest unit list in PR 1's
@@ -679,7 +681,7 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       someone decides where it belongs, which a test reading this plan's
       prose list could never do.
 - [ ] Add a `pr-plan` subcommand to `reasona/cli.py`. It takes the plan
-      file as a positional argument plus `--workdir`, `--base`, `--merge`,
+      file as a positional argument plus `--workdir`, `--base`, `--no-merge`,
       `--gh-review-max-wait`, and the role model flag used for fixing
       findings. Follow the same absolute-path `_workdir()` convention the
       existing subcommands use.
@@ -745,9 +747,10 @@ a file with it and its two edges are the whole of its ordering.
 **Tests (positive + negative)**: the call order ledger read -> branch
 restore -> preflight -> issue and PR markers -> duplicate read -> branch ->
 commit -> issue -> PR -> watch -> (merge) pinned (each step replaced by a
-double that records the call order); calling without `--merge` stopping at
-the open PR with the merge function never called; calling with `--merge`
-reaching the merge after the guard passes; a takeover from a remembered
+double that records the call order); calling with `--no-merge` stopping at
+the open PR with the merge function never called; calling without
+`--no-merge` (the default) reaching the merge after the guard passes; a
+takeover from a remembered
 ledger PR, and one from a duplicate, each starting on an unrelated current
 branch, each standing on the PR's own head branch for the watch and any push
 with no second branch created, and each ending on the branch the command
@@ -807,20 +810,23 @@ reverting does not change the behaviour of the existing commands.
     name the user specified.
   - Options: (i) `pr-plan` -- the name the user specified; (ii) `ship-plan`
     -- consistent with the existing naming shape and continuous with
-    `run-plan --ship`'s vocabulary; (iii) `pr-plan` as the canonical name
+    `run-plan`'s own "ship" vocabulary (`--no-ship` opts out of it now, but
+    the word is `run-plan`'s); (iii) `pr-plan` as the canonical name
     with `ship-plan` as an alias
   - Default if unresolved: (i)
 - [key: merge-optin] Whether merging should be the default behaviour.
   - Background: the port source `gh-plan` finishes through the merge in one
-    call. This repository's `run-plan` makes PR creation and merging opt-in
-    via `--ship` and `--merge`. On the document path PR creation is the
-    command's whole purpose, so there is no equivalent of `--ship` and only
-    the merge is left to decide.
-  - Options: (i) opt in with `--merge` -- the same convention as `run-plan`;
-    (ii) merge by default with `--no-merge` to opt out -- the same behaviour
-    as `gh-plan`; (iii) merge by default but stop without merging when the
+    call. `run-plan` used to make PR creation and merging opt-in via `--ship`
+    and `--merge`, but has since flipped to opt-out (`--no-ship`/
+    `--no-merge`) -- a plain invocation now ships and merges. On the document
+    path PR creation is the command's whole purpose, so there is no
+    equivalent of `--ship`/`--no-ship` and only the merge is left to decide.
+  - Options: (i) opt in with `--merge`; (ii) merge by default with
+    `--no-merge` to opt out -- the same behaviour as `gh-plan`, and now also
+    `run-plan`'s own; (iii) merge by default but stop without merging when the
     document still carries undecided decisions
-  - Default if unresolved: (i)
+  - Default if unresolved: (ii) -- matches `run-plan`'s current convention,
+    which is the reason the earlier default of (i) had been given.
 - [key: ci-gate] Whether to run the target repository's full CI on a
   document-only PR.
   - Background: `gh_pr.run_gh_pr()` runs `ci_gate.run_full()` right before
@@ -890,25 +896,6 @@ reverting does not change the behaviour of the existing commands.
     `.markdownlint-cli2.jsonc` or `reasona/plan/format_gate.py` and
     `tests/plan/test_format_gate.py`, and it is not a prerequisite of any PR
     here.
-- [key: width-helper-visibility] How PR 1 reaches the display-width
-  computation that lives in `squash.py`.
-  - Background: the subject shortener must count display columns, and
-    `squash._display_width` already does. That name is module-private, and no
-    cross-module import of a `_`-prefixed name exists in this repository
-    today. Making it public is an edit to `squash.py`, which PR 2 owns, so it
-    would put PR 2's file in PR 1's `files` and an edge in PR 1's
-    `depends_on` that nothing else requires -- and a private-to-public
-    visibility change is a design decision in its own right, not a by-product
-    of another PR.
-  - Options: (i) PR 1 imports `squash._display_width` as it stands and
-    `squash.py` is not edited; (ii) PR 2 exposes it publicly and PR 1 gains
-    `depends_on: [2]`; (iii) PR 1 carries its own width function
-  - decided: (i) -- it keeps the two PRs' files disjoint and adds no edge,
-    and the cost is one documented convention deviation confined to a single
-    import line. Option (iii) is rejected outright: a second implementation
-    of the same width rule is the exact failure `gh-plan`'s byte-counting
-    `T2` recorded.
-
 <!--
   The manifest above gives each PR unit a `title:` key, which plan-format.md
   requires. markdownlint's default `front_matter_title` pattern matches those

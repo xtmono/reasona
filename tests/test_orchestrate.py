@@ -1719,6 +1719,40 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
     assert captured["model"].model == "claude-opus-5"
 
 
+def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_path, monkeypatch):
+    """cycle-0's own log_dir must match `ledger.unit_dir()` -- the same
+    `<plan>/<stage_name>/` shape every later dispatch (review/scan/ship,
+    session_store) already uses. A bare `only_index` directory (e.g. `1`
+    instead of `pr-1`) splits one PR unit's run history across two
+    directories and reopens the cross-plan collision `ledger.py`'s own
+    docstring says `stage_name` namespacing exists to prevent."""
+    from reasona import ledger
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+
+    stage_dir = ledger.unit_dir(repo, "testplan", "pr-1")
+    assert (stage_dir / "cycle0.prompt.txt").exists()
+
+    bare_index_dir = ledger.run_dir(repo, "testplan") / "1"
+    assert not bare_index_dir.exists()
+
+
 def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatching(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
     from reasona.agent import warmup

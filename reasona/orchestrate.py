@@ -498,7 +498,7 @@ def dispatch_unit_cycle0(
         checklist=unit.section,
     )
 
-    log_dir = ledger.run_dir(workdir, plan_name) / only_index
+    log_dir = ledger.unit_dir(workdir, plan_name, stage_name)
     log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "cycle0.prompt.txt").write_text(prompt, encoding="utf-8")
 

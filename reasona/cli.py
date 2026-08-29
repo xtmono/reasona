@@ -267,6 +267,18 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     flags = _collect_flags(args, _ROLE_FLAGS)
     review_flags = _collect_review_flags(args)
     resolved = resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
+
+    def _resolve_models_fn():
+        # Re-runs the identical resolution `resolved` above was built from
+        # -- `flags`/`review_flags` are this PROCESS's own fixed CLI
+        # arguments (can never change mid-run, so re-checking them costs
+        # nothing and changes nothing), `workdir`'s two-layer yaml IS what
+        # a `dev-models:` edit lands in. Called fresh at every review/scan/
+        # final-audit/ship/gh-review cycle (`orchestrate.run_plan(...,
+        # resolve_models_fn=_resolve_models_fn)`), the same live-tuning
+        # property `dev-limits:` already has (ARCHITECTURE.md §3.46/§3.47).
+        return resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
+
     plan_name = Path(args.plan_file).stem
     _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan")
 
@@ -301,6 +313,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             policy_flags=flags,
             gh_review_max_wait_seconds=args.gh_review_max_wait,
             plan_path=args.plan_file,
+            resolve_models_fn=_resolve_models_fn,
         )
     except PlanError as exc:
         print(f"reasona: {exc}", file=sys.stderr)

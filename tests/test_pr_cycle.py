@@ -6,7 +6,7 @@ from reasona import session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
-from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS
+from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS, FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
@@ -243,6 +243,47 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
     assert result.stage == "review"
     assert result.review_cycles == 3  # cycle 3 is the first to see the lowered cap
     assert "budget exhausted" in result.reason
+
+
+def test_resolve_models_fn_edited_mid_run_takes_effect_on_the_very_next_cycle(tmp_path, rust_dev_prompts):
+    """Mirrors `test_dev_limits_edited_mid_run_take_effect_...` above, for
+    `dev-models:` instead of `dev-limits:`. `resolve_models_fn`, when
+    given, is called fresh at the top of every review cycle -- captured
+    BEFORE the dispatches that cycle makes, so a change made from inside
+    cycle 1's own review dispatch can only be observed starting cycle 2.
+    `run_role_fn` here is a bare stub (no real `resolve_unit_session()`
+    involved), so this only proves the DISPATCHED model switches --
+    session-mismatch handling on a real switch is already covered by
+    `tests/agent/test_dispatch.py::test_resolve_session_warms_fresh_when_
+    the_stored_entry_is_a_different_tool` / `..._different_model`."""
+    switch = {"flip": False}
+    dispatched_dev_models: list[str] = []
+
+    def _resolve_models():
+        if not switch["flip"]:
+            return _RESOLVED
+        swapped = dict(_RESOLVED)
+        swapped["dev"] = ResolvedModel("dev", "opus", "claude", "high", "runtime")
+        return swapped
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            dispatched_dev_models.append(model.model)
+        if role != "backend":
+            switch["flip"] = True  # flip right after cycle 1's own review dispatch
+            result = parse_text_contract(_must_fix_text(cycle))
+        else:
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, resolve_models_fn=_resolve_models,
+        carried_budget=FixBudget(review_cycles=6),  # stop after 2 more review cycles
+    )
+    assert dispatched_dev_models[0] == "sonnet"  # cycle 1's dev-fix -- pre-switch
+    assert dispatched_dev_models[1] == "opus"    # cycle 2's dev-fix -- switched mid-run
+    assert result.stage == "review"
 
 
 # --- _manifest_fingerprint / _recurrence_from_progress ------------------------

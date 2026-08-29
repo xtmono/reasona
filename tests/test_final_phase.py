@@ -134,6 +134,62 @@ def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
     assert seen["model"] == "opus"  # resolved["final_audit"]
 
 
+def test_audit_role_stays_pinned_across_cycles_even_when_resolve_models_fn_changes_it(
+    tmp_path, rust_dev_prompts,
+):
+    """`_warm_audit_session()` warms ONE local (never `session_store`-
+    backed) session id for `resolved["final_audit"]`, once, before this
+    function's own loop starts. If a LATER cycle inside that same call
+    dispatched under a DIFFERENT `final_audit` model, that id would name a
+    conversation the new model never created -- so `resolve_models_fn`
+    must never reach the audit's own role, only `dev`/`dev_escalation`
+    (see `run_final_audit()`'s own docstring)."""
+    seen_audit_models: list[str] = []
+    seen_dev_models: list[str] = []
+    switch = {"flip": False}
+
+    def _resolve_models():
+        if not switch["flip"]:
+            return _RESOLVED
+        swapped = dict(_RESOLVED)
+        swapped["final_audit"] = ResolvedModel("final_audit", "SHOULD-NEVER-BE-USED", "claude", "high", "runtime")
+        # A different string from `dev_escalation`'s ("opus", unchanged) --
+        # matching it would trip evaluate()'s own "escalation_from ==
+        # escalation_to" skip on cycle 2's recurring finding, an unrelated
+        # behavior this test does not mean to exercise.
+        swapped["dev"] = ResolvedModel("dev", "sonnet-runtime", "claude", "high", "runtime")
+        return swapped
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            seen_audit_models.append(model.model)
+            switch["flip"] = True  # flip right after cycle 1's own audit dispatch
+            # cycle 1 and 2 both MUST_FIX -- a DIFFERENT finding each time,
+            # so `RecurrenceTracker` never sees a repeat and escalates
+            # (that would swap in `dev_escalation`'s model instead of
+            # `dev`'s, muddying what this test isolates). Both spawn a
+            # dev-fix -- cycle 1's captured BEFORE the flip lands, cycle
+            # 2's after -- cycle 3 PASSes to end the loop.
+            result = parse_text_contract(
+                PASS_TEXT if cycle >= 3 else
+                MUST_FIX_TEXT.replace("src/a.py:1 f", f"src/a.py:{cycle} f{cycle}")
+            )
+        else:  # backend -- the dev-fix dispatch
+            seen_dev_models.append(model.model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+        resolve_models_fn=_resolve_models,
+    )
+    assert passed
+    assert seen_audit_models == ["opus", "opus", "opus"]  # NEVER "SHOULD-NEVER-BE-USED"
+    assert seen_dev_models == ["sonnet", "sonnet-runtime"]  # cycle 1 pre-flip, cycle 2 post-flip
+
+
 def test_audit_prompt_carries_the_pr_and_worktree_identity(tmp_path, rust_dev_prompts):
     """R-1: final_audit's prompt was the only role dispatch carrying NO PR
     unit/worktree identity at all -- unlike review/recheck/bugbot/compliance,

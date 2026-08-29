@@ -1518,6 +1518,14 @@ def run_pr_cycle(
     carried_budget: FixBudget | None = None,
     run_role_fn=run_role,
     base_branch: str | None = None,
+    # `resolved` above is the caller's one-time snapshot. `resolve_models_fn`,
+    # when given, is called fresh at the top of every review/scan cycle
+    # below (same place `dev_limits` is already re-resolved) and its
+    # result used for that cycle's dispatches instead -- a `dev-models:`
+    # edit in `reasona.yaml` then reaches the very next cycle, not just a
+    # fresh process launch. `None` (every pre-existing caller) keeps every
+    # dispatch on the `resolved` snapshot, unchanged.
+    resolve_models_fn=None,
 ) -> CycleResult:
     """develop -> review -> bug+compliance scan, worker.md-faithful.
 
@@ -1819,6 +1827,12 @@ def run_pr_cycle(
             dev_limits = config_file.resolve_dev_limits(
                 config_file.load_project(log_workdir), config_file.load_global(),
             )
+            # Same reasoning, same place, for `dev-models:` -- `resolved`
+            # stays the caller's one-time snapshot; `models` is this
+            # cycle's fresh read when the caller opted in, else the same
+            # snapshot (`resolve_models_fn is None`, every pre-existing
+            # caller).
+            models = resolve_models_fn() if resolve_models_fn is not None else resolved
             bounded = route == "BOUNDED" and recheck_profile_prompt is not None
             # BOUNDED recheck reviewers only CONFIRM already-identified
             # findings rather than hunting for new ones, so there is no
@@ -1833,7 +1847,7 @@ def run_pr_cycle(
                 # decided (ii)) is normally shorter than `review_all`, and a
                 # single configured recheck reviewer degenerates to today's
                 # one dispatch automatically.
-                rechecks = resolved.get("recheck_all") or [resolved["recheck"]]
+                rechecks = models.get("recheck_all") or [models["recheck"]]
                 # One snapshot/check pair for the WHOLE recheck batch --
                 # every reviewer `_dispatch_reviewer_set()` dispatches plus
                 # its own evidence-correction re-queries -- not one per
@@ -1888,7 +1902,7 @@ def run_pr_cycle(
                 # design ("run OCR as an ADDITIONAL reviewer beside the
                 # primary one, merging both verdicts through
                 # finding_adapter.merge") -- no special case needed for it.
-                reviewers = resolved.get("review_all") or [resolved["review"]]
+                reviewers = models.get("review_all") or [models["review"]]
                 # One snapshot/check pair for the WHOLE initial reviewer
                 # batch (every `review_all` reviewer plus its own
                 # evidence-correction re-queries), not one per dispatch
@@ -1953,11 +1967,11 @@ def run_pr_cycle(
             decision = evaluate(
                 result.review_result, budget, "review", recurrence,
                 inconclusive_attempts=review_inconclusive,
-                escalation_model=resolved["dev_escalation"].model,
+                escalation_model=models["dev_escalation"].model,
                 convergence=review_convergence,
                 convergent_keys=convergent,
                 route_full=scope_exceeded,
-                dev_model=resolved["dev"].model,
+                dev_model=models["dev"].model,
                 limits=dev_limits,
             )
             _log_decision("review", cycle, decision)
@@ -1999,14 +2013,14 @@ def run_pr_cycle(
             pre_fix_head = _head_sha(workdir)
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
-                dev_model=resolved["dev"], escalated_model=decision.escalated_model,
+                dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
                 files=files, prior_must_fix=prior_must_fix,
             )
             role_results.append(fix_result)
-            _log("review", cycle, fix_result, resolved["dev"])
+            _log("review", cycle, fix_result, models["dev"])
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
             _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
                       scan_cycle=0, scope_suffix="")
@@ -2055,6 +2069,7 @@ def run_pr_cycle(
             dev_limits = config_file.resolve_dev_limits(
                 config_file.load_project(log_workdir), config_file.load_global(),
             )
+            models = resolve_models_fn() if resolve_models_fn is not None else resolved
             # One snapshot/check pair for the WHOLE bugbot+compliance batch
             # -- both scanners plus their own evidence-correction
             # re-queries -- not one per dispatch inside it
@@ -2084,11 +2099,11 @@ def run_pr_cycle(
                 else:
                     bugbot_result = run_role_fn(
                         workdir=workdir, role="bugbot", title=f"{pr_title} -- bugbot c{cycle}",
-                        prompt=bugbot_prompt + scope_suffix, model=resolved["bugbot"], rundir=rundir, cycle=cycle,
+                        prompt=bugbot_prompt + scope_suffix, model=models["bugbot"], rundir=rundir, cycle=cycle,
                         )
                 compliance_result = run_role_fn(
                     workdir=workdir, role="compliance", title=f"{pr_title} -- compliance c{cycle}",
-                    prompt=compliance_prompt + scope_suffix, model=resolved["compliance"], rundir=rundir, cycle=cycle,
+                    prompt=compliance_prompt + scope_suffix, model=models["compliance"], rundir=rundir, cycle=cycle,
                     )
                 # worker.md scopes the *Incomplete evidence* re-query to
                 # review only -- its own bugbot/compliance are external
@@ -2104,12 +2119,12 @@ def run_pr_cycle(
                 # worker.md's intent.
                 bugbot_corrections = [] if docs_only else _correct_incomplete_evidence(
                     workdir=workdir, pr_title=pr_title, role="bugbot",
-                    findings=bugbot_result.review_result.must_fix, model=resolved["bugbot"],
+                    findings=bugbot_result.review_result.must_fix, model=models["bugbot"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                 )
                 compliance_corrections = _correct_incomplete_evidence(
                     workdir=workdir, pr_title=pr_title, role="compliance",
-                    findings=compliance_result.review_result.must_fix, model=resolved["compliance"],
+                    findings=compliance_result.review_result.must_fix, model=models["compliance"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                 )
             finally:
@@ -2122,8 +2137,8 @@ def run_pr_cycle(
                     )
             role_results.extend((bugbot_result, compliance_result))
             if not docs_only:
-                _log("scan", cycle, bugbot_result, resolved["bugbot"])
-            _log("scan", cycle, compliance_result, resolved["compliance"])
+                _log("scan", cycle, bugbot_result, models["bugbot"])
+            _log("scan", cycle, compliance_result, models["compliance"])
             role_results.extend(bugbot_corrections)
             role_results.extend(compliance_corrections)
             merged = merge(bugbot_result.review_result, compliance_result.review_result)
@@ -2144,11 +2159,11 @@ def run_pr_cycle(
             decision = evaluate(
                 merged, budget, "scan", recurrence,
                 inconclusive_attempts=scan_inconclusive,
-                escalation_model=resolved["dev_escalation"].model,
+                escalation_model=models["dev_escalation"].model,
                 convergence=scan_convergence,
                 convergent_keys=scan_convergent,
                 route_full=scan_route_full,
-                dev_model=resolved["dev"].model,
+                dev_model=models["dev"].model,
                 limits=dev_limits,
             )
             _log_decision("scan", cycle, decision)
@@ -2177,7 +2192,7 @@ def run_pr_cycle(
             pre_fix_head = _head_sha(workdir)
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
-                dev_model=resolved["dev"], escalated_model=decision.escalated_model,
+                dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
@@ -2192,7 +2207,7 @@ def run_pr_cycle(
             # prior context, the same as cycle 1.
             scan_prior_must_fix = list(merged.must_fix)
             role_results.append(fix_result)
-            _log("scan", cycle, fix_result, resolved["dev"])
+            _log("scan", cycle, fix_result, models["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":
                 scope_suffix = _bounded_scope_suffix(_changed_files(workdir, pre_fix_head))
                 scan_route_full = False

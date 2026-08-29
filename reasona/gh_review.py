@@ -691,6 +691,7 @@ def run_gh_review(
     base: str = "origin/main",
     run_role_fn=run_role,
     configured_gates: dict | None = None,
+    resolve_models_fn=None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -777,6 +778,7 @@ def run_gh_review(
         # covers `max_cycles` as it stood when this call started.
         dev_limits = config_file.resolve_dev_limits(config_file.load_project(log_workdir), config_file.load_global())
         max_cycles = budget.gh_review_cap(limits=dev_limits)
+        models = resolve_models_fn() if resolve_models_fn is not None else resolved
         now = time.monotonic()
         elapsed = now - start
         stalled = now - last_progress
@@ -924,7 +926,7 @@ def run_gh_review(
                 dispatch_started_at = time.monotonic()
                 result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
                     workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
-                    resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+                    resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
                     limits=dev_limits,
                 )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
@@ -1023,7 +1025,7 @@ def run_gh_review(
         result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
             workdir=workdir, pr_title=pr_title, cycle=cycle,
             prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
-            resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+            resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
             limits=dev_limits,
         )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at

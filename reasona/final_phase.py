@@ -281,6 +281,7 @@ def run_sync_cycle(
     budget: FixBudget,
     base: str = "origin/main",
     run_role_fn=run_role,
+    resolve_models_fn=None,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
 
@@ -315,6 +316,7 @@ def run_sync_cycle(
         dev_limits = config_file.resolve_dev_limits(
             config_file.load_project(log_workdir), config_file.load_global(),
         )
+        models = resolve_models_fn() if resolve_models_fn is not None else resolved
         # Idempotent cleanup: aborts a merge left over from a prior
         # iteration where dev edited the conflict markers but did not
         # conclude the merge with a commit. A no-op when nothing is
@@ -335,7 +337,7 @@ def run_sync_cycle(
         cycle += 1
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
-            dev_model=resolved["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+            dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
         )
         dispatches.append(fix_result)
         changed = True
@@ -374,7 +376,7 @@ def run_sync_cycle(
             cycle += 1
             ci_fix_result = _run_sync_ci_fix(
                 workdir=workdir, pr_title=pr_title, ci_tail=ci_tail,
-                dev_model=resolved["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             )
             dispatches.append(ci_fix_result)
             ci_ok, ci_tail = ci_gate.run_fast(
@@ -635,6 +637,7 @@ def run_final_audit(
     convergence: ConvergenceTracker | None = None,
     base: str = "origin/main",
     run_role_fn=run_role,
+    resolve_models_fn=None,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
 
@@ -669,6 +672,20 @@ def run_final_audit(
     that switches itself off when a caller forgets an argument is not one.
     Passing a tracker in is still what a caller wants -- `run_final_phase()`
     does -- since only a shared one spans the phase's rounds.
+
+    `resolve_models_fn`, when given, refreshes `dev`/`dev_escalation` fresh
+    at the top of every cycle in this function's own loop below -- but
+    NEVER `final_audit` itself, which stays pinned to `resolved["final_audit"]`
+    for this whole call. `_warm_audit_session()` below warms ONE local
+    (never `session_store`-backed -- see its own docstring) session id for
+    exactly that model; re-resolving `final_audit` mid-loop would hand a
+    LATER cycle's dispatch a different model than the one that id was ever
+    warmed for, which `agent_dispatch.resolve_session()`'s mismatch-safe
+    fallback does not cover here (this path never goes through
+    `session_store` at all). The dev-fix dispatches below carry no session
+    identity either way (`run_role()`'s own docstring: `final_phase.py`'s
+    callers never pass `plan_name`/`stage_name`), so refreshing `dev`/
+    `dev_escalation` per cycle is safe.
     """
     convergence = convergence if convergence is not None else ConvergenceTracker()
     log_workdir = repo_workdir if repo_workdir is not None else workdir
@@ -708,6 +725,9 @@ def run_final_audit(
         dev_limits = config_file.resolve_dev_limits(
             config_file.load_project(log_workdir), config_file.load_global(),
         )
+        # `final_audit` itself is deliberately excluded -- see this
+        # function's own docstring.
+        models = resolve_models_fn() if resolve_models_fn is not None else resolved
         cycle_prompt = _audit_cycle_prompt(
             prompt, cycle=cycle, prev_must=prev_must, resumed=bool(audit_session_id),
         )
@@ -764,8 +784,8 @@ def run_final_audit(
 
         decision = evaluate(
             result.review_result, budget, "final", recurrence,
-            inconclusive_attempts=0, escalation_model=resolved["dev_escalation"].model,
-            dev_model=resolved["dev"].model,
+            inconclusive_attempts=0, escalation_model=models["dev_escalation"].model,
+            dev_model=models["dev"].model,
             convergence=convergence,
             convergence_window=dev_limits["final_convergence_window"],
             limits=dev_limits,
@@ -805,7 +825,7 @@ def run_final_audit(
         pre_fix_head = _head_sha(workdir)
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
-            findings=result.review_result.must_fix, dev_model=resolved["dev"],
+            findings=result.review_result.must_fix, dev_model=models["dev"],
             escalated_model=decision.escalated_model, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
             ci_doc_command=ci_doc_command, ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base,
@@ -851,6 +871,7 @@ def run_ship_cycle(
     cycle_verdict: str,
     ship_gate_fn,
     run_role_fn=run_role,
+    resolve_models_fn=None,
 ) -> tuple[ShipDecision, bool, list[RoleRunResult]]:
     """Runs `ship_gate_fn` and, on a failing acceptance criterion, dispatches
     dev against it and retries -- bounded by the `"ship"` stage of `budget`
@@ -876,6 +897,7 @@ def run_ship_cycle(
         dev_limits = config_file.resolve_dev_limits(
             config_file.load_project(log_workdir), config_file.load_global(),
         )
+        models = resolve_models_fn() if resolve_models_fn is not None else resolved
         decision = ship_gate_fn(workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir)
         if decision.passed or not budget.can_spend("ship", limits=dev_limits):
             return decision, changed, dispatches
@@ -883,7 +905,7 @@ def run_ship_cycle(
         cycle += 1
         dispatches.append(_run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
-            dev_model=resolved["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+            dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
         ))
         changed = True
 
@@ -905,6 +927,7 @@ def run_final_phase(
     ship_gate_fn,
     base: str = "origin/main",
     run_role_fn=run_role,
+    resolve_models_fn=None,
 ) -> tuple[ShipDecision | None, str, list[RoleRunResult], str]:
     """`sync -> (conditional) final_audit -> ship_gate (with its own bounded
     dev-fix loop, `run_ship_cycle()`)`, re-run whole as long as a round
@@ -946,9 +969,15 @@ def run_final_phase(
         final_phase_rounds = config_file.resolve_dev_limit(
             "final_phase_rounds", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        # Refreshed once per ROUND (not deeper) -- `run_final_audit()`'s own
+        # docstring covers why `final_audit` itself must stay pinned for
+        # the length of ONE call to it; `run_sync_cycle()`/`run_final_audit()`/
+        # `run_ship_cycle()` each still refresh `dev`/`dev_escalation`
+        # further, per cycle, via `resolve_models_fn` passed through below.
+        models = resolve_models_fn() if resolve_models_fn is not None else resolved
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
-            workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
-            budget=budget, base=base, run_role_fn=run_role_fn,
+            workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=models, rundir=rundir,
+            budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
         )
         dispatches.extend(sync_dispatches)
         if sync_status != "ok":
@@ -963,9 +992,9 @@ def run_final_phase(
         if should_run_final_audit(budget):
             passed, audit_reason, audit_dispatches = run_final_audit(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
-                profile=profile, resolved=resolved, rundir=rundir, budget=budget,
+                profile=profile, resolved=models, rundir=rundir, budget=budget,
                 recurrence=recurrence, convergence=audit_convergence, base=base,
-                run_role_fn=run_role_fn,
+                run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
             )
             dispatches.extend(audit_dispatches)
             if not passed:
@@ -973,9 +1002,9 @@ def run_final_phase(
             audit_changed = len(audit_dispatches) > 1  # more than the clean first read means a fix ran
 
         decision, ship_changed, ship_dispatches = run_ship_cycle(
-            workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=resolved,
+            workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,
             rundir=rundir, budget=budget, cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn,
-            run_role_fn=run_role_fn,
+            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
         )
         dispatches.extend(ship_dispatches)
         if not decision.passed:
@@ -1011,6 +1040,7 @@ def run_final_stage(
     plan_name: str | None = None,
     gh_review_max_wait_seconds: int = gh_review_mod.DEFAULT_MAX_WAIT_SECONDS,
     run_role_fn=run_role,
+    resolve_models_fn=None,
 ) -> TailResult:
     """gh -> pre-ship sync -> gh-pr -> gh-review -> final phase (sync ->
     final_audit -> ship_gate) -> squash-merge.
@@ -1101,7 +1131,7 @@ def run_final_stage(
     # --- Pre-ship sync: "sync to main FIRST -- before any CI runs" -------
     pre_status, pre_reason, dispatches, pre_changed, pre_substantive = run_sync_cycle(
         workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
-        budget=budget, base=base, run_role_fn=run_role_fn,
+        budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
     )
     if pre_status != "ok":
         return _blocked(pre_reason, role_results=dispatches)
@@ -1127,7 +1157,7 @@ def run_final_stage(
     review_result = gh_review_mod.run_gh_review(
         workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
-        base=base,
+        base=base, resolve_models_fn=resolve_models_fn,
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:
@@ -1166,7 +1196,7 @@ def run_final_stage(
             workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, profile=profile,
             resolved=resolved, rundir=rundir, budget=budget, recurrence=recurrence,
             cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn, base=base,
-            run_role_fn=run_role_fn,
+            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
         )
         dispatches = dispatches + phase_dispatches
         audit = next((d for d in phase_dispatches if d.role == "compliance"), audit)

@@ -586,6 +586,15 @@ def _process_unit(
     final_stage_fn,
     warm_sessions_fn,
     plan_path: str | None = None,
+    # `resolved` above is this unit's one-time snapshot (warmup targets,
+    # cycle-0's dev model) -- `resolve_models_fn`, when given, is called
+    # FRESH at every review/scan/final-audit/ship/gh-review cycle inside
+    # `run_pr_cycle_fn`/`final_stage_fn` instead, so a `dev-models:` edit
+    # in `reasona.yaml` reaches the very next dispatch, the same live-
+    # tuning property `resolve_dev_limits()` already has (§3.46). `None`
+    # (every pre-existing caller) keeps every dispatch on the one-time
+    # `resolved` snapshot -- unchanged prior behavior.
+    resolve_models_fn=None,
 ) -> UnitOutcome:
     """Worktree -> (conditional) cycle-0 -> review/scan -> (conditional) ship
     tail, for ONE unit already known to be ready to run (caller has already
@@ -746,6 +755,7 @@ def _process_unit(
             pr_section=up.unit.section,
             carried_budget=carried_budget,
             base_branch=base,
+            resolve_models_fn=resolve_models_fn,
         )
 
     # `known_pr_url` was already resolved above, before the session warmup --
@@ -803,6 +813,7 @@ def _process_unit(
                     base=base, merge=merge,
                     plan_name=plan_name if resume else None,
                     gh_review_max_wait_seconds=gh_review_max_wait_seconds,
+                    resolve_models_fn=resolve_models_fn,
                 )
             except ModelUnavailableAbort as exc:
                 # PR 4's hard blocker, surfaced from a dispatch somewhere
@@ -931,6 +942,7 @@ def _run_units_concurrently(
     known: set[str],
     merged_pr_titles: dict[str, list[tuple[int, str, str]]],
     plan_path: str | None = None,
+    resolve_models_fn=None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
     once via `_process_unit()`, tracked by a round-robin pool of `job`
@@ -1058,7 +1070,7 @@ def _run_units_concurrently(
                         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
                         ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
                         warm_sessions_fn=warm_sessions_fn,
-                        plan_path=plan_path,
+                        plan_path=plan_path, resolve_models_fn=resolve_models_fn,
                     )
                     in_flight[up.index] = (fut, unit_slot)
                 else:
@@ -1116,6 +1128,7 @@ def run_plan(
     final_stage_fn=final_phase_mod.run_final_stage,
     warm_sessions_fn=warm_unit_sessions,
     plan_path: str | None = None,
+    resolve_models_fn=None,
 ) -> PlanRunResult:
     """dev-0 -> review -> scan -> ship, per unit, in dependency order, each
     in its own git worktree (see module docstring).
@@ -1218,6 +1231,7 @@ def run_plan(
             ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
             warm_sessions_fn=warm_sessions_fn, known=known,
             merged_pr_titles=merged_pr_titles, plan_path=plan_path,
+            resolve_models_fn=resolve_models_fn,
         )
         return result
 
@@ -1262,6 +1276,7 @@ def run_plan(
             dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
             ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
             warm_sessions_fn=warm_sessions_fn, plan_path=plan_path,
+            resolve_models_fn=resolve_models_fn,
         )
         result.outcomes.append(outcome)
         by_index[up.index] = outcome

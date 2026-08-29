@@ -4717,9 +4717,32 @@ read: findings left unaccounted beside a non-zero `counters` is a dispatch that 
 itemizing, which a sharper instruction can move; the same `unaccounted` beside zero is a dispatch that
 said nothing, which it cannot.
 
-What this does NOT fix is a decline written as prose (`## 범위 밖으로 남긴 것`), which the same 31
-dispatches also contain. Parsing those would be interpretation, not measurement -- the distinction
-`target-dev-plugins` drew when it concluded the original 27% could not be reproduced from its logs at all.
+### The declines were prose because the demand was prose
+
+With the parser no longer inflating or blinding itself, what it reported was still lopsided: across
+those 31 dispatches, 51 `fixed:` lines and not one `not fixed:` line -- while the declines were plainly
+in the text, as closing sections (`## 범위 밖으로 남긴 것`, `## 남는 위험(수정하지 않음)`).
+
+Parsing those sections was the obvious move and is the wrong one: it turns a measurement into an
+interpretation, which is what `target-dev-plugins` concluded when it found the original 27% could not be
+reproduced from its own logs. Its reader had to be widened three times, and every widening moved the
+answer by whole percentage points on lines whose shape was unambiguous. Prose has strictly more of that
+uncertainty, and an honest 0 with a known boundary beats a confident number without one.
+
+The cause was upstream. The findings ABOVE the instruction are a rendered block, and dev mirrors that
+shape back without being asked twice; the instruction itself was a prose paragraph, and got answered in
+prose. `target-dev-plugins` reached the same reading from the other side -- its accounting demand was one
+prose line next to a pipe-aligned commit-format block, and only the block was obeyed.
+
+So `fix_task()` now prints the two shapes the way every other contract in that prompt is printed, and
+names the specific substitution to refuse: a closing section about what was left alone is not an
+account, because nothing downstream can read one. Four tests hold the loop closed -- the shapes the
+prompt prints are parsed back by the parser that consumes them, including the prior-verdict variants,
+so the writer and reader of this contract can no longer drift apart silently the way §3.43's identity
+line did.
+
+Whether it worked is the next run's `not_fixed` and `unaccounted`, which is the point: this is the
+first change in this sequence that can be checked rather than argued.
 
 `unaccounted` has a mirror. `extra_paths` records an account line naming a path no dispatched finding
 sits in -- ordinary when a fix swept a sibling occurrence, and the one failure a report of one's own

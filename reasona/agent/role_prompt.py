@@ -195,6 +195,27 @@ def fix_task(
     line below and the per-item accounting instruction exist to close that
     specific gap: silence about a listed finding is now itself something
     dev has to actively produce, not the default outcome of ignoring it.
+
+    **Why the account is asked for as a block, not a sentence.** It was a
+    prose paragraph until `fix_account.py` could finally measure what came
+    back, and what came back was lopsided: across 31 recorded dispatches
+    dev wrote 51 `fixed:` lines and not one `not fixed:` line, while the
+    declines themselves were plainly there -- as closing prose sections
+    (`## 범위 밖으로 남긴 것`, `## 남는 위험(수정하지 않음)`). The findings
+    ABOVE this instruction are a rendered block, and dev mirrors that shape
+    back without being asked twice; the instruction that was a sentence got
+    answered in sentences. `target-dev-plugins` measured the same split from
+    the other side and traced it to the same cause -- its own accounting
+    demand was one prose line sitting next to a pipe-aligned commit-format
+    block, and only the block was obeyed.
+
+    So the two shapes are printed the way every other contract in this
+    prompt is printed, and the wording names the specific substitution to
+    refuse: a closing section about what was left alone is not an account,
+    because nothing downstream can read one. That is a claim about output
+    this pipeline can now check rather than assert -- `unaccounted` and
+    `counters` (`fix_account.reconcile()`) are what the next run reports it
+    against.
     """
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
@@ -206,20 +227,30 @@ def fix_task(
         "",
         *_render_findings(findings, prior_context),
         "",
-        "Before you finish: for EACH finding above, state in one line whether you "
-        "fixed it or could not -- `fixed: <path>` or `not fixed: <path> -- <why>`. "
-        "A finding you silently drop is indistinguishable from one you never saw; "
-        "if a genuine reason stops you from fixing one (out of this unit's declared "
-        "scope, a real design conflict with another finding), say so explicitly "
-        "instead of leaving it out of your account.",
+        "Before you finish, write ONE line per finding above, in exactly this shape "
+        "and nothing else -- not a paragraph, not a summary, not a count:",
+        "",
+        "- fixed: <path>",
+        "- not fixed: <path> -- <why>",
+        "",
+        "A finding you silently drop is indistinguishable from one you never saw, and "
+        "a declined finding described in prose instead of on its own line is dropped as "
+        "far as anything downstream can tell. If a genuine reason stops you from fixing "
+        "one (out of this unit's declared scope, a real design conflict with another "
+        "finding), that is exactly what the second shape is for -- use it rather than a "
+        "closing section about what you left alone.",
         # Only when a note actually exists -- an instruction about a marker
         # this prompt never printed reads as one the dev failed to find.
         *([
+            "",
             "On a finding carrying a `[Prior cycle at this location]` note, end that "
-            "same line with `-- also satisfies prior contract` or `-- prior contract "
-            "unrelated`, whichever you judged: the note is a guess this pipeline "
-            "makes, and your verdict on it is the only record of whether the guess "
-            "was any good.",
+            "same line with one of:",
+            "",
+            "- fixed: <path> -- also satisfies prior contract",
+            "- fixed: <path> -- prior contract unrelated",
+            "",
+            "whichever you judged. The note is a guess this pipeline makes, and your "
+            "verdict on it is the only record of whether the guess was any good.",
         ] if prior_context else []),
         _ci_line(ci_command),
     ]

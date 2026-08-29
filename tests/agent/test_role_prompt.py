@@ -236,3 +236,57 @@ def test_fix_prompt_addendum_appends_when_given():
     )
     assert "Extra rule." not in without
     assert "Extra rule." in with_addendum
+
+
+def test_the_account_is_asked_for_as_a_block_not_a_sentence():
+    """Measured cause of a lopsided account: across 31 recorded dispatches
+    dev wrote 51 `fixed:` lines and no `not fixed:` line, while the declines
+    were plainly there as closing prose sections. The findings above this
+    instruction are a rendered block and dev mirrors that shape back; the
+    instruction that was a sentence got answered in sentences."""
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "- fixed: <path>" in prompt.splitlines()
+    assert "- not fixed: <path> -- <why>" in prompt.splitlines()
+
+
+def test_the_account_instruction_names_the_substitution_it_refuses():
+    """A closing section about what was left alone is not an account,
+    because nothing downstream can read one."""
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "prose" in prompt
+    assert "closing section" in prompt
+
+
+def test_the_printed_shapes_parse_as_the_account_they_claim_to_be():
+    """The writer/reader mismatch this whole contract kept producing, closed
+    on itself: the shapes this prompt prints are read back by the parser
+    that consumes them."""
+    from reasona import fix_account
+
+    shapes = [
+        ln.replace("<path>", "src/lib.rs").replace("<why>", "out of scope")
+        for ln in role_prompt.fix_task(pr_title="t", findings=[_finding()]).splitlines()
+        if ln.startswith(("- fixed:", "- not fixed:"))
+    ]
+    parsed = fix_account.parse("\n".join(shapes))
+
+    assert [ln.outcome for ln in parsed.lines] == ["fixed", "not_fixed"]
+    assert {ln.location for ln in parsed.lines} == {"src/lib.rs"}
+    assert parsed.lines[1].reason == "out of scope"
+
+
+def test_the_printed_prior_verdict_shapes_parse_as_the_verdicts_they_claim():
+    from reasona import fix_account
+
+    f = _finding()
+    prompt = role_prompt.fix_task(pr_title="t", findings=[f], prior_context={
+        f.key(): {"location": f.location(), "match": "symbol", "prior_contracts": ["x"]},
+    })
+    shapes = [
+        ln.replace("<path>", "src/lib.rs")
+        for ln in prompt.splitlines()
+        if ln.startswith("- fixed: <path> -- ")
+    ]
+    parsed = fix_account.parse("\n".join(shapes))
+
+    assert [ln.prior_verdict for ln in parsed.lines] == ["related", "unrelated"]

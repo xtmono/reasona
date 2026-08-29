@@ -2009,3 +2009,30 @@ def test_find_duplicate_pr_still_finds_a_pr_whose_plan_name_differs_only_in_case
         tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
     )
     assert (num, url) == (9, "https://gh/pr/9")
+
+
+def test_a_case_only_index_difference_does_not_disqualify_the_index_fallback():
+    """Not folding an identifier is not the same as having no ambiguity
+    about it. BECAUSE the index is compared exactly, `PR iv` fails to match
+    unit `IV` -- and a shape-only disqualifier then reads that failure as
+    evidence of a different unit."""
+    body = "## Plan reference\n\nplan `myplan` -- PR iv"
+    assert not gh_pr.body_has_reference_for_index(body, "IV")   # still no claim
+    assert not gh_pr.body_names_a_different_index(body, "IV")   # and no refusal
+
+
+def test_a_different_index_still_disqualifies_the_index_fallback():
+    body = "## Plan reference\n\nplan `myplan` -- PR 2"
+    assert gh_pr.body_names_a_different_index(body, "1")
+
+
+def test_find_duplicate_pr_by_index_survives_a_case_only_index_difference(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": "## Plan reference\n\nplan `myplan` -- PR iv"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(tmp_path, title="feat: shared title", unit_index="IV")
+    assert (num, url) == (9, "https://gh/pr/9")

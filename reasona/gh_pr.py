@@ -463,10 +463,24 @@ _REF_LINE_RE = re.compile(
 def _canonical_reference(line: str) -> str | None:
     """`line` as one canonical reference string, or `None` when it is not a
     reference line at all."""
+    parts = _reference_parts(line)
+    return None if parts is None else f"plan `{parts[0]}` -- PR {parts[1]}"
+
+
+def _reference_parts(line: str) -> tuple[str, str] | None:
+    """`(plan_name, unit_index)` as written, or `None` when `line` is not a
+    reference line.
+
+    The two halves are kept apart because the callers below compare them
+    separately: one knows the plan and the unit, another knows only the
+    unit index. Folding them back into a single string first, then
+    comparing that, is what hid the second case -- see
+    `body_names_a_different_index()`.
+    """
     m = _REF_LINE_RE.match(line)
     if m is None:
         return None
-    return f"plan `{m.group('plan').strip()}` -- PR {m.group('index')}"
+    return m.group("plan").strip(), m.group("index")
 
 
 def body_has_reference(body: str, reference: str) -> bool:
@@ -544,12 +558,47 @@ def body_names_a_different_unit(body: str, *references: str) -> bool:
     the same split from its own side, where the three-way verdict makes it
     literal: exact match `MATCH`, case-only `ABSENT`, other plan `MISMATCH`.
     """
-    wanted = {(_canonical_reference(r) or r).casefold() for r in references}
-    for line in body.splitlines():
-        canonical = _canonical_reference(line)
-        if canonical is not None and canonical.casefold() not in wanted:
-            return True
-    return False
+    wanted = {_folded_parts(r) for r in references}
+    return any(
+        parts is not None and _folded(parts) not in wanted
+        for parts in map(_reference_parts, body.splitlines())
+    )
+
+
+def _folded(parts: tuple[str, str]) -> tuple[str, str]:
+    return parts[0].casefold(), parts[1].casefold()
+
+
+def _folded_parts(reference: str) -> tuple[str, str]:
+    parts = _reference_parts(reference)
+    return _folded(parts) if parts is not None else (reference.casefold(), "")
+
+
+def body_names_a_different_index(body: str, unit_index: str) -> bool:
+    """Whether `body` carries a reference line for a unit index that is NOT
+    `unit_index` -- `body_names_a_different_unit()`'s counterpart for the
+    caller that knows the index but not the plan name.
+
+    **Not folding an identifier is not the same as having no ambiguity
+    about it.** That conflation is why this function did not exist: the two
+    index-only call sites kept the old shape-only disqualifier on the
+    reasoning that an unfolded index leaves nothing to relax. The opposite
+    follows -- BECAUSE the index is compared exactly, `PR iv` fails to match
+    unit `IV`, and the shape-only check then reads that failure as evidence
+    of a different unit. Claim refused, fallback refused, duplicate PR
+    opened: the same mirror `body_names_a_different_unit()` closes for the
+    plan name, one field over.
+
+    So a case-only index difference decides nothing here either, and the
+    title fallback gets to try. `target-dev-plugins` states the rule the two
+    projects converged on: compare identifiers exactly, and let a case-only
+    ambiguity decide in neither direction.
+    """
+    wanted = unit_index.casefold()
+    return any(
+        parts is not None and parts[1].casefold() != wanted
+        for parts in map(_reference_parts, body.splitlines())
+    )
 
 
 def body_has_reference_for_index(body: str, unit_index: str) -> bool:
@@ -837,7 +886,9 @@ def _body_identifies_unit_index(body: str, unit_index: str, identity: TitleIdent
     if body_has_reference_for_index(body, unit_index):
         return True
 
-    return identity is TitleIdentity.UNIQUE and not body_has_any_reference(body)
+    return identity is TitleIdentity.UNIQUE and not body_names_a_different_index(
+        body, unit_index,
+    )
 
 
 def find_duplicate_pr(
@@ -970,7 +1021,9 @@ def find_duplicate_pr(
                 return item.get("number"), item.get("url")
         for item in exact_candidates + prefix_candidates:
             body = item.get("body") or ""
-            if identity is TitleIdentity.UNIQUE and not body_has_any_reference(body):
+            if identity is TitleIdentity.UNIQUE and not body_names_a_different_index(
+                body, unit_index,
+            ):
                 return item.get("number"), item.get("url")
         return None, None
     else:

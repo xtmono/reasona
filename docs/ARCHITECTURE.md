@@ -4858,3 +4858,15 @@ refused for the plan name.
 
 `target-dev-plugins` reached the identical split from its own side, where a three-way verdict states it
 literally: `MATCH`, `ABSENT` for case-only, `MISMATCH` for another plan.
+
+The rule then had to be applied twice, because the first pass left the index half open on a bad reason.
+Two call sites know a unit index and no plan name, and they kept the shape-only disqualifier on the
+argument that an unfolded index leaves no ambiguity to relax. The opposite follows: BECAUSE the index
+is compared exactly, `PR iv` fails to match unit `IV`, and the shape-only check reads that failure as
+evidence of a different unit -- claim refused, fallback refused, duplicate PR opened. Not folding an
+identifier is not the same as having no ambiguity about it, and the argument that skipped these two
+sites was one this project supplied to `target-dev-plugins`, which then confirmed it. Both were wrong on
+the same sentence.
+
+`body_names_a_different_index()` closes it, and `_reference_parts()` now returns the two halves
+separately: comparing a single canonical string is what made the index invisible as its own field.

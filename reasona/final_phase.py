@@ -624,6 +624,7 @@ def run_final_audit(
     budget: FixBudget,
     recurrence: RecurrenceTracker,
     convergence: ConvergenceTracker | None = None,
+    base: str = "origin/main",
     run_role_fn=run_role,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
@@ -776,12 +777,22 @@ def run_final_audit(
         ci_fast_command = config_file.resolve_ci_command(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        # §3.40 named three CI-gate dispatch points and this stage was the
+        # one it missed: without `ci_doc_command`/`base`, `_run_dev_fix()`
+        # classifies against a `None` base, which resolves to "source" and
+        # so always picks `ci.fast`. Safe, but wrong in exactly the case
+        # `ci.doc` exists for -- a markdown-only unit's LAST fix running the
+        # source build command that its earlier fixes were spared.
+        ci_doc_command = config_file.resolve_ci_command(
+            "doc", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         pre_fix_head = _head_sha(workdir)
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=resolved["dev"],
             escalated_model=decision.escalated_model, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
+            ci_doc_command=ci_doc_command, base_branch=base,
         )
         dispatches.append(fix)
 
@@ -923,7 +934,8 @@ def run_final_phase(
             passed, audit_reason, audit_dispatches = run_final_audit(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
                 profile=profile, resolved=resolved, rundir=rundir, budget=budget,
-                recurrence=recurrence, convergence=audit_convergence, run_role_fn=run_role_fn,
+                recurrence=recurrence, convergence=audit_convergence, base=base,
+                run_role_fn=run_role_fn,
             )
             dispatches.extend(audit_dispatches)
             if not passed:

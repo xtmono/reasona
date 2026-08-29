@@ -1221,3 +1221,71 @@ def test_squash_fallback_adopted_when_primary_title_exceeds_limit():
     assert cjk_msg is not None, cjk_reason
     assert squash.display_width(cjk_msg.title) <= squash._TITLE_WIDTH_LIMIT
     assert cjk_msg.title == cjk_fallback_title
+
+
+def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, monkeypatch, rust_dev_prompts):
+    """§3.40 named three CI-gate dispatch points and this stage was the one
+    it missed. Without `ci_doc_command`/`base`, `_run_dev_fix()` classifies
+    against a `None` base, resolves to "source", and always picks
+    `ci.fast` -- a markdown-only unit's LAST fix running the source build
+    command its earlier fixes were spared."""
+    (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n  doc: exit 0\n")
+    monkeypatch.setattr(
+        final_phase.ci_gate, "classify_change", lambda workdir, base: "doc",
+    )
+    ran: list[str | None] = []
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda workdir, command, **kw: (ran.append(command), (True, ""))[1],
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
+        _fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    _fn.calls = 0
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed
+    assert ran == ["exit 0"]  # ci.doc, never ci.fast
+
+
+def test_the_audit_fix_loop_passes_the_base_it_was_given(tmp_path, monkeypatch, rust_dev_prompts):
+    """The classification is only as good as the ref it diffs against, and
+    `run_final_phase()` is the only caller that knows which one this unit's
+    worktree was cut from."""
+    seen = {}
+    monkeypatch.setattr(
+        final_phase.ci_gate, "classify_change",
+        lambda workdir, base: (seen.__setitem__("base", base), "neither")[1],
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
+        _fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    _fn.calls = 0
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), base="origin/release",
+        run_role_fn=_fn,
+    )
+    assert seen["base"] == "origin/release"

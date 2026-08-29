@@ -4453,6 +4453,26 @@ file-hash fallback for a `plan_src` outside a git repository. A later reader com
 should find this as two independent implementations of the same design landing around the same time,
 not a gap one tool closed while the other was left open.
 
+### The fourth dispatch point this section did not name
+
+The gate is dispatched wherever a fix commits, and this section originally enumerated three:
+`pr_cycle._run_dev_fix()`'s review and scan loops, and `orchestrate`'s cycle-0. It missed
+`final_phase.run_final_audit()`'s own fix loop, which passed `ci_fast_command` alone and neither
+`ci_doc_command` nor a base to classify against.
+
+The omission was invisible because it fails safe. `classify_change()` given no base returns `"source"`
+(§3.41's `_base_ref_resolvable()` guard, correct there and load-bearing here for the wrong reason), so
+the audit always picked `ci.fast`. Nothing broke; a markdown-only unit simply had its LAST fix run the
+source build command that its earlier fixes were spared — the one case this whole key exists to
+prevent, in the one stage that runs after everything else has already passed.
+
+Found by reading the call site while answering a question about something else, which is the same way
+§3.41's missing convergence exit surfaced. Both are one stage of four omitted from an otherwise
+complete wiring, and neither was reachable by any test that did not already know to look: an omitted
+optional argument produces a working pipeline with one quiet behaviour difference. The tests added
+here assert the doc branch is taken and the caller's base is what gets classified, so the argument
+cannot go missing again without a failure.
+
 ## 3.41 The reviewer's remedy is bound by the same rules as its verdict, and a gate decision records what it compared
 
 Two changes with one origin: a cross-project review of why reviewer findings get rejected at the fix

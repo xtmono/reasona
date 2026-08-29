@@ -169,6 +169,7 @@ def fix_task(
     findings,
     ci_command: str | None = None,
     prior_context: dict | None = None,
+    advisory=None,
     addendum: str = "",
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
@@ -216,6 +217,25 @@ def fix_task(
     this pipeline can now check rather than assert -- `unaccounted` and
     `counters` (`fix_account.reconcile()`) are what the next run reports it
     against.
+
+    `advisory`, when given, is this cycle's ADVISORY findings -- the ones
+    `ReviewResult.gate()` never blocks on and, until now, this pipeline
+    never showed dev at all (`docs/ARCHITECTURE.md` §3.48). Ported from
+    `reasona.plan.roles.dev_fix_prompt()`'s own `non_blocking_block`
+    (`274e17d`), which already carries the right framing for an optional
+    ask: "close as many as fit ... closing none of them is never a
+    failure." Deliberately NOT folded into the accounting block above --
+    the `- fixed: <path>` / `- not fixed: <path>` demand is specifically
+    about catching a SILENTLY dropped MUST_FIX (`fix_account.py`'s whole
+    reason to exist), and dropping an advisory item silently is the
+    expected, unremarkable outcome, never something worth measuring the
+    same way. No `NON_BLOCKING_CLOSED`-style self-report field either --
+    unlike `plan/roles.py`, this pipeline's own fix loop already refuses to
+    trust anything dev SAYS it did (this function's own note above: "there
+    is no RESULT block parsed here ... the next cycle's reviewer/scanner
+    simply re-runs against the resulting diff"); the next cycle's reviewer
+    re-flagging (or not re-flagging) the same advisory item is that
+    verification, already built, with no new self-report to add.
     """
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
@@ -252,6 +272,17 @@ def fix_task(
             "whichever you judged. The note is a guess this pipeline makes, and your "
             "verdict on it is the only record of whether the guess was any good.",
         ] if prior_context else []),
+        # Optional, never gating, never accounted for the way the MUST_FIX
+        # list above is -- see this function's own docstring.
+        *([
+            "",
+            "This cycle's reviewers also raised these ADVISORY items -- close as many as "
+            "fit at the same low risk as the MUST_FIX findings above, in this same pass. "
+            "Closing none of them is never a failure and does not affect this cycle's "
+            "verdict.",
+            "",
+            *_render_findings(advisory),
+        ] if advisory else []),
         _ci_line(ci_command),
     ]
     return _with_addendum("\n".join(lines).rstrip("\n"), addendum)

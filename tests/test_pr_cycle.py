@@ -57,6 +57,18 @@ MUST_FIX_TEXT = (
     "\n"
     "VERDICT: FAIL\n"
 )
+MUST_FIX_WITH_ADVISORY_TEXT = (
+    "MUST_FIX:\n"
+    "- [HIGH] src/a.rs:10 foo\n"
+    "  || contract: c\n"
+    "  || scenario: s\n"
+    "  || fix: f\n"
+    "\n"
+    "ADVISORY:\n"
+    "- [MEDIUM] src/util.rs:88 parse_ttl -- boundary handling is missing\n"
+    "\n"
+    "VERDICT: FAIL\n"
+)
 
 
 def _stub_role_fn(*, script):
@@ -284,6 +296,32 @@ def test_resolve_models_fn_edited_mid_run_takes_effect_on_the_very_next_cycle(tm
     assert dispatched_dev_models[0] == "sonnet"  # cycle 1's dev-fix -- pre-switch
     assert dispatched_dev_models[1] == "opus"    # cycle 2's dev-fix -- switched mid-run
     assert result.stage == "review"
+
+
+def test_review_cycle_folds_advisory_findings_into_the_dev_fix_prompt(tmp_path, rust_dev_prompts):
+    """ADVISORY findings used to vanish entirely once review returned --
+    never shown to dev, only their COUNT ever reaching a log. Folded into
+    the fix dispatch as an optional ask, same as `plan/roles.py`'s
+    `non_blocking_block` already does for the make-plan pipeline."""
+    seen_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            seen_prompts.append(prompt)
+            result = parse_text_contract(PASS_TEXT)
+        else:
+            result = parse_text_contract(MUST_FIX_WITH_ADVISORY_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        carried_budget=FixBudget(review_cycles=7),  # stop after 1 dev-fix dispatch
+    )
+    assert seen_prompts
+    assert "ADVISORY" in seen_prompts[0]
+    assert "src/util.rs" in seen_prompts[0]
+    assert "boundary handling is missing" in seen_prompts[0]
 
 
 # --- _manifest_fingerprint / _recurrence_from_progress ------------------------

@@ -155,6 +155,40 @@ def test_fix_prompt_demands_every_finding_be_addressed_or_accounted_for():
     assert "fixed:" in prompt and "not fixed:" in prompt
 
 
+def test_fix_prompt_with_no_advisory_carries_no_advisory_section():
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    assert "ADVISORY" not in prompt
+
+
+def test_fix_prompt_folds_advisory_findings_in_as_an_optional_ask():
+    advisory = [_finding(
+        disposition=Disposition.ADVISORY, severity=Severity.LOW,
+        path="src/util.rs", line=88, symbol="parse_ttl",
+        contract=None, scenario=None, fix=None, note="boundary handling is missing",
+    )]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    assert "ADVISORY" in prompt
+    assert "src/util.rs" in prompt
+    assert "boundary handling is missing" in prompt
+    assert "never a failure" in prompt
+
+
+def test_fix_prompt_advisory_section_comes_after_the_must_fix_accounting_demand():
+    """The accounting demand ("write ONE line per finding ABOVE") must stay
+    scoped to the MUST_FIX findings block -- the ADVISORY block has to be
+    printed AFTER it, never interleaved, or "above" becomes ambiguous
+    about whether it also covers the optional ADVISORY items."""
+    advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.MEDIUM, note="n")]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    assert prompt.index("per finding above") < prompt.index("ADVISORY")
+
+
+def test_fix_prompt_with_only_advisory_and_no_must_fix_still_renders_it():
+    advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[], advisory=advisory)
+    assert "ADVISORY" in prompt
+
+
 def test_fix_prompt_attaches_the_prior_cycle_note_to_its_own_finding():
     """The three-cycle case: dev re-fixed the same symbol each cycle without
     ever being told the location had been flagged before, or what was

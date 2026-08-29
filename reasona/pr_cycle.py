@@ -830,6 +830,7 @@ def _render_findings(findings) -> list[str]:
 
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
+    advisory=None,
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -838,9 +839,14 @@ def _build_fix_prompt(
     `_build_role_description` already wraps every dispatch's prompt in the
     invariant preamble exactly once, and this prompt is no exception --
     calling the wrapped variant here would duplicate it.
+
+    `advisory`, when given, folds this cycle's non-blocking findings into
+    the same dispatch as an optional ask -- see `role_prompt.fix_task()`'s
+    own docstring.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
+        advisory=advisory,
     )
 
 
@@ -1342,6 +1348,7 @@ def _run_dev_fix(
     base_branch: str | None = None,
     files: list[str] | None = None,
     prior_must_fix: list[Finding] | None = None,
+    advisory: list[Finding] | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1398,6 +1405,7 @@ def _run_dev_fix(
         prompt=_build_fix_prompt(
             pr_title, findings, ci_command=ci_fast_command,
             prior_context=prior_location_context(list(findings), prior_must_fix or []),
+            advisory=advisory,
         ),
         model=model, rundir=rundir, cycle=cycle,
         files=files,
@@ -2017,7 +2025,7 @@ def run_pr_cycle(
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
-                files=files, prior_must_fix=prior_must_fix,
+                files=files, prior_must_fix=prior_must_fix, advisory=result.review_result.advisory,
             )
             role_results.append(fix_result)
             _log("review", cycle, fix_result, models["dev"])
@@ -2196,7 +2204,7 @@ def run_pr_cycle(
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
-                files=files, prior_must_fix=scan_prior_must_fix,
+                files=files, prior_must_fix=scan_prior_must_fix, advisory=merged.advisory,
             )
             # Scan's own prior list, never review's: the two stages run
             # independent loops over different reviewer sets, so a review

@@ -57,12 +57,40 @@ from reasona.finding_adapter import Finding
 #: `<loc>` stops at the first ` -- ` (also an em/en dash, since a model
 #: asked for `--` in a prose paragraph frequently types one) so a reason
 #: never lands in the location.
+#: `not_fixed` and `not-fixed` are here because a real dispatch wrote both
+#: (see `_COUNTER_RE`): the separator between the two words is the model's
+#: choice, not the contract's, and requiring a space made the negative half
+#: of a summary block invisible while its positive half still matched.
 _ACCOUNT_RE = re.compile(
-    r"^\s*[-*]?\s*\**(?P<outcome>not\s+fixed|fixed)\**\s*:\s*"
+    r"^\s*[-*]?\s*\**(?P<outcome>not[\s_-]+fixed|fixed)\**\s*:\s*"
     r"(?P<rest>.+?)\s*$",
     re.IGNORECASE,
 )
 _REASON_SPLIT_RE = re.compile(r"\s+(?:--|—|–)\s+")
+
+#: A COUNT where a location belongs -- `1`, `1/1`, `3 / 3`. Every dev
+#: dispatch measured in this repo's own log that used one wrote it inside a
+#: RESULT summary block of its own invention, which no prompt here asks
+#: for:
+#:
+#:     RESULT: PASS          RESULT:
+#:     FIXED: 1              - status: PASS
+#:     NOT_FIXED: 0          - fixed: 1/1
+#:                           - not_fixed: 0/1
+#:
+#: The habit is not hard to explain -- every other role in this pipeline
+#: ends on a RESULT block (a reviewer's `VERDICT:`, the plan half's
+#: `=== plan-ralf-dev RESULT ===`), so a model told to "state in one line
+#: whether you fixed it" reaches for a structured summary and happens to
+#: name its fields after the words the instruction used.
+#:
+#: Read as accounting lines these are corrosive in both directions at once:
+#: the `fixed` counter inflates the numerator while the `not_fixed` counter
+#: -- spelled with an underscore, so the old keyword pattern missed it
+#: entirely -- vanished. Measured over 31 real dispatches, the two together
+#: reported a 0% rejection rate for a pipeline whose whole investigation
+#: began at 27%.
+_COUNTER_RE = re.compile(r"^\d+(?:\s*/\s*\d+)?$")
 
 #: The verdict `fix_task()` asks for on a finding carrying a §3.42 note.
 _PRIOR_RELATED = re.compile(r"also\s+satisfies\s+prior\s+contract", re.IGNORECASE)
@@ -77,6 +105,22 @@ class AccountLine:
     prior_verdict: str | None = None  # "related" | "unrelated" | None
 
 
+@dataclass
+class ParsedAccount:
+    """`lines` is the account proper; `counters` is what a summary block
+    contributed instead (`_COUNTER_RE`).
+
+    Kept apart rather than dropped. A dispatch that wrote only counters did
+    not ignore the instruction -- it answered a different question, in
+    aggregate, about the same findings -- and that is a different state
+    from one that wrote nothing at all. Only the first is a formatting
+    habit a sharper instruction can move.
+    """
+
+    lines: list[AccountLine]
+    counters: int = 0
+
+
 def _prior_verdict(text: str) -> str | None:
     if _PRIOR_RELATED.search(text):
         return "related"
@@ -85,16 +129,24 @@ def _prior_verdict(text: str) -> str | None:
     return None
 
 
-def parse(text: str) -> list[AccountLine]:
-    """Every account line in a dev dispatch's raw output, in order.
+def parse(text: str) -> ParsedAccount:
+    """Every account line in a dev dispatch's raw output, in order, with the
+    summary-block counters separated out.
 
     Deliberately permissive about the shape around the line (a leading
-    bullet, `**fixed:**`, trailing prose) and strict about the two keywords
-    themselves. A model that ignored the instruction entirely produces an
-    empty list, which is a measurement, not an error -- and is exactly what
-    `reconcile()` reports as fully unaccounted.
+    bullet, `**fixed:**`, trailing prose) and strict about what follows the
+    colon: the instruction asks for a LOCATION there, so a count is not a
+    malformed account line, it is a different statement that happens to
+    share the keyword. Nothing here tries to reconstruct an account from
+    one -- a count cannot say WHICH finding, which is the only thing
+    `reconcile()` needs.
+
+    A model that ignored the instruction entirely produces no lines at all,
+    which is a measurement, not an error, and is exactly what `reconcile()`
+    reports as fully unaccounted.
     """
-    out: list[AccountLine] = []
+    lines: list[AccountLine] = []
+    counters = 0
     for raw in text.splitlines():
         m = _ACCOUNT_RE.match(raw)
         if not m:
@@ -105,13 +157,16 @@ def parse(text: str) -> list[AccountLine]:
         tail = parts[1].strip() if len(parts) > 1 else ""
         if not location:
             continue
-        out.append(AccountLine(
+        if _COUNTER_RE.match(location):
+            counters += 1
+            continue
+        lines.append(AccountLine(
             outcome=outcome,
             location=location,
             reason=tail or None,
             prior_verdict=_prior_verdict(tail),
         ))
-    return out
+    return ParsedAccount(lines=lines, counters=counters)
 
 
 def _matches(line: AccountLine, finding: Finding) -> bool:
@@ -128,7 +183,7 @@ def _matches(line: AccountLine, finding: Finding) -> bool:
     return line.location.split(":")[0].strip() == finding.path
 
 
-def reconcile(lines: list[AccountLine], findings: list[Finding]) -> dict:
+def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
     """What dev said about the findings it was given, as a `cycles.jsonl` row.
 
     `unaccounted` carries `Finding.key()` values, the same identity every
@@ -146,9 +201,17 @@ def reconcile(lines: list[AccountLine], findings: list[Finding]) -> dict:
     counting only the reported items cannot see. Ported from
     `target-dev-plugins`' own `reconcile`, which added it for the same reason.
     """
+    lines = parsed.lines
     accounted = {f.key() for f in findings for ln in lines if _matches(ln, f)}
     finding_paths = {f.path for f in findings}
     return {
+        # Summary-block counts this dispatch wrote where a location
+        # belongs. Reported so `unaccounted` can be READ: findings left
+        # unaccounted next to a non-zero `counters` is a dispatch that
+        # summarized instead of itemizing, which a sharper instruction can
+        # move; the same `unaccounted` next to zero is a dispatch that said
+        # nothing, which it cannot.
+        "counters": parsed.counters,
         "extra_paths": sorted(
             {ln.location.split(":")[0].strip() for ln in lines} - finding_paths
         ),

@@ -4688,6 +4688,39 @@ Silent omission is now identifiable (`unaccounted`, carrying `Finding.key()` so 
 be followed into the next cycle's rows) and still does not block: making a model's formatting
 compliance a gate on a real fix is a trade with no evidence behind it yet.
 
+**A count where a location belongs is not an account.** Run against this repo's own 31 recorded dev
+dispatches, the first version of this parser reported 55 `fixed:` lines and zero rejections -- for a
+pipeline whose whole investigation began at 27%. Both halves of that were the same artifact: a RESULT
+summary block the model writes unprompted, which no prompt here asks for.
+
+    RESULT: PASS          RESULT:
+    FIXED: 1              - status: PASS
+    NOT_FIXED: 0          - fixed: 1/1
+                          - not_fixed: 0/1
+
+The habit is easy to explain -- every other role in this pipeline ends on a RESULT block (a reviewer's
+`VERDICT:`, the plan half's `=== plan-ralf-dev RESULT ===`), so a model told to state in one line
+whether it fixed each finding reaches for a structured summary and names its fields after the words the
+instruction used. The parser's keyword-and-colon match could not tell that from the real thing, and
+`re.IGNORECASE` guaranteed the collision.
+
+It corrupted the measurement in both directions at once. The `fixed` counter inflated the numerator,
+while the `not_fixed` counter -- underscored, where the keyword pattern required a space -- matched
+nothing and vanished. An inflated numerator over a silent zero is exactly the shape that produces a
+confident 0%.
+
+Two changes follow. The separator between `not` and `fixed` is the model's choice, not the contract's,
+so `not_fixed`/`not-fixed` are recognized; and a value matching `_COUNTER_RE` is recorded as a
+`counters` tally rather than an account line, because a count cannot say WHICH finding, which is the
+only thing `reconcile()` needs. Keeping the tally rather than dropping it is what lets `unaccounted` be
+read: findings left unaccounted beside a non-zero `counters` is a dispatch that summarized instead of
+itemizing, which a sharper instruction can move; the same `unaccounted` beside zero is a dispatch that
+said nothing, which it cannot.
+
+What this does NOT fix is a decline written as prose (`## 범위 밖으로 남긴 것`), which the same 31
+dispatches also contain. Parsing those would be interpretation, not measurement -- the distinction
+`target-dev-plugins` drew when it concluded the original 27% could not be reproduced from its logs at all.
+
 `unaccounted` has a mirror. `extra_paths` records an account line naming a path no dispatched finding
 sits in -- ordinary when a fix swept a sibling occurrence, and the one failure a report of one's own
 work can have that counting the reported items cannot see when it is not: dev accounting for work

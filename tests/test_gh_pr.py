@@ -1918,3 +1918,25 @@ def test_issue_and_pr_carry_the_same_title():
     from reasona import gh_pr
     src = inspect.getsource(gh_pr.run_gh_pr)
     assert "issue_title = title" in src
+
+
+_EM_DASH_REFERENCE = "plan `myplan` — PR 1"  # target-dev-plugins' gh-pr SKILL.md:191
+
+
+def test_body_reference_matches_a_sibling_tools_em_dash_line():
+    """`target-dev-plugins` writes this identity line with an em dash, and both
+    tools ship PRs for the same plans into the same repositories. Read
+    byte-exactly, that line was not a reference at all."""
+    body = f"## Plan reference\n\n{_EM_DASH_REFERENCE}"
+    assert gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("myplan", "1"))
+    assert gh_pr.body_has_any_reference(body)
+    assert gh_pr.body_has_reference_for_index(body, "1")
+
+
+def test_an_em_dash_reference_for_a_different_unit_is_still_rejected():
+    """Folding the dash must not fold the identity: a sibling tool's PR for
+    ANOTHER unit is exactly what this check exists to catch."""
+    body = "## Plan reference\n\nplan `myplan` — PR 2"
+    assert not gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("myplan", "1"))
+    assert not gh_pr.body_has_reference_for_index(body, "1")
+    assert gh_pr.body_has_any_reference(body)  # a reference, just not this unit's

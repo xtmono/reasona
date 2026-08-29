@@ -1750,3 +1750,37 @@ def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatchi
     assert "dev" in reason
     assert "claude:sonnet:high" in reason
     assert dispatched == []
+
+
+def test_a_sibling_tools_merged_pr_is_recognized_under_a_truncated_title():
+    """Where the two tools' interop stopped being accidental and started
+    costing a duplicate PR. `target-dev-plugins` writes the same
+    `## Plan reference` identity line with an em dash; read byte-exactly it
+    was no reference at all, which routed the body into the referenceless
+    fallback -- and that fallback requires `TitleIdentity.UNIQUE`. A unit
+    whose subject runs past the title width limit therefore looked
+    un-shipped with its PR already merged, and would be developed and
+    shipped a second time."""
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    long_subject = " ".join(f"word{i}" for i in range(30))
+    unit = PRUnit(index="1", title=long_subject, files=[], depends_on=[])
+    assert gh_pr.title_identity(*gh_pr.resolve_type_subject(unit)) is gh_pr.TitleIdentity.TRUNCATED
+
+    title = gh_pr.build_pr_title(*gh_pr.resolve_type_subject(unit))
+    em_dash_body = "## Plan reference\n\nplan `testplan` — PR 1"
+    merged = {title: [(5, "https://gh/pr/5", em_dash_body)]}
+
+    assert orchestrate._shipped_on_github(merged, unit, "testplan") == (5, "https://gh/pr/5")
+
+
+def test_a_sibling_tools_merged_pr_for_another_unit_is_not_claimed():
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="1", title="add caching", files=[], depends_on=[])
+    title = gh_pr.build_pr_title(*gh_pr.resolve_type_subject(unit))
+    merged = {title: [(5, "https://gh/pr/5", "## Plan reference\n\nplan `testplan` — PR 2")]}
+
+    assert orchestrate._shipped_on_github(merged, unit, "testplan") == (None, None)

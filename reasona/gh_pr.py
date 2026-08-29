@@ -431,6 +431,24 @@ def plan_unit_reference(plan_name: str, unit_index: str) -> str:
     return f"plan `{plan_name}` -- PR {unit_index}"
 
 
+#: Dash forms a `## Plan reference` line has been written with, all folded
+#: to `--` before any identity comparison. `plan_unit_reference()` still
+#: EMITS `--` and nothing here changes that; this is about reading a line
+#: this project did not write. `target-dev-plugins`' `gh-pr` SKILL.md
+#: specifies the same reference line with an EM DASH (`plan `<name>` — PR
+#: <index>`, SKILL.md:191), and both tools ship PRs for the same plans into
+#: the same repositories under the same `issue/<N>-<slug>` branch rule. Read
+#: byte-exactly, that line is not a reference at all -- see
+#: `body_has_reference()` for what that silently cost.
+_REFERENCE_DASHES = ("—", "–")  # em dash, en dash
+
+
+def _fold_dashes(text: str) -> str:
+    for dash in _REFERENCE_DASHES:
+        text = text.replace(dash, "--")
+    return text
+
+
 def body_has_reference(body: str, reference: str) -> bool:
     """Whether `reference` (a `plan_unit_reference()` line) is present in
     `body` as a WHOLE LINE, not merely a substring.
@@ -440,8 +458,22 @@ def body_has_reference(body: str, reference: str) -> bool:
     `1.1` -- plain `in` matching would treat a different unit's PR body as
     this unit's own. `build_pr_body()` always writes the reference on its
     own line, so exact-line membership is the correct identity check.
+
+    **Exact on everything except the dash.** A `target-dev-plugins` PR writes
+    this same line with an em dash, and the comparison used to reject it --
+    not as a DIFFERENT unit's reference, but as no reference at all, which
+    routed the body into `_shipped_on_github()`'s legacy referenceless
+    fallback. That fallback accepts a title match only while
+    `title_identity()` is `UNIQUE`, so the two tools interoperated by
+    accident and stopped doing so precisely where a unit's subject ran past
+    `_TITLE_WIDTH_LIMIT`: the title reads `TRUNCATED`, the fallback
+    refuses, and the unit is re-developed and shipped a second time even
+    though its PR is already merged. Folding the dash makes the identity
+    line do the job it exists for on both tools' bodies, and leaves the
+    fallback for the genuinely referenceless bodies it was written for.
     """
-    return reference in body.splitlines()
+    folded = _fold_dashes(reference)
+    return any(_fold_dashes(line) == folded for line in body.splitlines())
 
 
 _ANY_PLAN_REF_RE = re.compile(r"^plan `.+` -- PR \S+$")
@@ -470,7 +502,7 @@ def body_has_any_reference(body: str) -> bool:
     line starts and ended up building different truncated identities for
     the same body. One rule for both closes that gap.
     """
-    return any(_ANY_PLAN_REF_RE.match(line) for line in body.splitlines())
+    return any(_ANY_PLAN_REF_RE.match(_fold_dashes(line)) for line in body.splitlines())
 
 
 def body_has_reference_for_index(body: str, unit_index: str) -> bool:
@@ -486,9 +518,8 @@ def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     name half of the identity is unavailable here.
     """
     suffix = f"-- PR {unit_index}"
-    return any(
-        _ANY_PLAN_REF_RE.match(line) and line.endswith(suffix) for line in body.splitlines()
-    )
+    folded = (_fold_dashes(line) for line in body.splitlines())
+    return any(_ANY_PLAN_REF_RE.match(line) and line.endswith(suffix) for line in folded)
 
 
 def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:

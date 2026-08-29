@@ -213,6 +213,39 @@ def test_a_key_without_any_trigger_does_not_escalate():
     assert d.escalation_trigger is None
 
 
+def test_a_repeat_location_alone_never_escalates():
+    """Locks the separation §3.42 was measured into existence for. The fix
+    prompt now receives location-level repeats as context
+    (`finding_adapter.prior_location_context()`), and the obvious next step
+    -- feeding the same signal to the gate -- was measured and rejected:
+    at `path::symbol` granularity roughly half the matches are a new defect
+    at an already-busy location, which at `MAX_ESCALATIONS` 2 would fail
+    units that were converging normally. If someone wires it in later, this
+    fails."""
+    same_symbol = Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH,
+        path="a.rs", line=1, symbol="parse", contract="the first rule", scenario="s", fix="f",
+    )
+    reworded = Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH,
+        path="a.rs", line=9, symbol="parse", contract="a second, unrelated rule",
+        scenario="s", fix="f",
+    )
+    assert same_symbol.location() == reworded.location()
+    assert same_symbol.key() != reworded.key()
+
+    tracker = RecurrenceTracker()
+    budget = FixBudget()
+    tracker.record_cycle([same_symbol])
+    evaluate(_result_with([same_symbol]), budget, "review", tracker, 0)
+    tracker.record_cycle([reworded])
+    d = evaluate(_result_with([reworded]), budget, "review", tracker, 0)
+
+    assert d.action == "spawn_fix"
+    assert d.escalation_trigger is None
+    assert d.evidence["recurring_keys"] == []
+
+
 def test_a_quiet_trigger_records_the_keys_it_compared():
     """The distinction `escalation_trigger` alone cannot make: a trigger
     that correctly stayed quiet vs. one that never had matching input.

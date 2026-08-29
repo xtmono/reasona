@@ -1498,3 +1498,43 @@ def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, 
     reviewer_rows = [r for r in records if r.get("role") == "reviewer"]
     assert reviewer_rows
     assert all(r.get("session_id") for r in reviewer_rows)
+
+
+def test_a_second_review_cycle_carries_the_first_cycles_contract_into_the_fix_prompt(
+    tmp_path, rust_dev_prompts,
+):
+    """The observed three-cycle case (`_sync_with_origin_main`, pr-2/final):
+    the same symbol was re-flagged in wording so different that `key()`
+    could not see it, and the dev re-fixed the spot blind each cycle
+    because nothing told it the location had been flagged before.
+    """
+    reworded = MUST_FIX_TEXT.replace("|| contract: c", "|| contract: the very same rule, restated")
+    fix_prompts = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            fix_prompts.append(prompt)
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        # Reviewer dispatches only -- the backend branch above returns
+        # without consuming an index.
+        script = [MUST_FIX_TEXT, reworded]
+        idx = fn.calls
+        fn.calls += 1
+        text = script[idx] if idx < len(script) else PASS_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert len(fix_prompts) >= 2
+    # Cycle 1 has nothing to compare against.
+    assert "[Prior cycle at this location]" not in fix_prompts[0]
+    # Cycle 2 quotes cycle 1's contract, on a finding whose own key differs.
+    assert "[Prior cycle at this location]" in fix_prompts[1]
+    assert "said then: c" in fix_prompts[1]

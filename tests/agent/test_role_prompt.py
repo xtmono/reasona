@@ -155,6 +155,80 @@ def test_fix_prompt_demands_every_finding_be_addressed_or_accounted_for():
     assert "fixed:" in prompt and "not fixed:" in prompt
 
 
+def test_fix_prompt_attaches_the_prior_cycle_note_to_its_own_finding():
+    """The three-cycle case: dev re-fixed the same symbol each cycle without
+    ever being told the location had been flagged before, or what was
+    claimed then."""
+    flagged, fresh = _finding(), _finding(path="src/other.rs", symbol="other")
+    prior_context = {
+        flagged.key(): {
+            "location": flagged.location(), "match": "symbol",
+            "prior_contracts": ["must not leave a half-finished git operation"],
+        },
+    }
+
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[flagged, fresh], prior_context=prior_context,
+    )
+
+    assert "must not leave a half-finished git operation" in prompt
+    # Attached to the finding it belongs to, not appended to the list: the
+    # note sits inside the FIRST finding's `||` block, above the second
+    # finding's own bullet, and appears exactly once.
+    lines = prompt.splitlines()
+    notes = [i for i, ln in enumerate(lines) if ln.startswith("  || [Prior cycle at this location]")]
+    fresh_bullet = next(i for i, ln in enumerate(lines) if "src/other.rs" in ln)
+    assert len(notes) == 1
+    assert notes[0] < fresh_bullet
+
+
+def test_fix_prompt_never_asserts_the_prior_finding_is_the_same_problem():
+    """About half of these matches are a new defect at an already-busy
+    location. Asserted as a repeat, the note makes the dev re-fix something
+    already correct or wave the current finding through as handled."""
+    f = _finding()
+    prompt = role_prompt.fix_task(pr_title="t", findings=[f], prior_context={
+        f.key(): {"location": f.location(), "match": "symbol", "prior_contracts": ["x"]},
+    })
+    assert "may or may not be the same problem" in prompt
+
+
+def test_fix_prompt_marks_a_file_level_match_as_the_weaker_form():
+    f = _finding()
+    file_level = role_prompt.fix_task(pr_title="t", findings=[f], prior_context={
+        f.key(): {"location": f.location(), "match": "file", "prior_contracts": ["x"]},
+    })
+    symbol_level = role_prompt.fix_task(pr_title="t", findings=[f], prior_context={
+        f.key(): {"location": f.location(), "match": "symbol", "prior_contracts": ["x"]},
+    })
+    assert "weakest form" in file_level
+    assert "weakest form" not in symbol_level
+
+
+def test_fix_prompt_asks_for_a_verdict_on_the_note_only_via_the_accounting_line():
+    """The note is a guess this pipeline makes; the accounting line is the
+    only record of whether the guess was any good. Without it the change
+    cannot be measured at all -- which is the same gap `GateDecision.evidence`
+    exists to close one level down."""
+    f = _finding()
+    with_note = role_prompt.fix_task(pr_title="t", findings=[f], prior_context={
+        f.key(): {"location": f.location(), "match": "symbol", "prior_contracts": ["x"]},
+    })
+    assert "also satisfies prior contract" in with_note
+    assert "prior contract unrelated" in with_note
+    # Asking for a verdict on a note this prompt never printed reads as a
+    # marker the dev failed to find.
+    assert "prior contract" not in role_prompt.fix_task(pr_title="t", findings=[f])
+
+
+def test_fix_prompt_is_unchanged_without_prior_context():
+    f = _finding()
+    assert role_prompt.fix_task(pr_title="t", findings=[f], prior_context={}) == (
+        role_prompt.fix_task(pr_title="t", findings=[f])
+    )
+    assert "[Prior cycle at this location]" not in role_prompt.fix_task(pr_title="t", findings=[f])
+
+
 def test_fix_prompt_addendum_appends_when_given():
     without = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
     with_addendum = role_prompt.build_fix_prompt(

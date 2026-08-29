@@ -445,6 +445,52 @@ def parse_ocr_result(payload: dict) -> ReviewResult:
     return ReviewResult(role_status=RoleStatus.COMPLETE, findings=findings)
 
 
+def prior_location_context(
+    current: list[Finding], prior: list[Finding],
+) -> dict[str, dict]:
+    """For each current MUST_FIX sitting where the PREVIOUS cycle also
+    flagged one, that cycle's contract text -- keyed by `Finding.key()`, for
+    the fix prompt to attach to the matching finding's block.
+
+    **Context for a prompt, never an input to the gate.** The measurement
+    is what settles that (§3.42): over this repo's own 102 consecutive
+    cycle pairs, `location()` matches 39 times where `key()` matches twice
+    -- but reading the 39 rather than counting them, only about half are
+    the same defect recurring. The rest are a genuinely NEW defect at a
+    location that was already busy (one unit's cycle 1 flagged a sentinel
+    constant and its cycle 2 flagged the same function's once-only
+    recording rule -- same symbol, unrelated contracts). Excluding
+    locations carrying more than one finding still leaves 23 false matches
+    in 78 pairs. Fed to `RecurrenceTracker`, that error rate would spend
+    the two-escalation budget of units that were converging normally and
+    fail them; attached to a prompt, the same error costs one paragraph
+    the dev reads and dismisses.
+
+    `match` separates a real symbol hit from a file-level one: an empty
+    `symbol` makes `location()` the whole FILE, which collides far more
+    readily. This repo's own 39 matches were all symbol-level, but 15 of
+    its 208 MUST_FIX findings carry no symbol at all, so the weaker form
+    is reachable -- and it is the COMMON case in `target-dev-plugins`'
+    corpus, which is why both projects pass the distinction through rather
+    than flattening it.
+    """
+    by_location: dict[str, list[Finding]] = {}
+    for f in prior:
+        by_location.setdefault(f.location(), []).append(f)
+
+    out: dict[str, dict] = {}
+    for f in current:
+        hits = by_location.get(f.location())
+        if not hits:
+            continue
+        out[f.key()] = {
+            "location": f.location(),
+            "match": "symbol" if f.symbol else "file",
+            "prior_contracts": [h.contract or h.note or "" for h in hits],
+        }
+    return out
+
+
 def convergent_keys(*results: ReviewResult) -> set[str]:
     """worker.md's `cross_reviewer_convergence` signal: the set of MUST_FIX
     keys flagged by >=2 of the given results in the SAME cycle -- >=2

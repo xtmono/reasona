@@ -108,11 +108,41 @@ def build_dev_prompt(**kwargs) -> str:
     return role_preamble.prefix(dev_task(**kwargs), "dev")
 
 
-def _render_findings(findings) -> list[str]:
+def _prior_cycle_lines(entry: dict) -> list[str]:
+    """The `[Prior cycle at this location]` note for one finding.
+
+    Deliberately does NOT assert the two findings are the same problem --
+    roughly half of these matches are a new defect at a location that was
+    already busy (`finding_adapter.prior_location_context()` carries the
+    measurement). Told "this recurred", a dev either re-fixes something
+    already correct or treats the current finding as already handled; told
+    what was claimed there and left to judge, it can do neither by
+    accident. The accounting line is what turns that judgment into
+    something a later reader can count.
+    """
+    lines = [
+        f"  || [Prior cycle at this location] match: {entry['match']} -- this location was "
+        "ALSO flagged last cycle. It may or may not be the same problem; a location that was "
+        "already busy often draws a genuinely new finding."
+    ]
+    if entry["match"] == "file":
+        lines.append(
+            "  ||   (weakest form -- no symbol was recorded, so the whole FILE matched; "
+            "weigh it accordingly rather than assuming a repeat)"
+        )
+    lines.extend(f"  ||   said then: {c}" for c in entry["prior_contracts"] if c)
+    return lines
+
+
+def _render_findings(findings, prior_context: dict | None = None) -> list[str]:
     """Same shape as `pr_cycle._render_findings` -- PR 5 retires that copy
     once `pr_cycle` dispatches through this module instead. Duplicated here
     rather than imported so this leaf module never depends on `pr_cycle`
     (which will depend on `reasona.agent` after PR 5, not the reverse).
+
+    `prior_context` is `finding_adapter.prior_location_context()`'s output,
+    keyed by `Finding.key()` -- absent or empty on cycle 1, and for any
+    finding whose location is new.
     """
     lines: list[str] = []
     for f in findings:
@@ -126,6 +156,9 @@ def _render_findings(findings) -> list[str]:
             lines.append(f"  || fix: {f.fix}")
         if f.note:
             lines.append(f"  || note: {f.note}")
+        entry = (prior_context or {}).get(f.key())
+        if entry:
+            lines.extend(_prior_cycle_lines(entry))
         lines.append("")
     return lines
 
@@ -135,6 +168,7 @@ def fix_task(
     pr_title: str,
     findings,
     ci_command: str | None = None,
+    prior_context: dict | None = None,
     addendum: str = "",
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
@@ -170,7 +204,7 @@ def fix_task(
         "same pattern and fix them in this same pass — a finding that appears in two places with the "
         "same contract should not require two cycles.",
         "",
-        *_render_findings(findings),
+        *_render_findings(findings, prior_context),
         "",
         "Before you finish: for EACH finding above, state in one line whether you "
         "fixed it or could not -- `fixed: <path>` or `not fixed: <path> -- <why>`. "
@@ -178,6 +212,15 @@ def fix_task(
         "if a genuine reason stops you from fixing one (out of this unit's declared "
         "scope, a real design conflict with another finding), say so explicitly "
         "instead of leaving it out of your account.",
+        # Only when a note actually exists -- an instruction about a marker
+        # this prompt never printed reads as one the dev failed to find.
+        *([
+            "On a finding carrying a `[Prior cycle at this location]` note, end that "
+            "same line with `-- also satisfies prior contract` or `-- prior contract "
+            "unrelated`, whichever you judged: the note is a guess this pipeline "
+            "makes, and your verdict on it is the only record of whether the guess "
+            "was any good.",
+        ] if prior_context else []),
         _ci_line(ci_command),
     ]
     return _with_addendum("\n".join(lines).rstrip("\n"), addendum)

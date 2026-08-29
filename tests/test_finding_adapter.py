@@ -9,6 +9,7 @@ from reasona.finding_adapter import (
     parse_kv_contract,
     parse_ocr_result,
     parse_text_contract,
+    prior_location_context,
 )
 
 SAMPLE = """\
@@ -437,3 +438,73 @@ VERDICT: FAIL
     assert r1.must_fix[0].location() == r2.must_fix[0].location()  # same path::symbol
     result = convergent_keys(r1, r2)
     assert result == {r1.must_fix[0].key(), r2.must_fix[0].key()}
+
+
+_NO_SYMBOL = """\
+MUST_FIX:
+- [HIGH] src/session.rs:9
+  || contract: the module must not import from the transport layer
+  || scenario: a transport type leaks into a domain signature
+  || fix: move the conversion behind the port
+
+VERDICT: FAIL
+"""
+
+
+def test_prior_location_context_carries_the_earlier_contract_verbatim():
+    """The three-cycle case this exists for: the same symbol re-flagged with
+    completely different wording, which `key()` cannot see."""
+    reworded = SAMPLE.replace(
+        "the previous refresh token must be rejected after rotation",
+        "rotation must not leave a usable stale token behind",
+    )
+    prior = parse_text_contract(SAMPLE).must_fix
+    current = parse_text_contract(reworded).must_fix
+    assert current[0].key() != prior[0].key()
+
+    ctx = prior_location_context(current, prior)
+
+    entry = ctx[current[0].key()]
+    assert entry["match"] == "symbol"
+    assert entry["prior_contracts"] == [prior[0].contract]
+
+
+def test_prior_location_context_is_empty_on_a_first_cycle():
+    current = parse_text_contract(SAMPLE).must_fix
+    assert prior_location_context(current, []) == {}
+
+
+def test_prior_location_context_ignores_a_different_location():
+    prior = parse_text_contract(SAMPLE).must_fix
+    elsewhere = parse_text_contract(SAMPLE.replace("src/session.rs", "src/other.rs")).must_fix
+    assert prior_location_context(elsewhere, prior) == {}
+
+
+def test_prior_location_context_marks_a_symbolless_hit_as_file_level():
+    """An empty symbol makes the location the whole FILE, which collides far
+    more readily than a real symbol hit -- the reader has to be able to
+    weigh the two differently. All 39 of this repo's own measured matches
+    were symbol-level, but 15 of its 208 MUST_FIX findings carry no symbol,
+    so the weaker form is reachable here and is the common case in
+    `target-dev-plugins`' corpus."""
+    prior = parse_text_contract(_NO_SYMBOL).must_fix
+    current = parse_text_contract(
+        _NO_SYMBOL.replace("must not import from the transport layer", "must stay transport-free")
+    ).must_fix
+    assert prior[0].symbol is None
+
+    entry = prior_location_context(current, prior)[current[0].key()]
+    assert entry["match"] == "file"
+
+
+def test_prior_location_context_carries_every_finding_at_one_location():
+    """A location that already held two findings is exactly the case where a
+    match is most likely to be unrelated -- the dev needs all of them to
+    judge that, not the first."""
+    two_at_one_location = SAMPLE + SAMPLE.replace(
+        "the previous refresh token must be rejected after rotation", "a second, unrelated rule",
+    ).replace("VERDICT: FAIL\n", "")
+    prior = parse_text_contract(two_at_one_location).must_fix
+    current = parse_text_contract(SAMPLE).must_fix
+
+    assert len(prior_location_context(current, prior)[current[0].key()]["prior_contracts"]) == 2

@@ -70,6 +70,7 @@ from reasona.finding_adapter import (
     merge,
     parse_ocr_result,
     parse_role_output,
+    prior_location_context,
 )
 from reasona.model_config import ResolvedModel
 from reasona.prompt_profile import available_profiles, resolve_prompt
@@ -820,7 +821,9 @@ def _render_findings(findings) -> list[str]:
     return lines
 
 
-def _build_fix_prompt(pr_title: str, findings, ci_command: str | None = None) -> str:
+def _build_fix_prompt(
+    pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
+) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
     rendering and the CI-gate line moved. Deliberately the UNWRAPPED task
@@ -829,7 +832,9 @@ def _build_fix_prompt(pr_title: str, findings, ci_command: str | None = None) ->
     invariant preamble exactly once, and this prompt is no exception --
     calling the wrapped variant here would duplicate it.
     """
-    return role_prompt.fix_task(pr_title=pr_title, findings=findings, ci_command=ci_command)
+    return role_prompt.fix_task(
+        pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
+    )
 
 
 def _pr_unit_context_block(
@@ -1328,6 +1333,7 @@ def _run_dev_fix(
     ci_doc_command: str | None = None,
     base_branch: str | None = None,
     files: list[str] | None = None,
+    prior_must_fix: list[Finding] | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1361,6 +1367,13 @@ def _run_dev_fix(
     are not the same model failing twice -- collapsing them onto one key
     would let that pair alone declare `MODEL_UNAVAILABLE` and misattribute
     it to whichever model happened to run second.
+
+    `prior_must_fix` is the PREVIOUS cycle's MUST_FIX list, from which
+    `finding_adapter.prior_location_context()` derives the per-finding
+    `[Prior cycle at this location]` note (§3.42). Empty or omitted on a
+    first cycle, which is also what a caller with no prior list to hand
+    should pass -- the note is context the dev may use, never something a
+    downstream step depends on being present.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
@@ -1374,7 +1387,11 @@ def _run_dev_fix(
         workdir=workdir, role="backend",
         label="backend" if escalated_model is None else "backend-escalated",
         title=f"{pr_title} -- fix c{cycle}",
-        prompt=_build_fix_prompt(pr_title, findings, ci_command=ci_fast_command), model=model, rundir=rundir, cycle=cycle,
+        prompt=_build_fix_prompt(
+            pr_title, findings, ci_command=ci_fast_command,
+            prior_context=prior_location_context(list(findings), prior_must_fix or []),
+        ),
+        model=model, rundir=rundir, cycle=cycle,
         files=files,
     )
     change_kind = ci_gate.classify_change(workdir, base_branch)
@@ -1937,6 +1954,12 @@ def run_pr_cycle(
                 continue  # re-run the SAME reviewer, no dev dispatch, no budget spend
             review_inconclusive = 0  # conclusive result -- the streak is over
             # spawn_fix / spawn_fix_escalated
+            # Read BEFORE the overwrite below -- `pending_confirm` still
+            # holds the cycle that this cycle's findings are being compared
+            # against. It also survives a resume for free: `_snapshot()`
+            # checkpoints it, and the restored value is the last COMPLETED
+            # cycle's MUST_FIX, which is exactly the prior list.
+            prior_must_fix = pending_confirm
             pending_confirm = list(result.review_result.must_fix)
             finding_files = _finding_files(pending_confirm)
             pre_fix_head = _head_sha(workdir)
@@ -1945,7 +1968,7 @@ def run_pr_cycle(
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
-                files=files,
+                files=files, prior_must_fix=prior_must_fix,
             )
             role_results.append(fix_result)
             _log("review", cycle, fix_result, resolved["dev"])
@@ -1983,6 +2006,7 @@ def run_pr_cycle(
 
         cycle = progress["scan_cycle"] if resuming_into_scan else 0
         scope_suffix = progress["scope_suffix"] if resuming_into_scan else ""
+        scan_prior_must_fix: list[Finding] = []
         # `scope_exceeded` for the scan stage -- the same signal the review
         # loop derives from its own `route`, tracked here explicitly because
         # the scan stage expresses its route as a prompt scope suffix rather
@@ -2115,8 +2139,16 @@ def run_pr_cycle(
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
-                files=files,
+                files=files, prior_must_fix=scan_prior_must_fix,
             )
+            # Scan's own prior list, never review's: the two stages run
+            # independent loops over different reviewer sets, so a review
+            # finding carried in here would be compared against a cycle
+            # this stage never ran. Unlike review's, it is not
+            # checkpointed -- `_snapshot()` writes `pending_confirm=[]` for
+            # scan -- so a resumed scan starts its first cycle with no
+            # prior context, the same as cycle 1.
+            scan_prior_must_fix = list(merged.must_fix)
             role_results.append(fix_result)
             _log("scan", cycle, fix_result, resolved["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":

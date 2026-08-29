@@ -5106,3 +5106,52 @@ built to make possible) to ask, with evidence: how often does `ocr`'s critical/h
 declined, and how often does a declined one turn out to matter (recur, or get raised again by a
 JUDGED reviewer later)? Until that measurement exists, the threshold documented in `finding_adapter.
 py`'s own `_OCR_SEVERITY_TO_DISPOSITION` comment stays as-is by deliberate decision, not by default.
+
+## 3.50 `run_final_audit()`'s own local mismatch check -- live-tuning `final_audit` without `session_store`
+
+§3.47 left `final_audit` pinned for the length of one `run_final_audit()` call, deliberately, because
+`_warm_audit_session()`'s session is never `session_store`-backed and so has no mismatch-detection
+fallback: handing a later cycle's dispatch a different model than the one that warmed the id would
+resume a conversation that model never created. A real question followed from that: why not simply
+put `final_audit` on `session_store`, the same mechanism every other role already uses, instead of
+leaving it excluded?
+
+**Because `session_store`'s whole purpose is persistence BEYOND one call -- exactly the property
+`final_audit` cannot have.** Its own module docstring: it "lets a resumed run reuse the session a
+killed or restarted process already paid for." That is correct and wanted for review/dev -- and
+precisely what `docs/plans/01-2-session-reuse.md` explicitly rejected for `final_audit`: "Give
+`final_audit` a fresh session every time and never warm it, which is what makes it an independent
+last look rather than a continuation of the reviewer that already passed the unit." Putting it on
+`session_store` would mean either accepting that a later ROUND (`run_final_phase()`'s own loop calls
+`run_final_audit()` fresh once per round) or a resumed run could pick the SAME audit conversation back
+up -- reopening exactly the bias this design rejects -- or fighting that by calling `session_store.
+clear()` before every single call, a discipline the mechanism does not enforce and a missed call would
+break silently, no error. `session_store`'s key also needs `plan_name`, which `run_final_audit()`
+never receives at all today and which is `None` outside `--resume` even where it is threaded (`_process
+_unit()`'s own `plan_name=plan_name if resume else None`) -- wiring it in would need new plumbing three
+functions deep for a narrower need than the mechanism it reuses.
+
+**What was built instead: the identical comparison `agent_dispatch.resolve_session()` already makes,
+run locally, scoped to exactly one call.** `audit_model` is tracked alongside `audit_session_id`
+(both plain local variables, same as before -- nothing promoted to disk). Every cycle, after
+`resolve_models_fn()` refreshes `models["final_audit"]`, it is compared against `audit_model`:
+
+    if new_model != audit_model:
+        audit_model = new_model
+        audit_session_id = _warm_audit_session(model=audit_model, workdir=workdir, rundir=rundir)
+        is_new_session_this_cycle = True
+
+A mismatch re-warms a genuinely NEW local session -- never the stale id under a model that never
+created it. `is_new_session_this_cycle` (true on cycle 1, and true again on whichever cycle a switch
+lands on, never tied to `cycle == 1` alone) drives two things a stale value would get wrong:
+`new_session` on the dispatch itself, and `resumed` in `_audit_cycle_prompt()` -- a freshly re-warmed
+session has no memory of earlier cycles' findings, so its first prompt needs the FULL audit text
+(`_audit_cycle_prompt()`'s own long form), not the short follow-up-only form a genuinely resumed
+session gets. Getting `resumed` wrong here would silently ask a blank-memory model to "verify only"
+what a PRIOR conversation supposedly already found, with nothing in front of it that actually did.
+
+`tests/test_final_phase.py::test_audit_role_picks_up_a_mid_call_model_switch_via_a_fresh_local_session`
+proves the whole shape end to end: cycle 1 dispatches under the original model with a new session;
+cycle 2, after the switch, dispatches under the NEW model with a GENUINELY DIFFERENT session id and
+`new_session=True` (not silently reusing cycle 1's id, and not withholding `new_session` just because
+`cycle != 1`); cycle 3, with no further switch, resumes cycle 2's own session normally.

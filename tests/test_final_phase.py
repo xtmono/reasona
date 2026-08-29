@@ -134,48 +134,43 @@ def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
     assert seen["model"] == "opus"  # resolved["final_audit"]
 
 
-def test_audit_role_stays_pinned_across_cycles_even_when_resolve_models_fn_changes_it(
+def test_audit_role_picks_up_a_mid_call_model_switch_via_a_fresh_local_session(
     tmp_path, rust_dev_prompts,
 ):
     """`_warm_audit_session()` warms ONE local (never `session_store`-
-    backed) session id for `resolved["final_audit"]`, once, before this
-    function's own loop starts. If a LATER cycle inside that same call
-    dispatched under a DIFFERENT `final_audit` model, that id would name a
-    conversation the new model never created -- so `resolve_models_fn`
-    must never reach the audit's own role, only `dev`/`dev_escalation`
-    (see `run_final_audit()`'s own docstring)."""
+    backed) session id -- but `run_final_audit()` still refreshes
+    `final_audit` per cycle like every other role now does
+    (`resolve_models_fn`), it just never hands a changed model to the
+    EXISTING session id. A mismatch re-warms a brand new local session
+    instead (docs/ARCHITECTURE.md §3.50) -- proven here by a switch mid-
+    call landing on the very next cycle, with a genuinely NEW session id
+    and `new_session=True` on that cycle (not just cycle 1), and the
+    session then staying stable (resumed) for any cycle after that."""
     seen_audit_models: list[str] = []
-    seen_dev_models: list[str] = []
+    seen_sessions: list[tuple[str, bool]] = []  # (session_id, new_session) per audit dispatch
     switch = {"flip": False}
 
     def _resolve_models():
         if not switch["flip"]:
             return _RESOLVED
         swapped = dict(_RESOLVED)
-        swapped["final_audit"] = ResolvedModel("final_audit", "SHOULD-NEVER-BE-USED", "claude", "high", "runtime")
-        # A different string from `dev_escalation`'s ("opus", unchanged) --
-        # matching it would trip evaluate()'s own "escalation_from ==
-        # escalation_to" skip on cycle 2's recurring finding, an unrelated
-        # behavior this test does not mean to exercise.
-        swapped["dev"] = ResolvedModel("dev", "sonnet-runtime", "claude", "high", "runtime")
+        swapped["final_audit"] = ResolvedModel("final_audit", "gpt-5-final", "codex", "high", "runtime")
         return swapped
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False,
+             label=None, port=None, files=None, **_):
         if role == "compliance":
             seen_audit_models.append(model.model)
+            seen_sessions.append((session_id, new_session))
             switch["flip"] = True  # flip right after cycle 1's own audit dispatch
-            # cycle 1 and 2 both MUST_FIX -- a DIFFERENT finding each time,
-            # so `RecurrenceTracker` never sees a repeat and escalates
-            # (that would swap in `dev_escalation`'s model instead of
-            # `dev`'s, muddying what this test isolates). Both spawn a
-            # dev-fix -- cycle 1's captured BEFORE the flip lands, cycle
-            # 2's after -- cycle 3 PASSes to end the loop.
+            # A DIFFERENT finding each cycle so RecurrenceTracker never
+            # escalates -- unrelated to what this test isolates. cycle 3
+            # PASSes to end the loop after two MUST_FIX cycles.
             result = parse_text_contract(
                 PASS_TEXT if cycle >= 3 else
                 MUST_FIX_TEXT.replace("src/a.py:1 f", f"src/a.py:{cycle} f{cycle}")
             )
-        else:  # backend -- the dev-fix dispatch
-            seen_dev_models.append(model.model)
+        else:  # backend -- the dev-fix dispatch, unrelated to this test
             result = parse_text_contract(PASS_TEXT)
         return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
 
@@ -186,8 +181,16 @@ def test_audit_role_stays_pinned_across_cycles_even_when_resolve_models_fn_chang
         resolve_models_fn=_resolve_models,
     )
     assert passed
-    assert seen_audit_models == ["opus", "opus", "opus"]  # NEVER "SHOULD-NEVER-BE-USED"
-    assert seen_dev_models == ["sonnet", "sonnet-runtime"]  # cycle 1 pre-flip, cycle 2 post-flip
+    assert seen_audit_models == ["opus", "gpt-5-final", "gpt-5-final"]
+
+    cycle1_session, cycle1_new = seen_sessions[0]
+    cycle2_session, cycle2_new = seen_sessions[1]
+    cycle3_session, cycle3_new = seen_sessions[2]
+    assert cycle1_new is True  # the very first dispatch, as always
+    assert cycle2_new is True  # the switch landed here -- also a fresh session, not cycle 1 only
+    assert cycle2_session != cycle1_session  # a genuinely NEW local session, not the old one reused
+    assert cycle3_new is False  # no further switch -- cycle 2's new session is resumed normally
+    assert cycle3_session == cycle2_session
 
 
 def test_audit_prompt_carries_the_pr_and_worktree_identity(tmp_path, rust_dev_prompts):

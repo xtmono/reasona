@@ -673,19 +673,26 @@ def run_final_audit(
     Passing a tracker in is still what a caller wants -- `run_final_phase()`
     does -- since only a shared one spans the phase's rounds.
 
-    `resolve_models_fn`, when given, refreshes `dev`/`dev_escalation` fresh
-    at the top of every cycle in this function's own loop below -- but
-    NEVER `final_audit` itself, which stays pinned to `resolved["final_audit"]`
-    for this whole call. `_warm_audit_session()` below warms ONE local
-    (never `session_store`-backed -- see its own docstring) session id for
-    exactly that model; re-resolving `final_audit` mid-loop would hand a
-    LATER cycle's dispatch a different model than the one that id was ever
-    warmed for, which `agent_dispatch.resolve_session()`'s mismatch-safe
-    fallback does not cover here (this path never goes through
-    `session_store` at all). The dev-fix dispatches below carry no session
-    identity either way (`run_role()`'s own docstring: `final_phase.py`'s
-    callers never pass `plan_name`/`stage_name`), so refreshing `dev`/
-    `dev_escalation` per cycle is safe.
+    `resolve_models_fn`, when given, refreshes `dev`/`dev_escalation`/
+    `final_audit` all fresh at the top of every cycle in this function's
+    own loop below -- but `final_audit` is never handed straight to the
+    EXISTING `audit_session_id`. That id was warmed for one specific
+    model; resuming it under a DIFFERENT model is exactly the failure
+    `agent_dispatch.resolve_session()`'s stored-tool/model mismatch check
+    exists to prevent for every `session_store`-backed role (docs/
+    ARCHITECTURE.md §3.50) -- this function's own loop below runs the
+    identical comparison locally, since `_warm_audit_session()` warms a
+    session `session_store` never sees (see its own docstring) and so has
+    no such check built in. A mismatch re-warms a brand new local session
+    instead (`new_session=True` on whatever cycle that happens on, not
+    only cycle 1), keeping the mid-call, THIS-CALL-ONLY scope
+    `_warm_audit_session()`'s own docstring describes -- never promoted to
+    `session_store`'s plan-wide persistence, which would let this audit
+    resume across ROUNDS or across a resumed run, undermining the very
+    independence it exists for. The dev-fix dispatches below carry no
+    session identity either way (`run_role()`'s own docstring: `final_phase.
+    py`'s callers never pass `plan_name`/`stage_name`), so refreshing
+    `dev`/`dev_escalation` per cycle needs no equivalent care.
     """
     convergence = convergence if convergence is not None else ConvergenceTracker()
     log_workdir = repo_workdir if repo_workdir is not None else workdir
@@ -708,8 +715,15 @@ def run_final_audit(
     # full section text `pr_cycle._pr_unit_context_block()` appends there.
     prompt += f"\n\n---\n[Current PR unit]: {pr_title}\n[Worktree]: {workdir}\n"
 
+    # Tracked locally, alongside `audit_session_id` -- never `session_store`
+    # (see this function's own docstring on why), so the comparison below
+    # is this call's own equivalent of `agent_dispatch.resolve_session()`'s
+    # stored-tool/model mismatch check, scoped to exactly this call's
+    # lifetime instead of the plan-wide persistence `session_store` would
+    # otherwise reopen.
+    audit_model = resolved["final_audit"]
     audit_session_id = _warm_audit_session(
-        model=resolved["final_audit"], workdir=workdir, rundir=rundir,
+        model=audit_model, workdir=workdir, rundir=rundir,
     )
 
     dispatches: list[RoleRunResult] = []
@@ -725,11 +739,27 @@ def run_final_audit(
         dev_limits = config_file.resolve_dev_limits(
             config_file.load_project(log_workdir), config_file.load_global(),
         )
-        # `final_audit` itself is deliberately excluded -- see this
-        # function's own docstring.
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
+        # `final_audit` DOES refresh here, unlike every other role in this
+        # loop's earlier reasoning -- but a change is never handed straight
+        # to the existing `audit_session_id`. That id was warmed for
+        # `audit_model` specifically; a DIFFERENT model resuming it would
+        # be asked to continue a conversation it never created (exactly
+        # the failure `agent_dispatch.resolve_session()`'s own stored-
+        # tool/model check exists to prevent for every session_store-backed
+        # role -- this is that same check, local to this call). A mismatch
+        # re-warms a brand NEW local session instead, and this cycle's
+        # dispatch is `new_session=True` regardless of `cycle` -- it is
+        # AS FRESH as cycle 1 was, whatever cycle number it happens to be.
+        new_model = models["final_audit"]
+        is_new_session_this_cycle = cycle == 1
+        if new_model != audit_model:
+            audit_model = new_model
+            audit_session_id = _warm_audit_session(model=audit_model, workdir=workdir, rundir=rundir)
+            is_new_session_this_cycle = True
         cycle_prompt = _audit_cycle_prompt(
-            prompt, cycle=cycle, prev_must=prev_must, resumed=bool(audit_session_id),
+            prompt, cycle=cycle, prev_must=prev_must,
+            resumed=bool(audit_session_id) and not is_new_session_this_cycle,
         )
         guard_before = worktree_guard.capture(workdir)
         result = None
@@ -737,8 +767,8 @@ def run_final_audit(
             result = run_role_fn(
                 workdir=workdir, role="compliance",
                 title=f"{pr_title} -- final audit c{cycle}",
-                prompt=cycle_prompt, model=resolved["final_audit"], rundir=rundir, cycle=cycle,
-                session_id=audit_session_id, new_session=(cycle == 1),
+                prompt=cycle_prompt, model=audit_model, rundir=rundir, cycle=cycle,
+                session_id=audit_session_id, new_session=is_new_session_this_cycle,
                 )
         finally:
             guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -749,8 +779,8 @@ def run_final_audit(
         dispatches.append(result)
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
-            role="final_audit", model=resolved["final_audit"].model,
-            adapter=resolved["final_audit"].adapter, result=result.review_result,
+            role="final_audit", model=audit_model.model,
+            adapter=audit_model.adapter, result=result.review_result,
             error_detail=result.error_detail,
         )
         # Every cycle -- see `RecurrenceTracker.record_cycle`. The audit is a

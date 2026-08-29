@@ -1940,3 +1940,28 @@ def test_an_em_dash_reference_for_a_different_unit_is_still_rejected():
     assert not gh_pr.body_has_reference(body, gh_pr.plan_unit_reference("myplan", "1"))
     assert not gh_pr.body_has_reference_for_index(body, "1")
     assert gh_pr.body_has_any_reference(body)  # a reference, just not this unit's
+
+
+def test_the_reference_reader_accepts_every_dash_form_either_project_writes():
+    """A single `-` is safe because the backticks delimit the plan name: a
+    name full of hyphens (`51-1-audit`) cannot be split by one."""
+    reference = gh_pr.plan_unit_reference("51-1-audit", "1")
+    for dash in ("--", "—", "–", "-"):
+        body = f"## Plan reference\n\nplan `51-1-audit` {dash} PR 1"
+        assert gh_pr.body_has_reference(body, reference), dash
+        assert gh_pr.body_has_reference_for_index(body, "1"), dash
+
+
+def test_the_reference_reader_folds_keyword_case_and_spacing_but_not_the_name():
+    """`plan`/`PR` are bare words a model varies the case of. The plan name
+    is an identifier from a file stem -- folding it buys nothing and risks
+    collapsing two plans that differ only in case."""
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    assert gh_pr.body_has_reference("PLAN  `myplan`  --  pr  1", reference)
+    assert not gh_pr.body_has_reference("plan `MyPlan` -- PR 1", reference)
+
+
+def test_a_hyphenated_plan_name_is_never_split_by_the_separator_match():
+    reference = gh_pr.plan_unit_reference("51-1-audit-record-provider", "2")
+    assert gh_pr.body_has_reference("plan `51-1-audit-record-provider` — PR 2", reference)
+    assert not gh_pr.body_has_reference("plan `51-1-audit-record-provider` — PR 3", reference)

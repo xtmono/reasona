@@ -4795,3 +4795,36 @@ line" and "every reported line was a fix" are different facts, as are "no prior-
 and "every judged note was related" -- the same distinction `GateDecision.evidence` makes by being
 `None` outside a FIX_REQUIRED cycle rather than an empty dict. `target-dev-plugins` built its own roll-up
 concurrently and drew the same line, independently.
+
+## 3.45 Two readers that accept the same input can still report different things
+
+A final cross-check against `target-dev-plugins` compared ten input shapes -- plain, `-`, `*`, bold,
+bold-plus-bullet, underscored keyword, em-dash reason, counter, multi-file -- and found one difference
+(`•`, in neither project's logs, adopted anyway on the rule §3.44 records). On that axis the two
+readers are equivalent.
+
+That comparison cannot see the axis that matters more. Both readers accepting the same lines says
+nothing about whether their OUTPUTS mean the same thing, and two of them did not:
+
+- `rejection_rate` was a percentage here (`21.2`) and a fraction there (`0.212`). A field named `rate`
+  carries no unit, so the unit lives in a reader's head and two readers that disagree are wrong by
+  100x in silence. Now a fraction on both sides; `render()` multiplies for display and nothing else
+  does.
+- The denominators count different populations. `fix_task()` dispatches MUST_FIX only, so every
+  account line here answers for a blocking finding; `target-dev-plugins` asks its dev to account for
+  advisory items too. Matching that would mean handing advisory findings to dev -- a change to what
+  gets FIXED, not to what gets measured, and this sequence's own rule is not to move behaviour without
+  evidence. So the population is named in the row (`population: "must_fix"`) instead, and the
+  cross-project comparison is the job of the side that can decompose: `target-dev-plugins`' merged results
+  carry a disposition per finding, and this project's rows do not.
+
+The pattern is the one this whole sequence keeps producing. A gate that confirms an artifact is present
+does not confirm anything reads it (§3.43, §3.44); a comparison that confirms two readers accept the
+same input does not confirm they report the same thing. Both check the half that is easy to check.
+
+The same review widened the identity-line reader (§3.43) to every dash form either project writes,
+single `-` included -- safe because the backticks delimit the plan name, so a name like `51-1-audit`
+cannot be split by one. `plan`/`PR` fold for case, the plan NAME does not: it is an identifier from a
+file stem, and folding an identifier buys nothing while risking a collision between two plans that
+differ only in case. `target-dev-plugins` casefolds the whole line; this is the one place the two readers
+deliberately differ, narrower here on purpose.

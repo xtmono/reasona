@@ -431,22 +431,42 @@ def plan_unit_reference(plan_name: str, unit_index: str) -> str:
     return f"plan `{plan_name}` -- PR {unit_index}"
 
 
-#: Dash forms a `## Plan reference` line has been written with, all folded
-#: to `--` before any identity comparison. `plan_unit_reference()` still
-#: EMITS `--` and nothing here changes that; this is about reading a line
-#: this project did not write. `target-dev-plugins`' `gh-pr` SKILL.md
-#: specifies the same reference line with an EM DASH (`plan `<name>` — PR
-#: <index>`, SKILL.md:191), and both tools ship PRs for the same plans into
-#: the same repositories under the same `issue/<N>-<slug>` branch rule. Read
-#: byte-exactly, that line is not a reference at all -- see
-#: `body_has_reference()` for what that silently cost.
-_REFERENCE_DASHES = ("—", "–")  # em dash, en dash
+#: The `## Plan reference` line in every dash form either project has been
+#: seen to write, reduced to one canonical string before any identity
+#: comparison. `plan_unit_reference()` still EMITS `--` and nothing here
+#: changes that; this is about READING a line this project did not write.
+#: `target-dev-plugins`' `/gh-pr` writes an em dash, and both tools ship PRs
+#: for the same plans into the same repositories -- read byte-exactly, that
+#: line is not a reference at all (see `body_has_reference()` for what that
+#: cost).
+#:
+#: Three tolerances, each with a reason and a limit:
+#:
+#: - **Any dash form, single `-` included.** The backticks delimit the plan
+#:   name, so a name full of hyphens (`51-1-audit`) cannot be split by one.
+#:   Without the backticks this would be unsafe, which is why they are
+#:   required rather than optional here.
+#: - **`plan`/`PR` case-insensitive**, since a model writing this line
+#:   varies the case of a bare word. The plan NAME is not folded: it is an
+#:   identifier taken from a file stem, and folding an identifier buys
+#:   nothing while risking a collision between two plans that differ only
+#:   in case. `target-dev-plugins` casefolds the whole line; this is the one
+#:   place the two readers deliberately differ, narrower on purpose.
+#: - **Whitespace runs collapse**, so a double space around the dash is not
+#:   a different reference.
+_REF_LINE_RE = re.compile(
+    r"^\s*plan\s+`(?P<plan>[^`]*)`\s*(?:—|–|--|-)\s*PR\s+(?P<index>\S+)\s*$",
+    re.IGNORECASE,
+)
 
 
-def _fold_dashes(text: str) -> str:
-    for dash in _REFERENCE_DASHES:
-        text = text.replace(dash, "--")
-    return text
+def _canonical_reference(line: str) -> str | None:
+    """`line` as one canonical reference string, or `None` when it is not a
+    reference line at all."""
+    m = _REF_LINE_RE.match(line)
+    if m is None:
+        return None
+    return f"plan `{m.group('plan').strip()}` -- PR {m.group('index')}"
 
 
 def body_has_reference(body: str, reference: str) -> bool:
@@ -472,11 +492,10 @@ def body_has_reference(body: str, reference: str) -> bool:
     line do the job it exists for on both tools' bodies, and leaves the
     fallback for the genuinely referenceless bodies it was written for.
     """
-    folded = _fold_dashes(reference)
-    return any(_fold_dashes(line) == folded for line in body.splitlines())
-
-
-_ANY_PLAN_REF_RE = re.compile(r"^plan `.+` -- PR \S+$")
+    wanted = _canonical_reference(reference)
+    return wanted is not None and any(
+        _canonical_reference(line) == wanted for line in body.splitlines()
+    )
 
 
 def body_has_any_reference(body: str) -> bool:
@@ -502,7 +521,7 @@ def body_has_any_reference(body: str) -> bool:
     line starts and ended up building different truncated identities for
     the same body. One rule for both closes that gap.
     """
-    return any(_ANY_PLAN_REF_RE.match(_fold_dashes(line)) for line in body.splitlines())
+    return any(_canonical_reference(line) is not None for line in body.splitlines())
 
 
 def body_has_reference_for_index(body: str, unit_index: str) -> bool:
@@ -518,8 +537,8 @@ def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     name half of the identity is unavailable here.
     """
     suffix = f"-- PR {unit_index}"
-    folded = (_fold_dashes(line) for line in body.splitlines())
-    return any(_ANY_PLAN_REF_RE.match(line) and line.endswith(suffix) for line in folded)
+    canonical = (_canonical_reference(line) for line in body.splitlines())
+    return any(line is not None and line.endswith(suffix) for line in canonical)
 
 
 def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:

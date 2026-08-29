@@ -294,25 +294,34 @@ class FixAccountReport:
 
     @property
     def rejection_rate(self) -> float | None:
-        """`None`, never `0.0`, when nothing was accounted for at all.
+        """A FRACTION, not a percentage -- `0.212`, never `21.2`.
 
-        "No fix dispatch has reported a line yet" and "every reported line
-        was a fix" are different facts, and a rate is the wrong shape to
-        say the first one in -- the same reason `GateDecision.evidence` is
-        `None` outside a FIX_REQUIRED cycle rather than an empty dict.
-        Reached independently by `target-dev-plugins`' own roll-up, which
-        distinguishes the pair the same way.
+        A field named `rate` carries no unit, so the unit lives in the
+        reader's head, and two readers that disagree are wrong by 100x in
+        silence. That is the same defect as every other one in this
+        sequence, and the fix is the same: put the meaning where a reader
+        cannot miss it. `render()` multiplies for display; nothing else
+        does. `target-dev-plugins` reports the fraction, so the two numbers
+        can now be set beside each other -- as far as `population` allows.
+
+        `None`, never `0.0`, when nothing was accounted for at all: "no fix
+        dispatch has reported a line yet" and "every reported line was a
+        fix" are different facts, and a rate is the wrong shape to say the
+        first one in.
         """
         total = self.fixed + self.not_fixed
-        return 100.0 * self.not_fixed / total if total else None
+        return self.not_fixed / total if total else None
 
     @property
     def prior_unrelated_rate(self) -> float | None:
         """Of the prior-cycle notes dev actually judged, the share it called
-        unrelated -- `None` when no note was judged at all. This is the
-        number §3.42's "about half" prediction is checked against."""
+        unrelated -- a fraction, `None` when no note was judged at all.
+        This is the number §3.42's "about half" prediction is checked
+        against, and the one cross-project comparison `population` does not
+        disturb: its denominator is the notes themselves, which both
+        projects attach on the same rule."""
         total = self.prior_related + self.prior_unrelated
-        return 100.0 * self.prior_unrelated / total if total else None
+        return self.prior_unrelated / total if total else None
 
 
 def fix_accounts(workdir: str | Path) -> FixAccountReport:
@@ -391,7 +400,7 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
             "",
             f"fix accounts ({acct.dispatches} dispatch(es)) -- dev's own report, never corroborated",
             f"  fixed={acct.fixed}  not fixed={acct.not_fixed} "
-            f"({'n/a' if rate is None else f'{rate:.0f}%'})  never mentioned={acct.unaccounted}"
+            f"({'n/a' if rate is None else f'{rate * 100:.0f}%'})  never mentioned={acct.unaccounted}"
             + (f"  no reason given={acct.reason_missing}" if acct.reason_missing else "")
             + (f"  paths with no finding={acct.extra_paths}" if acct.extra_paths else "")
             + (f"  summary counts (not itemized)={acct.counters}" if acct.counters else ""),
@@ -400,7 +409,7 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
         if unrelated is not None:
             lines.append(
                 f"  prior-cycle note judged: related={acct.prior_related} "
-                f"unrelated={acct.prior_unrelated} ({unrelated:.0f}%)"
+                f"unrelated={acct.prior_unrelated} ({unrelated * 100:.0f}%)"
             )
 
     if include_effective:

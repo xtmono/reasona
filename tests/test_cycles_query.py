@@ -159,12 +159,16 @@ def test_fix_accounts_reports_the_rejection_rate_across_dispatches(tmp_path):
     """The number the review-rejection investigation ran on for its whole
     first half with no way to produce it -- 27%, counted by hand off one
     transcript, reproducible by nobody."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))  # render() needs a finding row
     _log_fix(tmp_path, "pr-1", {"fixed": 3, "not_fixed": 1, "unaccounted": ["k1"]})
     _log_fix(tmp_path, "pr-2", {"fixed": 5, "not_fixed": 1, "unaccounted": []}, cycle=2)
 
     r = cycles_query.fix_accounts(tmp_path)
     assert (r.fixed, r.not_fixed, r.unaccounted, r.dispatches) == (8, 2, 1, 2)
-    assert round(r.rejection_rate) == 20
+    # A FRACTION, not a percentage -- the unit a `*_rate` field must carry
+    # so two readers cannot disagree by 100x in silence.
+    assert r.rejection_rate == 0.2
+    assert "(20%)" in cycles_query.render(tmp_path)
 
 
 def test_fix_accounts_is_empty_when_no_dispatch_recorded_one(tmp_path):

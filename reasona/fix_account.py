@@ -54,6 +54,12 @@ from reasona.finding_adapter import Finding
 
 #: `fixed: <loc>` / `not fixed: <loc> -- <why>`, at the start of a line and
 #: tolerant of the bullet or bold marker a model reaches for unprompted.
+#: `•` is in the bullet class on `target-dev-plugins`' request and has been
+#: seen in NEITHER project's logs: a model writing a prose list reaches for
+#: it, and a reader that accepts only the shapes its own corpus happens to
+#: contain is calibrated to an accident (the principle that put this
+#: project's bold marker into that project's reader, at zero occurrences
+#: there).
 #: `<loc>` stops at the first ` -- ` (also an em/en dash, since a model
 #: asked for `--` in a prose paragraph frequently types one) so a reason
 #: never lands in the location.
@@ -62,7 +68,7 @@ from reasona.finding_adapter import Finding
 #: choice, not the contract's, and requiring a space made the negative half
 #: of a summary block invisible while its positive half still matched.
 _ACCOUNT_RE = re.compile(
-    r"^\s*[-*]?\s*\**(?P<outcome>not[\s_-]+fixed|fixed)\**\s*:\s*"
+    r"^\s*[-*•]?\s*\**(?P<outcome>not[\s_-]+fixed|fixed)\**\s*:\s*"
     r"(?P<rest>.+?)\s*$",
     re.IGNORECASE,
 )
@@ -265,6 +271,16 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
         # summarized instead of itemizing, which a sharper instruction can
         # move; the same `unaccounted` next to zero is a dispatch that said
         # nothing, which it cannot.
+        # WHICH findings this rate is over. `fix_task()` dispatches only
+        # MUST_FIX, so every account line here answers for a blocking
+        # finding and none for an advisory one -- while `target-dev-plugins`
+        # asks its dev to account for both. Two `rejection_rate` values
+        # built the same way from different populations are not
+        # comparable, and nothing in either row said so: the scope lived
+        # only in a reader's head, which is the defect this whole
+        # sequence keeps finding. Named here so a later comparison has to
+        # see it.
+        "population": "must_fix",
         "counters": parsed.counters,
         "extra_paths": sorted({p for ln in lines for p in ln.paths} - finding_paths),
         "fixed": sum(1 for ln in lines if ln.outcome == "fixed"),

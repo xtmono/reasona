@@ -206,3 +206,20 @@ def test_a_keyword_over_prose_is_not_an_account_line():
     for prose in ("fixed: everything looks good", "not fixed: none remaining",
                   "fixed: all findings resolved"):
         assert fix_account.parse(prose + "\n").lines == []
+
+
+def test_a_bullet_character_no_log_has_shown_yet_is_still_accepted():
+    """`•` appears in neither project's logs. Accepted on `target-dev-plugins`'
+    request and on the principle that put this project's bold marker into
+    that project's reader at zero occurrences there: a reader tuned to the
+    shapes its own corpus happens to contain is tuned to an accident."""
+    parsed = fix_account.parse("• fixed: src/a.rs\n• not fixed: src/b.rs -- out of scope\n")
+    assert [ln.outcome for ln in parsed.lines] == ["fixed", "not_fixed"]
+
+
+def test_the_row_names_which_findings_its_rate_is_over():
+    """Two `rejection_rate` values built the same way from different
+    populations are not comparable, and nothing in either row said so.
+    `fix_task()` dispatches MUST_FIX only; `target-dev-plugins` asks its dev to
+    account for advisory items too."""
+    assert fix_account.summarize("fixed: src/a.rs\n", [_finding()])["population"] == "must_fix"

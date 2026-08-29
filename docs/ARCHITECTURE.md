@@ -4688,6 +4688,12 @@ Silent omission is now identifiable (`unaccounted`, carrying `Finding.key()` so 
 be followed into the next cycle's rows) and still does not block: making a model's formatting
 compliance a gate on a real fix is a trade with no evidence behind it yet.
 
+`unaccounted` has a mirror. `extra_paths` records an account line naming a path no dispatched finding
+sits in -- ordinary when a fix swept a sibling occurrence, and the one failure a report of one's own
+work can have that counting the reported items cannot see when it is not: dev accounting for work
+nothing asked for. The two are separable only by reading them, so the paths are recorded rather than a
+count.
+
 Both rates are `None` rather than `0.0` when nothing was measured. "No fix dispatch has reported a
 line" and "every reported line was a fix" are different facts, as are "no prior-cycle note was judged"
 and "every judged note was related" -- the same distinction `GateDecision.evidence` makes by being

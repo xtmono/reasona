@@ -285,6 +285,7 @@ class FixAccountReport:
     fixed: int = 0
     not_fixed: int = 0
     unaccounted: int = 0
+    extra_paths: int = 0
     reason_missing: int = 0
     prior_related: int = 0
     prior_unrelated: int = 0
@@ -336,6 +337,7 @@ def fix_accounts(workdir: str | Path) -> FixAccountReport:
         out.fixed += acct.get("fixed", 0)
         out.not_fixed += acct.get("not_fixed", 0)
         out.unaccounted += len(acct.get("unaccounted") or [])
+        out.extra_paths += len(acct.get("extra_paths") or [])
         out.reason_missing += acct.get("reason_missing", 0)
         out.prior_related += acct.get("prior_related", 0)
         out.prior_unrelated += acct.get("prior_unrelated", 0)
@@ -388,7 +390,8 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
             f"fix accounts ({acct.dispatches} dispatch(es)) -- dev's own report, never corroborated",
             f"  fixed={acct.fixed}  not fixed={acct.not_fixed} "
             f"({'n/a' if rate is None else f'{rate:.0f}%'})  never mentioned={acct.unaccounted}"
-            + (f"  no reason given={acct.reason_missing}" if acct.reason_missing else ""),
+            + (f"  no reason given={acct.reason_missing}" if acct.reason_missing else "")
+            + (f"  paths with no finding={acct.extra_paths}" if acct.extra_paths else ""),
         ]
         unrelated = acct.prior_unrelated_rate
         if unrelated is not None:

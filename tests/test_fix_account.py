@@ -98,3 +98,20 @@ def test_a_not_fixed_line_with_no_reason_is_counted_not_raised():
     assert out["not_fixed"] == 1
     assert out["reason_missing"] == 1
     assert out["not_fixed_reasons"] == []
+
+
+def test_an_account_for_a_path_no_finding_names_is_reported_separately():
+    """The mirror of `unaccounted`, and the one failure a report of one's own
+    work can have that counting the reported items cannot see: dev claiming
+    work on something nothing asked for. A sibling edit lands here too, so
+    the paths are recorded rather than a count -- the two are told apart
+    only by looking."""
+    text = "fixed: src/a.rs\nfixed: src/sibling.rs -- swept the same pattern\n"
+    out = fix_account.summarize(text, [_finding(path="src/a.rs")])
+    assert out["extra_paths"] == ["src/sibling.rs"]
+    assert out["unaccounted"] == []
+
+
+def test_no_extra_paths_when_every_line_names_a_dispatched_finding():
+    out = fix_account.summarize("fixed: src/a.rs:10\n", [_finding(path="src/a.rs")])
+    assert out["extra_paths"] == []

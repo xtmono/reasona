@@ -194,3 +194,13 @@ def test_rates_are_none_rather_than_zero_when_nothing_was_measured(tmp_path):
     assert r.rejection_rate is None
     assert r.prior_unrelated_rate is None
     assert "(n/a)" in cycles_query.render(tmp_path)
+
+
+def test_render_counts_account_lines_naming_a_path_no_finding_sits_in(tmp_path):
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {
+        "fixed": 2, "not_fixed": 0, "unaccounted": [], "extra_paths": ["src/other.rs"],
+    })
+    r = cycles_query.fix_accounts(tmp_path)
+    assert r.extra_paths == 1
+    assert "paths with no finding=1" in cycles_query.render(tmp_path)

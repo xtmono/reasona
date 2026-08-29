@@ -135,9 +135,23 @@ def reconcile(lines: list[AccountLine], findings: list[Finding]) -> dict:
     other row in that file joins on, so a later reader can follow a
     silently-dropped finding into the next cycle's own findings rows and
     see whether it came back.
+
+    `extra_paths` is its mirror: a line naming a path no dispatched finding
+    sits in. Two different things produce one, and they are worth telling
+    apart from each other only by looking, which is why the paths
+    themselves are recorded rather than a count. A sibling edit the fix
+    pulled in is ordinary and expected. An account for a finding that was
+    never dispatched is dev reporting work on something nothing asked
+    for -- the one failure mode a report of one's own work can have that
+    counting only the reported items cannot see. Ported from
+    `target-dev-plugins`' own `reconcile`, which added it for the same reason.
     """
     accounted = {f.key() for f in findings for ln in lines if _matches(ln, f)}
+    finding_paths = {f.path for f in findings}
     return {
+        "extra_paths": sorted(
+            {ln.location.split(":")[0].strip() for ln in lines} - finding_paths
+        ),
         "fixed": sum(1 for ln in lines if ln.outcome == "fixed"),
         "not_fixed": sum(1 for ln in lines if ln.outcome == "not_fixed"),
         "not_fixed_reasons": [ln.reason for ln in lines if ln.outcome == "not_fixed" and ln.reason],

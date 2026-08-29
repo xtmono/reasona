@@ -4920,10 +4920,12 @@ to `.reasona/reasona.yaml` DURING cycle 1's own review call (after cycle 1's own
 already captured), and the run fails on the lowered cap starting cycle 3 -- one cycle after the
 edit, inside the same still-running process, no restart.
 
-**One exception, scoped deliberately.** `gh_review.run_gh_review()` has no `repo_workdir` parameter
-(unlike `run_pr_cycle()`/`final_phase.py`), so its fresh-every-poll resolution reads
+`gh_review.run_gh_review()` did not have a `repo_workdir` parameter at all (unlike
+`run_pr_cycle()`/`final_phase.py`'s other functions), so its fresh-every-poll resolution first read
 `config_file.load_project(workdir)` -- this unit's own worktree, i.e. whatever `.reasona/reasona.
-yaml` `worktree._sync_reasona_config()` last copied there, not the top-level repo directly. Adding a
-`repo_workdir` parameter there to close that gap was left out of this change's scope -- a real edit,
-but a smaller and separately reviewable one, not blocking the sixteen values this change actually
-set out to move.
+yaml` `worktree._sync_reasona_config()` last copied there ONCE, at worktree creation, not the
+top-level repo directly. A `reasona.yaml` edit made mid-run would never have reached this function's
+own poll loop. Given a `repo_workdir: str | Path | None = None` parameter (defaulting to `workdir`,
+so every one of the 38 pre-existing test call sites needed no change) and its one real caller
+(`run_final_stage()`, which already had `log_workdir` in scope) passing it through, the same
+fresh-every-poll resolution now reads from the top-level repo like everywhere else.

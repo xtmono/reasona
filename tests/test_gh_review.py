@@ -281,6 +281,25 @@ def test_run_gh_review_budget_exhausted_reports_blocked(tmp_path, monkeypatch):
     assert f"{GH_REVIEW_MAX_CYCLE} cycles" in result.reason
 
 
+def test_run_gh_review_reads_dev_limits_from_repo_workdir_not_the_unit_worktree(tmp_path, monkeypatch):
+    """`repo_workdir` is the top-level target repo -- `workdir`'s own
+    `.reasona/reasona.yaml` is only a synced COPY (`worktree.
+    _sync_reasona_config()`), not the source of truth. A `gh_review_max_
+    cycle` override that lives ONLY in `repo_workdir` must still be
+    honored -- proves the fix for the gap this module used to have (no
+    `repo_workdir` parameter at all -- ARCHITECTURE.md §3.46)."""
+    unit_worktree = tmp_path / "worktree"
+    unit_worktree.mkdir()
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  gh_review_max_cycle: 1\n")
+
+    snapshots = [_snap(ci="failing") for _ in range(GH_REVIEW_MAX_CYCLE + 1)]
+    result = _run(unit_worktree, monkeypatch, snapshots, repo_workdir=repo)
+    assert not result.passed
+    assert "1 cycles" in result.reason  # the overridden cap, not GH_REVIEW_MAX_CYCLE's default of 3
+
+
 def test_run_gh_review_pr_not_open_blocks_immediately(tmp_path, monkeypatch):
     def _fake_snapshot(owner, name, pr, work_dir):
         raise watch.FetchError("pr not open: MERGED")

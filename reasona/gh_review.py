@@ -679,6 +679,7 @@ def _progress_signature(snap: dict) -> tuple:
 def run_gh_review(
     *,
     workdir: str | Path,
+    repo_workdir: str | Path | None = None,
     pr_url: str,
     pr_num: int,
     pr_title: str,
@@ -692,6 +693,17 @@ def run_gh_review(
     configured_gates: dict | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
+    # `repo_workdir`, when given, is the top-level target repo -- same
+    # `workdir`-is-this-unit's-own-worktree / `repo_workdir`-is-the-
+    # source-of-truth split `pr_cycle.run_pr_cycle()`/`final_phase.
+    # run_sync_cycle()` already make for `dev-limits:` resolution.
+    # `.reasona/reasona.yaml` inside `workdir` is only a synced COPY
+    # (`worktree._sync_reasona_config()`, made once at worktree creation),
+    # not the source of truth -- reading it instead of `repo_workdir`
+    # would mean a `reasona.yaml` edit made mid-run never reaches this
+    # function's own poll loop below. Omitted (every pre-existing caller/
+    # test), falls back to `workdir` -- unchanged prior behavior.
+    log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
     owner_repo = owner_repo_from_pr_url(pr_url)
     if owner_repo is None:
@@ -707,11 +719,7 @@ def run_gh_review(
     configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
 
     # `dev_limits`/`max_cycles` are resolved fresh on every poll iteration
-    # below, not here -- `workdir`, not a top-level `repo_workdir`
-    # (`run_gh_review()` has no such parameter, unlike `pr_cycle.
-    # run_pr_cycle()`/`final_phase.py`), so this reads whatever
-    # `.reasona/reasona.yaml` `worktree._sync_reasona_config()` last copied
-    # into this unit's own worktree.
+    # below, not here, from `log_workdir` -- see its own definition above.
     start = time.monotonic()
     last_progress = start
     last_signature = None
@@ -767,7 +775,7 @@ def run_gh_review(
     while True:
         # Re-resolved every poll -- the top-of-function read above only
         # covers `max_cycles` as it stood when this call started.
-        dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+        dev_limits = config_file.resolve_dev_limits(config_file.load_project(log_workdir), config_file.load_global())
         max_cycles = budget.gh_review_cap(limits=dev_limits)
         now = time.monotonic()
         elapsed = now - start

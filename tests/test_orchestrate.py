@@ -1126,6 +1126,49 @@ def test_cycle0_ci_check_is_a_noop_when_ci_fast_is_unconfigured(tmp_path):
     assert result.passed
 
 
+def test_cycle0_uses_ci_doc_instead_of_ci_fast_when_the_skeleton_is_markdown_only(tmp_path, monkeypatch):
+    """The skeleton `dev` just committed at cycle-0 (N-A) gets the same
+    source/doc/neither classification as every later fix cycle
+    (`pr_cycle._run_dev_fix()`) -- `ci_gate.classify_change()` is mocked
+    here (this file's fixtures use no real git state, see `_repo()`'s own
+    "not a real git worktree" docstring; `classify_change()` itself is
+    unit-tested against real git in test_ci_gate.py)."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+        "  doc: \"false\"\n"
+    )
+    monkeypatch.setattr(orchestrate.ci_gate, "classify_change", lambda workdir, base: "doc")
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses == {"pr-1": "blocked", "pr-2": "skipped", "pr-3": "skipped"}
+    assert cycle_fn.calls == []
+    assert "cycle-0 CI failed" in result.outcomes[0].reason  # ci.doc's "false" ran, not ci.fast's
+
+
+def test_cycle0_skips_the_gate_entirely_when_the_skeleton_is_neither_source_nor_markdown(tmp_path, monkeypatch):
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+        "  doc: \"false\"\n"
+    )
+    monkeypatch.setattr(orchestrate.ci_gate, "classify_change", lambda workdir, base: "neither")
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+    assert result.passed  # neither ci.fast nor ci.doc ran -- both would have failed if they had
+
+
 def test_a_cycle0_ci_failure_is_retried_on_the_next_resumed_run(tmp_path):
     """A cycle-0 CI failure must NOT be recorded as `dev_dispatched` --
     otherwise a resumed run would see `dev_already_dispatched() == True`

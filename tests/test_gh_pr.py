@@ -1414,15 +1414,17 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     assert create_pr_calls == []
 
 
-def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_for_a_markdown_only_unit(tmp_path, monkeypatch):
-    """A unit whose declared `files:` are all markdown has no source to
-    build/test -- `ci.doc` gates PR creation in place of `ci.full`, never
-    `ci.full` itself (target-dev-plugins parity: `ci_gate.is_markdown_only()`)."""
-    import dataclasses
-
+def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_when_the_live_diff_is_markdown_only(tmp_path, monkeypatch):
+    """A change whose live diff is all markdown has no source to build/test
+    -- `ci.doc` gates PR creation in place of `ci.full`, never `ci.full`
+    itself (target-dev-plugins parity: `ci_gate.classify_change()`).
+    `classify_change()` itself is unit-tested against real git state in
+    test_ci_gate.py; mocked here (matching this file's own convention for
+    `ci_gate.run_full`) since `tmp_path` is not a real git repo."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: whatever\n")
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
+    monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "doc")
     seen_kinds = []
 
     def fake_run_full(workdir, command, **kw):
@@ -1431,22 +1433,20 @@ def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_for_a_markdown_only_unit(tmp_p
 
     monkeypatch.setattr(gh_pr.ci_gate, "run_full", fake_run_full)
 
-    md_unit = dataclasses.replace(UNIT, files=["docs/plan.md"])
-    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=md_unit, plan_name=None)
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
     assert result.passed is False
     assert "full CI failed" in result.reason
-    assert seen_kinds == ["whatever"]  # ci.doc's command, resolved and run
+    assert seen_kinds == ["markdownlint"]  # ci.doc's command, resolved and run -- never ci.full's "whatever"
 
 
 def test_run_gh_pr_ci_doc_unconfigured_does_not_fall_back_to_ci_full(tmp_path, monkeypatch):
-    """`ci.doc` unset for a markdown-only unit skips the pre-ship gate
+    """`ci.doc` unset for a markdown-only live diff skips the pre-ship gate
     entirely -- it must never fall back to `ci.full` (that command may try
     to build source a markdown-only diff does not have)."""
-    import dataclasses
-
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
     (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "doc")
     run_full_calls = []
     monkeypatch.setattr(
         gh_pr.ci_gate, "run_full",
@@ -1456,10 +1456,31 @@ def test_run_gh_pr_ci_doc_unconfigured_does_not_fall_back_to_ci_full(tmp_path, m
         final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
     )
 
-    md_unit = dataclasses.replace(UNIT, files=["docs/plan.md"])
-    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=md_unit, plan_name=None)
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
     assert result.passed is True
     assert run_full_calls == [None]  # ci.doc resolved to nothing -- never ci.full's "whatever"
+
+
+def test_run_gh_pr_skips_the_gate_entirely_when_the_live_diff_is_neither_source_nor_markdown(tmp_path, monkeypatch):
+    """A live diff with no source and no markdown (config/asset files only)
+    runs neither `ci.full` nor `ci.doc` -- both are configured for source/
+    doc, and this change is neither."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: markdownlint\n")
+    monkeypatch.setattr(gh_pr.ci_gate, "classify_change", lambda workdir, base: "neither")
+    run_full_calls = []
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        lambda workdir, command, **kw: run_full_calls.append(command) or (True, ""),
+    )
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed is True
+    assert run_full_calls == [None]
 
 
 def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):

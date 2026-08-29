@@ -835,16 +835,26 @@ def test_role_description_no_longer_instructs_a_task_id_commit_stamp():
 
 # --- B-5: local CI gate ------------------------------------------------------
 
-def _git_repo(tmp_path):
+def _git_repo(tmp_path, *, mark_base=False):
     import subprocess
 
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
     (tmp_path / "a.txt").write_text("v1\n")
+    # Matches this project's own real .gitignore -- without it, reasona's
+    # OWN bookkeeping (`.reasona/log/cycles.jsonl`, written by every dispatch)
+    # would show up as an untracked non-markdown file and corrupt
+    # `ci_gate.classify_change()`'s live-diff classification in this test.
+    (tmp_path / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yaml\n")
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     subprocess.run(
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
         cwd=tmp_path, check=True,
     )
+    if mark_base:
+        # A `base` ref at this point -- everything a fix cycle commits
+        # afterward is what `ci_gate.classify_change()` diffs against,
+        # mirroring a unit worktree cut from `origin/main`.
+        subprocess.run(["git", "branch", "base"], cwd=tmp_path, check=True)
 
 
 def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_prompts):
@@ -901,18 +911,19 @@ def test_ci_fast_unconfigured_never_touches_git(tmp_path, rust_dev_prompts):
     assert result.verdict == "PASS"
 
 
-def test_ci_doc_runs_instead_of_ci_fast_for_a_markdown_only_unit(tmp_path, rust_dev_prompts):
-    """A unit whose declared `files:` are all markdown has no source to
-    build -- `ci.doc` runs in its place, never `ci.fast` (target-dev-plugins
-    parity: `ci_gate.is_markdown_only()`)."""
-    _git_repo(tmp_path)
+def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_path, rust_dev_prompts):
+    """A fix cycle whose actual (live-diffed) change is all markdown has no
+    source to build -- `ci.doc` runs in its place, never `ci.fast`
+    (target-dev-plugins parity: `ci_gate.classify_change()`)."""
+    _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
         "ci:\n  fast: exit 1\n  doc: exit 1\n"
     )
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
-            (tmp_path / "a.txt").write_text("v2 -- broken fix\n")
+            (tmp_path / "docs").mkdir(exist_ok=True)
+            (tmp_path / "docs" / "plan.md").write_text("v2 -- broken fix\n")
             import subprocess
 
             subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
@@ -936,25 +947,26 @@ def test_ci_doc_runs_instead_of_ci_fast_for_a_markdown_only_unit(tmp_path, rust_
     fn.calls = 0
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"],
+        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"], base_branch="base",
     )
     assert result.verdict == "PASS"
     fix_result = next(r for r in result.role_results if r.role == "backend")
     assert fix_result.error_detail is not None
     assert "ci-fast failed" in fix_result.error_detail  # the gate's own label, regardless of which key ran
-    assert (tmp_path / "a.txt").read_text() == "v1\n"  # reverted, driven by ci.doc, not ci.fast
+    assert not (tmp_path / "docs" / "plan.md").exists()  # reverted, driven by ci.doc, not ci.fast
 
 
-def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_for_a_markdown_only_unit(tmp_path, rust_dev_prompts):
-    """`ci.doc` unset for a markdown-only unit skips the gate entirely --
-    it must never fall back to `ci.fast` (that command may try to build
+def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is_markdown_only(tmp_path, rust_dev_prompts):
+    """`ci.doc` unset for a markdown-only live diff skips the gate entirely
+    -- it must never fall back to `ci.fast` (that command may try to build
     source a markdown-only diff does not have)."""
-    _git_repo(tmp_path)
+    _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n")
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
-            (tmp_path / "a.txt").write_text("v2 -- fix, never reverted\n")
+            (tmp_path / "docs").mkdir(exist_ok=True)
+            (tmp_path / "docs" / "plan.md").write_text("v2 -- fix, never reverted\n")
             import subprocess
 
             subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
@@ -978,12 +990,53 @@ def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_for_a_markdown_only_u
     fn.calls = 0
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"],
+        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"], base_branch="base",
     )
     assert result.verdict == "PASS"
     fix_result = next(r for r in result.role_results if r.role == "backend")
     assert fix_result.error_detail is None  # ci.fast never ran, so no ci-fast failure recorded
-    assert (tmp_path / "a.txt").read_text() == "v2 -- fix, never reverted\n"
+    assert (tmp_path / "docs" / "plan.md").read_text() == "v2 -- fix, never reverted\n"
+
+
+def test_ci_gate_skips_entirely_when_the_live_diff_is_neither_source_nor_markdown(tmp_path, rust_dev_prompts):
+    """A fix cycle whose live diff is only config/asset files (`.json`
+    here) runs neither `ci.fast` nor `ci.doc` -- both are configured for
+    source/doc, and this change is neither (target-dev-plugins parity)."""
+    _git_repo(tmp_path, mark_base=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n  doc: exit 1\n")
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            (tmp_path / "config.json").write_text("{\"v\": 2}\n")
+            import subprocess
+
+            subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                cwd=tmp_path, check=True,
+            )
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+        script = [
+            parse_text_contract(MUST_FIX_TEXT),
+            None,  # the fix dispatch, handled above
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+        ]
+        idx = fn.calls
+        fn.calls += 1
+        result = script[idx] if idx < len(script) and script[idx] is not None else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["config.json"], base_branch="base",
+    )
+    assert result.verdict == "PASS"
+    fix_result = next(r for r in result.role_results if r.role == "backend")
+    assert fix_result.error_detail is None  # neither gate ran -- both were configured to fail
+    assert (tmp_path / "config.json").read_text() == '{"v": 2}\n'
 
 
 # --- PR 5 fix: `ModelUnavailableAbort` crossing into `orchestrate.py` ------

@@ -691,7 +691,20 @@ def _process_unit(
         ci_fast_command = config_file.resolve_ci_command(
             "fast", config_file.load_project(workdir), config_file.load_global(),
         )
-        ci_ok, ci_tail = ci_gate.run_fast(unit_workdir, ci_fast_command, pre_fix_head=None)
+        # ci.doc substitutes for ci.fast when cycle-0's own skeleton commit
+        # is markdown-only, never falling back to ci_fast_command when
+        # ci.doc itself is unconfigured -- ci_gate.classify_change()'s own
+        # module docstring. Classified from unit_workdir's live git diff
+        # against `base` (the branch this worktree was cut from,
+        # `ensure_worktree_fn(..., base=base)` above), not cached.
+        ci_doc_command = config_file.resolve_ci_command(
+            "doc", config_file.load_project(workdir), config_file.load_global(),
+        )
+        cycle0_change_kind = ci_gate.classify_change(unit_workdir, base)
+        cycle0_ci_command = {
+            "source": ci_fast_command, "doc": ci_doc_command, "neither": None,
+        }[cycle0_change_kind]
+        ci_ok, ci_tail = ci_gate.run_fast(unit_workdir, cycle0_ci_command, pre_fix_head=None)
         if not ci_ok:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
@@ -722,6 +735,7 @@ def _process_unit(
             pr_index=up.index,
             pr_section=up.unit.section,
             carried_budget=carried_budget,
+            base_branch=base,
         )
 
     # `known_pr_url` was already resolved above, before the session warmup --

@@ -3783,30 +3783,66 @@ what differs is only that the process resuming that session's provider flag (`--
 a human picking up a saved conversation still has to finish whatever they say in one sitting. Nothing
 in `role_preamble.py` changed for this plan, and nothing needed to.
 
-## 3.40 `ci.doc` — a third CI-gate key for markdown-only units
+## 3.40 `ci.doc` — a third CI-gate key, classified from a live diff, never cached
 
 B-5's local CI gate (§3.14.10, §3.14.10.N-A) shipped with exactly two keys: `ci.fast` (after every
 dev fix, revert on failure) and `ci.full` (once before `/gh-pr`, blocks PR creation). Both assume
-there is source to build or test. A unit whose declared `files:` are entirely markdown has none —
-running `ci.fast`/`ci.full` against a markdown-only diff means running a source build/test command
-that has nothing of its own kind to check, at best wasted time and at worst a spurious failure from
-build state the diff never touched.
+there is source to build or test. A change that is entirely markdown has none — running
+`ci.fast`/`ci.full` against it means running a source build/test command that has nothing of its
+own kind to check, at best wasted time and at worst a spurious failure from build state the diff
+never touched.
 
 **Origin — parity with `target-dev-plugins`.** `target-dev-plugins`' own `dev-ralf`/`gh-pr` skill ported
 this project's opt-in `ci.fast`/`ci.full` design (replacing its prior `Makefile`-autodetected
 `$CI_FAST`/`$CI_FULL`) and, in the same pass, added a third key for exactly this case. This section
-ports that key back, keeping the two projects' CI-gate config aligned.
+ports that key back, keeping the two projects' CI-gate config aligned — including a design detail
+an earlier draft of this port got wrong on the first pass: `dev-ralf/gh-pr` classifies from a LIVE
+`git diff`, recomputed fresh at every CI-gate dispatch, never a snapshot cached across a PR's whole
+lifetime, and from a genuine three-way split (source / markdown-only / neither), not two.
+`ci_gate.classify_change(workdir, base_branch)` mirrors both properties.
 
-**`ci.doc` replaces, never falls back.** `ci_gate.is_markdown_only(files)` is true only when every
-one of a unit's declared files has a `.md`/`.markdown` extension (empty/absent `files:` is NOT
-markdown-only — the same "no declared files means the safe default runs" reasoning `pr_cycle._is_
-docs_only()` already uses for the bugbot/compliance scan, §3.7 area). When true, `ci.doc` runs in
-place of `ci.fast` (`pr_cycle._run_dev_fix()`'s call sites) or `ci.full` (`gh_pr.run_gh_pr()`'s
-pre-ship gate) — never as a fallback in either direction: an unconfigured `ci.doc` on a
-markdown-only unit skips the gate entirely rather than reaching for `ci.fast`/`ci.full` (which
-could try to build/test a diff with no source in it), and a non-markdown-only unit never reaches
-for `ci.doc` even when it happens to be configured. Same command for both the iterative gate and
-the pre-ship gate — a markdown change has no fast/full distinction the way a source build does.
+**Three-way, not two.** `dev-ralf/gh-pr` SKILL.md §4 classifies a diff as **source** (anything the
+build compiles/links/tests, or whose build impact is unclear), **markdown only** (markdown present,
+no source), or **neither** (only non-source, non-markdown files — `.json`/`.yaml`/config/assets —
+or nothing at all). That skill is LLM-followed instructions, so "build impact unclear → treat as
+source" is a judgment call a model makes per diff; `ci_gate.py` is plain code, so the same rule
+becomes a fixed extension allowlist instead (`_NON_SOURCE_EXTENSIONS`: `.md`/`.markdown`/`.toml`/
+`.yaml`/`.yml`/`.json`/`.lock`) — anything outside it counts as source. `classify_change()` returns
+`"source"`/`"doc"`/`"neither"`; **neither runs neither gate** — this is the one case reasona's
+FIRST draft of this port missed, defaulting a config/asset-only unit to `ci.fast`/`ci.full` instead
+of skipping, a real behavior gap from `target-dev-plugins`' own three-way table.
+
+**Classified live, never cached — the bug an ordering mistake exposed.** `changed_files(workdir,
+base_branch)` unions `git diff base_branch...HEAD` (committed-ahead-of-base), `git diff HEAD`
+(uncommitted, tracked), and `git ls-files --others --exclude-standard` (untracked) — `dev-ralf/gh-
+pr`'s own `$changed` (SKILL.md §4). The FIRST draft of this port computed this classification once
+per unit, from the unit's DECLARED `files:` plan metadata, before any fix cycle ran — `target-dev-
+plugins`' own request explicitly named the reason this is wrong: "a fix cycle can add a source file
+to what started as a markdown-only diff," and a cached/pre-fix classification would keep routing to
+`ci.doc`, which never runs the check that new source needs. Porting the fix surfaced a second,
+subtler ordering bug in `pr_cycle._run_dev_fix()`: `ci_fast_command=_ci_gate_command()` as a keyword
+argument is evaluated BEFORE the function it is an argument to runs, i.e. BEFORE the fix dispatch
+inside `_run_dev_fix()` commits anything — classifying at that point sees the diff as it stood
+BEFORE the fix, not after, silently reading almost every real fix as `"neither"` (its own commit not
+yet visible) and skipping the gate entirely. **Fixed**: `_run_dev_fix()` now calls
+`ci_gate.classify_change()` itself, internally, immediately after its own `run_role_fn()` dispatch
+returns (i.e. after the fix has committed) — never before it, and never hoisted to the caller.
+`orchestrate.py`'s cycle-0 gate and `gh_pr.run_gh_pr()`'s pre-ship gate were already correctly
+ordered (both classify strictly after the state they are gating already exists), so only
+`pr_cycle.py` needed this restructuring.
+
+**A resolvable `base_branch` is required to tell "neither" from "can't tell".** A git failure on
+any one of the three diff commands above (not a repo, `base_branch` unreachable) contributes an
+empty set rather than raising, and an empty `changed` set is exactly what a genuine "nothing
+changed" diff also produces — indistinguishable without a separate check.
+`_base_ref_resolvable(workdir, base_branch)` (`git rev-parse --verify --quiet`) answers "can this
+question even be asked here" before `classify_change()` trusts an empty diff as `"neither"`; when it
+cannot (no `base_branch`, not a real repo, or a ref that does not resolve — the shape of several of
+this project's own orchestrate.py test doubles, which reuse a bare, non-git `tmp_path` for speed),
+`classify_change()` falls back to `"source"`, the same safe default an absent `base_branch` uses:
+an unnecessary `ci.fast`/`ci.full` run costs time, a silently skipped one risks a broken commit
+surviving. Getting this wrong first regressed two existing cycle-0 CI tests (`ci.fast: "false"`
+configured, expected to block, silently no-opped instead) before `_base_ref_resolvable()` was added.
 
 **This repo's own `ci.doc`.** `.reasona/reasona.yaml` sets `ci.doc` to
 `npx --yes markdownlint-cli2 '**/*.md'`, config governed by the new `.markdownlint-cli2.jsonc` at

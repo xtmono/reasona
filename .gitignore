@@ -6,8 +6,5 @@ __pycache__/
 
 .reasona/*
 !.reasona/reasona.yaml
-!.reasona/prompts/
-!.reasona/prompts/**
 
-.sdd/
 .worktrees/

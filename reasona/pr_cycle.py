@@ -1325,6 +1325,8 @@ def _run_dev_fix(
     run_role_fn,
     pre_fix_head: str | None = None,
     ci_fast_command: str | None = None,
+    ci_doc_command: str | None = None,
+    base_branch: str | None = None,
     files: list[str] | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
@@ -1332,19 +1334,19 @@ def _run_dev_fix(
     this dispatch when set -- the bounded, logged, one-time escalation
     `cycle_gate.evaluate()` already decided on, never a silent swap.
 
-    **B-5**: when `ci_fast_command` is configured (`reasona.ci_gate`),
-    run it right after the fix commits and revert to `pre_fix_head` on
-    failure -- a fix that does not even compile must not survive into the
-    next cycle's diff. The name is `ci_fast_command` throughout this
-    function regardless of which config key the caller actually resolved
-    it from -- callers with a markdown-only unit pass `ci.doc` here in
-    place of `ci.fast` (`ci_gate.is_markdown_only()`), and this function
-    runs whichever command it was handed the same way either way. `pre_fix_head` MUST be captured by the caller
-    BEFORE this dispatch (the pattern every call site already follows for
-    `_safe_recheck_route()`'s own diffing) -- this function never computes
-    it itself, so a caller that omits it simply gets no revert (the same
-    "unconfigured, no-op" default `ci_fast_command=None` gets). A CI
-    failure is recorded on `RoleRunResult.error_detail` (surfaced via the
+    **B-5**: right after the fix commits, `ci_gate.classify_change(workdir,
+    base_branch)` reads `workdir`'s NOW-CURRENT live git diff -- necessarily
+    AFTER the dispatch above, never before it, since the fix itself is what
+    produces the diff being classified -- and picks `ci_fast_command`
+    (source present), `ci_doc_command` (markdown-only), or nothing
+    ("neither": no source, no markdown). Whichever command that resolves
+    to runs and reverts to `pre_fix_head` on failure -- a fix that does not
+    even compile must not survive into the next cycle's diff. `pre_fix_head`
+    MUST be captured by the caller BEFORE this dispatch (the pattern every
+    call site already follows for `_safe_recheck_route()`'s own diffing) --
+    this function never computes it itself, so a caller that omits it
+    simply gets no revert. A CI failure is recorded on
+    `RoleRunResult.error_detail` (surfaced via the
     same `cycles_log.record_dispatch()` path any other dispatch error
     already reaches) rather than changing this function's return shape --
     the caller's own `_safe_recheck_route()` diff against the (now
@@ -1364,6 +1366,10 @@ def _run_dev_fix(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
         effort=dev_model.effort, source="cycle_gate:escalated",
     )
+    # The prompt hint shows ci_fast_command (the common "source" case) --
+    # which command actually applies depends on this dispatch's own diff,
+    # not knowable until after it commits (below), so there is no better
+    # hint to give the dev model in advance.
     result = run_role_fn(
         workdir=workdir, role="backend",
         label="backend" if escalated_model is None else "backend-escalated",
@@ -1371,8 +1377,10 @@ def _run_dev_fix(
         prompt=_build_fix_prompt(pr_title, findings, ci_command=ci_fast_command), model=model, rundir=rundir, cycle=cycle,
         files=files,
     )
-    if ci_fast_command:
-        ok, tail = ci_gate.run_fast(workdir, ci_fast_command, pre_fix_head=pre_fix_head)
+    change_kind = ci_gate.classify_change(workdir, base_branch)
+    command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
+    if command:
+        ok, tail = ci_gate.run_fast(workdir, command, pre_fix_head=pre_fix_head)
         if not ok:
             note = f"ci-fast failed, reverted to pre-fix HEAD: {tail[-500:]}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
@@ -1470,6 +1478,7 @@ def run_pr_cycle(
     pr_section: str | None = None,
     carried_budget: FixBudget | None = None,
     run_role_fn=run_role,
+    base_branch: str | None = None,
 ) -> CycleResult:
     """develop -> review -> bug+compliance scan, worker.md-faithful.
 
@@ -1505,6 +1514,14 @@ def run_pr_cycle(
     real top-level repo or the exact loss this parameter exists to
     prevent happens again (see `cycles_log.record_dispatch()`'s own
     docstring for the incident).
+
+    **`base_branch`.** The branch this unit's worktree was cut from
+    (`orchestrate.py`'s own `base`, e.g. `"origin/main"`). Feeds
+    `ci_gate.classify_change()` at every fix dispatch -- source vs
+    markdown-only vs neither, computed from a live `git diff` against it,
+    never cached (see `ci_gate.py`'s own module docstring). `None` (the
+    default, kept for callers that do not care) makes every dispatch
+    classify as `"source"`, the pre-existing `ci.fast`/`ci.full` behavior.
 
     **Resume (`resume=True`, `plan_name` given).** `FixBudget`/
     `RecurrenceTracker`/`ConvergenceTracker` are checkpointed to
@@ -1602,23 +1619,25 @@ def run_pr_cycle(
                 session_index=_session_index_for(label, role),
             )
 
-    # B-5: resolved ONCE per cycle, not per fix dispatch -- a plain read of
-    # two small YAML files, cheap enough that re-resolving it per dispatch
-    # would only be waste, not a correctness concern either way. Read from
-    # `log_workdir` (the top-level repo), not `workdir` (this unit's own
-    # worktree) -- `ci: fast:` is a repo-wide operator setting, and
-    # `.reasona/reasona.yaml` inside the worktree is only a synced COPY of
-    # it (`worktree._sync_reasona_config()`), not the source of truth.
+    # B-5: the COMMAND STRINGS are resolved ONCE per cycle, not per fix
+    # dispatch -- a plain read of two small YAML files, cheap enough that
+    # re-resolving it per dispatch would only be waste, not a correctness
+    # concern either way. Read from `log_workdir` (the top-level repo), not
+    # `workdir` (this unit's own worktree) -- `ci: fast:` is a repo-wide
+    # operator setting, and `.reasona/reasona.yaml` inside the worktree is
+    # only a synced COPY of it (`worktree._sync_reasona_config()`), not the
+    # source of truth. `ci.doc` substitutes for `ci.fast` on a markdown-only
+    # unit, never falling back to `ci_fast_command` when `ci.doc` itself is
+    # unconfigured -- see `ci_gate.classify_change()`'s own docstring. WHICH
+    # of the two commands actually runs is decided per fix dispatch, not
+    # here -- `_run_dev_fix()` itself calls `ci_gate.classify_change(workdir,
+    # base_branch)` fresh, AFTER its own fix dispatch commits, never cached
+    # across cycles (a fix cycle can add a source file to what started as a
+    # markdown-only diff, and classifying before that commit would miss it
+    # entirely -- see `_run_dev_fix()`'s own docstring).
     ci_fast_command = config_file.resolve_ci_command(
         "fast", config_file.load_project(log_workdir), config_file.load_global(),
     )
-    # `ci.doc` substitutes for `ci.fast` when this unit's declared `files:`
-    # are all markdown (`ci_gate.is_markdown_only()`) -- never a fallback
-    # onto `ci_fast_command` when `ci.doc` itself is unconfigured, since
-    # that would run a source build/test against a diff with no source in
-    # it. Resolved here alongside `ci_fast_command`, not inside
-    # `_run_dev_fix()`, so the per-call site below picks between the two
-    # with a single `is_markdown_only(files)` check.
     ci_doc_command = config_file.resolve_ci_command(
         "doc", config_file.load_project(log_workdir), config_file.load_global(),
     )
@@ -1924,7 +1943,7 @@ def run_pr_cycle(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
-                ci_fast_command=ci_doc_command if ci_gate.is_markdown_only(files) else ci_fast_command,
+                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
                 files=files,
             )
             role_results.append(fix_result)
@@ -2094,7 +2113,7 @@ def run_pr_cycle(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
-                ci_fast_command=ci_doc_command if ci_gate.is_markdown_only(files) else ci_fast_command,
+                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
                 files=files,
             )
             role_results.append(fix_result)

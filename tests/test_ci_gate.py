@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 
 from reasona import ci_gate
 
@@ -116,3 +117,96 @@ def test_is_markdown_only_false_when_files_list_is_empty_or_none():
     # reasoning in pr_cycle.py.
     assert ci_gate.is_markdown_only([]) is False
     assert ci_gate.is_markdown_only(None) is False
+
+
+# --- changed_files / classify_change: live-diff, three-way ------------------
+
+def _base_repo(tmp_path):
+    """A repo with a `base` ref at the initial commit -- the unit's own
+    commits/uncommitted/untracked changes land AFTER this point, mirroring
+    a PR unit worktree cut from `origin/main`."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "README.md").write_text("v1\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=repo, check=True,
+    )
+    subprocess.run(["git", "branch", "base"], cwd=repo, check=True)
+    return repo
+
+
+def _commit_file(repo, name, content):
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", name],
+        cwd=repo, check=True,
+    )
+
+
+def test_changed_files_sees_a_committed_change_against_base(tmp_path):
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, "docs/notes.md", "new\n")
+    assert ci_gate.changed_files(repo, "base") == {"docs/notes.md"}
+
+
+def test_changed_files_sees_uncommitted_and_untracked_too(tmp_path):
+    repo = _base_repo(tmp_path)
+    (repo / "README.md").write_text("edited, uncommitted\n")
+    (repo / "scratch.md").write_text("untracked\n")
+    assert ci_gate.changed_files(repo, "base") == {"README.md", "scratch.md"}
+
+
+def test_changed_files_is_empty_when_nothing_changed(tmp_path):
+    repo = _base_repo(tmp_path)
+    assert ci_gate.changed_files(repo, "base") == set()
+
+
+def test_changed_files_returns_empty_when_base_branch_cannot_be_resolved(tmp_path):
+    repo = _base_repo(tmp_path)
+    assert ci_gate.changed_files(repo, "no-such-branch") == set()
+
+
+def test_classify_change_is_source_when_any_non_markdown_source_file_changed(tmp_path):
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, "src/main.rs", "fn main() {}\n")
+    assert ci_gate.classify_change(repo, "base") == "source"
+
+
+def test_classify_change_is_doc_when_only_markdown_changed(tmp_path):
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, "docs/notes.md", "new\n")
+    assert ci_gate.classify_change(repo, "base") == "doc"
+
+
+def test_classify_change_is_neither_for_config_only_changes(tmp_path):
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, "config.json", "{}\n")
+    assert ci_gate.classify_change(repo, "base") == "neither"
+
+
+def test_classify_change_is_neither_when_nothing_changed(tmp_path):
+    repo = _base_repo(tmp_path)
+    assert ci_gate.classify_change(repo, "base") == "neither"
+
+
+def test_classify_change_is_source_when_base_branch_is_none():
+    # No base branch to diff against -- the safe default, matching
+    # is_markdown_only()'s own "no info -> run the normal gate" rule.
+    assert ci_gate.classify_change(Path("/nonexistent"), None) == "source"
+
+
+def test_classify_change_recomputes_fresh_and_reacts_to_a_later_commit(tmp_path):
+    """The whole point of a live-diff classification -- a unit that started
+    markdown-only and later gained a source file must reclassify as
+    source, not keep returning a stale "doc" from before that commit."""
+    repo = _base_repo(tmp_path)
+    _commit_file(repo, "docs/notes.md", "new\n")
+    assert ci_gate.classify_change(repo, "base") == "doc"
+    _commit_file(repo, "src/lib.rs", "// added by a later fix cycle\n")
+    assert ci_gate.classify_change(repo, "base") == "source"

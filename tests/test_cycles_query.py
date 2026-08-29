@@ -144,3 +144,53 @@ def test_effective_proxy_is_opt_in_and_labelled(tmp_path):
     out = cycles_query.render(tmp_path, include_effective=True)
     assert "APPROXIMATE" in out
     assert "base-rate caveat" in out
+
+
+def _log_fix(workdir, unit, account, *, cycle=1):
+    cycles_log.record_dispatch(
+        workdir=workdir, stage_name=unit, stage="review", cycle=cycle,
+        role="backend", model="m", adapter="a",
+        result=ReviewResult(role_status=RoleStatus.COMPLETE),
+        fix_account=account,
+    )
+
+
+def test_fix_accounts_reports_the_rejection_rate_across_dispatches(tmp_path):
+    """The number the review-rejection investigation ran on for its whole
+    first half with no way to produce it -- 27%, counted by hand off one
+    transcript, reproducible by nobody."""
+    _log_fix(tmp_path, "pr-1", {"fixed": 3, "not_fixed": 1, "unaccounted": ["k1"]})
+    _log_fix(tmp_path, "pr-2", {"fixed": 5, "not_fixed": 1, "unaccounted": []}, cycle=2)
+
+    r = cycles_query.fix_accounts(tmp_path)
+    assert (r.fixed, r.not_fixed, r.unaccounted, r.dispatches) == (8, 2, 1, 2)
+    assert round(r.rejection_rate) == 20
+
+
+def test_fix_accounts_is_empty_when_no_dispatch_recorded_one(tmp_path):
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    r = cycles_query.fix_accounts(tmp_path)
+    assert r.dispatches == 0
+    assert r.rejection_rate is None
+    assert "fix accounts" not in cycles_query.render(tmp_path)
+
+
+def test_render_shows_the_prior_note_verdicts_only_when_some_were_stated(tmp_path):
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {"fixed": 1, "not_fixed": 0, "unaccounted": []})
+    assert "prior-cycle note judged" not in cycles_query.render(tmp_path)
+
+    _log_fix(tmp_path, "pr-1", {"fixed": 1, "not_fixed": 0, "prior_related": 1}, cycle=2)
+    assert "prior-cycle note judged: related=1 unrelated=0" in cycles_query.render(tmp_path)
+
+
+def test_rates_are_none_rather_than_zero_when_nothing_was_measured(tmp_path):
+    """"No note was attached" and "every attached note was related" are
+    different facts, and a rate is the wrong shape to state the first in."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))  # render() needs a finding row
+    _log_fix(tmp_path, "pr-1", {"fixed": 0, "not_fixed": 0, "unaccounted": []})
+    r = cycles_query.fix_accounts(tmp_path)
+    assert r.dispatches == 1
+    assert r.rejection_rate is None
+    assert r.prior_unrelated_rate is None
+    assert "(n/a)" in cycles_query.render(tmp_path)

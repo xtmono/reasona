@@ -277,6 +277,71 @@ def effective_findings(workdir: str | Path, *, window_days: int = 7) -> dict[str
     return dict(out)
 
 
+@dataclass
+class FixAccountReport:
+    """What dev said about the findings it was handed, summed over every
+    recorded fix dispatch (`fix_account.summarize()` rows)."""
+
+    fixed: int = 0
+    not_fixed: int = 0
+    unaccounted: int = 0
+    reason_missing: int = 0
+    prior_related: int = 0
+    prior_unrelated: int = 0
+    dispatches: int = 0
+
+    @property
+    def rejection_rate(self) -> float | None:
+        """`None`, never `0.0`, when nothing was accounted for at all.
+
+        "No fix dispatch has reported a line yet" and "every reported line
+        was a fix" are different facts, and a rate is the wrong shape to
+        say the first one in -- the same reason `GateDecision.evidence` is
+        `None` outside a FIX_REQUIRED cycle rather than an empty dict.
+        Reached independently by `target-dev-plugins`' own roll-up, which
+        distinguishes the pair the same way.
+        """
+        total = self.fixed + self.not_fixed
+        return 100.0 * self.not_fixed / total if total else None
+
+    @property
+    def prior_unrelated_rate(self) -> float | None:
+        """Of the prior-cycle notes dev actually judged, the share it called
+        unrelated -- `None` when no note was judged at all. This is the
+        number §3.42's "about half" prediction is checked against."""
+        total = self.prior_related + self.prior_unrelated
+        return 100.0 * self.prior_unrelated / total if total else None
+
+
+def fix_accounts(workdir: str | Path) -> FixAccountReport:
+    """The fix-step rejection rate, from the accounting lines dev writes.
+
+    This is the number the review-rejection investigation ran on for its
+    whole first half without any way to produce it: 27% was counted by hand
+    off one session's transcript and was reproducible by nobody.
+
+    **A stated reason is dev's claim, not a verdict.** Nothing here
+    corroborates that a declined finding deserved declining -- the next
+    cycle's reviewer, re-running against the diff, is still the only thing
+    that judges the fix. What this reports is how often dev declines and
+    what it says about it, which is what a prompt change aimed at the
+    reviewer (§3.41) has to be measured against.
+    """
+    out = FixAccountReport()
+    for r in cycles_log.read_records(Path(workdir)):
+        acct = r.get("fix_account")
+        if not isinstance(acct, dict):
+            continue
+        out.dispatches += 1
+        out.fixed += acct.get("fixed", 0)
+        out.not_fixed += acct.get("not_fixed", 0)
+        out.unaccounted += len(acct.get("unaccounted") or [])
+        out.reason_missing += acct.get("reason_missing", 0)
+        out.prior_related += acct.get("prior_related", 0)
+        out.prior_unrelated += acct.get("prior_unrelated", 0)
+    return out
+
+
 def render(workdir: str | Path, *, include_effective: bool = False) -> str:
     rows = attribution(workdir)
     b = budget(workdir)
@@ -314,6 +379,23 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
         f"  gate_only={split['gate_only']}  acceptance_only={split['acceptance_only']}  "
         f"both={split['both']}  neither={split['neither']}",
     ]
+
+    acct = fix_accounts(workdir)
+    if acct.dispatches:
+        rate = acct.rejection_rate
+        lines += [
+            "",
+            f"fix accounts ({acct.dispatches} dispatch(es)) -- dev's own report, never corroborated",
+            f"  fixed={acct.fixed}  not fixed={acct.not_fixed} "
+            f"({'n/a' if rate is None else f'{rate:.0f}%'})  never mentioned={acct.unaccounted}"
+            + (f"  no reason given={acct.reason_missing}" if acct.reason_missing else ""),
+        ]
+        unrelated = acct.prior_unrelated_rate
+        if unrelated is not None:
+            lines.append(
+                f"  prior-cycle note judged: related={acct.prior_related} "
+                f"unrelated={acct.prior_unrelated} ({unrelated:.0f}%)"
+            )
 
     if include_effective:
         eff = effective_findings(workdir)

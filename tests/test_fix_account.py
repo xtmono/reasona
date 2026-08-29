@@ -1,0 +1,100 @@
+from reasona import fix_account
+from reasona.finding_adapter import Disposition, Finding, Severity
+
+
+def _finding(path="src/a.rs", contract="c") -> Finding:
+    return Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path=path, line=10,
+        symbol="foo", contract=contract, scenario="s", fix="f",
+    )
+
+
+def test_parses_both_outcomes_and_keeps_the_stated_reason():
+    text = (
+        "Done. Here is the account:\n"
+        "fixed: src/a.rs:10\n"
+        "not fixed: src/b.rs:4 -- out of this unit's declared scope\n"
+    )
+    a, b = fix_account.parse(text)
+    assert (a.outcome, a.location, a.reason) == ("fixed", "src/a.rs:10", None)
+    assert b.outcome == "not_fixed"
+    assert b.reason == "out of this unit's declared scope"
+
+
+def test_tolerates_the_bullet_and_bold_a_model_reaches_for_unprompted():
+    text = "- **fixed:** src/a.rs\n*   not fixed: src/b.rs -- why\n"
+    assert [ln.outcome for ln in fix_account.parse(text)] == ["fixed", "not_fixed"]
+
+
+def test_a_reason_never_lands_in_the_location():
+    """Asked for `--` inside a prose sentence, a model frequently types an em
+    dash instead. Splitting on only the ASCII form puts the whole reason
+    into the location and the line matches no finding at all."""
+    line = fix_account.parse("not fixed: src/a.rs — a real design conflict\n")[0]
+    assert line.location == "src/a.rs"
+    assert line.reason == "a real design conflict"
+
+
+def test_carries_the_prior_contract_verdict_when_the_line_states_one():
+    text = (
+        "fixed: src/a.rs -- also satisfies prior contract\n"
+        "fixed: src/b.rs -- prior contract unrelated\n"
+        "fixed: src/c.rs\n"
+    )
+    assert [ln.prior_verdict for ln in fix_account.parse(text)] == ["related", "unrelated", None]
+
+
+def test_output_with_no_account_lines_parses_empty_rather_than_failing():
+    """A model that ignored the instruction is a measurement, not an error --
+    and `reconcile()` is what reports it as fully unaccounted."""
+    assert fix_account.parse("I fixed everything. Trust me.\n") == []
+
+
+def test_reconcile_names_a_finding_the_account_never_mentions():
+    """The silent omission `fix_task()`'s wording was written against, now
+    identifiable by the same key every other cycles.jsonl row joins on."""
+    dropped = _finding(path="src/b.rs")
+    out = fix_account.reconcile(
+        fix_account.parse("fixed: src/a.rs\n"), [_finding(), dropped],
+    )
+    assert out["unaccounted"] == [dropped.key()]
+
+
+def test_reconcile_matches_on_path_not_the_line_number_dev_wrote_back():
+    """The line number dev reports is the one AFTER its own edit, which the
+    fix itself usually moved -- the same reason `Finding.key()` drops it."""
+    out = fix_account.reconcile(fix_account.parse("fixed: src/a.rs:97\n"), [_finding()])
+    assert out["unaccounted"] == []
+
+
+def test_reconcile_counts_the_rejection_rate_and_its_stated_reasons():
+    """The number the whole review-rejection investigation started from, and
+    that no log could report before."""
+    text = (
+        "fixed: src/a.rs\n"
+        "not fixed: src/b.rs -- proposing a deprecated shim violates AGENTS.md\n"
+        "not fixed: src/c.rs -- already satisfied at src/c.rs:12\n"
+    )
+    out = fix_account.summarize(text, [_finding(), _finding(path="src/b.rs")])
+    assert (out["fixed"], out["not_fixed"]) == (1, 2)
+    assert "deprecated shim" in out["not_fixed_reasons"][0]
+
+
+def test_reconcile_counts_the_prior_note_verdicts():
+    """Whether 3.42's prior-cycle notes are any good is answerable only from
+    these two counts."""
+    text = (
+        "fixed: src/a.rs -- also satisfies prior contract\n"
+        "fixed: src/b.rs -- prior contract unrelated\n"
+    )
+    out = fix_account.summarize(text, [_finding()])
+    assert (out["prior_related"], out["prior_unrelated"]) == (1, 1)
+
+
+def test_a_not_fixed_line_with_no_reason_is_counted_not_raised():
+    """A formatting miss on a report ABOUT a fix, never a reason to re-run
+    the fix itself."""
+    out = fix_account.summarize("not fixed: src/a.rs\n", [_finding()])
+    assert out["not_fixed"] == 1
+    assert out["reason_missing"] == 1
+    assert out["not_fixed_reasons"] == []

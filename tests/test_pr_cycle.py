@@ -1538,3 +1538,65 @@ def test_a_second_review_cycle_carries_the_first_cycles_contract_into_the_fix_pr
     # Cycle 2 quotes cycle 1's contract, on a finding whose own key differs.
     assert "[Prior cycle at this location]" in fix_prompts[1]
     assert "said then: c" in fix_prompts[1]
+
+
+def test_the_dev_fix_dispatch_records_its_own_account_of_what_it_did(tmp_path, rust_dev_prompts):
+    """The `fixed:`/`not fixed:` lines `fix_task()` has always demanded now
+    reach `cycles.jsonl`. Until this landed they were fully specified,
+    fully produced, and read by nothing -- so the fix-step rejection rate
+    the whole review-rejection investigation started from could not be
+    reported from this project's own logs at all."""
+    account = tmp_path / "fix.raw.txt"
+    account.write_text(
+        "fixed: src/a.rs:10\n"
+        "not fixed: src/b.rs -- out of this unit's declared scope\n",
+        encoding="utf-8",
+    )
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=account)
+        text = MUST_FIX_TEXT if fn.calls == 0 else PASS_TEXT
+        fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    from reasona import cycles_log
+
+    dev_row = next(
+        r for r in cycles_log.read_records(tmp_path)
+        if r.get("role") == "backend" and r.get("fix_account")
+    )
+    assert dev_row["fix_account"]["fixed"] == 1
+    assert dev_row["fix_account"]["not_fixed"] == 1
+    assert "declared scope" in dev_row["fix_account"]["not_fixed_reasons"][0]
+
+
+def test_an_unreadable_dev_output_never_fails_the_fix_that_landed(tmp_path, rust_dev_prompts):
+    """Instrumentation must not be able to fail a PR cycle -- the same rule
+    `cycles_log` states for itself."""
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=tmp_path / "does-not-exist.txt")
+        text = MUST_FIX_TEXT if fn.calls == 0 else PASS_TEXT
+        fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    assert next(r for r in result.role_results if r.role == "backend").fix_account is None

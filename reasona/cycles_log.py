@@ -120,6 +120,7 @@ def record_dispatch(
     result: ReviewResult,
     error_detail: str | None = None,
     session_id: str | None = None,
+    fix_account: dict | None = None,
 ) -> None:
     """Append one role dispatch's outcome. Never raises.
 
@@ -181,6 +182,12 @@ def record_dispatch(
             # whose model was unavailable, and a measurement substrate that
             # records only the former loses the case worth acting on.
             "error_detail": error_detail,
+            # `fix_account.summarize()` for a dev fix dispatch, `None` for
+            # every other role (a reviewer writes no such lines). Recorded,
+            # never acted on -- see that module's docstring on why a
+            # builder's own report of its work is worth logging and not
+            # worth trusting.
+            "fix_account": fix_account,
             "findings": _finding_rows(result),
         }
         with path.open("a", encoding="utf-8") as f:

@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import ci_gate, config_file, cycles_log, ledger, memory, role_preamble
+from reasona import ci_gate, config_file, cycles_log, fix_account, ledger, memory, role_preamble
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
 from reasona.agent import warmup
@@ -103,6 +103,13 @@ class RoleRunResult:
     # `""` for a dispatch with no session context (no `plan_name`, a
     # provider with no session support, `final_audit`).
     session_id: str = ""
+    # `fix_account.summarize()` of THIS dispatch's own `fixed:`/`not fixed:`
+    # lines -- set only on a dev fix dispatch, `None` everywhere else.
+    # Carried here rather than re-read at logging time because the raw
+    # output file is written under a per-unit worktree that a shipped unit's
+    # teardown removes (`cycles_log.record_dispatch()`'s own
+    # `workdir`/`log_workdir` note).
+    fix_account: dict | None = None
 
 
 class ModelUnavailableAbort(Exception):
@@ -1394,6 +1401,17 @@ def _run_dev_fix(
         model=model, rundir=rundir, cycle=cycle,
         files=files,
     )
+    # Dev's own account of what it just did (`fix_account`), read from the
+    # dispatch's raw output and recorded next to it. Never gates -- see that
+    # module's docstring. Best-effort: a missing or unreadable output file
+    # is a measurement gap, never a reason to fail a fix that landed.
+    try:
+        result.fix_account = fix_account.summarize(
+            result.raw_output_path.read_text(encoding="utf-8", errors="replace"), list(findings),
+        )
+    except (OSError, ValueError):
+        result.fix_account = None
+
     change_kind = ci_gate.classify_change(workdir, base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
@@ -1698,6 +1716,7 @@ def run_pr_cycle(
             role=result.role, model=model.model, adapter=model.adapter,
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
+            fix_account=result.fix_account,
         )
 
     def _log_decision(stage: str, cycle: int, decision) -> None:

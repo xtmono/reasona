@@ -115,6 +115,7 @@ reasona/
   gh_review_watch.py                /gh-review's watcher, ported near-verbatim -- CI/compliance/bugbot GraphQL snapshot + classify
   gh_review.py                      /gh-review's auto-fix loop -- dispatch dev, one push per cycle, budget-bounded
   cycles_log.py / cycles_query.py    per-cycle measurement log + queries
+  fix_account.py                   parses dev's own fixed:/not fixed: account -- measured, never gated
   plan_report.py               plan-level teardown: promised-but-absent names + undeclared file scope (reports, never blocks)
   memory.py                        repo-scoped priors generated from cycles.jsonl
   prompt_profile.py            per-unit profile resolution, two-layer prompt lookup

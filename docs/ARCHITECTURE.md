@@ -4653,3 +4653,43 @@ it. What is left to the referenceless fallback is the bodies it was written for.
 The two projects could instead have agreed on one dash. They did not, and a shared spec both sides must
 remember to honour is a weaker guarantee than one side reading both forms -- especially for a line whose
 whole purpose is to be found in a body written by something else.
+
+## 3.44 The `fixed:`/`not fixed:` account had no reader
+
+`role_prompt.fix_task()` has always ended with an instruction: for each finding, state in one line
+whether you fixed it or could not. §3.42 added a second clause to that same line, asking dev to judge
+the prior-cycle note it now receives. Both were fully specified, and dev produces them. Nothing read
+either.
+
+That is the third instance of one shape, and the third is what made it a pattern worth naming.
+`target-dev-plugins` hit the other two: an escalation key file its worker hand-built in a format the tool
+comparing it could not match, and a `## Plan reference` line every PR body carried while the only code
+touching it -- a gate -- checked that the HEADING existed (§3.43). All three looked healthy from
+outside. The artifact was produced, on time, in the right place. What was missing in each case was a
+consumer whose behaviour visibly differs when the artifact is wrong or absent. A gate that confirms an
+artifact is PRESENT is not that consumer, which is why P8 could keep proving the reference line existed
+while nothing read it.
+
+The cost here was not hypothetical. The entire review-rejection investigation ran on "27% of findings
+are rejected at the fix step" -- a number counted by hand off one session's transcript, reproducible by
+nobody, that four separate decisions then rested on. And the fix for it repeated the mistake: §3.42's
+prior-note verdict was added to the very line nothing parses, so the plan to "measure the unrelated
+rate next run" was itself another manual read waiting to happen.
+
+`fix_account.py` parses those lines; `cycles_log.record_dispatch()` carries the summary on the dev
+dispatch row; `cycles_query.fix_accounts()` reports the rejection rate, the never-mentioned findings,
+and the prior-note verdicts.
+
+**It measures and never gates.** A dev's own report of its work is exactly the evidence this pipeline
+was built not to trust -- the next cycle's reviewer re-runs against the diff and reports what still
+holds, which is the only thing that judges a fix. Logging that report costs nothing and answers
+questions the log could not; acting on it would hand the builder a way to declare its own work done.
+Silent omission is now identifiable (`unaccounted`, carrying `Finding.key()` so a dropped finding can
+be followed into the next cycle's rows) and still does not block: making a model's formatting
+compliance a gate on a real fix is a trade with no evidence behind it yet.
+
+Both rates are `None` rather than `0.0` when nothing was measured. "No fix dispatch has reported a
+line" and "every reported line was a fix" are different facts, as are "no prior-cycle note was judged"
+and "every judged note was related" -- the same distinction `GateDecision.evidence` makes by being
+`None` outside a FIX_REQUIRED cycle rather than an empty dict. `target-dev-plugins` built its own roll-up
+concurrently and drew the same line, independently.

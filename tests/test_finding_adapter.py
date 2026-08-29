@@ -2,6 +2,8 @@ import pytest
 
 from reasona.finding_adapter import (
     Disposition,
+    DispositionBasis,
+    Finding,
     RoleStatus,
     Severity,
     convergent_keys,
@@ -105,6 +107,50 @@ def test_ocr_severity_maps_to_disposition():
     r = parse_ocr_result(payload)
     assert len(r.must_fix) == 1
     assert len(r.advisory) == 1
+
+
+def test_ocr_findings_are_severity_mapped_not_judged():
+    payload = {"status": "success", "comments": [
+        {"path": "a.rs", "start_line": 1, "content": "x", "severity": "high"},
+    ]}
+    finding = parse_ocr_result(payload).findings[0]
+    assert finding.disposition_basis is DispositionBasis.SEVERITY_MAPPED
+
+
+def test_text_and_kv_contract_findings_are_judged_not_severity_mapped():
+    text_finding = parse_text_contract(SAMPLE).must_fix[0]
+    assert text_finding.disposition_basis is DispositionBasis.JUDGED
+
+    kv_finding = parse_kv_contract(
+        "=== ext-bugbot RESULT ===\n"
+        "VERDICT: FAIL\n"
+        'BLOCKING_JSON=[{"file": "a.rs", "line": 1, "severity": "high", "title": "t", "description": "d"}]\n'
+        "NON_BLOCKING_JSON=[]\n"
+        "=== END ===\n"
+    ).must_fix[0]
+    assert kv_finding.disposition_basis is DispositionBasis.JUDGED
+
+
+def test_finding_disposition_basis_round_trips_through_to_dict_from_dict():
+    f = Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path="a.rs", line=1, symbol=None,
+        disposition_basis=DispositionBasis.SEVERITY_MAPPED,
+    )
+    restored = Finding.from_dict(f.to_dict())
+    assert restored.disposition_basis is DispositionBasis.SEVERITY_MAPPED
+
+
+def test_finding_from_dict_backfills_judged_when_the_key_is_absent():
+    """A ledger written before this field existed has no `disposition_basis`
+    key at all -- must resolve to `JUDGED` (every finding's meaning before
+    `SEVERITY_MAPPED` was introduced), not raise a KeyError."""
+    old_ledger_dict = {
+        "disposition": "MUST_FIX", "severity": "HIGH", "path": "a.rs", "line": 1, "symbol": None,
+        "contract": None, "scenario": None, "fix": None, "note": None, "raw": "",
+        "contract_incomplete": False,
+    }
+    restored = Finding.from_dict(old_ledger_dict)
+    assert restored.disposition_basis is DispositionBasis.JUDGED
 
 
 def test_merge_any_must_fix_blocks_all():

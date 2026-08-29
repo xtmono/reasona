@@ -1,17 +1,21 @@
 import json
 
 from reasona import cycles_log
-from reasona.finding_adapter import Disposition, Finding, ReviewResult, RoleStatus, Severity
+from reasona.finding_adapter import Disposition, DispositionBasis, Finding, ReviewResult, RoleStatus, Severity
 
 
 def _result(*findings) -> ReviewResult:
     return ReviewResult(role_status=RoleStatus.COMPLETE, findings=list(findings))
 
 
-def _finding(path="src/a.rs", symbol="foo", contract="c", disposition=Disposition.MUST_FIX):
+def _finding(
+    path="src/a.rs", symbol="foo", contract="c", disposition=Disposition.MUST_FIX,
+    disposition_basis=DispositionBasis.JUDGED,
+):
     return Finding(
         disposition=disposition, severity=Severity.HIGH, path=path, line=10,
         symbol=symbol, contract=contract, scenario="s", fix="f",
+        disposition_basis=disposition_basis,
     )
 
 
@@ -35,6 +39,25 @@ def test_dispatch_row_carries_finding_keys_and_counts(tmp_path):
     # this is the join column every attribution query depends on.
     assert all(f["key"] for f in row["findings"])
     assert {f["path"] for f in row["findings"]} == {"src/a.rs", "src/b.rs"}
+
+
+def test_dispatch_row_carries_disposition_basis_per_finding(tmp_path):
+    """The one field that makes a later measurement pass possible: was this
+    MUST_FIX a reviewer's own judgment, or read straight off ocr's fixed
+    severity table with no judgment at all (docs/ARCHITECTURE.md §3.49)."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
+        role="reviewer", model="opus", adapter="claude",
+        result=_result(
+            _finding(path="src/a.rs", disposition_basis=DispositionBasis.JUDGED),
+            _finding(path="src/b.rs", disposition_basis=DispositionBasis.SEVERITY_MAPPED),
+        ),
+    )
+
+    rows = cycles_log.read_records(tmp_path)
+    by_path = {f["path"]: f["disposition_basis"] for f in rows[0]["findings"]}
+    assert by_path["src/a.rs"] == "judged"
+    assert by_path["src/b.rs"] == "severity_mapped"
 
 
 def test_record_dispatch_writes_to_log_workdir_not_workdir(tmp_path):

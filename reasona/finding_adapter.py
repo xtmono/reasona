@@ -41,6 +41,29 @@ class Disposition(str, Enum):
     ADVISORY = "ADVISORY"
 
 
+class DispositionBasis(str, Enum):
+    """How `disposition` above was decided -- never a gate input, purely
+    provenance for dev and for post-hoc measurement (`cycles_log.py`'s own
+    `disposition_basis` counts, docs/ARCHITECTURE.md §3.49).
+
+    `JUDGED` -- a reviewer that read the surrounding code read the finding
+    and decided which section/JSON array to place it in
+    (`parse_text_contract()`/`parse_kv_contract()`, both authoritative on
+    SECTION membership, never on the severity tag alone).
+
+    `SEVERITY_MAPPED` -- disposition was read straight off a fixed
+    severity->disposition table with no independent judgment of whether
+    THIS finding is actually blocking (`parse_ocr_result()`'s own
+    `_OCR_SEVERITY_TO_DISPOSITION`, currently the only caller). Distinct
+    from `severity` itself: a `SEVERITY_MAPPED` finding still carries a
+    real severity value, just no reasoning step that looked at it and
+    decided blocking-or-not for this specific instance.
+    """
+
+    JUDGED = "judged"
+    SEVERITY_MAPPED = "severity_mapped"
+
+
 class Severity(str, Enum):
     CRITICAL = "CRITICAL"
     HIGH = "HIGH"
@@ -79,6 +102,7 @@ class Finding:
     note: str | None = None
     raw: str = ""
     contract_incomplete: bool = False
+    disposition_basis: DispositionBasis = DispositionBasis.JUDGED
 
     def key(self) -> str:
         """Stable identity: path + symbol + normalized description.
@@ -118,6 +142,7 @@ class Finding:
         d = asdict(self)
         d["disposition"] = self.disposition.value
         d["severity"] = self.severity.value if self.severity is not None else None
+        d["disposition_basis"] = self.disposition_basis.value
         return d
 
     @classmethod
@@ -125,6 +150,10 @@ class Finding:
         d = dict(d)
         d["disposition"] = Disposition(d["disposition"])
         d["severity"] = Severity(d["severity"]) if d.get("severity") is not None else None
+        # A ledger written before this field existed has no key at all --
+        # `JUDGED` (every finding's meaning before `SEVERITY_MAPPED` was
+        # introduced) is the correct backfill, not a KeyError.
+        d["disposition_basis"] = DispositionBasis(d["disposition_basis"]) if d.get("disposition_basis") else DispositionBasis.JUDGED
         return cls(**d)
 
 
@@ -440,6 +469,7 @@ def parse_ocr_result(payload: dict) -> ReviewResult:
                 symbol=None,
                 note=c.get("content"),
                 raw=str(c),
+                disposition_basis=DispositionBasis.SEVERITY_MAPPED,
             )
         )
     return ReviewResult(role_status=RoleStatus.COMPLETE, findings=findings)

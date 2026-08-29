@@ -1,6 +1,6 @@
 from reasona import role_preamble
 from reasona.agent import role_prompt
-from reasona.finding_adapter import Disposition, Finding, Severity
+from reasona.finding_adapter import Disposition, DispositionBasis, Finding, Severity
 
 
 def _finding(**overrides):
@@ -187,6 +187,28 @@ def test_fix_prompt_with_only_advisory_and_no_must_fix_still_renders_it():
     advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
     prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[], advisory=advisory)
     assert "ADVISORY" in prompt
+
+
+def test_fix_prompt_flags_a_severity_mapped_must_fix_with_a_scrutiny_note():
+    findings = [_finding(disposition_basis=DispositionBasis.SEVERITY_MAPPED)]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    assert "automated severity scan" in prompt
+    assert "not fixed:" in prompt  # already true of the accounting block, kept here as a sanity anchor
+
+
+def test_fix_prompt_a_judged_finding_carries_no_scrutiny_note():
+    findings = [_finding(disposition_basis=DispositionBasis.JUDGED)]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    assert "automated severity scan" not in prompt
+
+
+def test_fix_prompt_never_names_the_internal_tool_in_the_scrutiny_note():
+    """dev has no other context about this pipeline's internal tool names --
+    the note has to be self-contained without leaking `ocr` or any other
+    provider name it would have no way to interpret."""
+    findings = [_finding(disposition_basis=DispositionBasis.SEVERITY_MAPPED)]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=findings)
+    assert "ocr" not in prompt.lower()
 
 
 def test_fix_prompt_attaches_the_prior_cycle_note_to_its_own_finding():

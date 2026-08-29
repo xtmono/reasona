@@ -102,6 +102,17 @@ def _finding_rows(result: ReviewResult) -> list[dict]:
             # fix -- attribution should be able to tell them apart rather
             # than counting both as "the role found something".
             "contract_incomplete": f.contract_incomplete,
+            # `JUDGED` (a reviewer decided this) vs `SEVERITY_MAPPED` (read
+            # straight off a fixed severity table, `ocr`'s only path today)
+            # -- the currently-default `MUST_FIX` threshold for
+            # `SEVERITY_MAPPED` findings (critical/high -> MUST_FIX,
+            # medium/low -> ADVISORY) is a reasoned default, not a measured
+            # one; this field is what makes it measurable later against
+            # `fix_account`'s own `not_fixed`/`reason_missing` outcomes and
+            # `RecurrenceTracker`'s survival counts, per finding, without
+            # re-deriving it from `role_prompt.py`'s prompt text
+            # (docs/ARCHITECTURE.md §3.49).
+            "disposition_basis": f.disposition_basis.value,
         }
         for f in result.findings
     ]

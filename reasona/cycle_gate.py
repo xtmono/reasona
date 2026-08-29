@@ -64,6 +64,19 @@ MAX_TOTAL_FIX_CYCLES = 16
 MAX_ESCALATIONS = 2
 CONVERGENCE_WINDOW = 5
 
+# The final audit's own window, narrower because its stage cap is narrower.
+# `CONVERGENCE_WINDOW` (5) was sized against a stage cap of 8; against
+# `MAX_FINAL_CYCLES` (5) a 5-cycle window can only ever be evaluated on the
+# very cycle the budget check already terminates, so wiring the default
+# there would be indistinguishable from not wiring it at all. 3 is the
+# value `CONVERGENCE_WINDOW` itself carried before it was widened, and the
+# widening's reason -- leaving an escalated fix room to show a trend -- has
+# little force in a stage whose only available escalation trigger is
+# `observed_recurrence` (the audit is a single role, so no
+# cross_reviewer_convergence, and it routes no recheck, so no
+# scope_exceeded). Two of five cycles still remain after it can first fire.
+FINAL_CONVERGENCE_WINDOW = 3
+
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first
 # failure terminated the unit immediately, unlike every other check in this
 # pipeline (review/scan/final_audit/sync all dispatch a bounded dev-fix
@@ -460,6 +473,11 @@ class GateDecision:
     # so an escalation is attributable after the fact rather than only
     # visible as a model swap.
     escalation_trigger: str | None = None
+    # The inputs `escalation_decision()` weighed, for a FIX_REQUIRED cycle
+    # only (`None` on every other gate -- there is no recurrence input to
+    # record). See `evaluate()`'s own `evidence` block for why the verdict
+    # alone is not enough to audit later.
+    evidence: dict | None = None
 
 
 def evaluate(
@@ -542,6 +560,25 @@ def evaluate(
     if convergence is not None:
         convergence.record(len(result.must_fix))
 
+    # The inputs the escalation decision below is about to weigh, recorded
+    # next to its verdict. Without them, a row saying "no trigger fired" is
+    # indistinguishable from one where a trigger had no matching input to
+    # fire on -- and the two call for opposite responses. That distinction
+    # is not academic here: `observed_recurrence` has never fired once in
+    # this repo's 240 recorded decisions, and the only way to tell a
+    # correctly-quiet trigger from a dead one is to see the keys it
+    # compared. target-dev-plugins hit the same wall from the other side
+    # (2026-08-29) and could not settle, after the fact, whether its own
+    # trigger was broken or simply had nothing to report.
+    current_keys = {f.key() for f in result.must_fix}
+    evidence = {
+        "must_fix_keys": len(current_keys),
+        "recurring_keys": sorted(k for k in current_keys if recurrence.survived.get(k, 0) >= 1),
+        "convergent_keys": sorted((convergent_keys or set()) & current_keys),
+        "route_full": route_full,
+        "escalations_spent": recurrence.escalation_count,
+    }
+
     action, trigger = recurrence.escalation_decision(
         result.must_fix, convergent_keys=convergent_keys, route_full=route_full,
     )
@@ -549,6 +586,7 @@ def evaluate(
         return GateDecision(
             "fail",
             f"MUST_FIX key survived {MAX_ESCALATIONS} escalated fix(es) -- stop-the-world",
+            evidence=evidence,
         )
 
     # The exit recurrence structurally cannot reach: findings that keep
@@ -559,6 +597,7 @@ def evaluate(
             "fail",
             f"no net reduction in MUST_FIX over {convergence_window} cycles "
             f"(counts: {convergence.counts[-convergence_window:]}) -- not converging",
+            evidence=evidence,
         )
 
     if action == "escalate":
@@ -579,6 +618,7 @@ def evaluate(
                     f"escalation_from == escalation_to ({escalation_model}) -- no capability "
                     "increase, skipping the redundant dispatch",
                     escalation_trigger=trigger,
+                    evidence=evidence,
                 )
             budget.spend(stage)
             return GateDecision(
@@ -586,6 +626,7 @@ def evaluate(
                 f"{trigger} -- escalation_from == escalation_to ({escalation_model}), "
                 "no capability increase: dispatching a normal (non-escalated) fix instead",
                 escalation_trigger=trigger,
+                evidence=evidence,
             )
         budget.spend(stage)
         return GateDecision(
@@ -593,7 +634,10 @@ def evaluate(
             f"{trigger} -- escalation {recurrence.escalation_count}/{MAX_ESCALATIONS} before FAIL",
             escalated_model=escalation_model,
             escalation_trigger=trigger,
+            evidence=evidence,
         )
 
     budget.spend(stage)
-    return GateDecision("spawn_fix", f"{len(result.must_fix)} MUST_FIX finding(s)")
+    return GateDecision(
+        "spawn_fix", f"{len(result.must_fix)} MUST_FIX finding(s)", evidence=evidence,
+    )

@@ -4452,3 +4452,96 @@ wrapping every `review[N]`/`final` step -- byte-identical to `dev-ralf`'s own co
 file-hash fallback for a `plan_src` outside a git repository. A later reader comparing the two tools
 should find this as two independent implementations of the same design landing around the same time,
 not a gap one tool closed while the other was left open.
+
+## 3.41 The reviewer's remedy is bound by the same rules as its verdict, and a gate decision records what it compared
+
+Two changes with one origin: a cross-project review of why reviewer findings get rejected at the fix
+step (`target-dev-plugins`, 2026-08-29). Neither is a behaviour change to the gate itself. The first
+narrows what a reviewer is allowed to propose; the second makes an escalation decision auditable
+after the fact.
+
+### The constraint bound the defect but not the remedy
+
+`review.md`'s evaluation criterion (1) has always been "project rules (AGENTS.md / agent-guide.md, or
+this project's equivalent contributor conventions doc)" -- a reviewer judges the diff against them.
+What it never said is that the reviewer's own `fix:` line is bound by the same rules. It is not a
+theoretical gap: in a measured run, the largest single category of rejected findings was remedies
+that violated the target repository's own conventions (compatibility aliases and deprecated shims in
+a repository that bans both). Every one of those spends a full review-fix cycle to arrive at a
+rejection the reviewer could have reached before writing the finding.
+
+The added paragraph states the binding directly and repeats it at the point of use, on the `fix:`
+line of the MUST_FIX item shape. It names no project's rules -- the actual policy lives in the target
+repository's conventions doc, which criterion (1) already points at, and hard-coding one project's
+bans into a prompt shipped to many would misdirect every other one. `rust-dev` and `python-dev` carry
+identical text; the two profiles still differ only in their example paths.
+
+### A quiet trigger and a dead one produced identical rows
+
+`cycles_log.record_decision()` recorded WHICH of the three escalation triggers fired
+(`escalation_trigger`, §3.38's neighbour in the same schema) but nothing about what it fired on. That
+is enough to attribute an escalation and not enough to audit one that never happened.
+
+The gap has a concrete cost here. Across this repository's own recorded history --
+240 decisions -- `observed_recurrence` has fired exactly zero times. Two readings fit that record
+equally well: no MUST_FIX finding ever survived a fix, or the trigger compares keys that structurally
+cannot match. The rows cannot tell them apart, because the compared keys were never written down. A
+measurement from the log settles it (recurrence at `Finding.key()` granularity: 2 hits across 102
+consecutive cycle pairs; at `path::symbol`: 39) -- but only because `record_dispatch` happens to log
+per-finding `key`/`path`/`symbol`, and only for the input side. The decision side was reconstructible
+from nothing.
+
+`GateDecision.evidence` therefore carries the escalation decision's inputs -- the MUST_FIX key count,
+the recurring keys, the convergent keys, the recheck route, and the escalations already spent -- and
+`record_decision()` writes them to the row. It is `None` outside a FIX_REQUIRED cycle, where no
+comparison happens at all; an empty dict there would read as "compared nothing" rather than "never
+compared", which is the same ambiguity one level down.
+
+`target-dev-plugins` reached the identical conclusion from a worse position: its own trigger turned out
+to compare LLM-authored key files that never matched the schema its merge step produced, and with no
+decision record on disk it could not establish, after the fact, whether the tool or the record was
+wrong. This project's `RecurrenceTracker` holds its state in code and has no such provenance gap --
+but "the judgment is sound" and "the judgment is auditable" are separate properties, and only the
+first was ever true here.
+
+### What is deliberately not done
+
+Relaxing the recurrence key to `path::symbol` is not part of this. The measurement above shows the
+trigger under-fires at `key()` granularity, and inspection of the 39 location matches shows that
+relaxing it would over-fire: roughly half are the same defect restated in different words (one unit
+restated the same contract three cycles running, once in Korean), and the rest are unrelated defects
+that happen to share a symbol. With `MAX_ESCALATIONS` at 2, firing on 29% of consecutive cycle pairs
+would convert converging units into stop-the-world failures. Neither granularity is right, so neither
+is adopted until the evidence rows above can show which findings a relaxed rule would actually catch.
+
+### The final stage had neither of the two exits
+
+The measurement above was taken per stage, and the split is where the second change came from.
+
+| Stage | `convergence` passed to `evaluate()` | consecutive cycle pairs | `path::symbol` repeats | longest run |
+|---|---|---|---|---|
+| review | yes (`pr_cycle.py`) | 9 | 7 | c5 |
+| scan | yes (`pr_cycle.py`) | 22 | 9 | c6 |
+| final | **no** | 47 | 23 | c6 |
+
+The stage carrying the majority of cross-cycle repeat findings was the only one running without the
+time-axis exit. Its termination rules were the cycle cap and `observed_recurrence` -- and
+`observed_recurrence` is the trigger measured above at zero firings. In practice the final audit
+either passed or ran to `MAX_FINAL_CYCLES`, with nothing in between.
+
+`run_final_audit()`'s own comment shows how the gap survived review. It enumerates, correctly, which
+of the three ESCALATION triggers the audit can produce ("a single role, so it has no cross-reviewer
+convergence signal, and it runs no recheck routing, so no `scope_exceeded` either: its only available
+trigger is `observed_recurrence`") -- and stops there. §3.7.1 defines non-convergence as a separate
+axis from escalation, the number-of-cycles axis rather than the which-finding axis, so an enumeration
+of escalation triggers was never going to reach it.
+
+Two things follow from wiring it in. `FINAL_CONVERGENCE_WINDOW` is 3, not `CONVERGENCE_WINDOW`'s 5:
+that 5 was sized against a stage cap of 8, and against `MAX_FINAL_CYCLES` (5) a 5-cycle window can
+only ever be evaluated on the cycle the budget check already terminates -- wiring the default would
+have been indistinguishable from leaving the stage as it was. And `run_final_audit()` builds a
+tracker when a caller omits one rather than skipping the check, because `evaluate()`'s
+`convergence=None` default is precisely what let this stage lose the exit without a trace; a safety
+rule that switches itself off when an argument is forgotten is not one. `run_final_phase()` still
+passes a shared tracker, since the `"final"` budget spans its rounds and a per-round window would
+restart while the cycles it counts keep accumulating.

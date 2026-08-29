@@ -213,6 +213,52 @@ def test_a_key_without_any_trigger_does_not_escalate():
     assert d.escalation_trigger is None
 
 
+def test_a_quiet_trigger_records_the_keys_it_compared():
+    """The distinction `escalation_trigger` alone cannot make: a trigger
+    that correctly stayed quiet vs. one that never had matching input.
+    `observed_recurrence` has never fired in this repo's recorded history,
+    and without the compared keys on the row there is no way to tell which
+    of the two that history describes."""
+    tracker = RecurrenceTracker()
+    f = _mf()
+
+    tracker.record_cycle([f])
+    d = evaluate(_result_with([f]), FixBudget(), "review", tracker, 0)
+
+    assert d.escalation_trigger is None
+    assert d.evidence == {
+        "must_fix_keys": 1,
+        "recurring_keys": [],
+        "convergent_keys": [],
+        "route_full": False,
+        "escalations_spent": 0,
+    }
+
+
+def test_evidence_names_the_key_that_actually_triggered_the_escalation():
+    tracker = RecurrenceTracker()
+    f = _mf()
+    budget = FixBudget()
+
+    tracker.record_cycle([f])
+    evaluate(_result_with([f]), budget, "review", tracker, 0)
+    tracker.record_cycle([f])
+    d = evaluate(_result_with([f]), budget, "review", tracker, 0)
+
+    assert d.escalation_trigger == "observed_recurrence"
+    assert d.evidence["recurring_keys"] == [f.key()]
+    # Spent BEFORE this decision -- the escalation it is about to grant is
+    # not counted in its own inputs.
+    assert d.evidence["escalations_spent"] == 0
+
+
+def test_no_evidence_outside_a_fix_required_cycle():
+    """A PASS/ERROR cycle never reaches the escalation decision, so there
+    are no compared keys to record and an empty dict would read as
+    "compared nothing" rather than "never compared"."""
+    assert evaluate(_result_with([]), FixBudget(), "review", RecurrenceTracker(), 0).evidence is None
+
+
 def test_escalation_is_capped_at_max_escalations_per_pr_not_one_per_key():
     """`MAX_ESCALATIONS` (2) is a whole-PR budget, not one per key -- a
     THIRD, unrelated key must not earn its own escalation once the PR's

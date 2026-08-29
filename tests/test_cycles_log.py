@@ -98,6 +98,24 @@ def test_decision_row_records_which_rule_ended_the_cycle(tmp_path):
     assert row["kind"] == "decision"
     assert row["action"] == "fail"
     assert row["reason"] == "not converging"
+    # Absent by default: a caller with no gate decision to report (the
+    # guard-trip rows) must not leave a row that reads as "compared nothing".
+    assert row["evidence"] is None
+
+
+def test_decision_row_carries_the_keys_the_escalation_rules_compared(tmp_path):
+    """`escalation_trigger` says WHICH rule fired; without what it fired
+    ON, a quiet trigger and a dead one produce identical rows."""
+    evidence = {
+        "must_fix_keys": 2, "recurring_keys": ["abc123"], "convergent_keys": [],
+        "route_full": False, "escalations_spent": 1,
+    }
+    cycles_log.record_decision(
+        workdir=tmp_path, stage_name="pr-1", stage="review", cycle=3,
+        action="spawn_fix_escalated", reason="observed_recurrence",
+        escalation_trigger="observed_recurrence", evidence=evidence,
+    )
+    assert cycles_log.read_records(tmp_path)[0]["evidence"] == evidence
 
 
 def test_logging_never_raises_on_unwritable_path(tmp_path):

@@ -76,8 +76,10 @@ from reasona import _shell, ci_gate, config_file, cycles_log, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
+    FINAL_CONVERGENCE_WINDOW,
     MAX_FINAL_PHASE_ROUNDS,
     MAX_INCONCLUSIVE_ATTEMPTS,
+    ConvergenceTracker,
     FixBudget,
     RecurrenceTracker,
     evaluate,
@@ -621,6 +623,7 @@ def run_final_audit(
     rundir: Path,
     budget: FixBudget,
     recurrence: RecurrenceTracker,
+    convergence: ConvergenceTracker | None = None,
     run_role_fn=run_role,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
@@ -638,7 +641,26 @@ def run_final_audit(
     produces -- the audit is the only thing that runs after the scan stage has
     already passed, so a finding at this point is by definition something
     every earlier role missed.
+
+    `convergence` is the time-axis exit (§3.7.1's number-of-cycles axis),
+    which this stage went without until a measurement found it missing:
+    across this repo's own recorded history the final stage carried the
+    MAJORITY of cross-cycle repeat findings (23 of 39 location matches, in
+    47 consecutive cycle pairs) while being the one stage that never passed
+    a tracker to `evaluate()`. Its only other termination rule is
+    `observed_recurrence`, which requires two cycles to describe a finding
+    in near-identical words and has fired zero times in 240 recorded
+    decisions -- so in practice the audit ran to its cycle cap or passed,
+    with nothing in between.
+
+    An omitted tracker is built here rather than disabling the check,
+    deliberately: `evaluate()`'s own `convergence=None` default is what let
+    this stage lose the exit silently in the first place, and a safety rule
+    that switches itself off when a caller forgets an argument is not one.
+    Passing a tracker in is still what a caller wants -- `run_final_phase()`
+    does -- since only a shared one spans the phase's rounds.
     """
+    convergence = convergence if convergence is not None else ConvergenceTracker()
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     prompt = resolve_prompt("final_audit", profile=profile, workdir=log_workdir)
     if prompt is None:
@@ -726,12 +748,14 @@ def run_final_audit(
             result.review_result, budget, "final", recurrence,
             inconclusive_attempts=0, escalation_model=resolved["dev_escalation"].model,
             dev_model=resolved["dev"].model,
+            convergence=convergence, convergence_window=FINAL_CONVERGENCE_WINDOW,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
             action=decision.action, reason=decision.reason,
             escalated_model=decision.escalated_model,
             escalation_trigger=decision.escalation_trigger,
+            evidence=decision.evidence,
         )
         if decision.action == "pass":
             return True, f"final audit clean after {cycle} cycle(s)", dispatches
@@ -875,6 +899,11 @@ def run_final_phase(
     ship_gate ever ran.
     """
     dispatches: list[RoleRunResult] = []
+    # One tracker for the whole phase, not one per round: the `"final"`
+    # stage budget is shared across rounds too (`FixBudget.final_cycles` is
+    # never reset), so a per-round tracker would restart its window while
+    # the cycles it is meant to be counting keep accumulating.
+    audit_convergence = ConvergenceTracker()
     for round_ in range(1, MAX_FINAL_PHASE_ROUNDS + 1):
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
@@ -894,7 +923,7 @@ def run_final_phase(
             passed, audit_reason, audit_dispatches = run_final_audit(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
                 profile=profile, resolved=resolved, rundir=rundir, budget=budget,
-                recurrence=recurrence, run_role_fn=run_role_fn,
+                recurrence=recurrence, convergence=audit_convergence, run_role_fn=run_role_fn,
             )
             dispatches.extend(audit_dispatches)
             if not passed:

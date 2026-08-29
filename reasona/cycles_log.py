@@ -200,6 +200,7 @@ def record_decision(
     reason: str,
     escalated_model: str | None = None,
     escalation_trigger: str | None = None,
+    evidence: dict | None = None,
 ) -> None:
     """Append the deterministic gate decision that followed a cycle's
     dispatches.
@@ -233,6 +234,13 @@ def record_decision(
             # signal, which is exactly what a later budget-shape review is
             # trying to weigh.
             "escalation_trigger": escalation_trigger,
+            # The keys the escalation decision actually compared
+            # (`cycle_gate.GateDecision.evidence`), `None` outside a
+            # FIX_REQUIRED cycle. `escalation_trigger` records WHICH rule
+            # fired; this records what it had to fire ON, which is the only
+            # way a later reader can tell a trigger that correctly stayed
+            # quiet from one that never had matching input at all.
+            "evidence": evidence,
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

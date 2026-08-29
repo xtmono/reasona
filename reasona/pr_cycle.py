@@ -1689,6 +1689,7 @@ def run_pr_cycle(
             action=decision.action, reason=decision.reason,
             escalated_model=decision.escalated_model,
             escalation_trigger=decision.escalation_trigger,
+            evidence=decision.evidence,
         )
 
     # Priors derived from THIS repo's own recorded review history, scoped to

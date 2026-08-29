@@ -20,6 +20,15 @@ Evaluate PR unit completion:
    placeholder, not deleting the example's meaning. Cite `file:line` and the
    concrete value found.
 
+Every fix you propose must itself comply with (1) -- the constraint binds
+the remedy, not just the defect. A finding whose only remedy would break
+this project's own rules is not a finding: check the change against the
+conventions doc BEFORE writing it, then either propose a compliant
+alternative or drop the finding. Reporting it anyway and leaving the
+conflict for the implementer spends a full cycle to reach the same
+rejection (compatibility aliases, duplicate registration, deprecated shims
+and the like, wherever this project bans them).
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 
@@ -27,7 +36,7 @@ MUST_FIX:
 - [CRITICAL] reasona/squash.py:142 guard
   || contract: <the requirement or invariant this violates>
   || scenario: <a concrete input/state that reproduces the failure>
-  || fix: <the minimal correct change>
+  || fix: <the minimal correct change -- must itself comply with (1)>
 
 ADVISORY:
 - [MEDIUM] reasona/gh_pr.py:88 validate_pr_meta -- <description>

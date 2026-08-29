@@ -5,6 +5,8 @@ import pytest
 
 from reasona import final_phase, gh_pr, gh_review
 from reasona.cycle_gate import (
+    FINAL_CONVERGENCE_WINDOW,
+    MAX_FINAL_CYCLES,
     MAX_FINAL_PHASE_ROUNDS,
     MAX_SHIP_CYCLES,
     MAX_SYNC_CYCLES,
@@ -173,6 +175,48 @@ def test_audit_findings_spend_the_final_stage_budget(tmp_path, rust_dev_prompts)
     )
     assert passed is False
     assert budget.final_cycles > 0
+
+
+def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
+    tmp_path, rust_dev_prompts,
+):
+    """The gap this stage carried until now. `observed_recurrence` needs two
+    cycles to name a finding in near-identical words, so an audit reporting
+    ONE new MUST_FIX per cycle -- a different file each time, never
+    fewer -- satisfies no escalation trigger at all and used to run to
+    `MAX_FINAL_CYCLES`. The measured shape, too: this repo's final stage
+    produced the majority of its cross-cycle repeats while being the only
+    stage that passed `evaluate()` no `ConvergenceTracker`.
+    """
+    budget = FixBudget()
+    seen_cycles = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        seen_cycles.append(cycle)
+        # Same COUNT, a brand-new key: no recurrence, and the audit is a
+        # single role routing no recheck, so no other trigger either.
+        text = (
+            f"MUST_FIX:\n- [HIGH] src/c{cycle}.py:1 f{cycle}\n  || contract: c{cycle}\n"
+            f"  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+        )
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=budget, recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed is False
+    assert "not converging" in reason
+    assert max(seen_cycles) == FINAL_CONVERGENCE_WINDOW
+    assert budget.final_cycles < MAX_FINAL_CYCLES
     assert budget.review_cycles == 0  # the audit spends its OWN stage
 
 

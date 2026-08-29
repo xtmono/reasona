@@ -15,32 +15,25 @@ Profile name resolution reads `dev-profile:` from the same `reasona.yaml`
 for symmetry with "dev-models" -- both namespaced under this project's
 `dev-` prefix in that shared, product-namespaced file; see config_file.py).
 
-Prompt file resolution, once the profile name is known -- exactly two
-layers, project beats global:
+Prompt file resolution, once the profile name is known -- three layers,
+project beats global beats packaged, mirroring `reasona.plan.
+prompt_profile`'s own resolution chain on the make-plan side:
 
-    <workdir>/.reasona/prompts/<profile>/<role>.md   project-local (a target repo's own profile)
-    ~/.reasona/prompts/<profile>/<role>.md           global (an operator's shared profile across repos)
+    <workdir>/.reasona/prompts/<profile>/<role>.md      project-local (a target repo's own profile)
+    ~/.reasona/prompts/<profile>/<role>.md               global (an operator's shared profile across repos)
+    packaged reference/prompts/<profile>/<role>.md       built-in default (rust-dev, python-dev)
 
-**No packaged layer.** Prompts used to also fall back to a copy shipped
-inside the installed package, which made this the one setting in the
-project resolved differently from every other one: `reasona.yaml`
-(`config_file.py`) and the the former framework seed template (`legacy_config.py`)
-are both exactly global-then-project with nothing underneath. A third,
-invisible layer that lives inside a site-packages directory is also the
-layer an operator cannot edit, cannot see in their repo, and does not know
-is answering -- so a project that thought it had customized its review
-prompt could silently be running a packaged one for any role file it
-forgot to add.
-
-The trade is explicit: a repo with neither layer present gets `None` and
-`pr_cycle` aborts rather than reviewing against a prompt nobody in this
-project chose. That is the same refusal `resolve_prompt` already makes for
-an unknown profile name, applied consistently.
-
-This repo commits its own `.reasona/prompts/rust-dev/` -- both because it
-is what this repo actually runs on, and because it doubles as the
-checked-in example an operator copies to `~/.reasona/prompts/rust-dev/` to
-set up their global layer.
+**Packaged fallback, reinstated.** This module used to stop at two layers,
+on the grounds that these prompts are project- and language-specific with
+no safe universal default, and a third, invisible layer inside
+site-packages is one an operator cannot see or edit. That trade is no
+longer the one this project makes: `rust-dev` and `python-dev` are now
+shipped as packaged defaults (the same two profiles this repo's own
+`.reasona/prompts/` already carried), so an operator gets a working prompt
+for either language out of the box, same as make-plan's own `rust-plan`
+default. A profile name that is neither packaged nor defined in either
+`.reasona/prompts/` layer still resolves to `None` for every role -- an
+unknown name is not silently mapped onto a packaged one it never asked for.
 
 `<role>` is one of `review`/`recheck`/`bugbot`/`compliance`/`final_audit`
 in practice -- `dev` has no fixed prompt file of its own (dev-ralf-faithful:
@@ -81,6 +74,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+from importlib import resources
 from pathlib import Path
 
 DEFAULT_PROFILE = "rust-dev"
@@ -207,19 +201,18 @@ def resolve_profile_name(
 
 
 def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None) -> str | None:
-    """Return `role`'s prompt text under `profile`, or None if no layer has it.
+    """Return `role`'s prompt text under `profile`, project then global then
+    packaged, or None if no layer has it.
 
     None is a legitimate outcome, not an error -- a profile that doesn't
-    define e.g. `final_audit.md` means that role runs without a fixed
-    prompt override (caller decides the fallback, if any). This function
-    never falls back to a DIFFERENT profile's files -- an operator who
-    names a profile that doesn't exist gets None for every role, not a
-    silent slide back to "rust-dev" (that would be exactly the kind of
-    silent substitution CONDUCTOR-COLLAPSE guards against elsewhere in
-    this project). Since the packaged layer is gone (see module docstring),
-    a repo with neither layer present gets None for every role too, for the
-    same reason: running against a prompt nobody in this project chose is
-    the silent substitution, not the absence of one.
+    define e.g. `final_audit.md` anywhere means that role runs without a
+    fixed prompt override (caller decides the fallback, if any). This
+    function never falls back to a DIFFERENT profile's files -- an operator
+    who names a profile that is neither `rust-dev`/`python-dev` (the two
+    packaged) nor defined in either `.reasona/prompts/` layer gets None for
+    every role, not a silent slide onto a packaged default it never asked
+    for (that would be exactly the kind of silent substitution
+    CONDUCTOR-COLLAPSE guards against elsewhere in this project).
     """
     workdir = Path(workdir) if workdir is not None else Path.cwd()
     candidates = (
@@ -229,21 +222,53 @@ def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None
     for path in candidates:
         if path.is_file():
             return path.read_text(encoding="utf-8")
+    try:
+        packaged = resources.files("reasona.reference.prompts").joinpath(profile, f"{role}.md")
+        if packaged.is_file():
+            return packaged.read_text(encoding="utf-8")
+    except (ModuleNotFoundError, FileNotFoundError):
+        pass
     return None
 
 
+def _packaged_profiles() -> dict[str, set[str]]:
+    """profile name -> role names shipped in `reference/prompts/`.
+
+    Isolated from `available_profiles()`'s filesystem-layer loop below
+    because `Traversable.iterdir()` (unlike `Path.iterdir()`) is not
+    guaranteed by every resource backend `importlib.resources` can return --
+    a packaged-layer read failure here is a diagnostic gap, never a reason
+    to fail the caller that just wants to know what the two writable layers
+    contain.
+    """
+    found: dict[str, set[str]] = {}
+    try:
+        root = resources.files("reasona.reference.prompts")
+        for profile_dir in root.iterdir():
+            if not profile_dir.is_dir():
+                continue
+            roles = {p.name[: -len(".md")] for p in profile_dir.iterdir() if p.name.endswith(".md")}
+            if roles:
+                found[profile_dir.name] = roles
+    except (ModuleNotFoundError, FileNotFoundError, NotADirectoryError):
+        pass
+    return found
+
+
 def available_profiles(workdir: str | Path | None = None) -> dict[str, list[str]]:
-    """profile name -> sorted role names, merged across both layers.
+    """profile name -> sorted role names, merged across all three layers.
 
     A diagnostic for the failure this layering makes possible: `pr_cycle`
-    aborting with "no review prompt for profile 'rust-dev'" says what is
+    aborting with "no review prompt for profile 'some-typo'" says what is
     missing but not what IS present, and an operator whose global layer was
     never set up has no way to tell that apart from a typo'd profile name.
-    Project entries shadow global ones per (profile, role), matching
-    `resolve_prompt`'s own precedence.
+    Project entries shadow global ones which shadow packaged ones per
+    (profile, role), matching `resolve_prompt`'s own precedence -- though
+    for this function shadowing only affects nothing, since every layer
+    contributes to the same role-name SET rather than overwriting a value.
     """
     workdir = Path(workdir) if workdir is not None else Path.cwd()
-    found: dict[str, set[str]] = {}
+    found: dict[str, set[str]] = _packaged_profiles()
     # Global first, then project -- later writes win, same as resolution.
     for root in (
         Path.home() / ".reasona" / "prompts",

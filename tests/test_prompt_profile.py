@@ -37,8 +37,8 @@ def test_flag_beats_everything():
 
 
 def test_this_repos_own_committed_profile_is_readable(tmp_path, rust_dev_prompts):
-    """`.reasona/prompts/rust-dev/` is a real, committed profile now -- not a
-    copy inside the installed package."""
+    """The project layer, seeded here from the packaged copy, resolves --
+    exercised separately from packaged-fallback resolution below."""
     text = resolve_prompt("review", profile="rust-dev", workdir=tmp_path)
     assert text is not None
     assert "MUST_FIX:" in text
@@ -90,18 +90,51 @@ def test_per_role_shadowing_not_whole_profile_shadowing(tmp_path, monkeypatch):
     assert resolve_prompt("bugbot", profile="rust-dev", workdir=workdir) == "global bugbot\n"
 
 
-def test_no_layer_present_returns_none_rather_than_a_packaged_default(tmp_path, monkeypatch):
-    """Regression guard for the layer that was removed: a repo that has
-    chosen no prompts must get None, not one shipped inside site-packages
-    that the operator cannot see or edit."""
+def test_a_bare_repo_still_resolves_every_role_via_the_packaged_default(tmp_path, monkeypatch):
+    """A repo with neither the project nor the global layer set up gets a
+    working prompt for the packaged profiles (`rust-dev`, `python-dev`) --
+    the reinstated packaged fallback, same shape as make-plan's own
+    `rust-plan` default."""
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+    workdir = tmp_path / "bare-repo"
+    workdir.mkdir()
+    for profile in ("rust-dev", "python-dev"):
+        for role in ("review", "recheck", "bugbot", "compliance", "final_audit"):
+            assert resolve_prompt(role, profile=profile, workdir=workdir) is not None
+
+
+def test_no_layer_present_and_not_a_packaged_profile_returns_none(tmp_path, monkeypatch):
+    """Regression guard for the layer that was removed and reinstated: an
+    operator naming a profile that is neither packaged nor defined in
+    either writable layer must get None, not a silent slide onto a
+    packaged default it never asked for."""
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
     workdir = tmp_path / "bare-repo"
     workdir.mkdir()
     for role in ("review", "recheck", "bugbot", "compliance", "final_audit"):
-        assert resolve_prompt(role, profile="rust-dev", workdir=workdir) is None
+        assert resolve_prompt(role, profile="nonexistent-profile", workdir=workdir) is None
 
 
-def test_available_profiles_merges_both_layers(tmp_path, monkeypatch):
+def test_project_layer_still_beats_the_packaged_default(tmp_path):
+    workdir = tmp_path / "target-repo"
+    prompt_dir = workdir / ".reasona" / "prompts" / "rust-dev"
+    prompt_dir.mkdir(parents=True)
+    (prompt_dir / "review.md").write_text("project override\n")
+    assert resolve_prompt("review", profile="rust-dev", workdir=workdir) == "project override\n"
+
+
+def test_global_layer_still_beats_the_packaged_default(tmp_path, monkeypatch):
+    fake_home = tmp_path / "fake-home"
+    (fake_home / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)
+    (fake_home / ".reasona" / "prompts" / "rust-dev" / "review.md").write_text("global override\n")
+    monkeypatch.setattr("pathlib.Path.home", lambda: fake_home)
+
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    assert resolve_prompt("review", profile="rust-dev", workdir=workdir) == "global override\n"
+
+
+def test_available_profiles_merges_all_three_layers(tmp_path, monkeypatch):
     fake_home = tmp_path / "fake-home"
     g = fake_home / ".reasona" / "prompts" / "rust-dev"
     g.mkdir(parents=True)
@@ -115,14 +148,21 @@ def test_available_profiles_merges_both_layers(tmp_path, monkeypatch):
     (local / "review.md").write_text("x\n")
 
     found = available_profiles(workdir)
-    assert found == {"rust-dev": ["bugbot", "review"], "rust": ["review"]}
+    # "rust-dev"'s global review/bugbot add nothing new -- the packaged
+    # layer already carries all five roles for it. "rust" and "python-dev"
+    # are the two other names this call surfaces: "rust" from the project
+    # layer only, "python-dev" from the packaged layer only.
+    assert found["rust-dev"] == ["bugbot", "compliance", "final_audit", "recheck", "review"]
+    assert found["rust"] == ["review"]
+    assert found["python-dev"] == ["bugbot", "compliance", "final_audit", "recheck", "review"]
 
 
-def test_available_profiles_is_empty_when_neither_layer_exists(tmp_path, monkeypatch):
+def test_available_profiles_still_surfaces_the_packaged_layer_when_neither_writable_layer_exists(tmp_path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
     workdir = tmp_path / "bare"
     workdir.mkdir()
-    assert available_profiles(workdir) == {}
+    found = available_profiles(workdir)
+    assert set(found) == {"rust-dev", "python-dev"}
 
 
 def test_resolve_prompt_unknown_role_and_profile_returns_none(tmp_path):

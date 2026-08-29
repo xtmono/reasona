@@ -237,10 +237,13 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
     workdir = _workdir(args)
     found = available_profiles(workdir)
     if not found:
+        # Unreachable in practice -- `rust-dev`/`python-dev` are always
+        # present via the packaged layer -- but not impossible: a future
+        # packaged-layer read failure should still report something
+        # actionable rather than an empty list with no explanation.
         print(
-            f"no prompt profiles found.\nsearched: {workdir}/.reasona/prompts/ "
-            "then ~/.reasona/prompts/\n"
-            "copy this repo's .reasona/prompts/rust-dev/ into either location to start.",
+            f"no prompt profiles found.\nsearched: {workdir}/.reasona/prompts/, "
+            "~/.reasona/prompts/, and the packaged default.",
             file=sys.stderr,
         )
         return 1

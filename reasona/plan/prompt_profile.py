@@ -1,6 +1,6 @@
 """Per-role prompt template resolution -- mirrors reasona's
-`prompt_profile.py` two-layer lookup (project beats global), with one
-deliberate difference explained below.
+`prompt_profile.py` three-layer lookup (project beats global beats
+packaged) exactly, save for the default profile name (below).
 
     <workdir>/.reasona/prompts/<profile>/<role>.md   project-local
     ~/.reasona/prompts/<profile>/<role>.md           global
@@ -26,26 +26,23 @@ whatever name is chosen there is the caller's own responsibility to keep
 distinct from reasona's profile names the same way `rust-plan` does by
 default.
 
-**Why this module DOES fall back to a packaged layer, unlike reasona's
-`prompt_profile.py` (which explicitly refuses -- returns `None` -- when
-neither the project nor the global layer has a role's file).** reasona's
-review/bugbot/compliance prompts are genuinely project- and
-language-specific (a Rust monorepo's review prompt is Rust-aware; a Python
-one is not) -- there is no safe universal default, so silently falling back
-to a packaged one risks running the wrong rulebook without anyone choosing
-it. plan-ralf's roles (`review`/`consolidate`/`dev_fix`/`final_review`) are
-not project- or language-specific: they are the SAME plan-document
-assurance policy dev-ralf itself ships as part of the skill (`roles.md`),
-bundled with the tool rather than something a target repo authors per its
-own conventions. A packaged fallback here is therefore "the plan-ralf
-policy nobody customized" rather than "a policy nobody chose" -- the
-project/global layers exist for deliberate customization on top of it, not
-as the only path to a working prompt. This repo ships the packaged default
-ALSO as a checked-in `.reasona/prompts/rust-plan/` at its own root (this
-repo's own project layer, and the tree an operator copies to
-`~/.reasona/prompts/rust-plan/` to set up their global layer) -- both
-copies carry the same content; the packaged one is the one actually read
-at runtime unless a project/global override exists.
+**Why a packaged fallback is safe here.** plan-ralf's roles
+(`review`/`consolidate`/`dev_fix`/`final_review`) are not project- or
+language-specific: they are the SAME plan-document assurance policy
+dev-ralf itself ships as part of the skill (`roles.md`), bundled with the
+tool rather than something a target repo authors per its own conventions.
+A packaged fallback here is "the plan-ralf policy nobody customized"
+rather than "a policy nobody chose" -- the project/global layers exist for
+deliberate customization on top of it, not as the only path to a working
+prompt. reasona's own `prompt_profile.py` used to draw a real
+distinction here -- its review/bugbot/compliance prompts are genuinely
+project- and language-specific (a Rust monorepo's review prompt is
+Rust-aware; a Python one is not), which argued against a packaged
+universal default there -- but that module's own packaged layer was
+reinstated too (its `rust-dev`/`python-dev` are shipped defaults an
+operator can still fully override, not the only safe choice for every
+repo), so the two resolvers no longer differ on this axis. What still
+differs is only the DEFAULT PROFILE NAME, for the collision reason below.
 
 **Resolved via `Traversable.joinpath()`, not a dotted module import.**
 `resources.files("reasona.plan.reference.prompts").joinpath(profile, ...)`

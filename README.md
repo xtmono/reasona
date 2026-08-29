@@ -27,9 +27,10 @@ the two were merged.
 ```bash
 uv pip install -e .                                # this repo
 mkdir -p ~/.reasona
-cp -r .reasona/prompts ~/.reasona/prompts
 cp    .reasona/reasona.yaml ~/.reasona/
 ```
+Prompts need no copying step -- `rust-dev`/`python-dev` ship packaged with
+the install; see *Prompt profiles* below for how to override one.
 
 **Setup, once per target repo:** nothing -- no seed file, no config, is
 required before the first dispatch. Each CLI tool a role's `.reasona/
@@ -93,7 +94,7 @@ uv run --extra test pytest tests/
 docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its earlier-architecture history
 docs/INSTALL.md             setup, configuration, running
 .reasona/reasona.yaml        this repo's own model_config layer, under `dev-models:`
-.reasona/prompts/rust-dev/     this repo's own prompt profile
+reasona/reference/prompts/rust-dev/  packaged default prompt profile (also python-dev)
 reasona/
   agent/                     self-implemented agent dispatch
     runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
@@ -199,17 +200,21 @@ strictly-sequential behavior.
 
 review/recheck/bugbot/compliance/final_audit prompts are project- and
 language-specific `.md` files under a named **profile**, resolved through
-exactly two layers:
+three layers:
 
 ```
-<workdir>/.reasona/prompts/<profile>/<role>.md   project-local
-~/.reasona/prompts/<profile>/<role>.md           global
+<workdir>/.reasona/prompts/<profile>/<role>.md          project-local
+~/.reasona/prompts/<profile>/<role>.md                   global
+reasona/reference/prompts/<profile>/<role>.md        packaged default (rust-dev, python-dev)
 ```
 
-Precedence is per file, not per profile directory. A repo with neither
-layer for a role gets `None` and the cycle aborts rather than silently
-falling back to a packaged default. This repo commits its own
-`.reasona/prompts/rust-dev/` as the checked-in example to copy from.
+Precedence is per file, not per profile directory. Only `rust-dev` and
+`python-dev` ship packaged; a repo naming any other profile with neither
+layer configured gets `None` for that role and the cycle aborts rather
+than silently sliding onto a packaged default it never asked for. Drop a
+file at `<workdir>/.reasona/prompts/rust-dev/<role>.md` (or the global
+path) to override one role of a packaged profile without touching the
+rest.
 
 **Mixed-language repos** resolve the profile per PR unit, from the `files:`
 it declares:

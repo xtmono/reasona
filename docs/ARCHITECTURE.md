@@ -540,15 +540,17 @@ and replaced with two modules:
 - **`reasona/prompt_profile.py`** — makes review/recheck/bugbot/compliance/final_audit prompts
   swappable per language/project. The profile name is decided through the chain
   `flag > REASONA_DEV_PROFILE env var > the project reasona.yaml's dev-profile: > global >
-  "rust-dev"`, and the actual `.md` files are looked up across exactly **two layers**:
-  `<workdir>/.reasona/prompts/<profile>/` → `~/.reasona/prompts/<profile>/` (the package layer was
-  removed in §3.7.10). A profile that does not exist does not silently fall through to another
+  "rust-dev"`, and the actual `.md` files are looked up across **three layers**:
+  `<workdir>/.reasona/prompts/<profile>/` → `~/.reasona/prompts/<profile>/` → a packaged
+  `reasona/reference/prompts/<profile>/` (the package layer was removed in §3.7.10, then
+  reinstated for `rust-dev`/`python-dev` only — see §3.7.10's own addendum). A profile that is
+  neither packaged nor defined in either writable layer does not silently fall through to another
   profile — it returns `None` (reapplying the CONDUCTOR-COLLAPSE principle).
-  This repository commits `.reasona/prompts/rust-dev/{review,recheck,bugbot,compliance,
-  final_audit}.md` — review/final_audit port `worker.md`'s actual prompts verbatim (they were
-  already language-neutral to begin with), while bugbot/compliance were written as self-contained
-  defaults with no dependency on any external skill. The target repository itself can put an
-  `ext-bugbot --dir`-style delegating prompt at `.reasona/prompts/<profile>/bugbot.md`
+  The `review`/`recheck`/`bugbot`/`compliance`/`final_audit` prompts for `rust-dev`/`python-dev`
+  ship packaged now (review/final_audit port `worker.md`'s actual prompts verbatim, already
+  language-neutral to begin with, while bugbot/compliance are self-contained defaults with no
+  dependency on any external skill). The target repository itself can put an `ext-bugbot --dir`-
+  style delegating prompt at `.reasona/prompts/<profile>/bugbot.md` to override the packaged one
   (out of scope here — authored directly in the target repository).
   Per-unit profile resolution for mixed-language repositories is covered in §3.7.10.
 
@@ -1112,6 +1114,22 @@ nudges toward anyway.
 Validation happens at compile time, inside `compile_to_legacy_plan()`. A plan defect should
 surface while the author still has the plan open, not an hour into execution when `pr_cycle`
 happens to reach that stage.
+
+**The package layer this section removed was reinstated, per an explicit operator decision.**
+`reasona.plan.prompt_profile` (make-plan's own role-prompt resolver) kept its packaged
+`rust-plan` default the whole time, on the grounds that plan-ralf's roles are the same
+plan-document assurance policy dev-ralf itself ships, not something a target repo authors per its
+own language — a packaged default there is "the policy nobody customized," not "a policy nobody
+chose." That asymmetry between the two resolvers stood until an operator judged it not worth
+keeping run-plan's prompts two-layer-only just for internal consistency with `config_file.py`;
+`rust-dev` and `python-dev` (this repository's own two profiles, unchanged in content) are now
+packaged the same way `rust-plan` is, at `reasona/reference/prompts/<profile>/<role>.md`. The
+`.reasona/prompts/rust-dev/` and `.reasona/prompts/python-dev/` directories this repository used to
+commit are gone -- their content is the packaged copy now, and `.reasona/prompts/` in a target
+repository (this one included) is reserved for an operator's own override, exactly as it already
+was for `.reasona/prompts/rust-plan/` on the make-plan side. `resolve_prompt()`'s per-file, per-role
+None-on-total-miss behavior is otherwise unchanged: a profile name that is neither `rust-dev` nor
+`python-dev`, and is not defined in either writable layer, still returns `None`.
 
 ### 3.7.11 Plan orchestration — `orchestrate.py`
 
@@ -3793,7 +3811,7 @@ reasona/
 │   ├── cycles_log.py         per-cycle finding measurement (.reasona/log/cycles.jsonl) — the basis for attribution measurement (§3.7.6)
 │   ├── cycles_query.py       attribution/budget/AC-coverage queries — turns the log into judgment (§3.7.9)
 │   ├── memory.py             per-repo prior-observation notes generated from cycles.jsonl, file-scoped retrieval (§3.7.7)
-│   ├── prompt_profile.py     per-unit profile resolution + two-layer prompt lookup (§3.5.4, §3.7.10)
+│   ├── prompt_profile.py     per-unit profile resolution + three-layer prompt lookup (§3.5.4, §3.7.10)
 │   ├── model_config.py       the per-role model priority chain (flag > env > project cfg > global cfg > fallback > default), CONDUCTOR-COLLAPSE audit trail
 │   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yaml)
 │   ├── ci_gate.py             local CI gate (ci.fast after every dev fix, ci.full before /gh-pr) — B-5, §3.14.10

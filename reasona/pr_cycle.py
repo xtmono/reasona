@@ -1378,11 +1378,12 @@ def _run_dev_fix(
 def _missing_prompt_reason(role: str, profile: str, workdir: Path) -> str:
     """An abort message that says what to do about it.
 
-    Prompts resolve through exactly two layers with nothing packaged
-    underneath, so "not configured anywhere" is now a real and reachable
-    state rather than an impossible one -- and the bare form of this message
-    ("no review prompt for profile 'rust-dev'") cannot be told apart from a
-    typo'd profile name. Naming both searched paths and what IS present
+    Prompts resolve through three layers -- project, global, then packaged
+    (`rust-dev`/`python-dev` only) -- so reaching this function at all means
+    `profile` is neither one of those two packaged names nor configured in
+    either writable layer. The bare form of this message ("no review prompt
+    for profile 'some-typo'") cannot be told apart from a typo'd profile
+    name on its own; naming every searched path and what IS present
     separates those two cases at the point of failure.
     """
     found = available_profiles(workdir)
@@ -1390,11 +1391,11 @@ def _missing_prompt_reason(role: str, profile: str, workdir: Path) -> str:
         have = "; ".join(f"{name} ({', '.join(roles)})" for name, roles in found.items())
         detail = f"available: {have}"
     else:
-        detail = "no prompt profile found in either layer"
+        detail = "no prompt profile found in any layer"
     return (
         f"no {role} prompt for profile {profile!r} -- searched "
-        f"{workdir}/.reasona/prompts/{profile}/{role}.md then "
-        f"~/.reasona/prompts/{profile}/{role}.md; {detail}"
+        f"{workdir}/.reasona/prompts/{profile}/{role}.md, "
+        f"~/.reasona/prompts/{profile}/{role}.md, and the packaged default; {detail}"
     )
 
 

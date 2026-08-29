@@ -4,7 +4,13 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-REPO_PROMPTS = REPO_ROOT / ".reasona" / "prompts"
+# The packaged copy, not `.reasona/prompts/` -- that directory no longer
+# ships `rust-dev`/`python-dev` at all now that `prompt_profile.resolve_prompt()`
+# falls back to the packaged layer for both (see `reasona/prompt_profile.py`'s
+# own module docstring). Same content either way: this repo's own project
+# layer used to BE the packaged default's source, and now the packaged copy
+# is the one write-once source of truth.
+REPO_PROMPTS = REPO_ROOT / "reasona" / "reference" / "prompts"
 
 
 @pytest.fixture(autouse=True)
@@ -30,14 +36,14 @@ def _no_auto_dashboard(monkeypatch):
 
 @pytest.fixture
 def rust_dev_prompts(tmp_path):
-    """Seed `<tmp_path>/.reasona/prompts/rust-dev/` from this repo's own copy.
+    """Seed `<tmp_path>/.reasona/prompts/rust-dev/` from the packaged copy.
 
-    Needed because prompt resolution has exactly two layers (project, then
-    global) with nothing packaged underneath -- so a bare `tmp_path` repo
-    has no prompts at all and `run_pr_cycle` aborts. Any test exercising a
-    cycle has to supply them, which is the intended behaviour, not a
-    workaround: a repo that has not chosen its review prompts should not
-    silently get someone else's.
+    `prompt_profile.resolve_prompt()` now falls back to a packaged
+    `rust-dev`/`python-dev` layer on its own, so a bare `tmp_path` repo no
+    longer strictly needs this to resolve prompts at all -- but tests keep
+    asking for it anyway, to pin against the project layer explicitly
+    (isolated from whatever the packaged layer happens to contain at test
+    time) rather than depend on an install-time fallback implicitly.
 
     Copies the REAL files rather than writing stubs so assertions about
     prompt content (e.g. that a bounded recheck carries the confirm+

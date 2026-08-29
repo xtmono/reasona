@@ -119,9 +119,11 @@ splits three ways:
 
 ```bash
 mkdir -p ~/.reasona
-cp -r <reasona-repo>/.reasona/prompts ~/.reasona/prompts
 cp    <reasona-repo>/.reasona/reasona.yaml ~/.reasona/reasona.yaml
 ```
+No prompts copy step -- `rust-dev`/`python-dev` ship packaged with the
+install (`reasona/reference/prompts/`). Copy one profile's `.md` files
+here only to override the packaged default globally.
 
 ### 2.1 `reasona.yaml` — per-role models
 
@@ -283,7 +285,7 @@ Overrides the global layer **per file**.
 | Path | Purpose |
 |---|---|
 | `<repo>/.reasona/reasona.yaml` | model / profile / profile mapping |
-| `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts |
+| `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts (overrides the global layer, which overrides the packaged `rust-dev`/`python-dev` default) |
 
 ### 3.1 Mixed-language repos — per-unit profiles
 

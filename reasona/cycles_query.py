@@ -291,6 +291,16 @@ class FixAccountReport:
     prior_related: int = 0
     prior_unrelated: int = 0
     dispatches: int = 0
+    # How each dispatch answered the instruction, which `unaccounted`
+    # alone flattens. A dispatch that wrote a summary block instead of
+    # itemizing did not ignore the demand -- it answered a different
+    # question about the same findings -- and only that one is a
+    # formatting habit a sharper instruction can move. The distinction
+    # was recorded per row (`fix_account`'s `counters`) and then lost
+    # again here, in the layer that actually reports it.
+    dispatches_with_items: int = 0
+    dispatches_summary_only: int = 0
+    dispatches_silent: int = 0
 
     @property
     def rejection_rate(self) -> float | None:
@@ -344,11 +354,19 @@ def fix_accounts(workdir: str | Path) -> FixAccountReport:
         if not isinstance(acct, dict):
             continue
         out.dispatches += 1
-        out.fixed += acct.get("fixed", 0)
-        out.not_fixed += acct.get("not_fixed", 0)
+        fixed, not_fixed = acct.get("fixed", 0), acct.get("not_fixed", 0)
+        counters = acct.get("counters", 0)
+        if fixed or not_fixed:
+            out.dispatches_with_items += 1
+        elif counters:
+            out.dispatches_summary_only += 1
+        else:
+            out.dispatches_silent += 1
+        out.fixed += fixed
+        out.not_fixed += not_fixed
         out.unaccounted += len(acct.get("unaccounted") or [])
         out.extra_paths += len(acct.get("extra_paths") or [])
-        out.counters += acct.get("counters", 0)
+        out.counters += counters
         out.reason_missing += acct.get("reason_missing", 0)
         out.prior_related += acct.get("prior_related", 0)
         out.prior_unrelated += acct.get("prior_unrelated", 0)
@@ -399,6 +417,8 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
         lines += [
             "",
             f"fix accounts ({acct.dispatches} dispatch(es)) -- dev's own report, never corroborated",
+            f"  itemized={acct.dispatches_with_items}  "
+            f"summary only={acct.dispatches_summary_only}  silent={acct.dispatches_silent}",
             f"  fixed={acct.fixed}  not fixed={acct.not_fixed} "
             f"({'n/a' if rate is None else f'{rate * 100:.0f}%'})  never mentioned={acct.unaccounted}"
             + (f"  no reason given={acct.reason_missing}" if acct.reason_missing else "")

@@ -208,3 +208,17 @@ def test_render_counts_account_lines_naming_a_path_no_finding_sits_in(tmp_path):
     r = cycles_query.fix_accounts(tmp_path)
     assert r.extra_paths == 1
     assert "paths with no finding=1" in cycles_query.render(tmp_path)
+
+
+def test_roll_up_separates_a_summarized_dispatch_from_a_silent_one(tmp_path):
+    """`unaccounted` flattens the two, and only one of them is a formatting
+    habit a sharper instruction can move. The distinction was recorded per
+    row and then lost again in the layer that reports it."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {"fixed": 2, "not_fixed": 0, "counters": 0})
+    _log_fix(tmp_path, "pr-1", {"fixed": 0, "not_fixed": 0, "counters": 2}, cycle=2)
+    _log_fix(tmp_path, "pr-1", {"fixed": 0, "not_fixed": 0, "counters": 0}, cycle=3)
+
+    r = cycles_query.fix_accounts(tmp_path)
+    assert (r.dispatches_with_items, r.dispatches_summary_only, r.dispatches_silent) == (1, 1, 1)
+    assert "itemized=1  summary only=1  silent=1" in cycles_query.render(tmp_path)

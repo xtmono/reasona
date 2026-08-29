@@ -4790,6 +4790,12 @@ work can have that counting the reported items cannot see when it is not: dev ac
 nothing asked for. The two are separable only by reading them, so the paths are recorded rather than a
 count.
 
+The roll-up separates how each dispatch answered: `dispatches_with_items`, `dispatches_summary_only`,
+`dispatches_silent`. `unaccounted` flattens the last two, and only one of them is a formatting habit a
+sharper instruction can move. The distinction was argued for, recorded per row as `counters`, and then
+lost again in the layer that actually reports it -- the same shape as everything else here, one level
+up: the information existed and was correct, and the consumer could not see it.
+
 Both rates are `None` rather than `0.0` when nothing was measured. "No fix dispatch has reported a
 line" and "every reported line was a fix" are different facts, as are "no prior-cycle note was judged"
 and "every judged note was related" -- the same distinction `GateDecision.evidence` makes by being

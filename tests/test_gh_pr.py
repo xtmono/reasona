@@ -1965,3 +1965,47 @@ def test_a_hyphenated_plan_name_is_never_split_by_the_separator_match():
     reference = gh_pr.plan_unit_reference("51-1-audit-record-provider", "2")
     assert gh_pr.body_has_reference("plan `51-1-audit-record-provider` — PR 2", reference)
     assert not gh_pr.body_has_reference("plan `51-1-audit-record-provider` — PR 3", reference)
+
+
+def test_a_case_only_plan_name_difference_does_not_disqualify_the_title_fallback():
+    """"Not the same identity" and "somebody else's identity" are different
+    claims, and only the second justifies refusing the fallback. Treating a
+    case-only difference as the second disqualifies a correct PR -- no
+    match, unit reads un-shipped, already-merged unit developed again."""
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    none_reference = gh_pr.plan_unit_reference("none", "1")
+    body = "## Plan reference\n\nplan `MyPlan` -- PR 1"
+
+    assert not gh_pr.body_has_reference(body, reference)  # still not an exact match
+    assert not gh_pr.body_names_a_different_unit(body, reference, none_reference)
+
+
+def test_a_reference_for_another_unit_still_disqualifies_the_fallback():
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    none_reference = gh_pr.plan_unit_reference("none", "1")
+    for other in ("plan `myplan` -- PR 2", "plan `otherplan` -- PR 1"):
+        body = f"## Plan reference\n\n{other}"
+        assert gh_pr.body_names_a_different_unit(body, reference, none_reference), other
+
+
+def test_a_referenceless_body_names_no_other_unit():
+    reference = gh_pr.plan_unit_reference("myplan", "1")
+    assert not gh_pr.body_names_a_different_unit("## Summary\n\nno reference here", reference)
+
+
+def test_find_duplicate_pr_still_finds_a_pr_whose_plan_name_differs_only_in_case(
+    tmp_path, monkeypatch,
+):
+    """End to end: the exposure this closes is a duplicate PR, not a
+    mis-parse."""
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: (0, json.dumps([
+            {"number": 9, "title": "feat: shared title", "url": "https://gh/pr/9",
+             "body": "## Plan reference\n\nplan `MyPlan` -- PR 1"},
+        ]), ""),
+    )
+    num, url = gh_pr.find_duplicate_pr(
+        tmp_path, title="feat: shared title", plan_name="myplan", unit_index="1",
+    )
+    assert (num, url) == (9, "https://gh/pr/9")

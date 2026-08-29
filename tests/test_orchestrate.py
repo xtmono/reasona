@@ -1784,3 +1784,19 @@ def test_a_sibling_tools_merged_pr_for_another_unit_is_not_claimed():
     merged = {title: [(5, "https://gh/pr/5", "## Plan reference\n\nplan `testplan` — PR 2")]}
 
     assert orchestrate._shipped_on_github(merged, unit, "testplan") == (None, None)
+
+
+def test_a_merged_pr_whose_plan_name_differs_only_in_case_is_still_recognized():
+    """Same exposure as `find_duplicate_pr`'s, one stage earlier: a case-only
+    difference blocking the title fallback makes an already-merged unit read
+    un-shipped, and it is developed and shipped a second time."""
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="1", title="add caching", files=[], depends_on=[])
+    title = gh_pr.build_pr_title(*gh_pr.resolve_type_subject(unit))
+    body = "## Plan reference\n\nplan `TestPlan` -- PR 1"
+
+    assert orchestrate._shipped_on_github(
+        {title: [(5, "https://gh/pr/5", body)]}, unit, "testplan",
+    ) == (5, "https://gh/pr/5")

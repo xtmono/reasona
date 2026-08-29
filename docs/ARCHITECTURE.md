@@ -4828,3 +4828,33 @@ cannot be split by one. `plan`/`PR` fold for case, the plan NAME does not: it is
 file stem, and folding an identifier buys nothing while risking a collision between two plans that
 differ only in case. `target-dev-plugins` casefolds the whole line; this is the one place the two readers
 deliberately differ, narrower here on purpose.
+
+### A case-only difference is not somebody else's identity
+
+Making the plan name case-sensitive (above) closes one hole and opens its mirror. The identity line is
+not only how a PR is claimed; it is also how a PR is DISQUALIFIED. Every caller that falls back to a
+title match refuses to when the body carries a reference, on the reasoning that a body naming some
+other unit is real evidence against the title. Compared case-sensitively, `plan `MyPlan` -- PR 1` fails
+to match `myplan` and then counts as exactly that evidence -- so one capital letter disqualifies a
+correct PR, the unit reads un-shipped, and an already-merged unit is developed and shipped a second
+time. That is the failure the line exists to prevent, produced by the line itself.
+
+The two claims are different and only one of them justifies the refusal:
+
+    exact match        this IS the unit          -> claim it
+    case-only          this line cannot decide   -> let the title fallback try
+    another plan/index this is someone else's    -> refuse
+
+`body_names_a_different_unit()` is the third row, and the three fallback sites that know the reference
+now ask it instead of `body_has_any_reference()`. The two that know only a unit index are unchanged:
+what they compare is the index, and the index is not folded.
+
+The index is deliberately NOT folded, which is the second place these two readers diverge on purpose.
+`target-dev-plugins` folds it, reasoning that `PR IV` and `PR iv` are one unit. That holds for `roman`,
+and `arabic`/`dotted` have no case to fold -- but a `latin` plan indexes units `A`, `B`, `C`, and
+`plan-format.md` requires only that indices be unique, not that they avoid differing in case alone.
+Folding buys one rare family and risks collapsing two real units in another, which is the same trade
+refused for the plan name.
+
+`target-dev-plugins` reached the identical split from its own side, where a three-way verdict states it
+literally: `MATCH`, `ABSENT` for case-only, `MISMATCH` for another plan.

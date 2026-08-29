@@ -524,6 +524,34 @@ def body_has_any_reference(body: str) -> bool:
     return any(_canonical_reference(line) is not None for line in body.splitlines())
 
 
+def body_names_a_different_unit(body: str, *references: str) -> bool:
+    """Whether `body` carries a reference line for a unit that is NOT any of
+    `references` -- the disqualifier callers use before falling back to a
+    title match.
+
+    **A plan name differing only in case is not a different unit.** The
+    exact comparison in `body_has_reference()` is deliberately
+    case-sensitive on the plan name (an identifier from a file stem, see
+    `_REF_LINE_RE`), but "these are not the same identity" and "this is
+    somebody else's identity" are different claims, and only the second one
+    justifies refusing the title fallback. Treating a case-only difference
+    as the second is how a correct PR gets disqualified -- no match, unit
+    reads un-shipped, and an already-merged unit is developed and shipped
+    again, which is the exact failure this line exists to prevent.
+
+    So a case-only difference asserts only that THIS line cannot decide,
+    which is true, and the fallback gets to try. `target-dev-plugins` reached
+    the same split from its own side, where the three-way verdict makes it
+    literal: exact match `MATCH`, case-only `ABSENT`, other plan `MISMATCH`.
+    """
+    wanted = {(_canonical_reference(r) or r).casefold() for r in references}
+    for line in body.splitlines():
+        canonical = _canonical_reference(line)
+        if canonical is not None and canonical.casefold() not in wanted:
+            return True
+    return False
+
+
 def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     """Whether `body` carries a `plan_unit_reference()`-shaped line ending in
     `-- PR {unit_index}`, for ANY plan name -- the identity check available
@@ -791,9 +819,14 @@ def _body_identifies_unit(body: str, reference: str, unit_index: str, identity: 
     if body_has_reference(body, none_reference):
         return True
 
-    # No reference at all -- only the title is left to go on, and it is
-    # trustworthy only when it survived untruncated.
-    return identity is TitleIdentity.UNIQUE and not body_has_any_reference(body)
+    # No reference naming a DIFFERENT unit -- only the title is left to go
+    # on, and it is trustworthy only when it survived untruncated. A line
+    # that matches this unit case-insensitively is not somebody else's
+    # identity, so it does not block the fallback
+    # (`body_names_a_different_unit()`).
+    return identity is TitleIdentity.UNIQUE and not body_names_a_different_unit(
+        body, reference, none_reference,
+    )
 
 
 def _body_identifies_unit_index(body: str, unit_index: str, identity: TitleIdentity) -> bool:
@@ -925,7 +958,9 @@ def find_duplicate_pr(
                 return item.get("number"), item.get("url")
         for item in exact_candidates + prefix_candidates:
             body = item.get("body") or ""
-            if identity is TitleIdentity.UNIQUE and not body_has_any_reference(body):
+            if identity is TitleIdentity.UNIQUE and not body_names_a_different_unit(
+                body, reference, none_reference,
+            ):
                 return item.get("number"), item.get("url")
         return None, None
     elif unit_index:

@@ -384,7 +384,12 @@ def _shipped_on_github(
         if gh_pr.body_has_reference(body, none_reference):
             return number, url
     for number, url, body in exact_candidates + prefix_candidates:
-        if identity is gh_pr.TitleIdentity.UNIQUE and not gh_pr.body_has_any_reference(body):
+        # A line matching this unit case-insensitively is not somebody
+        # else's identity, so it does not block the title fallback --
+        # `gh_pr.body_names_a_different_unit()`'s own docstring.
+        if identity is gh_pr.TitleIdentity.UNIQUE and not gh_pr.body_names_a_different_unit(
+            body, reference, none_reference,
+        ):
             return number, url
     return None, None
 

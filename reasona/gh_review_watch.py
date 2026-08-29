@@ -33,8 +33,9 @@ import re
 from pathlib import Path
 
 from reasona import _shell
+from reasona.config_file import DEFAULT_LIMITS
 
-GH_TIMEOUT = 30
+GH_TIMEOUT = DEFAULT_LIMITS["gh_timeout_s"]
 
 # --- Compliance signal pattern (project-e PR Rule Compliance Review) -------------
 COMPLIANCE_BOT_LOGINS = frozenset({"claude", "claude-code", "claude-ai", "claude-review"})

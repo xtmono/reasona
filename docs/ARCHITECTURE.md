@@ -4876,3 +4876,54 @@ the same sentence.
 
 `body_names_a_different_index()` closes it, and `_reference_parts()` now returns the two halves
 separately: comparing a single canonical string is what made the index invisible as its own field.
+
+## 3.46 Every stage cap and timeout moved into `dev-limits:`, resolved fresh at every judgment
+
+`cycle_gate.py`'s `MAX_REVIEW_CYCLES`, `MAX_SCAN_CYCLES`, `MAX_FINAL_CYCLES`, `MAX_SYNC_CYCLES`,
+`MAX_SHIP_CYCLES`, `MAX_TOTAL_FIX_CYCLES`, `MAX_ESCALATIONS`, `CONVERGENCE_WINDOW`,
+`FINAL_CONVERGENCE_WINDOW`, `MAX_FINAL_PHASE_ROUNDS`, `MAX_INCONCLUSIVE_ATTEMPTS`,
+`GH_REVIEW_MAX_CYCLE`; `gh_pr.MAX_PR_REPAIR_ATTEMPTS`; `ci_gate.DEFAULT_FAST_TIMEOUT`/
+`DEFAULT_FULL_TIMEOUT`; `acceptance.DEFAULT_TIMEOUT_S`; `gh_review_watch.GH_TIMEOUT` -- sixteen
+values, every one a bare module constant, reachable only by editing the installed package. An
+operator who watched a real PR sit two escalated fixes deep, about to hit `MAX_ESCALATIONS` and
+stop-the-world on a defect that was plausibly still fixable, had no way to buy it more room without
+restarting the run from its last checkpoint.
+
+**The two-part fix.** `config_file.DEFAULT_LIMITS` is now the single source of truth for all sixteen
+defaults; the modules that used to define them each import their default FROM there instead
+(`cycle_gate.MAX_REVIEW_CYCLES = DEFAULT_LIMITS["review_cycles"]`, and so on), so every existing
+caller that never passes a `limits=`/`timeout=` override keeps today's behavior exactly.
+`config_file.resolve_dev_limit(name, project_cfg, global_cfg)` reads project yaml, then global yaml,
+then falls back to `DEFAULT_LIMITS[name]` -- a new `dev-limits:` top-level key, sibling to
+`dev-models:`. `resolve_dev_limits()` resolves every key at once, the shape `FixBudget.can_spend()`/
+`gh_review_cap()`, `RecurrenceTracker.escalation_decision()` and `cycle_gate.evaluate()` all now
+accept as an optional `limits=` argument.
+
+**Deliberately no CLI-flag or env-var layer**, unlike `dev-models:`'s four-layer cascade
+(`model_config.resolve()`). None of these sixteen values ever had one, and a CLI flag or env var is
+fixed for the life of the process -- adding one would only add a layer live-editing could never
+reach, working against the entire point of this change. `resolve_dev_limit()`'s own docstring makes
+the same argument in the source.
+
+**Why "resolved as a parameter default" is not enough on its own -- the re-reading has to happen at
+every judgment, not once and cached.** `config_file.load_project()`/`load_global()` already read
+their yaml file uncached on every call (§3.40 relies on the identical property for `ci:`), so the
+mechanism to make an edit visible mid-run already existed; what had to change was WHERE each caller
+calls it. `pr_cycle.run_pr_cycle()`'s review and scan loops, `final_phase.py`'s sync/final-audit/
+ship-cycle loops and its two `MAX_FINAL_PHASE_ROUNDS`-bounded outer loops (converted from a fixed
+`range()` to a `while` that re-resolves its own bound every round -- a `for` loop cannot change how
+many iterations it has after it starts), and `gh_review.py`'s poll loop all now resolve
+`dev_limits`/`ci_fast_command`/`ci_doc_command` fresh at the top of every single iteration, not once
+before the loop starts. `test_pr_cycle.py::test_dev_limits_edited_mid_run_take_effect_on_the_very_
+next_cycle` proves the property end-to-end: a stub role dispatch writes a lowered `review_cycles: 2`
+to `.reasona/reasona.yaml` DURING cycle 1's own review call (after cycle 1's own `dev_limits` was
+already captured), and the run fails on the lowered cap starting cycle 3 -- one cycle after the
+edit, inside the same still-running process, no restart.
+
+**One exception, scoped deliberately.** `gh_review.run_gh_review()` has no `repo_workdir` parameter
+(unlike `run_pr_cycle()`/`final_phase.py`), so its fresh-every-poll resolution reads
+`config_file.load_project(workdir)` -- this unit's own worktree, i.e. whatever `.reasona/reasona.
+yaml` `worktree._sync_reasona_config()` last copied there, not the top-level repo directly. Adding a
+`repo_workdir` parameter there to close that gap was left out of this change's scope -- a real edit,
+but a smaller and separately reviewable one, not blocking the sixteen values this change actually
+set out to move.

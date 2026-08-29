@@ -41,6 +41,28 @@ chain (`reasona.model_config.resolve()` for `dev-models`,
 `reasona.plan.model_config.resolve()` for `plan-models`). `model_for()`
 takes `models_key` explicitly rather than hardcoding `dev-models` -- see
 its own docstring.
+
+A third top-level key, `dev-limits:`, holds every stage cap, convergence
+window, retry ceiling and default CI/acceptance timeout that used to be a
+bare hardcoded module constant (`cycle_gate.MAX_REVIEW_CYCLES`, `gh_pr.
+MAX_PR_REPAIR_ATTEMPTS`, `ci_gate.DEFAULT_FAST_TIMEOUT`, ...) -- see
+`DEFAULT_LIMITS` for the full key list and each one's default:
+
+    dev-limits:
+      review_cycles: 8
+      convergence_window: 5
+      ci_fast_timeout_s: 300
+
+Any subset of keys may be present; an absent key falls through to project
+-> global -> `DEFAULT_LIMITS[key]` (`resolve_dev_limit()`). Unlike
+`dev-models:`/`plan-models:`, this key has NO CLI-flag or env-var layer --
+see `resolve_dev_limit()`'s own docstring for why one is deliberately not
+provided. The caller-side contract that makes this genuinely live-tunable
+during an in-progress run (not just on the next process launch) is that
+every judgment point resolves it FRESH via `load_project()`/`load_global()`
+(already uncached) at every cycle, never once and reused -- see
+`reasona.pr_cycle.run_pr_cycle()`'s review/scan loops for the
+canonical example.
 """
 
 from __future__ import annotations
@@ -160,3 +182,71 @@ def resolve_ci_command(kind: str, project_cfg: dict, global_cfg: dict) -> str | 
     """Project config wins over global, same precedence as every model
     slot -- see `model_config.resolve()`."""
     return ci_command(kind, project_cfg) or ci_command(kind, global_cfg)
+
+
+# Every stage cap, convergence window, retry ceiling and default timeout
+# that used to be a bare module constant (`cycle_gate.MAX_REVIEW_CYCLES`,
+# `gh_pr.MAX_PR_REPAIR_ATTEMPTS`, `ci_gate.DEFAULT_FAST_TIMEOUT`,
+# `acceptance.DEFAULT_TIMEOUT_S`, `gh_review_watch.GH_TIMEOUT`, ...),
+# unreachable by an operator without editing the installed package. This
+# dict is the one place all of their defaults now live; the modules that
+# used to define them import their default FROM here instead, so there is
+# exactly one place to look up or change a value. Keyed identically to
+# `dev-limits:` in reasona.yaml.
+DEFAULT_LIMITS: dict[str, int] = {
+    "review_cycles": 8,
+    "scan_cycles": 8,
+    "final_cycles": 5,
+    "sync_cycles": 3,
+    "ship_cycles": 3,
+    "total_fix_cycles": 16,
+    "escalations": 2,
+    "convergence_window": 5,
+    "final_convergence_window": 3,
+    "final_phase_rounds": 3,
+    "inconclusive_attempts": 3,
+    "gh_review_max_cycle": 3,
+    "pr_repair_attempts": 3,
+    "ci_fast_timeout_s": 300,
+    "ci_full_timeout_s": 1200,
+    "acceptance_timeout_s": 600,
+    "gh_timeout_s": 30,
+}
+
+
+def dev_limit(name: str, cfg: dict) -> int | None:
+    """Extract `dev-limits.<name>` from a loaded config dict, or None if
+    absent/invalid -- same shape as `ci_command()`. `bool` is excluded
+    explicitly because `isinstance(True, int)` is `True` in Python; a
+    `enabled: true` typo under `dev-limits:` must not silently resolve to
+    `1`."""
+    limits = cfg.get("dev-limits")
+    if not isinstance(limits, dict):
+        return None
+    val = limits.get(name)
+    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+        return None
+    return val
+
+
+def resolve_dev_limit(name: str, project_cfg: dict, global_cfg: dict) -> int:
+    """Project yaml > global yaml > `DEFAULT_LIMITS[name]`. Deliberately no
+    CLI-flag or env-var layer, unlike `model_config.resolve()` -- these
+    values never had one, and the entire point of this function is that a
+    caller re-loads `project_cfg`/`global_cfg` fresh (`load_project()`/
+    `load_global()` are already uncached) at every judgment, so editing
+    `reasona.yaml` changes the very next decision, not just the next
+    process launch. A CLI flag or env var is fixed for the life of the
+    process and cannot participate in that -- adding one here would only
+    add a layer that live-editing can never reach.
+    """
+    return dev_limit(name, project_cfg) or dev_limit(name, global_cfg) or DEFAULT_LIMITS[name]
+
+
+def resolve_dev_limits(project_cfg: dict, global_cfg: dict) -> dict[str, int]:
+    """Every known `dev-limits` key, resolved at once -- the shape
+    `cycle_gate.evaluate()` and friends take as their `limits=` argument.
+    Callers are expected to call this (and the two config loads that feed
+    it) fresh at every decision point, not once and reused -- see
+    `resolve_dev_limit()`."""
+    return {name: resolve_dev_limit(name, project_cfg, global_cfg) for name in DEFAULT_LIMITS}

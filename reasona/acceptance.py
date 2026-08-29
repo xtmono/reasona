@@ -90,12 +90,14 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reasona.config_file import DEFAULT_LIMITS
+
 EXPECT_EXIT0 = "exit0"
 EXPECT_EXIT_NONZERO = "exit_nonzero"
 EXPECT_STDOUT_MATCHES = "stdout_matches"
 _VALID_EXPECTATIONS = frozenset({EXPECT_EXIT0, EXPECT_EXIT_NONZERO, EXPECT_STDOUT_MATCHES})
 
-DEFAULT_TIMEOUT_S = 600
+DEFAULT_TIMEOUT_S = DEFAULT_LIMITS["acceptance_timeout_s"]
 
 
 @dataclass(frozen=True)

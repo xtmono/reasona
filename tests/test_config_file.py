@@ -194,3 +194,42 @@ def test_model_specs_for_list_element_with_a_comma_is_not_split():
     parse_spec(specs[0], role="review")  # must not raise
     with pytest.raises(ModelSpecError):
         parse_spec(specs[1], role="review")
+
+
+# --- dev-limits ---------------------------------------------------------
+
+def test_dev_limit_extracts_a_key_from_dev_limits():
+    cfg = {"dev-limits": {"review_cycles": 12}}
+    assert config_file.dev_limit("review_cycles", cfg) == 12
+
+
+def test_dev_limit_returns_none_when_absent_or_malformed():
+    assert config_file.dev_limit("review_cycles", {}) is None
+    assert config_file.dev_limit("review_cycles", {"dev-limits": "not-a-dict"}) is None
+    assert config_file.dev_limit("review_cycles", {"dev-limits": {}}) is None
+    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": 0}}) is None
+    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": -1}}) is None
+    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": "8"}}) is None
+
+
+def test_dev_limit_rejects_bool_even_though_isinstance_int_is_true():
+    # isinstance(True, int) is True in Python -- an `enabled: true` typo
+    # under dev-limits must not silently resolve to 1.
+    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": True}}) is None
+
+
+def test_resolve_dev_limit_prefers_project_over_global_over_default():
+    project = {"dev-limits": {"review_cycles": 12}}
+    global_ = {"dev-limits": {"review_cycles": 20}}
+    assert config_file.resolve_dev_limit("review_cycles", project, global_) == 12
+    assert config_file.resolve_dev_limit("review_cycles", {}, global_) == 20
+    assert config_file.resolve_dev_limit("review_cycles", {}, {}) == config_file.DEFAULT_LIMITS["review_cycles"]
+
+
+def test_resolve_dev_limits_merges_every_known_key():
+    project = {"dev-limits": {"escalations": 5}}
+    resolved = config_file.resolve_dev_limits(project, {})
+    assert resolved["escalations"] == 5
+    for name, default in config_file.DEFAULT_LIMITS.items():
+        if name != "escalations":
+            assert resolved[name] == default

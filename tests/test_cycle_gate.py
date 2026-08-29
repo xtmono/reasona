@@ -12,6 +12,7 @@ from reasona.cycle_gate import (
     MAX_SHIP_CYCLES,
     MAX_SYNC_CYCLES,
     MAX_TOTAL_FIX_CYCLES,
+    ConvergenceTracker,
     FixBudget,
     RecurrenceTracker,
     evaluate,
@@ -490,3 +491,80 @@ def test_error_is_hard_blocker_not_retryable():
     err = ReviewResult(role_status=RoleStatus.ERROR, findings=[])
     d = evaluate(err, FixBudget(), "review", RecurrenceTracker(), 0)
     assert d.action == "abort"
+
+
+# --- `limits=` overrides (config_file.DEFAULT_LIMITS) --------------------
+
+def test_can_spend_honors_a_limits_override():
+    b = FixBudget(review_cycles=8)  # at the hardcoded MAX_REVIEW_CYCLES
+    assert b.can_spend("review") is False
+    assert b.can_spend("review", limits={"review_cycles": 10}) is True
+
+
+def test_can_spend_honors_a_total_fix_cycles_override():
+    b = FixBudget(review_cycles=1, total_used=16)  # at the hardcoded total cap
+    assert b.can_spend("review") is False
+    assert b.can_spend("review", limits={"total_fix_cycles": 20}) is True
+
+
+def test_gh_review_cap_honors_a_limits_override():
+    b = FixBudget()
+    assert b.gh_review_cap(limits={"gh_review_max_cycle": 7}) == 7
+    b.total_used = MAX_TOTAL_FIX_CYCLES - 2
+    assert b.gh_review_cap(limits={"gh_review_max_cycle": 7}) == 2  # pool still binds
+
+
+def test_escalation_decision_honors_a_max_escalations_override():
+    tracker = RecurrenceTracker()
+    f = _mf()
+    tracker.record_cycle([f])  # cycle 1: no prior -- not yet a recurrence
+    tracker.record_cycle([f])  # cycle 2: same key as cycle 1 -- now recurring
+    action, trigger = tracker.escalation_decision([f], max_escalations=1)
+    assert (action, trigger) == ("escalate", "observed_recurrence")
+    tracker.record_cycle([f])
+    action, _ = tracker.escalation_decision([f], max_escalations=1)
+    assert action == "fail"  # spent its ONE escalation, unlike the default of 2
+
+
+def test_evaluate_honors_a_limits_override_for_budget_and_inconclusive():
+    budget = FixBudget(review_cycles=6)
+    d = evaluate(
+        _result_with([_mf()]), budget, "review", RecurrenceTracker(), 0,
+        limits={"review_cycles": 6},
+    )
+    assert d.action == "fail"
+    assert "budget" in d.reason
+
+    inc = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+    d = evaluate(
+        inc, FixBudget(), "review", RecurrenceTracker(), 2,
+        limits={"inconclusive_attempts": 2},
+    )
+    assert d.action == "abort"  # attempt 2 >= the overridden cap of 2, not the default of 3
+
+
+def test_evaluate_honors_a_limits_override_for_convergence_window_when_unset():
+    convergence = ConvergenceTracker()
+    budget = FixBudget()
+    for count in [3, 3, 3]:
+        d = evaluate(
+            _result_with([_mf(desc=str(i)) for i in range(count)]), budget, "review",
+            RecurrenceTracker(), 0, convergence=convergence,
+            limits={"convergence_window": 3},
+        )
+    assert d.action == "fail"
+    assert "not converging" in d.reason
+
+
+def test_an_explicit_convergence_window_argument_still_wins_over_limits():
+    convergence = ConvergenceTracker()
+    budget = FixBudget()
+    for count in [3, 3, 3]:
+        d = evaluate(
+            _result_with([_mf(desc=str(i)) for i in range(count)]), budget, "review",
+            RecurrenceTracker(), 0, convergence=convergence,
+            convergence_window=5, limits={"convergence_window": 3},
+        )
+    # window=5 explicit beats limits' 3 -- only 3 cycles have run, so no
+    # 5-cycle non-convergence exit can fire yet.
+    assert d.action != "fail" or "not converging" not in d.reason

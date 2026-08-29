@@ -15,6 +15,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 
+from reasona.config_file import DEFAULT_LIMITS
 from reasona.finding_adapter import Finding, ReviewResult
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
@@ -40,11 +41,20 @@ from reasona.finding_adapter import Finding, ReviewResult
 # attempts one invocation gets; raised to match `target-dev-plugins`'
 # `budget.py STAGE_CAPS["final"]`, itself raised for the identical reason
 # on the identical plan the same day.
-MAX_REVIEW_CYCLES = 8
-MAX_SCAN_CYCLES = 8
-MAX_FINAL_CYCLES = 5
-MAX_SYNC_CYCLES = 3
-MAX_TOTAL_FIX_CYCLES = 16
+# These five, and every other `MAX_*`/`*_WINDOW`/`*_TIMEOUT` constant below,
+# are now just this module's DEFAULT reading of `config_file.DEFAULT_LIMITS`
+# -- an operator overrides any of them per-project or globally via
+# `dev-limits:` in `reasona.yaml` (`config_file.resolve_dev_limit()`), and a
+# caller that resolves fresh at every judgment (rather than once, cached)
+# can have that edit take effect mid-run. The module-level names below stay
+# as the hardcoded fallback and as every function's own default argument,
+# so nothing that already calls this module with no `limits=` argument
+# changes behavior.
+MAX_REVIEW_CYCLES = DEFAULT_LIMITS["review_cycles"]
+MAX_SCAN_CYCLES = DEFAULT_LIMITS["scan_cycles"]
+MAX_FINAL_CYCLES = DEFAULT_LIMITS["final_cycles"]
+MAX_SYNC_CYCLES = DEFAULT_LIMITS["sync_cycles"]
+MAX_TOTAL_FIX_CYCLES = DEFAULT_LIMITS["total_fix_cycles"]
 
 # Widened from worker.md's original "ONE escalation per PR" and
 # `ConvergenceTracker`'s original 3-cycle window after a real run
@@ -61,8 +71,8 @@ MAX_TOTAL_FIX_CYCLES = 16
 # attempts plus a 5-cycle convergence window is 7 cycles at the outside,
 # not a materially longer worst case than today's stage cap already
 # allows for a PR that never escalates at all.
-MAX_ESCALATIONS = 2
-CONVERGENCE_WINDOW = 5
+MAX_ESCALATIONS = DEFAULT_LIMITS["escalations"]
+CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
 
 # The final audit's own window, narrower because its stage cap is narrower.
 # `CONVERGENCE_WINDOW` (5) was sized against a stage cap of 8; against
@@ -75,7 +85,7 @@ CONVERGENCE_WINDOW = 5
 # `observed_recurrence` (the audit is a single role, so no
 # cross_reviewer_convergence, and it routes no recheck, so no
 # scope_exceeded). Two of five cycles still remain after it can first fire.
-FINAL_CONVERGENCE_WINDOW = 3
+FINAL_CONVERGENCE_WINDOW = DEFAULT_LIMITS["final_convergence_window"]
 
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first
 # failure terminated the unit immediately, unlike every other check in this
@@ -90,7 +100,7 @@ FINAL_CONVERGENCE_WINDOW = 3
 # dev-fix attempts run out, since by that point three independent roles
 # have already vetted the code and a stall this late is an anomaly to
 # investigate, not an ordinary review-found defect.
-MAX_SHIP_CYCLES = 3
+MAX_SHIP_CYCLES = DEFAULT_LIMITS["ship_cycles"]
 
 # How many times the sync -> final_audit -> ship_gate tail re-verifies
 # itself. A conflict resolved by `sync_cycle` or a fix made by
@@ -100,7 +110,7 @@ MAX_SHIP_CYCLES = 3
 # unconditional: base moving again during our own tail processing is rare,
 # and a plan whose target keeps moving faster than this pipeline can settle
 # is not something retrying indefinitely would fix.
-MAX_FINAL_PHASE_ROUNDS = 3
+MAX_FINAL_PHASE_ROUNDS = DEFAULT_LIMITS["final_phase_rounds"]
 
 # `/gh-review`'s own default `--max-cycle`. NOT a budget stage of its own --
 # a ceiling on how many fix cycles ONE `/gh-review` invocation may run, the
@@ -113,7 +123,7 @@ MAX_FINAL_PHASE_ROUNDS = 3
 # handed gh-review 3 cycles ON TOP of review's 8 instead of out of them.
 # Exhausting it is `blocked`, not `failed` -- same reasoning as
 # `MAX_SHIP_CYCLES` above.
-GH_REVIEW_MAX_CYCLE = 3
+GH_REVIEW_MAX_CYCLE = DEFAULT_LIMITS["gh_review_max_cycle"]
 
 # A sync conflict `run_sync_cycle()` classifies as SUBSTANTIVE (the dev
 # role's own self-report -- see `final_phase.parse_conflict_kind()`) means
@@ -159,7 +169,7 @@ GH_REVIEW_MAX_CYCLE = 3
 # renewal §6) -- re-running it is the right first response, but only a bounded
 # number of times: the condition is usually environmental (a tool missing, a
 # service down) and does not improve by asking again.
-MAX_INCONCLUSIVE_ATTEMPTS = 3
+MAX_INCONCLUSIVE_ATTEMPTS = DEFAULT_LIMITS["inconclusive_attempts"]
 
 
 # NOTE: review-reuse fingerprinting (`three_dot_diff_hash` / `base_scope_hash`
@@ -181,20 +191,27 @@ class FixBudget:
     ship_cycles: int = 0
     total_used: int = 0
 
-    def can_spend(self, stage: str) -> bool:
+    def can_spend(self, stage: str, limits: dict | None = None) -> bool:
+        """`limits`, when given, overrides this module's own hardcoded
+        defaults for exactly the keys it carries -- resolve it fresh
+        (`config_file.resolve_dev_limits()`) at every call for a `reasona.
+        yaml` edit to change the very next decision. `None` (every existing
+        caller) keeps today's behavior exactly."""
+        limits = limits or {}
         cap = {
-            "review": MAX_REVIEW_CYCLES,
-            "scan": MAX_SCAN_CYCLES,
-            "final": MAX_FINAL_CYCLES,
-            "sync": MAX_SYNC_CYCLES,
-            "ship": MAX_SHIP_CYCLES,
+            "review": limits.get("review_cycles", MAX_REVIEW_CYCLES),
+            "scan": limits.get("scan_cycles", MAX_SCAN_CYCLES),
+            "final": limits.get("final_cycles", MAX_FINAL_CYCLES),
+            "sync": limits.get("sync_cycles", MAX_SYNC_CYCLES),
+            "ship": limits.get("ship_cycles", MAX_SHIP_CYCLES),
         }[stage]
         used = {
             "review": self.review_cycles, "scan": self.scan_cycles,
             "final": self.final_cycles, "sync": self.sync_cycles,
             "ship": self.ship_cycles,
         }[stage]
-        return used < cap and self.total_used < MAX_TOTAL_FIX_CYCLES
+        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
+        return used < cap and self.total_used < total_cap
 
     def spend(self, stage: str) -> None:
         if stage == "review":
@@ -211,14 +228,18 @@ class FixBudget:
             raise KeyError(f"unknown fix-budget stage {stage!r}")
         self.total_used += 1
 
-    def gh_review_cap(self) -> int:
+    def gh_review_cap(self, limits: dict | None = None) -> int:
         """How many fix cycles ONE `/gh-review` invocation may run --
         dev-ralf `budget.py`'s `gh_review_cap()` verbatim:
         `max(0, min(GH_REVIEW_MAX_CYCLE, total - total_used))`. Floored at
         zero so an already-exhausted pool yields 0 rather than a negative
-        cap the caller would have to special-case.
+        cap the caller would have to special-case. `limits` overrides the
+        two hardcoded defaults the same way `can_spend()`'s does.
         """
-        return max(0, min(GH_REVIEW_MAX_CYCLE, MAX_TOTAL_FIX_CYCLES - self.total_used))
+        limits = limits or {}
+        gh_cap = limits.get("gh_review_max_cycle", GH_REVIEW_MAX_CYCLE)
+        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
+        return max(0, min(gh_cap, total_cap - self.total_used))
 
     # JSON roundtrip -- the ledger (reasona.ledger) checkpoints this
     # every cycle so a resumed run does not re-litigate a budget an
@@ -292,6 +313,7 @@ class RecurrenceTracker:
         self, must_fix: list[Finding], *,
         convergent_keys: set[str] | None = None,
         route_full: bool = False,
+        max_escalations: int = MAX_ESCALATIONS,
     ) -> tuple[str, str | None]:
         """`("proceed"|"escalate"|"fail", trigger)` -- a whole-cycle decision,
         mirroring `finding_merge.escalation_decision`'s priority order. Its
@@ -320,7 +342,7 @@ class RecurrenceTracker:
         current = {f.key() for f in must_fix}
         recurring = {k for k in current if self.survived.get(k, 0) >= 1}
 
-        if self.escalation_count >= MAX_ESCALATIONS:
+        if self.escalation_count >= max_escalations:
             return ("fail", None) if recurring else ("proceed", None)
         if convergent_keys and (convergent_keys & current):
             self.escalation_count += 1
@@ -488,10 +510,11 @@ def evaluate(
     inconclusive_attempts: int,
     escalation_model: str = "opus",
     convergence: ConvergenceTracker | None = None,
-    convergence_window: int = CONVERGENCE_WINDOW,
+    convergence_window: int | None = None,
     convergent_keys: set[str] | None = None,
     route_full: bool = False,
     dev_model: str | None = None,
+    limits: dict | None = None,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -521,7 +544,23 @@ def evaluate(
     the outcome a non-escalated fix reaching this key again would produce:
     `fail`, without spending the stage budget on the skipped cycle.
     Omitting `dev_model` keeps the escalated dispatch unconditional.
+
+    `limits`, when given, overrides this module's own hardcoded defaults
+    for any keys it carries (`config_file.DEFAULT_LIMITS`'s keys) --
+    resolve it fresh (`config_file.resolve_dev_limits()`) at every call so
+    a `reasona.yaml` edit changes the very next decision rather than only
+    the next process launch. `convergence_window` stays `evaluate()`'s own
+    explicit parameter (unaffected -- a caller that passes a concrete int,
+    e.g. `final_phase.py`'s `FINAL_CONVERGENCE_WINDOW`, keeps meaning
+    exactly that); leaving it `None` falls through to
+    `limits["convergence_window"]`, then this module's own default.
     """
+    limits = limits or {}
+    if convergence_window is None:
+        convergence_window = limits.get("convergence_window", CONVERGENCE_WINDOW)
+    max_inconclusive = limits.get("inconclusive_attempts", MAX_INCONCLUSIVE_ATTEMPTS)
+    max_escalations = limits.get("escalations", MAX_ESCALATIONS)
+
     gate = result.gate()
 
     if gate == "INCONCLUSIVE":
@@ -531,15 +570,15 @@ def evaluate(
         # budget check below, no budget was ever spent and no cap was ever
         # reached. A role stuck on INCONCLUSIVE re-dispatched a real agent on
         # an unbounded loop.
-        if inconclusive_attempts >= MAX_INCONCLUSIVE_ATTEMPTS:
+        if inconclusive_attempts >= max_inconclusive:
             return GateDecision(
                 "abort",
-                f"inconclusive retry budget exhausted ({MAX_INCONCLUSIVE_ATTEMPTS} attempts) "
+                f"inconclusive retry budget exhausted ({max_inconclusive} attempts) "
                 "-- verification never ran, which is an environment problem, not a code one",
             )
         return GateDecision(
             "inconclusive_retry",
-            f"attempt {inconclusive_attempts + 1}/{MAX_INCONCLUSIVE_ATTEMPTS}",
+            f"attempt {inconclusive_attempts + 1}/{max_inconclusive}",
         )
 
     if gate == "ERROR":
@@ -549,8 +588,9 @@ def evaluate(
         return GateDecision("pass", gate)
 
     # FIX_REQUIRED
-    if not budget.can_spend(stage):
-        return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{MAX_TOTAL_FIX_CYCLES})")
+    if not budget.can_spend(stage, limits=limits):
+        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
+        return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{total_cap})")
 
     # Recorded here so the window always reflects THIS cycle's count, but
     # CHECKED below, after recurrence -- the two rules are independent
@@ -581,11 +621,12 @@ def evaluate(
 
     action, trigger = recurrence.escalation_decision(
         result.must_fix, convergent_keys=convergent_keys, route_full=route_full,
+        max_escalations=max_escalations,
     )
     if action == "fail":
         return GateDecision(
             "fail",
-            f"MUST_FIX key survived {MAX_ESCALATIONS} escalated fix(es) -- stop-the-world",
+            f"MUST_FIX key survived {max_escalations} escalated fix(es) -- stop-the-world",
             evidence=evidence,
         )
 
@@ -631,7 +672,7 @@ def evaluate(
         budget.spend(stage)
         return GateDecision(
             "spawn_fix_escalated",
-            f"{trigger} -- escalation {recurrence.escalation_count}/{MAX_ESCALATIONS} before FAIL",
+            f"{trigger} -- escalation {recurrence.escalation_count}/{max_escalations} before FAIL",
             escalated_model=escalation_model,
             escalation_trigger=trigger,
             evidence=evidence,

@@ -1338,6 +1338,7 @@ def _run_dev_fix(
     pre_fix_head: str | None = None,
     ci_fast_command: str | None = None,
     ci_doc_command: str | None = None,
+    ci_timeout: int | None = None,
     base_branch: str | None = None,
     files: list[str] | None = None,
     prior_must_fix: list[Finding] | None = None,
@@ -1415,7 +1416,10 @@ def _run_dev_fix(
     change_kind = ci_gate.classify_change(workdir, base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
-        ok, tail = ci_gate.run_fast(workdir, command, pre_fix_head=pre_fix_head)
+        ok, tail = ci_gate.run_fast(
+            workdir, command, pre_fix_head=pre_fix_head,
+            timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
+        )
         if not ok:
             note = f"ci-fast failed, reverted to pre-fix HEAD: {tail[-500:]}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
@@ -1805,6 +1809,16 @@ def run_pr_cycle(
         )
         while not resuming_into_scan:
             cycle += 1
+            # Re-resolved every cycle, not once before the loop (unlike
+            # `ci_fast_command`/`ci_doc_command` above) -- these are the
+            # values `evaluate()` weighs to decide whether THIS cycle even
+            # gets to run, so an operator editing `reasona.yaml`'s
+            # `dev-limits:` mid-run (raising a stage cap on a PR about to
+            # hit it, say) must take effect on the very next cycle, not
+            # only on a fresh process launch.
+            dev_limits = config_file.resolve_dev_limits(
+                config_file.load_project(log_workdir), config_file.load_global(),
+            )
             bounded = route == "BOUNDED" and recheck_profile_prompt is not None
             # BOUNDED recheck reviewers only CONFIRM already-identified
             # findings rather than hunting for new ones, so there is no
@@ -1944,6 +1958,7 @@ def run_pr_cycle(
                 convergent_keys=convergent,
                 route_full=scope_exceeded,
                 dev_model=resolved["dev"].model,
+                limits=dev_limits,
             )
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
@@ -1986,7 +2001,8 @@ def run_pr_cycle(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
-                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
+                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
+                ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
                 files=files, prior_must_fix=prior_must_fix,
             )
             role_results.append(fix_result)
@@ -2034,6 +2050,11 @@ def run_pr_cycle(
         scan_route_full = False
         while True:
             cycle += 1
+            # Re-resolved every cycle -- same reasoning as the review loop
+            # above.
+            dev_limits = config_file.resolve_dev_limits(
+                config_file.load_project(log_workdir), config_file.load_global(),
+            )
             # One snapshot/check pair for the WHOLE bugbot+compliance batch
             # -- both scanners plus their own evidence-correction
             # re-queries -- not one per dispatch inside it
@@ -2128,6 +2149,7 @@ def run_pr_cycle(
                 convergent_keys=scan_convergent,
                 route_full=scan_route_full,
                 dev_model=resolved["dev"].model,
+                limits=dev_limits,
             )
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":
@@ -2157,7 +2179,8 @@ def run_pr_cycle(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
-                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, base_branch=base_branch,
+                ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
+                ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
                 files=files, prior_must_fix=scan_prior_must_fix,
             )
             # Scan's own prior list, never review's: the two stages run

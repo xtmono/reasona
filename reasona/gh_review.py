@@ -178,7 +178,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, gh_review_watch as watch
+from reasona import _shell, config_file, gh_review_watch as watch
 from reasona.cycle_gate import FixBudget
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_role
@@ -524,6 +524,7 @@ def _awaiting_verdict_for_push(
 def _dispatch_fix_and_push(
     *, workdir: Path, pr_title: str, cycle: int, prompt: str,
     resolved: dict[str, ResolvedModel], rundir: Path, budget: FixBudget, run_role_fn,
+    limits: dict | None = None,
 ) -> tuple[RoleRunResult, list[str], list[str] | None, str, bool, str | None]:
     """One backend fix dispatch + one push, charging the `review`-stage
     budget when (and only when) the push actually landed a NEW commit --
@@ -614,7 +615,7 @@ def _dispatch_fix_and_push(
         # bounding `max_cycles` at entry, but the review stage's OWN cap
         # can still be full even when the pool is not, so it is re-checked
         # rather than assumed.
-        if budget.can_spend("review"):
+        if budget.can_spend("review", limits=limits):
             budget.spend("review")
     return result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, None
 
@@ -705,7 +706,12 @@ def run_gh_review(
     # fixtures for every scenario.
     configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
 
-    max_cycles = budget.gh_review_cap()
+    # `dev_limits`/`max_cycles` are resolved fresh on every poll iteration
+    # below, not here -- `workdir`, not a top-level `repo_workdir`
+    # (`run_gh_review()` has no such parameter, unlike `pr_cycle.
+    # run_pr_cycle()`/`final_phase.py`), so this reads whatever
+    # `.reasona/reasona.yaml` `worktree._sync_reasona_config()` last copied
+    # into this unit's own worktree.
     start = time.monotonic()
     last_progress = start
     last_signature = None
@@ -759,6 +765,10 @@ def run_gh_review(
     dispatch_and_push_elapsed = 0.0
 
     while True:
+        # Re-resolved every poll -- the top-of-function read above only
+        # covers `max_cycles` as it stood when this call started.
+        dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+        max_cycles = budget.gh_review_cap(limits=dev_limits)
         now = time.monotonic()
         elapsed = now - start
         stalled = now - last_progress
@@ -907,6 +917,7 @@ def run_gh_review(
                 result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
                     workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
                     resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+                    limits=dev_limits,
                 )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
                 dispatches.append(result)
@@ -1005,6 +1016,7 @@ def run_gh_review(
             workdir=workdir, pr_title=pr_title, cycle=cycle,
             prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
             resolved=resolved, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+            limits=dev_limits,
         )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
         dispatches.append(result)

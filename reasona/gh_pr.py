@@ -72,7 +72,7 @@ from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import ModelUnavailableAbort
 
-MAX_PR_REPAIR_ATTEMPTS = 3
+MAX_PR_REPAIR_ATTEMPTS = config_file.DEFAULT_LIMITS["pr_repair_attempts"]
 
 # The type set lives in `reasona.squash` -- `guard()` is what actually
 # rejects a title, so the builder must not carry a second, wider list. It did:
@@ -1245,6 +1245,13 @@ def run_gh_pr(
     """
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    # Resolved ONCE per `run_gh_pr()` call (this function runs once per PR
+    # unit, not in a cycle loop) -- both the issue-repair and PR-repair/CI
+    # call sites below reuse it, same shape as `pr_cycle.py`'s own
+    # `ci_fast_command`/`ci_doc_command` resolution.
+    dev_limits = config_file.resolve_dev_limits(
+        config_file.load_project(log_workdir), config_file.load_global(),
+    )
     unit_type, subject = resolve_type_subject(unit)
     base_branch = base.split("/", 1)[1] if "/" in base else base
 
@@ -1295,6 +1302,7 @@ def run_gh_pr(
         if issue_violations:
             issue_repaired, _issue_repair_reason = repair_issue(
                 workdir, issue_num=issue_num, title=issue_title, body=issue_body,
+                max_attempts=dev_limits["pr_repair_attempts"],
             )
             if not issue_repaired:
                 # Recorded, never blocked: the PR itself is still worth
@@ -1329,7 +1337,7 @@ def run_gh_pr(
     ci_command = {
         "source": ci_full_command, "doc": ci_doc_command, "neither": None,
     }[ship_change_kind]
-    ci_ok, ci_tail = ci_gate.run_full(workdir, ci_command)
+    ci_ok, ci_tail = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
     if not ci_ok:
         return GhPrResult(
             passed=False, reason=f"full CI failed, refusing to open a PR: {ci_tail[-500:]}",
@@ -1356,7 +1364,10 @@ def run_gh_pr(
         actual_pr_title, actual_pr_body = title, body
     violations = validate_pr_meta(title=actual_pr_title, body=actual_pr_body, issue_num=issue_num)
     if violations:
-        repaired, repair_reason = repair_pr(workdir, pr_url=url, title=title, body=body, issue_num=issue_num)
+        repaired, repair_reason = repair_pr(
+            workdir, pr_url=url, title=title, body=body, issue_num=issue_num,
+            max_attempts=dev_limits["pr_repair_attempts"],
+        )
         if not repaired:
             return GhPrResult(
                 passed=False, reason=f"pr-meta violation: {violations}; {repair_reason}",

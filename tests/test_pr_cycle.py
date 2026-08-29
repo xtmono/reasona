@@ -190,6 +190,61 @@ def test_review_budget_exhausted_fails(tmp_path, rust_dev_prompts):
     assert result.stage == "review"
 
 
+def _must_fix_text(n: int) -> str:
+    # A DIFFERENT finding key each cycle (unique symbol) so
+    # RecurrenceTracker never sees a repeat -- isolates the plain
+    # budget-exhaustion exit from the escalation path the test above
+    # already covers.
+    return (
+        "MUST_FIX:\n"
+        f"- [HIGH] src/a.rs:{n} distinct_finding_{n}\n"
+        "  || contract: c\n"
+        "  || scenario: s\n"
+        "  || fix: f\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+
+
+def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, rust_dev_prompts):
+    """The whole point of `config_file.resolve_dev_limits()` being called
+    fresh at the top of every review cycle (`pr_cycle.py`'s loop), rather
+    than resolved once and cached: an operator editing `dev-limits:` in
+    `.reasona/reasona.yaml` partway through an in-progress run must change
+    the very next cycle's decision, not require a process restart. Proven
+    here by writing the config file DURING cycle 1's own review dispatch
+    (a live edit, not a pre-set one) and observing cycle 3 fail on the
+    lowered cap instead of running to the default MAX_REVIEW_CYCLES (8)."""
+    reasona_dir = tmp_path / ".reasona"
+    reasona_dir.mkdir(parents=True, exist_ok=True)
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if idx == 0:
+            # Live-edit the project config from INSIDE cycle 1's review
+            # dispatch -- `pr_cycle.py` already captured cycle 1's own
+            # `dev_limits` before this call started, so this can only be
+            # observed starting cycle 2.
+            (reasona_dir / "reasona.yaml").write_text("dev-limits:\n  review_cycles: 2\n")
+            result = parse_text_contract(_must_fix_text(0))
+        elif role == "backend":
+            result = parse_text_contract(PASS_TEXT)  # dev-fix dispatches -- content unused
+        else:
+            result = parse_text_contract(_must_fix_text(idx))
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+    assert result.verdict == "FAIL"
+    assert result.stage == "review"
+    assert result.review_cycles == 3  # cycle 3 is the first to see the lowered cap
+    assert "budget exhausted" in result.reason
+
+
 # --- _manifest_fingerprint / _recurrence_from_progress ------------------------
 
 def test_manifest_fingerprint_is_stable_for_the_same_files_and_section():

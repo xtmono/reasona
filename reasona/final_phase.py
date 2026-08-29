@@ -310,6 +310,11 @@ def run_sync_cycle(
     substantive = False
     cycle = 0
     while True:
+        # Re-resolved every iteration -- same reasoning as `pr_cycle.py`'s
+        # review/scan loops.
+        dev_limits = config_file.resolve_dev_limits(
+            config_file.load_project(log_workdir), config_file.load_global(),
+        )
         # Idempotent cleanup: aborts a merge left over from a prior
         # iteration where dev edited the conflict markers but did not
         # conclude the merge with a commit. A no-op when nothing is
@@ -322,7 +327,7 @@ def run_sync_cycle(
         conflicted = _conflicted_files(workdir)
         if not conflicted:
             return "blocked", reason, dispatches, changed, substantive
-        if not budget.can_spend("sync"):
+        if not budget.can_spend("sync", limits=dev_limits):
             _run(["git", "merge", "--abort"], workdir)
             return "blocked", f"sync budget exhausted: {reason}", dispatches, changed, substantive
 
@@ -356,9 +361,11 @@ def run_sync_cycle(
         ci_fast_command = config_file.resolve_ci_command(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
-        ci_ok, ci_tail = ci_gate.run_fast(workdir, ci_fast_command, pre_fix_head=None)
+        ci_ok, ci_tail = ci_gate.run_fast(
+            workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
+        )
         while not ci_ok:
-            if not budget.can_spend("sync"):
+            if not budget.can_spend("sync", limits=dev_limits):
                 return (
                     "blocked", f"sync CI failed and budget exhausted: {ci_tail[-500:]}",
                     dispatches, changed, substantive,
@@ -370,7 +377,9 @@ def run_sync_cycle(
                 dev_model=resolved["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             )
             dispatches.append(ci_fix_result)
-            ci_ok, ci_tail = ci_gate.run_fast(workdir, ci_fast_command, pre_fix_head=None)
+            ci_ok, ci_tail = ci_gate.run_fast(
+                workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
+            )
 
 
 def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
@@ -692,6 +701,13 @@ def run_final_audit(
     guard_inconclusive = 0
     while True:
         cycle += 1
+        # Re-resolved every cycle, same reasoning as `pr_cycle.py`'s
+        # review/scan loops -- also covers the `ci_fast_command` resolution
+        # further below, which used to be the only fresh-per-cycle read
+        # here.
+        dev_limits = config_file.resolve_dev_limits(
+            config_file.load_project(log_workdir), config_file.load_global(),
+        )
         cycle_prompt = _audit_cycle_prompt(
             prompt, cycle=cycle, prev_must=prev_must, resumed=bool(audit_session_id),
         )
@@ -727,10 +743,11 @@ def run_final_audit(
 
         if result.guard_tripped:
             guard_inconclusive += 1
-            if guard_inconclusive >= MAX_INCONCLUSIVE_ATTEMPTS:
+            max_inconclusive = dev_limits["inconclusive_attempts"]
+            if guard_inconclusive >= max_inconclusive:
                 reason = (
                     "final_audit: worktree guard tripped on every attempt "
-                    f"({guard_inconclusive}/{MAX_INCONCLUSIVE_ATTEMPTS}) -- {result.error_detail}"
+                    f"({guard_inconclusive}/{max_inconclusive}) -- {result.error_detail}"
                 )
                 cycles_log.record_decision(
                     workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
@@ -740,7 +757,7 @@ def run_final_audit(
             cycles_log.record_decision(
                 workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
                 stage="final", cycle=cycle, action="inconclusive_retry",
-                reason=f"worktree guard tripped, attempt {guard_inconclusive}/{MAX_INCONCLUSIVE_ATTEMPTS}",
+                reason=f"worktree guard tripped, attempt {guard_inconclusive}/{max_inconclusive}",
             )
             continue
         guard_inconclusive = 0  # a clean cycle -- the guard-trip streak is over
@@ -749,7 +766,9 @@ def run_final_audit(
             result.review_result, budget, "final", recurrence,
             inconclusive_attempts=0, escalation_model=resolved["dev_escalation"].model,
             dev_model=resolved["dev"].model,
-            convergence=convergence, convergence_window=FINAL_CONVERGENCE_WINDOW,
+            convergence=convergence,
+            convergence_window=dev_limits["final_convergence_window"],
+            limits=dev_limits,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
@@ -768,10 +787,7 @@ def run_final_audit(
             # loops carry, and re-auditing is cheaper to simply refuse.
             return False, "final audit inconclusive -- verification did not run", dispatches
 
-        # B-5: same CI-fast gate the review/scan fix loops apply -- resolved
-        # fresh here rather than threaded in as a parameter, since
-        # `run_final_audit()` (unlike `run_pr_cycle()`) does not already
-        # carry a config load anywhere else in its call chain. Read from
+        # B-5: same CI-fast gate the review/scan fix loops apply. Read from
         # `log_workdir` (the top-level repo), not `workdir` (this unit's
         # own worktree) -- same reasoning as the prompt resolution above.
         ci_fast_command = config_file.resolve_ci_command(
@@ -792,7 +808,7 @@ def run_final_audit(
             findings=result.review_result.must_fix, dev_model=resolved["dev"],
             escalated_model=decision.escalated_model, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
-            ci_doc_command=ci_doc_command, base_branch=base,
+            ci_doc_command=ci_doc_command, ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base,
         )
         dispatches.append(fix)
 
@@ -850,15 +866,18 @@ def run_ship_cycle(
     the caller whether this returned because it settled or because the
     `"ship"` budget ran out while still failing.
     """
+    log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
     changed = False
     cycle = 0
     while True:
-        decision = ship_gate_fn(
-            workdir, stage_name, cycle_verdict=cycle_verdict,
-            log_workdir=repo_workdir if repo_workdir is not None else workdir,
+        # Re-resolved every iteration -- same reasoning as the sync/audit
+        # loops above.
+        dev_limits = config_file.resolve_dev_limits(
+            config_file.load_project(log_workdir), config_file.load_global(),
         )
-        if decision.passed or not budget.can_spend("ship"):
+        decision = ship_gate_fn(workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir)
+        if decision.passed or not budget.can_spend("ship", limits=dev_limits):
             return decision, changed, dispatches
         budget.spend("ship")
         cycle += 1
@@ -909,13 +928,24 @@ def run_final_phase(
     docstring. `ship_decision` is None only when the block happened before
     ship_gate ever ran.
     """
+    log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
     # One tracker for the whole phase, not one per round: the `"final"`
     # stage budget is shared across rounds too (`FixBudget.final_cycles` is
     # never reset), so a per-round tracker would restart its window while
     # the cycles it is meant to be counting keep accumulating.
     audit_convergence = ConvergenceTracker()
-    for round_ in range(1, MAX_FINAL_PHASE_ROUNDS + 1):
+    round_ = 0
+    final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
+    while round_ < final_phase_rounds:
+        round_ += 1
+        # Re-resolved every round -- `final_phase_rounds` itself is read
+        # fresh here too (a `for round_ in range(...)` cannot do that, the
+        # range is fixed once at loop entry), so raising the round cap in
+        # `reasona.yaml` mid-phase takes effect on the very next round.
+        final_phase_rounds = config_file.resolve_dev_limit(
+            "final_phase_rounds", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn,
@@ -956,7 +986,7 @@ def run_final_phase(
         # Something changed this round -- the ship_gate verdict just above
         # covers code the OTHER step in this same round never saw. Loop.
 
-    return None, "blocked", dispatches, f"final phase did not converge after {MAX_FINAL_PHASE_ROUNDS} round(s)"
+    return None, "blocked", dispatches, f"final phase did not converge after {round_} round(s)"
 
 
 # --- composition ------------------------------------------------------------
@@ -1118,7 +1148,15 @@ def run_final_stage(
     decision: ShipDecision | None = None
     audit: RoleRunResult | None = None
     msg: SquashMessage | None = None
-    for outer_round in range(1, MAX_FINAL_PHASE_ROUNDS + 1):
+    outer_round = 0
+    outer_rounds_cap = MAX_FINAL_PHASE_ROUNDS
+    while outer_round < outer_rounds_cap:
+        outer_round += 1
+        # Re-resolved every round, same reasoning as `run_final_phase()`'s
+        # own loop.
+        outer_rounds_cap = config_file.resolve_dev_limit(
+            "final_phase_rounds", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         # Runs HERE -- after gh-pr/gh-review, not before -- so it
         # re-verifies whatever fix commits gh-review just made
         # (`should_run_final_audit()` already triggers on
@@ -1185,7 +1223,7 @@ def run_final_stage(
         # own round trips take more time for base to move in.
         fresh, gate_reason = is_up_to_date(workdir, base=base)
         if not fresh:
-            if outer_round < MAX_FINAL_PHASE_ROUNDS:
+            if outer_round < outer_rounds_cap:
                 continue  # re-enter the final phase round loop at round+1
             return _blocked(gate_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
@@ -1198,7 +1236,7 @@ def run_final_stage(
 
         merged, merge_reason = squash_merge(workdir, msg)
         if not merged:
-            if _is_merge_race_failure(merge_reason) and outer_round < MAX_FINAL_PHASE_ROUNDS:
+            if _is_merge_race_failure(merge_reason) and outer_round < outer_rounds_cap:
                 continue  # re-enter the final phase round loop at round+1
             return _blocked(merge_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
@@ -1213,7 +1251,7 @@ def run_final_stage(
             ship_decision=decision, changed_files=changed_files,
         )
     # Unreachable: every iteration above either `continue`s (only when
-    # `outer_round < MAX_FINAL_PHASE_ROUNDS`, guaranteeing a next
+    # `outer_round < outer_rounds_cap`, guaranteeing a next
     # iteration) or `return`s -- so the LAST iteration always returns,
     # carrying the specific `is_up_to_date`/`squash_merge` failure reason
     # rather than a generic "did not converge" message.

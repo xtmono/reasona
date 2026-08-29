@@ -709,7 +709,12 @@ def _process_unit(
         cycle0_ci_command = {
             "source": ci_fast_command, "doc": ci_doc_command, "neither": None,
         }[cycle0_change_kind]
-        ci_ok, ci_tail = ci_gate.run_fast(unit_workdir, cycle0_ci_command, pre_fix_head=None)
+        cycle0_ci_timeout = config_file.resolve_dev_limit(
+            "ci_fast_timeout_s", config_file.load_project(workdir), config_file.load_global(),
+        )
+        ci_ok, ci_tail = ci_gate.run_fast(
+            unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
+        )
         if not ci_ok:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",

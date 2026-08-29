@@ -169,3 +169,40 @@ def test_a_real_account_line_survives_alongside_a_summary_block():
     text = "fixed: src/a.rs:10\n" + _SUMMARY_BLOCK
     out = fix_account.summarize(text, [_finding()])
     assert (out["fixed"], out["counters"], out["unaccounted"]) == (1, 2, [])
+
+
+def test_one_line_accounting_for_several_files_names_all_of_them():
+    """`target-dev-plugins` measured 19 such lines in its own log. Matching on
+    the first path alone reports every other file on the line as a finding
+    dev never mentioned."""
+    a, b = _finding(path="crates/audit/envelope.rs"), _finding(path="services/engine/inspect.rs")
+    out = fix_account.summarize(
+        "- fixed: crates/audit/envelope.rs, services/engine/inspect.rs:94 -- unit tests added\n",
+        [a, b],
+    )
+    assert out["unaccounted"] == []
+    assert out["extra_paths"] == []
+
+
+def test_the_same_file_twice_shorthand_resolves_to_the_one_file_it_means():
+    """`a.rs / :524` is one file and a second location in it. Splitting on
+    `/` would invent a file named `:524`; the bare-line fragment is not
+    path-shaped, so it drops and the leading path stands."""
+    line = fix_account.parse(
+        "not fixed: `services/engine/metrics.rs:24` / `:933` -- alias violates the rule\n"
+    ).lines[0]
+    assert line.paths == ["services/engine/metrics.rs"]
+
+
+def test_a_slash_inside_a_path_is_never_a_separator():
+    line = fix_account.parse("fixed: reasona/agent/role_prompt.py:12\n").lines[0]
+    assert line.paths == ["reasona/agent/role_prompt.py"]
+
+
+def test_a_keyword_over_prose_is_not_an_account_line():
+    """The failure opposite to the summary counters, and one this parser
+    had: a value that is not path-shaped is a sentence about the work, and
+    counted as an account it inflates the numerator the same way."""
+    for prose in ("fixed: everything looks good", "not fixed: none remaining",
+                  "fixed: all findings resolved"):
+        assert fix_account.parse(prose + "\n").lines == []

@@ -48,7 +48,7 @@ evidence to make yet. Measure first.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from reasona.finding_adapter import Finding
 
@@ -92,6 +92,22 @@ _REASON_SPLIT_RE = re.compile(r"\s+(?:--|—|–)\s+")
 #: began at 27%.
 _COUNTER_RE = re.compile(r"^\d+(?:\s*/\s*\d+)?$")
 
+#: One account line may name several files. Split on COMMAS only: `/` is a
+#: path separator, and the `a.rs / :524` shorthand -- one file, a second
+#: location in it -- splits into a file that does not exist. The shorthand
+#: therefore keeps only its leading path, which is the file either half
+#: meant.
+_PATH_SPLIT_RE = re.compile(r"\s*,\s*")
+
+#: A fragment is a path only if it carries a `.` or a `/`. Without this,
+#: widening the line match at all turns `fixed: everything looks good` into
+#: an accounted finding -- the failure mode opposite to the counters above,
+#: and one this parser had until the same exchange surfaced both. Every
+#: shape here was observed in one of the two projects' real logs; neither
+#: reader accepts only what its OWN corpus happens to contain, because what
+#: a model emits varies by project and by run.
+_PATHISH_RE = re.compile(r"[./]")
+
 #: The verdict `fix_task()` asks for on a finding carrying a §3.42 note.
 _PRIOR_RELATED = re.compile(r"also\s+satisfies\s+prior\s+contract", re.IGNORECASE)
 _PRIOR_UNRELATED = re.compile(r"prior\s+contract\s+unrelated", re.IGNORECASE)
@@ -100,7 +116,12 @@ _PRIOR_UNRELATED = re.compile(r"prior\s+contract\s+unrelated", re.IGNORECASE)
 @dataclass
 class AccountLine:
     outcome: str  # "fixed" | "not_fixed"
-    location: str  # as dev wrote it -- `path`, `path:line`, or `path:line symbol`
+    location: str  # as dev wrote it -- `path`, `path:line`, `a.rs, b.rs:94`, ...
+    # Every file `location` names, line numbers and symbols stripped. More
+    # than one when a single line accounts for several files at once, which
+    # `target-dev-plugins` measured at 19 of its own lines; matching on the
+    # first alone silently reported the rest unaccounted.
+    paths: list[str] = field(default_factory=list)
     reason: str | None = None  # the `-- <why>` half of a `not fixed:` line
     prior_verdict: str | None = None  # "related" | "unrelated" | None
 
@@ -119,6 +140,29 @@ class ParsedAccount:
 
     lines: list[AccountLine]
     counters: int = 0
+
+
+def _paths(location: str) -> list[str]:
+    """Every file `location` names, in order, deduplicated.
+
+    Each comma-separated fragment is cut at its first `:` (a line number)
+    and then at its first space (a trailing symbol or parenthetical), and
+    kept only if what remains still looks like a path. A fragment naming a
+    bare line (`:524`, the `a.rs / :524` shorthand's second half) leaves
+    nothing path-shaped and drops out, which is why the shorthand resolves
+    to the one file it always meant.
+    """
+    out: list[str] = []
+    for fragment in _PATH_SPLIT_RE.split(location):
+        # `**` survives a `**fixed:**` line's own closing emphasis, and a
+        # backtick-quoted path is as common as a bare one.
+        cleaned = fragment.strip(" \t*`")
+        if not cleaned:
+            continue
+        head = cleaned.split(":")[0].split()[0] if cleaned.split(":")[0].split() else ""
+        if head and _PATHISH_RE.search(head) and head not in out:
+            out.append(head)
+    return out
 
 
 def _prior_verdict(text: str) -> str | None:
@@ -160,9 +204,17 @@ def parse(text: str) -> ParsedAccount:
         if _COUNTER_RE.match(location):
             counters += 1
             continue
+        paths = _paths(location)
+        if not paths:
+            # A keyword and a colon over prose ("fixed: everything looks
+            # good") is a sentence about the work, not an account of a
+            # finding -- and counted as one it inflates the numerator the
+            # same way a summary counter did.
+            continue
         lines.append(AccountLine(
             outcome=outcome,
             location=location,
+            paths=paths,
             reason=tail or None,
             prior_verdict=_prior_verdict(tail),
         ))
@@ -179,8 +231,10 @@ def _matches(line: AccountLine, finding: Finding) -> bool:
     therefore share every line naming that file; `reconcile()` counts
     accounts, not per-finding verdicts, so that ambiguity costs nothing it
     reports.
+
+    ANY of the line's paths, since one line may account for several files.
     """
-    return line.location.split(":")[0].strip() == finding.path
+    return finding.path in line.paths
 
 
 def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
@@ -212,9 +266,7 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
         # move; the same `unaccounted` next to zero is a dispatch that said
         # nothing, which it cannot.
         "counters": parsed.counters,
-        "extra_paths": sorted(
-            {ln.location.split(":")[0].strip() for ln in lines} - finding_paths
-        ),
+        "extra_paths": sorted({p for ln in lines for p in ln.paths} - finding_paths),
         "fixed": sum(1 for ln in lines if ln.outcome == "fixed"),
         "not_fixed": sum(1 for ln in lines if ln.outcome == "not_fixed"),
         "not_fixed_reasons": [ln.reason for ln in lines if ln.outcome == "not_fixed" and ln.reason],

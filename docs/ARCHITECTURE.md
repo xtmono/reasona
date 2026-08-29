@@ -4717,6 +4717,26 @@ read: findings left unaccounted beside a non-zero `counters` is a dispatch that 
 itemizing, which a sharper instruction can move; the same `unaccounted` beside zero is a dispatch that
 said nothing, which it cannot.
 
+### A reader accepts every shape either project has observed, not just its own
+
+Two shapes reached this parser from `target-dev-plugins`' corpus rather than from any log here. One line
+naming several files (`fixed: a.rs, b.rs:94 -- ...`) occurs 19 times there and never here; a bold
+marker (`**fixed:**`) occurs here and never there. Both projects took the other's shape anyway.
+
+The reason is the whole lesson of this sequence in one sentence: the writer is a model, so a format is
+a preference rather than a contract, and what a model emits varies by project and by run. A reader
+calibrated to the corpus in front of it is calibrated to an accident. Neither adoption changed either
+project's measured numbers, which is the check that they cost nothing.
+
+Splitting is on COMMAS only. `/` is a path separator, and the `a.rs / :524` shorthand -- one file, a
+second location in it -- would split into a file that does not exist; the bare-line fragment is not
+path-shaped, so it drops and the leading path stands.
+
+Widening the reader this way reopens the failure opposite to the counters above, so the same change
+closes it: a fragment counts as a path only if it carries a `.` or a `/`. Without that guard `fixed:
+everything looks good` is an accounted finding -- a shape this parser accepted until the exchange
+surfaced both directions at once. Too narrow loses what is there; too wide swallows what is not.
+
 ### The declines were prose because the demand was prose
 
 With the parser no longer inflating or blinding itself, what it reported was still lopsided: across

@@ -1174,10 +1174,15 @@ def run_gh_pr(
     # B-5: the full CI gate, worker.md §4's placement -- once, right before
     # a PR is created, never per fix cycle (that is `ci.fast`'s job, inside
     # `pr_cycle._run_dev_fix()`). No-op when `ci.full` is unconfigured.
-    ci_full_command = config_file.resolve_ci_command(
-        "full", config_file.load_project(log_workdir), config_file.load_global(),
+    # `ci.doc` substitutes for `ci.full` when the unit's declared `files:`
+    # are all markdown -- never a fallback onto `ci.full` when `ci.doc`
+    # itself is unconfigured, matching `pr_cycle.py`'s own iterative-gate
+    # substitution (`ci_gate.is_markdown_only()`'s own docstring).
+    ci_kind = "doc" if ci_gate.is_markdown_only(unit.files) else "full"
+    ci_command = config_file.resolve_ci_command(
+        ci_kind, config_file.load_project(log_workdir), config_file.load_global(),
     )
-    ci_ok, ci_tail = ci_gate.run_full(workdir, ci_full_command)
+    ci_ok, ci_tail = ci_gate.run_full(workdir, ci_command)
     if not ci_ok:
         return GhPrResult(
             passed=False, reason=f"full CI failed, refusing to open a PR: {ci_tail[-500:]}",

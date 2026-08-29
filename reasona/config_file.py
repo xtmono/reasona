@@ -136,12 +136,13 @@ def model_specs_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> 
 
 
 def ci_command(kind: str, cfg: dict) -> str | None:
-    """Extract `ci.<kind>` (`kind` is `"fast"` or `"full"`) from a loaded
-    config dict -- B-5's local CI gate (`reasona.ci_gate`):
+    """Extract `ci.<kind>` (`kind` is `"fast"`, `"full"`, or `"doc"`) from a
+    loaded config dict -- B-5's local CI gate (`reasona.ci_gate`):
 
         ci:
           fast: "cargo check --workspace --all-targets"   # after every dev fix
           full: "make ci"                                  # once before /gh-pr
+          doc: "make lint-md"                               # markdown-only units only
 
     Unconfigured (the default, no `ci:` key at all) means the gate this
     key feeds is simply not run -- the pre-existing behavior, unaffected

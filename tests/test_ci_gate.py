@@ -96,3 +96,23 @@ def test_run_full_reports_failure_without_reverting_anything(tmp_path):
     assert ok is False
     assert _head(repo) == after  # run_full never reverts -- see its own docstring
     assert _head(repo) != pre
+
+
+def test_is_markdown_only_true_when_every_file_is_md():
+    assert ci_gate.is_markdown_only(["README.md", "docs/plan.md"]) is True
+
+
+def test_is_markdown_only_true_for_the_markdown_extension_too():
+    assert ci_gate.is_markdown_only(["notes.markdown"]) is True
+
+
+def test_is_markdown_only_false_when_any_file_is_not_markdown():
+    assert ci_gate.is_markdown_only(["README.md", "src/main.rs"]) is False
+
+
+def test_is_markdown_only_false_when_files_list_is_empty_or_none():
+    # No declared files is not known-markdown-only -- the safe default is
+    # the normal ci.fast/ci.full gate, matching _is_docs_only()'s own
+    # reasoning in pr_cycle.py.
+    assert ci_gate.is_markdown_only([]) is False
+    assert ci_gate.is_markdown_only(None) is False

@@ -1414,6 +1414,54 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     assert create_pr_calls == []
 
 
+def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_for_a_markdown_only_unit(tmp_path, monkeypatch):
+    """A unit whose declared `files:` are all markdown has no source to
+    build/test -- `ci.doc` gates PR creation in place of `ci.full`, never
+    `ci.full` itself (target-dev-plugins parity: `ci_gate.is_markdown_only()`)."""
+    import dataclasses
+
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n  doc: whatever\n")
+    seen_kinds = []
+
+    def fake_run_full(workdir, command, **kw):
+        seen_kinds.append(command)
+        return False, "doc lint failed"
+
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", fake_run_full)
+
+    md_unit = dataclasses.replace(UNIT, files=["docs/plan.md"])
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=md_unit, plan_name=None)
+    assert result.passed is False
+    assert "full CI failed" in result.reason
+    assert seen_kinds == ["whatever"]  # ci.doc's command, resolved and run
+
+
+def test_run_gh_pr_ci_doc_unconfigured_does_not_fall_back_to_ci_full(tmp_path, monkeypatch):
+    """`ci.doc` unset for a markdown-only unit skips the pre-ship gate
+    entirely -- it must never fall back to `ci.full` (that command may try
+    to build source a markdown-only diff does not have)."""
+    import dataclasses
+
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    run_full_calls = []
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        lambda workdir, command, **kw: run_full_calls.append(command) or (True, ""),
+    )
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
+    )
+
+    md_unit = dataclasses.replace(UNIT, files=["docs/plan.md"])
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=md_unit, plan_name=None)
+    assert result.passed is True
+    assert run_full_calls == [None]  # ci.doc resolved to nothing -- never ci.full's "whatever"
+
+
 def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):
     from reasona import ledger
 

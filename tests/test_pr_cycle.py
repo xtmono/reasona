@@ -901,6 +901,91 @@ def test_ci_fast_unconfigured_never_touches_git(tmp_path, rust_dev_prompts):
     assert result.verdict == "PASS"
 
 
+def test_ci_doc_runs_instead_of_ci_fast_for_a_markdown_only_unit(tmp_path, rust_dev_prompts):
+    """A unit whose declared `files:` are all markdown has no source to
+    build -- `ci.doc` runs in its place, never `ci.fast` (target-dev-plugins
+    parity: `ci_gate.is_markdown_only()`)."""
+    _git_repo(tmp_path)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "ci:\n  fast: exit 1\n  doc: exit 1\n"
+    )
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            (tmp_path / "a.txt").write_text("v2 -- broken fix\n")
+            import subprocess
+
+            subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                cwd=tmp_path, check=True,
+            )
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+        script = [
+            parse_text_contract(MUST_FIX_TEXT),
+            None,  # the fix dispatch, handled above
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+        ]
+        idx = fn.calls
+        fn.calls += 1
+        result = script[idx] if idx < len(script) and script[idx] is not None else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"],
+    )
+    assert result.verdict == "PASS"
+    fix_result = next(r for r in result.role_results if r.role == "backend")
+    assert fix_result.error_detail is not None
+    assert "ci-fast failed" in fix_result.error_detail  # the gate's own label, regardless of which key ran
+    assert (tmp_path / "a.txt").read_text() == "v1\n"  # reverted, driven by ci.doc, not ci.fast
+
+
+def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_for_a_markdown_only_unit(tmp_path, rust_dev_prompts):
+    """`ci.doc` unset for a markdown-only unit skips the gate entirely --
+    it must never fall back to `ci.fast` (that command may try to build
+    source a markdown-only diff does not have)."""
+    _git_repo(tmp_path)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n")
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            (tmp_path / "a.txt").write_text("v2 -- fix, never reverted\n")
+            import subprocess
+
+            subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                cwd=tmp_path, check=True,
+            )
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+        script = [
+            parse_text_contract(MUST_FIX_TEXT),
+            None,  # the fix dispatch, handled above
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT),
+        ]
+        idx = fn.calls
+        fn.calls += 1
+        result = script[idx] if idx < len(script) and script[idx] is not None else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["docs/plan.md"],
+    )
+    assert result.verdict == "PASS"
+    fix_result = next(r for r in result.role_results if r.role == "backend")
+    assert fix_result.error_detail is None  # ci.fast never ran, so no ci-fast failure recorded
+    assert (tmp_path / "a.txt").read_text() == "v2 -- fix, never reverted\n"
+
+
 # --- PR 5 fix: `ModelUnavailableAbort` crossing into `orchestrate.py` ------
 
 def test_orchestrate_converts_a_final_stage_model_unavailable_abort_to_a_blocked_outcome(tmp_path):

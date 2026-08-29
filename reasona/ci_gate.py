@@ -17,17 +17,47 @@ two-layer cascade every other role/model value already uses:
     ci:
       fast: "cargo check --workspace --all-targets"   # after every dev fix
       full: "make ci"                                  # once before /gh-pr
+      doc: "make lint-md"                               # markdown-only units only
 
 Unconfigured (no `ci:` key) -- both gates are a no-op, so upgrading with no
 config change leaves every existing repo's behavior byte-for-byte
 unchanged; this is opt-in, not a default that could break a target repo
 whose fast/full commands are unknown or absent.
+
+**`ci.doc`** -- a unit whose declared `files:` are all markdown has no
+source to build or test; running `ci.fast`/`ci.full` against it would try
+to compile/test a diff that touches no source at all. When
+`is_markdown_only()` says a unit's files are all markdown, callers use
+`ci.doc` in place of `ci.fast`/`ci.full` -- never as a fallback between the
+two, and never falling back to `ci.fast`/`ci.full` when `ci.doc` itself is
+unconfigured (that would run a source build against a markdown-only diff,
+exactly the case `ci.doc` exists to avoid). Same command for both the
+iterative gate (`run_fast`, every dev-fix cycle) and the pre-ship gate
+(`run_full`, once before `/gh-pr`) -- a markdown change has no fast/full
+distinction the way a source build does.
 """
 
 from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+
+# worker.md's markdown-only CI substitution: "*.md only -> ci.doc, not
+# ci.fast/ci.full". `.markdown` included alongside `.md` -- both are the
+# same format, just a less common extension for it.
+_MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown"})
+
+
+def is_markdown_only(files: list[str] | None) -> bool:
+    """True only when EVERY one of `files` is markdown. No files at all is
+    NOT markdown-only -- that just means the caller has no file list to
+    judge by, not that the change is known to be markdown, so the normal
+    `ci.fast`/`ci.full` gate still runs (the safe default: running an
+    unnecessary build costs time, skipping a needed one risks a broken
+    commit surviving)."""
+    if not files:
+        return False
+    return all(Path(f).suffix.lower() in _MARKDOWN_EXTENSIONS for f in files)
 
 # Aligned with dev-ralf's own Bash-timeout guidance for these gates
 # (worker.md -- Setup: "legitimately long commands (`make ci`, `cargo

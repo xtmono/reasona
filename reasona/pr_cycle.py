@@ -1335,7 +1335,11 @@ def _run_dev_fix(
     **B-5**: when `ci_fast_command` is configured (`reasona.ci_gate`),
     run it right after the fix commits and revert to `pre_fix_head` on
     failure -- a fix that does not even compile must not survive into the
-    next cycle's diff. `pre_fix_head` MUST be captured by the caller
+    next cycle's diff. The name is `ci_fast_command` throughout this
+    function regardless of which config key the caller actually resolved
+    it from -- callers with a markdown-only unit pass `ci.doc` here in
+    place of `ci.fast` (`ci_gate.is_markdown_only()`), and this function
+    runs whichever command it was handed the same way either way. `pre_fix_head` MUST be captured by the caller
     BEFORE this dispatch (the pattern every call site already follows for
     `_safe_recheck_route()`'s own diffing) -- this function never computes
     it itself, so a caller that omits it simply gets no revert (the same
@@ -1607,6 +1611,16 @@ def run_pr_cycle(
     # it (`worktree._sync_reasona_config()`), not the source of truth.
     ci_fast_command = config_file.resolve_ci_command(
         "fast", config_file.load_project(log_workdir), config_file.load_global(),
+    )
+    # `ci.doc` substitutes for `ci.fast` when this unit's declared `files:`
+    # are all markdown (`ci_gate.is_markdown_only()`) -- never a fallback
+    # onto `ci_fast_command` when `ci.doc` itself is unconfigured, since
+    # that would run a source build/test against a diff with no source in
+    # it. Resolved here alongside `ci_fast_command`, not inside
+    # `_run_dev_fix()`, so the per-call site below picks between the two
+    # with a single `is_markdown_only(files)` check.
+    ci_doc_command = config_file.resolve_ci_command(
+        "doc", config_file.load_project(log_workdir), config_file.load_global(),
     )
 
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if (resume and plan_name) else None
@@ -1909,7 +1923,9 @@ def run_pr_cycle(
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
-                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command, files=files,
+                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
+                ci_fast_command=ci_doc_command if ci_gate.is_markdown_only(files) else ci_fast_command,
+                files=files,
             )
             role_results.append(fix_result)
             _log("review", cycle, fix_result, resolved["dev"])
@@ -2077,7 +2093,9 @@ def run_pr_cycle(
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
                 dev_model=resolved["dev"], escalated_model=decision.escalated_model,
-                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command, files=files,
+                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
+                ci_fast_command=ci_doc_command if ci_gate.is_markdown_only(files) else ci_fast_command,
+                files=files,
             )
             role_results.append(fix_result)
             _log("scan", cycle, fix_result, resolved["dev"])

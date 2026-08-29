@@ -121,7 +121,7 @@ reasona/
   model_config.py / config_file.py   per-role model priority chain + 2-layer config cascade
   finding_adapter.py           text + KV contract parsers
   cycle_gate.py                  recheck routing, escalation, budget, convergence
-  ci_gate.py                       local CI gate -- ci.fast after every dev fix (revert on failure), ci.full before /gh-pr
+  ci_gate.py                       local CI gate -- ci.fast after every dev fix (revert on failure), ci.full before /gh-pr, ci.doc replaces either for markdown-only units
   open_decisions.py                the Open Decisions Gate -- refuses an undecided plan entry before any dispatch
   squash.py                        squash message builder + guard
   ledger.py                         per-plan, per-unit resume state

@@ -3783,6 +3783,39 @@ what differs is only that the process resuming that session's provider flag (`--
 a human picking up a saved conversation still has to finish whatever they say in one sitting. Nothing
 in `role_preamble.py` changed for this plan, and nothing needed to.
 
+## 3.40 `ci.doc` — a third CI-gate key for markdown-only units
+
+B-5's local CI gate (§3.14.10, §3.14.10.N-A) shipped with exactly two keys: `ci.fast` (after every
+dev fix, revert on failure) and `ci.full` (once before `/gh-pr`, blocks PR creation). Both assume
+there is source to build or test. A unit whose declared `files:` are entirely markdown has none —
+running `ci.fast`/`ci.full` against a markdown-only diff means running a source build/test command
+that has nothing of its own kind to check, at best wasted time and at worst a spurious failure from
+build state the diff never touched.
+
+**Origin — parity with `target-dev-plugins`.** `target-dev-plugins`' own `dev-ralf`/`gh-pr` skill ported
+this project's opt-in `ci.fast`/`ci.full` design (replacing its prior `Makefile`-autodetected
+`$CI_FAST`/`$CI_FULL`) and, in the same pass, added a third key for exactly this case. This section
+ports that key back, keeping the two projects' CI-gate config aligned.
+
+**`ci.doc` replaces, never falls back.** `ci_gate.is_markdown_only(files)` is true only when every
+one of a unit's declared files has a `.md`/`.markdown` extension (empty/absent `files:` is NOT
+markdown-only — the same "no declared files means the safe default runs" reasoning `pr_cycle._is_
+docs_only()` already uses for the bugbot/compliance scan, §3.7 area). When true, `ci.doc` runs in
+place of `ci.fast` (`pr_cycle._run_dev_fix()`'s call sites) or `ci.full` (`gh_pr.run_gh_pr()`'s
+pre-ship gate) — never as a fallback in either direction: an unconfigured `ci.doc` on a
+markdown-only unit skips the gate entirely rather than reaching for `ci.fast`/`ci.full` (which
+could try to build/test a diff with no source in it), and a non-markdown-only unit never reaches
+for `ci.doc` even when it happens to be configured. Same command for both the iterative gate and
+the pre-ship gate — a markdown change has no fast/full distinction the way a source build does.
+
+**This repo's own `ci.doc`.** `.reasona/reasona.yaml` sets `ci.doc` to
+`npx --yes markdownlint-cli2 '**/*.md'`, config governed by the new `.markdownlint-cli2.jsonc` at
+the repo root. That config turns off `MD004`/`MD012`/`MD013`/`MD022`/`MD025`/`MD031`/`MD032`/
+`MD033`/`MD038`/`MD040`/`MD041`/`MD046`/`MD060` — not because those rules are wrong, but because
+this repo's existing docs (long prose lines, unlabeled code fences, mixed list markers) already
+violate every one of them; leaving them on would fail `ci.doc` on pre-existing content the moment
+any markdown-only PR touched a file near one, rather than on anything the PR itself introduced.
+
 ## 4. Directory structure
 
 ```
@@ -3814,7 +3847,7 @@ reasona/
 │   ├── prompt_profile.py     per-unit profile resolution + three-layer prompt lookup (§3.5.4, §3.7.10)
 │   ├── model_config.py       the per-role model priority chain (flag > env > project cfg > global cfg > fallback > default), CONDUCTOR-COLLAPSE audit trail
 │   ├── config_file.py        reasona's own two-layer cfg (~/.reasona → <workdir>/.reasona, reasona.yaml)
-│   ├── ci_gate.py             local CI gate (ci.fast after every dev fix, ci.full before /gh-pr) — B-5, §3.14.10
+│   ├── ci_gate.py             local CI gate (ci.fast after every dev fix, ci.full before /gh-pr, ci.doc replaces either for markdown-only units) — B-5, §3.14.10, §3.40
 │   ├── open_decisions.py      the Open Decisions Gate — refuses an undecided plan entry before dispatch — B-1, §3.14.10
 │   ├── legacy_config.py   regenerates the target repo's .legacy/legacy.yaml from its template every run + role_model_policy sync (§3.5.3, §3.15)
 │   ├── finding_adapter.py    parser for the `||` text contract + the external-skill KV contract (`parse_kv_contract`)

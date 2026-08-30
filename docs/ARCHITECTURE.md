@@ -5204,3 +5204,28 @@ requirement -- regardless of what either project's ADVISORY wording says or how 
 property) aggregates it the same fraction-not-percentage way `FixAccountReport.rejection_rate`
 already does, reading a pre-§3.51 log row's absent `by_disposition` key as an all-zero contribution
 rather than raising.
+
+**Correction, found by direct source comparison rather than by either side's own commit message.**
+§3.51's first landing split a shared path (a MUST_FIX and an ADVISORY finding both sitting in one
+file) across BOTH buckets -- a line naming that path counted as `fixed`/`not_fixed` evidence for
+each independently. `target-dev-plugins`' own `by_disposition()` (`102f844`) never did this: it
+classifies each account line into EXACTLY ONE of `must_fix`/`advisory`/`unclassified`, MUST_FIX
+winning a collision -- its own reasoning, quoted directly: "blocking dominates, and the alternative
+would let an advisory in the same file mask a declined blocking finding." Read the other way: this
+project's original double-counting could let a `fixed:` line that only ever addressed the ADVISORY
+nit at a shared path also credit the MUST_FIX finding sitting in the same file as resolved, which it
+was never shown to be. Concretely worse than the mild double-counting this looks like at a glance --
+it can manufacture a false MUST_FIX "fixed" credit, not just inflate a count.
+
+`_classify_lines()` now performs the identical exclusive classification `target-dev-plugins` already
+had, MUST_FIX-priority included; `_bucket()` takes the already-classified line list instead of
+re-deriving membership from `findings` directly. `by_disposition` gained a third `"unclassified"`
+bucket for the same reason `target-dev-plugins`'s does -- a path naming neither population is
+`extra_paths`' own per-line mirror (that field already named the paths; this bucket carries their
+`fixed`/`not_fixed` counts, no `unaccounted`/`reason_missing` since no finding list backs it).
+`cycles_query.FixAccountReport.by_disposition` picked up the same third key.
+
+This is also the closing half of the answer to "does fixing only the priority rule make the two
+projects consistent" -- it does not, on its own: `target-dev-plugins` also carries the third
+`unclassified` bucket this project's `extra_paths`-only shape lacked, and both had to move together
+for `by_disposition`'s actual field shape, not just its counting rule, to match end to end.

@@ -227,13 +227,46 @@ def parse(text: str) -> ParsedAccount:
     return ParsedAccount(lines=lines, counters=counters)
 
 
-def _bucket(findings: list[Finding], lines: list[AccountLine], *, require_reason: bool) -> dict:
+def _classify_lines(
+    lines: list[AccountLine], must_fix_paths: set[str], advisory_paths: set[str],
+) -> dict[str, list[AccountLine]]:
+    """Exclusive per-line classification into `"must_fix"`/`"advisory"`/
+    `"unclassified"` -- never more than one bucket for the same line.
+
+    A path carrying BOTH a MUST_FIX and an ADVISORY finding classifies as
+    `"must_fix"`, not both. Splitting a single ambiguous line across two
+    buckets (an earlier version of this function did) pollutes the very
+    separation `by_disposition` exists to provide: a genuinely blocking
+    decline could inflate the ADVISORY bucket's numbers with an event
+    that was never really an advisory one. Ported from `target-dev-plugins`'
+    own `by_disposition()` (`102f844`), which classifies the same way for
+    the same stated reason: "blocking dominates, and the alternative
+    would let an advisory in the same file mask a declined blocking
+    finding."
+
+    `"unclassified"` -- a path naming neither -- is `extra_paths`'
+    per-line mirror: that field names the PATHS, this bucket carries
+    their fixed/not_fixed counts, the same two views `target-dev-plugins`
+    keeps of the identical set (its own `unclassified` bucket, this
+    project's own `extra_paths`).
+    """
+    buckets: dict[str, list[AccountLine]] = {"must_fix": [], "advisory": [], "unclassified": []}
+    for ln in lines:
+        if any(p in must_fix_paths for p in ln.paths):
+            buckets["must_fix"].append(ln)
+        elif any(p in advisory_paths for p in ln.paths):
+            buckets["advisory"].append(ln)
+        else:
+            buckets["unclassified"].append(ln)
+    return buckets
+
+
+def _bucket(bucket_lines: list[AccountLine], findings: list[Finding], *, require_reason: bool) -> dict:
     """One disposition's own subset of the account -- `reconcile()`'s
-    `by_disposition.must_fix`/`by_disposition.advisory`. A line is counted
-    into a bucket by which finding(s) it matches, same PATH-only rule as
-    the top-level tally (`_matches()`'s own docstring); a line whose path
-    is shared by a MUST_FIX and an ADVISORY finding counts in both, the
-    same ambiguity the top level already tolerates.
+    `by_disposition.must_fix`/`by_disposition.advisory`. `bucket_lines`
+    is already exclusively classified (`_classify_lines()`) -- a
+    MUST_FIX/ADVISORY path collision was already resolved to MUST_FIX
+    there, never split across both buckets here.
 
     `require_reason` -- only MUST_FIX's `not fixed:` demands a `-- <why>`
     (`fix_task()`'s own accounting instruction); ADVISORY's does not
@@ -242,8 +275,7 @@ def _bucket(findings: list[Finding], lines: list[AccountLine], *, require_reason
     omitted from the ADVISORY bucket entirely rather than reported as a
     miss against a rule that was never asked of it.
     """
-    bucket_lines = [ln for ln in lines if any(_matches(ln, f) for f in findings)]
-    accounted = {f.key() for f in findings for ln in lines if _matches(ln, f)}
+    accounted = {f.key() for f in findings for ln in bucket_lines if _matches(ln, f)}
     result = {
         "fixed": sum(1 for ln in bucket_lines if ln.outcome == "fixed"),
         "not_fixed": sum(1 for ln in bucket_lines if ln.outcome == "not_fixed"),
@@ -319,6 +351,8 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
     all_findings = findings + advisory
     accounted = {f.key() for f in all_findings for ln in lines if _matches(ln, f)}
     finding_paths = {f.path for f in all_findings}
+    classified = _classify_lines(lines, {f.path for f in findings}, {f.path for f in advisory})
+    must_fix_bucket = _bucket(classified["must_fix"], findings, require_reason=True)
     return {
         "population": "mixed" if advisory else "must_fix",
         # Summary-block counts this dispatch wrote where a location
@@ -334,13 +368,22 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
         "not_fixed_reasons": [ln.reason for ln in lines if ln.outcome == "not_fixed" and ln.reason],
         # MUST_FIX only -- see `_bucket()`'s own docstring on why ADVISORY's
         # `not fixed:` is never held to the same `-- <why>` demand.
-        "reason_missing": _bucket(findings, lines, require_reason=True)["reason_missing"],
+        "reason_missing": must_fix_bucket["reason_missing"],
         "prior_related": sum(1 for ln in lines if ln.prior_verdict == "related"),
         "prior_unrelated": sum(1 for ln in lines if ln.prior_verdict == "unrelated"),
         "unaccounted": sorted({f.key() for f in all_findings} - accounted),
         "by_disposition": {
-            "must_fix": _bucket(findings, lines, require_reason=True),
-            "advisory": _bucket(advisory, lines, require_reason=False),
+            "must_fix": must_fix_bucket,
+            "advisory": _bucket(classified["advisory"], advisory, require_reason=False),
+            # No `findings` population backs this one (a path naming
+            # neither list), so no `unaccounted`/`reason_missing` --
+            # `extra_paths` above already names the paths themselves;
+            # this is that same set's fixed/not_fixed counts, the two
+            # views `target-dev-plugins` keeps of it too.
+            "unclassified": {
+                "fixed": sum(1 for ln in classified["unclassified"] if ln.outcome == "fixed"),
+                "not_fixed": sum(1 for ln in classified["unclassified"] if ln.outcome == "not_fixed"),
+            },
         },
     }
 

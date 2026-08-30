@@ -318,6 +318,10 @@ class FixAccountReport:
     dispatches: int = 0
     by_disposition: dict = field(default_factory=lambda: {
         "must_fix": _DispositionTotals(), "advisory": _DispositionTotals(),
+        # A path naming neither population (`extra_paths`' per-line
+        # mirror) -- no `unaccounted`/`reason_missing` ever land here,
+        # since no finding list backs it.
+        "unclassified": _DispositionTotals(),
     })
     # How each dispatch answered the instruction, which `unaccounted`
     # alone flattens. A dispatch that wrote a summary block instead of
@@ -403,7 +407,7 @@ def fix_accounts(workdir: str | Path) -> FixAccountReport:
         # -- `.get(name, {})` reads that the same way `_bucket()`'s own
         # empty-findings case does: zero contribution, never a KeyError.
         by_disp = acct.get("by_disposition") or {}
-        for name in ("must_fix", "advisory"):
+        for name in ("must_fix", "advisory", "unclassified"):
             bucket = by_disp.get(name) or {}
             totals = out.by_disposition[name]
             totals.fixed += bucket.get("fixed", 0)

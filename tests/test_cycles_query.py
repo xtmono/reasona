@@ -204,6 +204,23 @@ def test_fix_accounts_aggregates_by_disposition_across_dispatches(tmp_path):
     assert "advisory accounted: fixed=2 not fixed=2 (50%)  never mentioned=1" in cycles_query.render(tmp_path)
 
 
+def test_fix_accounts_aggregates_the_unclassified_bucket_too(tmp_path):
+    """A path naming neither MUST_FIX nor ADVISORY -- `extra_paths`' own
+    per-line mirror, `fix_account._classify_lines()`'s third bucket."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {
+        "fixed": 1, "not_fixed": 0, "unaccounted": [],
+        "by_disposition": {
+            "must_fix": {"fixed": 1, "not_fixed": 0, "unaccounted": [], "reason_missing": 0},
+            "advisory": {"fixed": 0, "not_fixed": 0, "unaccounted": []},
+            "unclassified": {"fixed": 1, "not_fixed": 1},
+        },
+    })
+
+    r = cycles_query.fix_accounts(tmp_path)
+    assert (r.by_disposition["unclassified"].fixed, r.by_disposition["unclassified"].not_fixed) == (1, 1)
+
+
 def test_fix_accounts_by_disposition_defaults_to_zero_without_the_field(tmp_path):
     """A row written before §3.51 (no `by_disposition` key at all) must not
     raise -- every dispatch this project has ever recorded predates it."""

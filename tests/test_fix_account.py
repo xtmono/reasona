@@ -276,3 +276,35 @@ def test_omitting_advisory_entirely_keeps_the_pre_351_shape():
     acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()])
     assert acct["population"] == "must_fix"
     assert acct["by_disposition"]["advisory"] == {"fixed": 0, "not_fixed": 0, "unaccounted": []}
+
+
+# --- a shared path resolves to MUST_FIX, never both -----------------------
+
+def test_a_path_shared_by_must_fix_and_advisory_counts_only_in_must_fix():
+    """Ported from `target-dev-plugins`' own `by_disposition()` (`102f844`):
+    splitting one ambiguous line across both buckets would let an
+    ADVISORY item's "fixed" claim also credit a MUST_FIX finding at the
+    same path it never actually addressed -- blocking dominates instead,
+    the conservative reading of an inherently ambiguous signal."""
+    same_path = "src/shared.rs"
+    mf = _finding(path=same_path)
+    adv = _advisory(path=same_path)
+    acct = fix_account.summarize(f"fixed: {same_path}\n", [mf], advisory=[adv])
+    assert acct["by_disposition"]["must_fix"]["fixed"] == 1
+    assert acct["by_disposition"]["advisory"]["fixed"] == 0
+    # The MUST_FIX finding is accounted for; the ADVISORY one at the same
+    # path is NOT -- the line was given wholly to must_fix, not split.
+    assert acct["by_disposition"]["advisory"]["unaccounted"] == [adv.key()]
+
+
+def test_a_line_naming_neither_populations_bucket_is_unclassified():
+    acct = fix_account.summarize(
+        "fixed: src/a.rs\nfixed: src/sibling_edit.rs\n", [_finding()], advisory=[_advisory()],
+    )
+    assert acct["by_disposition"]["unclassified"] == {"fixed": 1, "not_fixed": 0}
+    assert acct["extra_paths"] == ["src/sibling_edit.rs"]  # the same set, as path names
+
+
+def test_unclassified_bucket_is_all_zero_when_nothing_is_unclassified():
+    acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()])
+    assert acct["by_disposition"]["unclassified"] == {"fixed": 0, "not_fixed": 0}

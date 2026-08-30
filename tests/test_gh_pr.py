@@ -1509,6 +1509,64 @@ def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):
     assert result.issue_num == 99
 
 
+def test_run_gh_pr_reuses_a_known_issue_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
+    """target-repo: a known issue/PR recorded under the
+    unit's own disposable worktree (`workdir`) is invisible to every OTHER
+    caller in this project, which reads/writes the ledger against the
+    top-level repo (`repo_workdir`) -- `orchestrate.py`'s own resume-merge
+    check is one such reader. Recording under `workdir` here (as this
+    function used to) meant a resumed run could never find its own earlier
+    issue/PR, and re-dispatched review/scan from scratch on every restart
+    even with an already-open, mergeable PR."""
+    from reasona import ledger
+
+    repo = tmp_path / "top-level-repo"
+    ledger.mark_issue_created(repo, "plan", "pr-1", 99)
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "create"]:
+            pytest.fail("must not create a second issue -- one is already known")
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", _clean_pr_body(99)), ""
+        if cmd[:3] == ["git", "branch", "-m"]:
+            return 0, "", ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name="plan")
+    assert result.issue_num == 99
+
+
+def test_run_gh_pr_persists_issue_and_pr_ledger_entries_to_repo_workdir(tmp_path, monkeypatch):
+    """The write side of the same gap: a freshly created issue/PR must be
+    recorded where `orchestrate.py`'s resume-merge check will actually look
+    -- the top-level repo -- not the unit's own worktree, which
+    `worktree.remove_unit_worktree()` deletes outright on a successful
+    merge and which a fresh `--from-pr` invocation may not even reuse."""
+    from reasona import ledger
+
+    repo = tmp_path / "top-level-repo"
+    _stub_shell(monkeypatch)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name="plan")
+    assert result.passed
+    assert ledger.known_issue_number(repo, "plan", "pr-1") == result.issue_num
+    assert ledger.known_pr_url(repo, "plan", "pr-1") == "https://github.com/o/r/pull/7"
+    assert ledger.known_issue_number(tmp_path, "plan", "pr-1") is None
+    assert ledger.known_pr_url(tmp_path, "plan", "pr-1") is None
+
+
 def test_run_gh_pr_blocks_when_issue_creation_fails(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "gh: not authenticated"))
     result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)

@@ -1278,7 +1278,7 @@ def run_gh_pr(
             title = llm_title
 
     issue_meta_reason: str | None = None
-    known_issue = ledger.known_issue_number(workdir, plan_name, stage_name) if plan_name else None
+    known_issue = ledger.known_issue_number(log_workdir, plan_name, stage_name) if plan_name else None
     if known_issue is not None:
         issue_num = known_issue
     else:
@@ -1288,7 +1288,7 @@ def run_gh_pr(
         if issue_num is None:
             return GhPrResult(passed=False, reason=issue_reason)
         if plan_name:
-            ledger.mark_issue_created(workdir, plan_name, stage_name, issue_num)
+            ledger.mark_issue_created(log_workdir, plan_name, stage_name, issue_num)
 
         # Detect against the issue's ACTUAL state (`gh issue view`), not the
         # local `issue_title`/`issue_body` strings just handed to
@@ -1344,14 +1344,14 @@ def run_gh_pr(
             issue_num=issue_num, branch=branch,
         )
 
-    known_pr_url = ledger.known_pr_url(workdir, plan_name, stage_name) if plan_name else None
+    known_pr_url = ledger.known_pr_url(log_workdir, plan_name, stage_name) if plan_name else None
     url, pr_reason = final_phase.create_pr(
         workdir, title=title, body=body, head=branch, base=base_branch, known_pr_url=known_pr_url,
     )
     if url is None:
         return GhPrResult(passed=False, reason=pr_reason, issue_num=issue_num, branch=branch)
     if plan_name:
-        ledger.mark_pr_created(workdir, plan_name, stage_name, url)
+        ledger.mark_pr_created(log_workdir, plan_name, stage_name, url)
 
     pr_num_match = re.search(r"/pull/(\d+)\s*$", url)
     pr_num = int(pr_num_match.group(1)) if pr_num_match else None

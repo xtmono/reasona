@@ -81,10 +81,14 @@ CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
 # there would be indistinguishable from not wiring it at all. 3 is the
 # value `CONVERGENCE_WINDOW` itself carried before it was widened, and the
 # widening's reason -- leaving an escalated fix room to show a trend -- has
-# little force in a stage whose only available escalation trigger is
+# little force in a stage whose only cross-cycle escalation trigger is
 # `observed_recurrence` (the audit is a single role, so no
 # cross_reviewer_convergence, and it routes no recheck, so no
-# scope_exceeded). Two of five cycles still remain after it can first fire.
+# scope_exceeded) -- `diverging` (the fourth trigger,
+# `RecurrenceTracker.escalation_decision()`'s own docstring) is available
+# here too, but only fires once this same window has already run out, so
+# it cannot shorten the window's own case for staying narrow. Two of five
+# cycles still remain after `observed_recurrence` can first fire.
 FINAL_CONVERGENCE_WINDOW = DEFAULT_LIMITS["final_convergence_window"]
 
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first
@@ -313,6 +317,7 @@ class RecurrenceTracker:
         self, must_fix: list[Finding], *,
         convergent_keys: set[str] | None = None,
         route_full: bool = False,
+        diverging: bool = False,
         max_escalations: int = MAX_ESCALATIONS,
     ) -> tuple[str, str | None]:
         """`("proceed"|"escalate"|"fail", trigger)` -- a whole-cycle decision,
@@ -321,9 +326,9 @@ class RecurrenceTracker:
         `MAX_ESCALATIONS` (see that constant's own comment) -- this project
         now allows up to `MAX_ESCALATIONS`, the source still allows one.
 
-        The three triggers, highest priority first (worker.md ->
-        *Deterministic dev escalation*), all OBSERVED signals, never a
-        reviewer's own severity label:
+        The four triggers, highest priority first (worker.md ->
+        *Deterministic dev escalation*, plus this project's own fourth),
+        all OBSERVED signals, never a reviewer's own severity label:
 
         1. `cross_reviewer_convergence` -- >=2 independently dispatched
            reviewers flagged the same key THIS cycle
@@ -333,17 +338,39 @@ class RecurrenceTracker:
            (`record_cycle()` above).
         3. `scope_exceeded` -- the recheck route came back FULL, so the
            last fix's diff spilled outside the files its findings named.
+        4. `diverging` -- `ConvergenceTracker.diverging()` fired: no net
+           reduction in MUST_FIX count over the window, EVEN THOUGH the
+           first three triggers all stayed quiet the whole time. Lowest
+           priority because it is the weakest, least specific of the four
+           -- a real incident (target-repo) is exactly the
+           gap this closes: three `final_audit` rounds each raised a
+           DIFFERENT MUST_FIX key (so `observed_recurrence` never fired --
+           no key ever survived to a second cycle), the stage runs one
+           reviewer (so `cross_reviewer_convergence` never applies), and it
+           runs no recheck routing (so `scope_exceeded` never applies
+           either) -- `evaluate()` used to route `diverging` straight to
+           `"fail"`, BYPASSING escalation entirely, so a PR failing in
+           exactly this pattern never got the stronger model OR the
+           widened `role_prompt.fix_task(broaden_sweep=True)` sweep any
+           other trigger's escalation already earns.
 
         Once the PR's `MAX_ESCALATIONS` escalations are all spent, a key
-        that survives the last escalated fix is stop-the-world (`"fail"`),
-        never a further escalation; anything else simply proceeds with an
-        ordinary fix.
+        that survives the last escalated fix, or a `diverging` window with
+        no other exhausted trigger to explain it, is stop-the-world
+        (`"fail"`), never a further escalation; anything else simply
+        proceeds with an ordinary fix. `recurring` is checked first in that
+        exhausted-budget fail, matching `evaluate()`'s own stated priority:
+        its reason is the more specific of the two when both apply.
         """
         current = {f.key() for f in must_fix}
         recurring = {k for k in current if self.survived.get(k, 0) >= 1}
 
         if self.escalation_count >= max_escalations:
-            return ("fail", None) if recurring else ("proceed", None)
+            if recurring:
+                return "fail", "observed_recurrence"
+            if diverging:
+                return "fail", "diverging"
+            return "proceed", None
         if convergent_keys and (convergent_keys & current):
             self.escalation_count += 1
             return "escalate", "cross_reviewer_convergence"
@@ -353,6 +380,9 @@ class RecurrenceTracker:
         if route_full:
             self.escalation_count += 1
             return "escalate", "scope_exceeded"
+        if diverging:
+            self.escalation_count += 1
+            return "escalate", "diverging"
         return "proceed", None
 
     def to_dict(self) -> dict:
@@ -487,13 +517,17 @@ class GateDecision:
     action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "abort"
     reason: str
     escalated_model: str | None = None
-    # Which of worker.md's three deterministic triggers produced an
-    # escalation -- `cross_reviewer_convergence` | `observed_recurrence` |
-    # `scope_exceeded`, None when nothing escalated. dev-ralf's result block
-    # requires this (`cycle_gate.ESCALATION_TRIGGERS`, validated by its
-    # `check_v2`); reasona records it through `cycles_log.record_decision`
-    # so an escalation is attributable after the fact rather than only
-    # visible as a model swap.
+    # Which trigger produced an escalation -- worker.md's three
+    # (`cross_reviewer_convergence` | `observed_recurrence` |
+    # `scope_exceeded`) plus this project's own fourth, `diverging`
+    # (`RecurrenceTracker.escalation_decision()`'s own docstring), None
+    # when nothing escalated. dev-ralf's result block requires the first
+    # three (`cycle_gate.ESCALATION_TRIGGERS`, validated by its `check_v2`)
+    # -- `diverging` has no dev-ralf counterpart, since worker.md's own
+    # `ConvergenceTracker` equivalent routes straight to a stop-the-world
+    # fail with no escalation step. reasona records whichever trigger
+    # fired through `cycles_log.record_decision` so an escalation is
+    # attributable after the fact rather than only visible as a model swap.
     escalation_trigger: str | None = None
     # The inputs `escalation_decision()` weighed, for a FIX_REQUIRED cycle
     # only (`None` on every other gate -- there is no recurrence input to
@@ -520,11 +554,14 @@ def evaluate(
 
     `convergence` is optional so existing callers keep their exact
     behaviour; when supplied, it adds the non-convergence exit described in
-    `ConvergenceTracker` -- a PR that stops improving fails at
-    `convergence_window` cycles instead of at the stage cap.
+    `ConvergenceTracker` -- a PR that stops improving no longer fails
+    outright at `convergence_window` cycles, it ESCALATES there instead
+    (this module's own fourth trigger, `diverging`), falling through to a
+    stage-cap fail only once escalations are exhausted too. See
+    `RecurrenceTracker.escalation_decision()`'s own docstring for why.
 
-    `convergent_keys` and `route_full` are two of worker.md's three
-    escalation triggers, passed separately rather than pre-unioned so
+    `convergent_keys` and `route_full` are two of worker.md's original
+    three escalation triggers, passed separately rather than pre-unioned so
     `RecurrenceTracker.escalation_decision()` can apply dev-ralf's own
     PRIORITY ORDER and name which one fired: `convergent_keys` is
     `cross_reviewer_convergence` (`finding_adapter.convergent_keys()` --
@@ -532,6 +569,10 @@ def evaluate(
     cycle), `route_full` is `scope_exceeded` (this cycle's
     `recheck_route()` came back FULL after an actual prior fix). The third,
     `observed_recurrence`, comes from the tracker's own `survived` counts.
+    The fourth, `diverging`, is derived from `convergence` right inside
+    this function rather than taken as a caller-supplied parameter -- a
+    caller that already passes `convergence` gets the trigger for free,
+    with no second argument to keep in sync with it.
 
     `dev_model`, when given, is compared against `escalation_model`
     verbatim (worker.md: "compare `escalation_from` and `escalation_to`
@@ -611,33 +652,39 @@ def evaluate(
     # (2026-08-29) and could not settle, after the fact, whether its own
     # trigger was broken or simply had nothing to report.
     current_keys = {f.key() for f in result.must_fix}
+    # The exit recurrence structurally cannot reach on its own: findings
+    # that keep changing identity every cycle never accumulate a survival
+    # count. Computed here, fed into `escalation_decision()` below as its
+    # fourth (lowest-priority) trigger rather than checked as a separate
+    # unconditional fail -- see that method's own docstring on the
+    # incident this closes.
+    diverging = convergence is not None and convergence.diverging(convergence_window)
     evidence = {
         "must_fix_keys": len(current_keys),
         "recurring_keys": sorted(k for k in current_keys if recurrence.survived.get(k, 0) >= 1),
         "convergent_keys": sorted((convergent_keys or set()) & current_keys),
         "route_full": route_full,
+        "diverging": diverging,
         "escalations_spent": recurrence.escalation_count,
     }
 
     action, trigger = recurrence.escalation_decision(
         result.must_fix, convergent_keys=convergent_keys, route_full=route_full,
-        max_escalations=max_escalations,
+        diverging=diverging, max_escalations=max_escalations,
     )
     if action == "fail":
+        if trigger == "diverging":
+            return GateDecision(
+                "fail",
+                f"no net reduction in MUST_FIX over {convergence_window} cycles "
+                f"(counts: {convergence.counts[-convergence_window:]}) -- not converging, "
+                f"and {max_escalations} escalated fix(es) already spent",
+                escalation_trigger=trigger,
+                evidence=evidence,
+            )
         return GateDecision(
             "fail",
             f"MUST_FIX key survived {max_escalations} escalated fix(es) -- stop-the-world",
-            evidence=evidence,
-        )
-
-    # The exit recurrence structurally cannot reach: findings that keep
-    # changing identity never accumulate a survival count, so without this
-    # the stage would run to its full cap.
-    if convergence is not None and convergence.diverging(convergence_window):
-        return GateDecision(
-            "fail",
-            f"no net reduction in MUST_FIX over {convergence_window} cycles "
-            f"(counts: {convergence.counts[-convergence_window:]}) -- not converging",
             evidence=evidence,
         )
 

@@ -5272,3 +5272,48 @@ matches a finding's contract exactly: same pattern, same failure mode; anything 
 passing -- an unrelated bug, a style nit, a refactor opportunity -- stays untouched, exactly as
 it would on a narrow-scope cycle. The narrow-scope cycle needed no equivalent line: its own
 scope note (`_pr_unit_context_block()`'s manifest-files block) already does this work for it.
+
+## 3.53 `diverging` becomes a fourth escalation trigger, not a bypass around all three
+
+§3.52's `broaden_sweep` is keyed on `escalated_model is not None` -- the exact PR-7 cycle it was
+built to fix, though, turned out never to have been escalated at all. `cycles.jsonl` for
+`target-repo`'s `final` stage shows `escalated_model=None` on every one of its
+recorded rows, including the last `final_audit` cycle right before the run's own "not converging"
+fail. Cross-checked against `cycle_gate.evaluate()`: `ConvergenceTracker.diverging()` reaching its
+window used to route straight to `GateDecision("fail", ...)`, entirely bypassing
+`RecurrenceTracker.escalation_decision()` and its three triggers -- `diverging` was never itself
+one of them. §3.52 alone therefore could not have prevented the exact incident it names: three
+rounds each raising a DIFFERENT MUST_FIX key never gives `observed_recurrence` a repeated key to
+fire on, a single-role stage never gives `cross_reviewer_convergence` a second reviewer to agree
+with it, and a stage running no recheck routing never gives `scope_exceeded` a FULL route to
+observe -- `diverging` was this pattern's only possible signal, and it had no escalation step of
+its own.
+
+`RecurrenceTracker.escalation_decision()` gained a fourth, lowest-priority trigger, `diverging`,
+computed by `evaluate()` from its own `convergence` argument (`convergence.diverging(
+convergence_window)`) rather than taken as a new caller-supplied parameter -- every existing
+caller that already passes `convergence` gets the trigger for free. Priority order stays
+`cross_reviewer_convergence` > `observed_recurrence` > `scope_exceeded` > `diverging`: the first
+three are each a positive, specific observation (two independent parties agreeing, or one
+survived symptom); `diverging` is the weakest and most general of the four -- "nothing else fired,
+but the count still isn't dropping" -- and is checked last for exactly that reason. Once
+`MAX_ESCALATIONS` escalations are already spent, a `diverging` window with no `recurring` key to
+explain it (checked first, matching `evaluate()`'s existing "more specific reason wins" rule) is
+what finally fails the PR -- the standalone unconditional fail block `evaluate()` used to run
+right after `escalation_decision()` is gone; that fail path now lives entirely inside
+`escalation_decision()`'s own exhausted-budget branch.
+
+Net effect: a PR in the PR-7 pattern (a fresh MUST_FIX key every cycle, count never shrinking) now
+gets `MAX_ESCALATIONS` escalated, `broaden_sweep=True` attempts -- stronger model AND repo-wide
+sibling search -- before the stage gives up on it, instead of failing at the very cycle a wider
+search might have found the actual remaining defects. `FINAL_CONVERGENCE_WINDOW` (3) plus
+`MAX_ESCALATIONS` (2) lands the eventual `diverging` fail on cycle 5, still one cycle short of
+`MAX_FINAL_CYCLES` (5) rather than past it -- confirmed by
+`tests/test_final_phase.py::test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence`,
+which now runs 5 cycles (window + escalations) before failing, `budget.final_cycles` still below
+the stage cap when it does. No cushion is left for a stage carrying a narrower window relative to
+its own cap than `FINAL_CONVERGENCE_WINDOW`/`MAX_FINAL_CYCLES` already is -- a future limits change
+that widens `convergence_window` or `escalations` without a matching stage-cap increase would let
+the budget-exhausted exit fire first instead, silencing the more diagnostic "not converging"
+reason. Not tightened here since no such gap exists at today's defaults; worth checking again the
+next time `dev-limits:` changes either number.

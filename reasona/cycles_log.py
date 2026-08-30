@@ -245,12 +245,13 @@ def record_decision(
             "action": action,
             "reason": reason,
             "escalated_model": escalated_model,
-            # WHICH of worker.md's three deterministic triggers escalated
+            # WHICH deterministic trigger escalated -- worker.md's three
             # (`cross_reviewer_convergence` | `observed_recurrence` |
-            # `scope_exceeded`), None when nothing did. `escalated_model`
-            # alone says only THAT a swap happened -- attribution needs the
-            # signal, which is exactly what a later budget-shape review is
-            # trying to weigh.
+            # `scope_exceeded`) plus this project's own fourth, `diverging`
+            # (`cycle_gate.RecurrenceTracker.escalation_decision()`), None
+            # when nothing did. `escalated_model` alone says only THAT a
+            # swap happened -- attribution needs the signal, which is
+            # exactly what a later budget-shape review is trying to weigh.
             "escalation_trigger": escalation_trigger,
             # The keys the escalation decision actually compared
             # (`cycle_gate.GateDecision.evidence`), `None` outside a

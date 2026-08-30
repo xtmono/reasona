@@ -176,17 +176,50 @@ def test_cross_reviewer_convergence_escalates_on_the_very_first_sighting():
     assert d1.escalation_trigger == "cross_reviewer_convergence"
 
 
-def test_scope_exceeded_is_the_lowest_priority_trigger():
+def test_scope_exceeded_outranks_diverging():
     """`finding_merge.escalation_decision`'s order is convergence >
-    recurrence > scope_exceeded, and it names exactly one."""
+    recurrence > scope_exceeded; this project's own fourth trigger,
+    `diverging`, sits below all three -- it names exactly one."""
     tracker = RecurrenceTracker()
     f = _mf()
     budget = FixBudget()
+    convergence = ConvergenceTracker()
+    convergence.record(1)
+    convergence.record(1)
+    convergence.record(1)  # would also satisfy `diverging` on its own
 
     tracker.record_cycle([f])
-    d = evaluate(_result_with([f]), budget, "review", tracker, 0, route_full=True)
+    d = evaluate(
+        _result_with([f]), budget, "review", tracker, 0, route_full=True,
+        convergence=convergence, convergence_window=3,
+    )
     assert d.action == "spawn_fix_escalated"
     assert d.escalation_trigger == "scope_exceeded"
+
+
+def test_diverging_escalates_instead_of_failing_outright():
+    """The gap a real incident (target-repo) exposed: three
+    `final_audit` rounds each raised a DIFFERENT MUST_FIX key, so
+    `observed_recurrence` never fired, the stage runs one reviewer so
+    `cross_reviewer_convergence` never applies, and it runs no recheck
+    routing so `scope_exceeded` never applies either -- `diverging` used to
+    be the only trigger with no escalation step of its own, going straight
+    to a stop-the-world fail with no stronger model and no widened sweep
+    ever offered first."""
+    tracker = RecurrenceTracker()
+    convergence = ConvergenceTracker()
+    budget = FixBudget()
+
+    for count, desc in [(1, "a"), (1, "b"), (2, "c")]:  # counts: [1, 1, 2] -- PR-7's own numbers
+        findings = [_mf(path=f"{desc}{i}.rs", desc=f"{desc}{i}") for i in range(count)]
+        tracker.record_cycle(findings)
+        d = evaluate(
+            _result_with(findings), budget, "review", tracker, 0,
+            convergence=convergence, convergence_window=3,
+        )
+    assert d.action == "spawn_fix_escalated"
+    assert d.escalated_model is not None
+    assert d.escalation_trigger == "diverging"
 
 
 def test_convergence_outranks_recurrence_and_scope():
@@ -265,6 +298,7 @@ def test_a_quiet_trigger_records_the_keys_it_compared():
         "recurring_keys": [],
         "convergent_keys": [],
         "route_full": False,
+        "diverging": False,
         "escalations_spent": 0,
     }
 
@@ -544,16 +578,23 @@ def test_evaluate_honors_a_limits_override_for_budget_and_inconclusive():
 
 
 def test_evaluate_honors_a_limits_override_for_convergence_window_when_unset():
+    """`diverging` now escalates before it fails (§3.53) -- a shared
+    `RecurrenceTracker` across iterations, so its `escalation_count`
+    actually accumulates towards `max_escalations` (2, the default), is
+    needed to reach the eventual fail this test checks for."""
     convergence = ConvergenceTracker()
     budget = FixBudget()
-    for count in [3, 3, 3]:
+    recurrence = RecurrenceTracker()
+    d = None
+    for count in [3, 3, 3, 3, 3]:
         d = evaluate(
             _result_with([_mf(desc=str(i)) for i in range(count)]), budget, "review",
-            RecurrenceTracker(), 0, convergence=convergence,
+            recurrence, 0, convergence=convergence,
             limits={"convergence_window": 3},
         )
     assert d.action == "fail"
     assert "not converging" in d.reason
+    assert d.escalation_trigger == "diverging"
 
 
 def test_an_explicit_convergence_window_argument_still_wins_over_limits():

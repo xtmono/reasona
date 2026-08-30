@@ -6,6 +6,7 @@ import pytest
 from reasona import final_phase, gh_pr, gh_review
 from reasona.cycle_gate import (
     FINAL_CONVERGENCE_WINDOW,
+    MAX_ESCALATIONS,
     MAX_FINAL_CYCLES,
     MAX_FINAL_PHASE_ROUNDS,
     MAX_SHIP_CYCLES,
@@ -246,6 +247,11 @@ def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
     `MAX_FINAL_CYCLES`. The measured shape, too: this repo's final stage
     produced the majority of its cross-cycle repeats while being the only
     stage that passed `evaluate()` no `ConvergenceTracker`.
+
+    §3.53: `diverging` now escalates at the window before it fails, so this
+    audit gets `MAX_ESCALATIONS` further attempts -- under a stronger model
+    and a repo-wide sweep (`role_prompt.fix_task(broaden_sweep=True)`) --
+    before the eventual stop-the-world exit this test still checks for.
     """
     budget = FixBudget()
     seen_cycles = []
@@ -274,7 +280,7 @@ def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
 
     assert passed is False
     assert "not converging" in reason
-    assert max(seen_cycles) == FINAL_CONVERGENCE_WINDOW
+    assert max(seen_cycles) == FINAL_CONVERGENCE_WINDOW + MAX_ESCALATIONS
     assert budget.final_cycles < MAX_FINAL_CYCLES
     assert budget.review_cycles == 0  # the audit spends its OWN stage
 

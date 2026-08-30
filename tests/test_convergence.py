@@ -50,15 +50,17 @@ def test_oscillation_reads_as_no_progress():
 def test_fresh_keys_every_cycle_now_terminate_at_the_window():
     """The hole this closes: every cycle produces DIFFERENT finding keys, so
     RecurrenceTracker returns PROCEED forever and the stage used to run to
-    its full 8-cycle cap."""
-    from reasona.cycle_gate import CONVERGENCE_WINDOW
+    its full 8-cycle cap. `diverging` (§3.53) now ESCALATES at the window
+    rather than failing outright there -- `MAX_ESCALATIONS` more cycles of
+    room to actually recover before the eventual stop-the-world fail."""
+    from reasona.cycle_gate import CONVERGENCE_WINDOW, MAX_ESCALATIONS
 
     budget = FixBudget()
     recurrence = RecurrenceTracker()
     convergence = ConvergenceTracker()
 
     actions = []
-    for cycle in range(1, CONVERGENCE_WINDOW + 2):
+    for cycle in range(1, CONVERGENCE_WINDOW + MAX_ESCALATIONS + 2):
         decision = evaluate(
             _result(2, cycle=cycle), budget, "review", recurrence,
             inconclusive_attempts=0, convergence=convergence,
@@ -66,11 +68,17 @@ def test_fresh_keys_every_cycle_now_terminate_at_the_window():
         actions.append(decision.action)
         if decision.action == "fail":
             assert "not converging" in decision.reason
+            assert decision.escalation_trigger == "diverging"
             break
 
-    assert actions == ["spawn_fix"] * (CONVERGENCE_WINDOW - 1) + ["fail"]
-    # failed at the convergence window, not at the stage cap of 8
-    assert budget.review_cycles == CONVERGENCE_WINDOW - 1
+    assert actions == (
+        ["spawn_fix"] * (CONVERGENCE_WINDOW - 1)
+        + ["spawn_fix_escalated"] * MAX_ESCALATIONS
+        + ["fail"]
+    )
+    # failed at the convergence window plus its escalation room, not at the
+    # stage cap of 8
+    assert budget.review_cycles == CONVERGENCE_WINDOW - 1 + MAX_ESCALATIONS
 
 
 def test_same_key_case_still_reports_the_recurrence_reason():

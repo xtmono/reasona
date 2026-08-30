@@ -940,6 +940,62 @@ def test_final_phase_gives_up_if_it_never_settles(tmp_path, monkeypatch):
     assert len(ship_calls) == MAX_FINAL_PHASE_ROUNDS
 
 
+def test_final_phase_does_not_carry_a_resolved_round_s_findings_into_the_next(tmp_path, rust_dev_prompts, monkeypatch):
+    """target-repo: round 1's `final_audit` finds A, fixes
+    it, and PASSes cleanly -- but `evaluate()` never records a PASS cycle's
+    count, so A's last FIX_REQUIRED cycle stays in the window
+    `run_final_phase()` threads across rounds. Round 2 then finds an
+    UNRELATED B, in each of its first two cycles -- only 2 real cycles of
+    B, never the 3 `diverging()` requires -- and the stale window (A's
+    cycle plus B's two) used to read that as B failing to converge. Each
+    round must judge only its own findings."""
+    state = {"round": 0}
+    # Whether that cycle reports a (single, unrelated-across-rounds)
+    # MUST_FIX or reads clean, per round. Round 3 exists only so the fixed
+    # code's round 2 (one cycle longer than the buggy code's premature
+    # fail) has somewhere to land: a round that fixes nothing (dispatches
+    # == [clean read]) is what ends the outer loop.
+    plan = {1: [True, False], 2: [True, True, False], 3: [False]}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        if cycle == 1:
+            state["round"] += 1
+        has_finding = plan[state["round"]][cycle - 1]
+        if not has_finding:
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        finding = "A" if state["round"] == 1 else "B"
+        text = (
+            f"MUST_FIX:\n- [HIGH] src/{finding}{cycle}.py:1 f{cycle}\n  || contract: c{finding}{cycle}\n"
+            f"  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+        )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+
+    # Matches the real incident: earlier stages had already spent both
+    # escalations before `final` ever started, so a `diverging` trigger
+    # here has no escalate step left to absorb it -- it fails outright the
+    # instant it fires, which is exactly what makes the stale cross-round
+    # window observable rather than merely costing one extra cycle.
+    recurrence = RecurrenceTracker(escalation_count=MAX_ESCALATIONS)
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=recurrence, cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=_fn,
+    )
+    assert status == "passed", reason
+    assert state["round"] == 3
+
+
 # --- git helpers against a real repo ----------------------------------------
 
 def _repo(tmp_path):

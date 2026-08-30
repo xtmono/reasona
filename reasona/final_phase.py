@@ -984,11 +984,6 @@ def run_final_phase(
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
-    # One tracker for the whole phase, not one per round: the `"final"`
-    # stage budget is shared across rounds too (`FixBudget.final_cycles` is
-    # never reset), so a per-round tracker would restart its window while
-    # the cycles it is meant to be counting keep accumulating.
-    audit_convergence = ConvergenceTracker()
     round_ = 0
     final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
     while round_ < final_phase_rounds:
@@ -1021,10 +1016,27 @@ def run_final_phase(
 
         audit_changed = False
         if should_run_final_audit(budget):
+            # A fresh tracker every round, not one shared across the whole
+            # phase: a round is only re-entered after the PREVIOUS round's
+            # own `run_final_audit()` already returned `passed=True` -- i.e.
+            # its findings are gone -- so there is nothing legitimate for a
+            # later round's window to inherit. `FixBudget.final_cycles`
+            # still doesn't reset per round (a real, shared spend cap), but
+            # that is a different axis from "is THIS round's problem
+            # improving", which is all `diverging()` judges. Sharing the
+            # tracker used to answer that question with a stale count from
+            # an already-resolved, unrelated earlier round's last
+            # FIX_REQUIRED cycle -- `evaluate()` returns on PASS/
+            # PASS_WITH_NOTES before ever calling `convergence.record()`,
+            # so a round's own clean finish never overwrote it (target-
+            # repo: round 1 fixed and PASSed on finding
+            # A, round 2's unrelated finding B then read as "still not
+            # converging" after only 2 of its own cycles).
+            round_convergence = ConvergenceTracker()
             passed, audit_reason, audit_dispatches = run_final_audit(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
                 profile=profile, resolved=models, rundir=rundir, budget=budget,
-                recurrence=recurrence, convergence=audit_convergence, base=base,
+                recurrence=recurrence, convergence=round_convergence, base=base,
                 run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
             )
             dispatches.extend(audit_dispatches)

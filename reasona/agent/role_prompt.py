@@ -266,6 +266,14 @@ def fix_task(
     not on every cycle, keeps the common case cheap while giving a stuck
     PR a genuinely different search to run instead of repeating the same
     narrow one.
+
+    A wider SEARCH is not a license for a wider EDIT: `broaden_sweep=True`
+    adds an explicit line restricting the fix itself to occurrences that
+    match a finding's contract exactly -- anything else noticed along the
+    way (an unrelated bug, a style nit, a refactor opportunity) stays
+    untouched, same as on a narrow-scope cycle. Without that line, "search
+    the whole repo" reads as open-ended license the moment the scope is no
+    longer the unit's own files.
     """
     sweep_scope = (
         "every file in this repository"
@@ -278,6 +286,16 @@ def fix_task(
         f"to these contracts, but for each finding's contract also sweep {sweep_scope} for sibling "
         "occurrences of the same pattern and fix them in this same pass — a finding that appears in "
         "two places with the same contract should not require two cycles.",
+        # Only relevant once the search itself is repo-wide: the narrow,
+        # touched-files sweep already bounds what dev can reach, but a
+        # repo-wide search surfaces plenty that is NOT a sibling occurrence
+        # -- this line keeps the wider search from becoming a wider EDIT.
+        *([
+            "The wider search above is only a search: fix an occurrence only when it matches "
+            "a finding's contract exactly, the same pattern in the same failure mode. Anything "
+            "else you notice along the way -- unrelated bugs, style, refactors -- stays "
+            "untouched, exactly as it would on a narrow-scope cycle.",
+        ] if broaden_sweep else []),
         "",
         *_render_findings(findings, prior_context),
         "",

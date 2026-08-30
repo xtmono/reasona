@@ -260,6 +260,15 @@ def test_fix_prompt_broaden_sweep_widens_to_the_whole_repository():
     assert "every file this PR has already touched" not in prompt
 
 
+def test_fix_prompt_broaden_sweep_restricts_the_edit_to_the_matching_pattern():
+    """A wider search is not a license for a wider edit -- only on the
+    broadened cycle does the prompt say so explicitly."""
+    narrow = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    wide = role_prompt.fix_task(pr_title="t", findings=[_finding()], broaden_sweep=True)
+    assert "stays untouched" not in narrow
+    assert "stays untouched" in wide
+
+
 def test_fix_prompt_never_asserts_the_prior_finding_is_the_same_problem():
     """About half of these matches are a new defect at an already-busy
     location. Asserted as a repeat, the note makes the dev re-fix something

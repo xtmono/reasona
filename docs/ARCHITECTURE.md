@@ -5261,3 +5261,14 @@ independent trigger a caller could pass out of step with that decision.
 `final_phase.run_final_audit()`'s own `_run_dev_fix()` call site needed no change -- it already
 threads `escalated_model=decision.escalated_model` through the same shared function, so its fix
 dispatches widen exactly the same way on its own escalated cycles.
+
+**A wider search is not, on its own, a license for a wider edit.** The sibling-occurrence
+instruction already restricts the FIX to "the same pattern," but that phrase read differently
+once the SEARCH scope stopped being the unit's own files -- an unrestricted repo-wide search
+finds plenty that is not a sibling occurrence, and nothing in the sentence stopped an escalated
+dev from treating everything it noticed along the way as fair game. `broaden_sweep=True` now
+adds one further line, present only on the broadened cycle: fix an occurrence only when it
+matches a finding's contract exactly: same pattern, same failure mode; anything else noticed in
+passing -- an unrelated bug, a style nit, a refactor opportunity -- stays untouched, exactly as
+it would on a narrow-scope cycle. The narrow-scope cycle needed no equivalent line: its own
+scope note (`_pr_unit_context_block()`'s manifest-files block) already does this work for it.

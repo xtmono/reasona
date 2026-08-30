@@ -248,6 +248,18 @@ def test_fix_prompt_attaches_the_prior_cycle_note_to_its_own_finding():
     assert notes[0] < fresh_bullet
 
 
+def test_fix_prompt_sweep_defaults_to_this_pr_s_touched_files():
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "every file this PR has already touched" in prompt
+    assert "every file in this repository" not in prompt
+
+
+def test_fix_prompt_broaden_sweep_widens_to_the_whole_repository():
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()], broaden_sweep=True)
+    assert "every file in this repository" in prompt
+    assert "every file this PR has already touched" not in prompt
+
+
 def test_fix_prompt_never_asserts_the_prior_finding_is_the_same_problem():
     """About half of these matches are a new defect at an already-busy
     location. Asserted as a repeat, the note makes the dev re-fix something

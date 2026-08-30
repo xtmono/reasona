@@ -5229,3 +5229,35 @@ This is also the closing half of the answer to "does fixing only the priority ru
 projects consistent" -- it does not, on its own: `target-dev-plugins` also carries the third
 `unclassified` bucket this project's `extra_paths`-only shape lacked, and both had to move together
 for `by_disposition`'s actual field shape, not just its counting rule, to match end to end.
+
+## 3.52 Escalation widens the dev-fix sweep from this PR's files to the whole repo
+
+`role_prompt.fix_task()`'s sibling-occurrence sweep instruction -- "for each finding's contract
+also sweep `<scope>` for sibling occurrences of the same pattern and fix them in this same pass"
+-- named `<scope>` as "every file this PR has already touched (git diff --name-only
+origin/main...HEAD)" unconditionally. That scope is structurally unable to reach a sibling
+occurrence living in a file this PR's own commits never touched: a real PR
+(`target-repo`) sat non-convergent through several `final_audit` rounds because
+the actual remaining defects were duplicate validation logic and stale doc references in files
+outside the PR's own diff -- no number of additional cycles under the narrow scope could ever
+have found them, since the instruction itself excluded the files that held them.
+
+Widening the scope to the whole repository on EVERY cycle would fix that, but at the cost of
+every ordinary, converging PR now asking dev to search and potentially edit files well outside
+the unit's own declared scope on every single fix dispatch -- raising the risk `_pr_unit_context_block()`'s
+own manifest-files scope note exists to bound. Instead, `fix_task()` gained a `broaden_sweep: bool
+= False` parameter: `False` keeps today's narrow, per-PR-touched-files scope; `True` swaps the
+sweep sentence to name "every file in this repository" instead.
+
+`_run_dev_fix()` sets `broaden_sweep=escalated_model is not None` -- the exact same signal that
+already selects the escalated model and the `"backend-escalated"` label, `cycle_gate.
+RecurrenceTracker.escalation_decision()`'s own one-time, logged, bounded escalation. No new
+tracking was needed: escalation already means "the narrow-scope cycles are not converging,"
+which is precisely the condition under which a wider search is worth its extra blast radius. A
+routine, non-escalated cycle is unaffected -- `broaden_sweep` only ever flips to `True` on the
+cycle `cycle_gate.evaluate()` already decided needed a stronger model, never as a separate
+independent trigger a caller could pass out of step with that decision.
+
+`final_phase.run_final_audit()`'s own `_run_dev_fix()` call site needed no change -- it already
+threads `escalated_model=decision.escalated_model` through the same shared function, so its fix
+dispatches widen exactly the same way on its own escalated cycles.

@@ -181,6 +181,7 @@ def fix_task(
     prior_context: dict | None = None,
     advisory=None,
     addendum: str = "",
+    broaden_sweep: bool = False,
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
     as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
@@ -253,14 +254,30 @@ def fix_task(
     item needs no `-- <why>` -- unlike MUST_FIX, an unexplained decline
     here is not a formatting miss, it is exactly what "closing none of
     them is never a failure" already promised.
+
+    `broaden_sweep`, when true, widens the sibling-occurrence sweep below
+    from "every file this PR has already touched" to the whole repository.
+    Set only on an ESCALATED cycle (`cycle_gate.RecurrenceTracker.
+    escalation_decision()` already fired) -- a routine, non-escalated cycle
+    keeps the narrow touched-files sweep so its blast radius stays bounded
+    to files the unit already owns. Escalation is itself the signal that
+    the narrow sweep is not converging (a real PR: `target-repo`, `final_audit` stuck on duplicate logic and stale doc references
+    in files this PR's own commits never touched) -- widening only there,
+    not on every cycle, keeps the common case cheap while giving a stuck
+    PR a genuinely different search to run instead of repeating the same
+    narrow one.
     """
+    sweep_scope = (
+        "every file in this repository"
+        if broaden_sweep
+        else "every file this PR has already touched (git diff --name-only origin/main...HEAD)"
+    )
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
         "this same pass -- every one, not just the most severe. Do not invent new issues unrelated "
-        "to these contracts, but for each finding's contract also sweep every file this PR has "
-        "already touched (git diff --name-only origin/main...HEAD) for sibling occurrences of the "
-        "same pattern and fix them in this same pass — a finding that appears in two places with the "
-        "same contract should not require two cycles.",
+        f"to these contracts, but for each finding's contract also sweep {sweep_scope} for sibling "
+        "occurrences of the same pattern and fix them in this same pass — a finding that appears in "
+        "two places with the same contract should not require two cycles.",
         "",
         *_render_findings(findings, prior_context),
         "",

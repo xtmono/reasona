@@ -830,7 +830,7 @@ def _render_findings(findings) -> list[str]:
 
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
-    advisory=None,
+    advisory=None, broaden_sweep: bool = False,
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -843,10 +843,13 @@ def _build_fix_prompt(
     `advisory`, when given, folds this cycle's non-blocking findings into
     the same dispatch as an optional ask -- see `role_prompt.fix_task()`'s
     own docstring.
+
+    `broaden_sweep` passes straight through to `role_prompt.fix_task()` --
+    see its own docstring for when this should be set.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
-        advisory=advisory,
+        advisory=advisory, broaden_sweep=broaden_sweep,
     )
 
 
@@ -1389,6 +1392,12 @@ def _run_dev_fix(
     first cycle, which is also what a caller with no prior list to hand
     should pass -- the note is context the dev may use, never something a
     downstream step depends on being present.
+
+    `escalated_model is not None` also drives `broaden_sweep`: this is the
+    same one-time, logged escalation `cycle_gate.evaluate()` already
+    decided on, so the repo-wide sibling-occurrence sweep (see
+    `role_prompt.fix_task()`'s own docstring) rides the exact same signal
+    rather than a second, independent one a caller could pass out of sync.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
@@ -1405,7 +1414,7 @@ def _run_dev_fix(
         prompt=_build_fix_prompt(
             pr_title, findings, ci_command=ci_fast_command,
             prior_context=prior_location_context(list(findings), prior_must_fix or []),
-            advisory=advisory,
+            advisory=advisory, broaden_sweep=escalated_model is not None,
         ),
         model=model, rundir=rundir, cycle=cycle,
         files=files,

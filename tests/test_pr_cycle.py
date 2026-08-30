@@ -16,6 +16,7 @@ from reasona.pr_cycle import (
     _manifest_fingerprint,
     _number_reviewer_elements,
     _recurrence_from_progress,
+    _run_dev_fix,
     _session_index_for,
     _warmup_targets,
     resolve_unit_session,
@@ -322,6 +323,44 @@ def test_review_cycle_folds_advisory_findings_into_the_dev_fix_prompt(tmp_path, 
     assert "ADVISORY" in seen_prompts[0]
     assert "src/util.rs" in seen_prompts[0]
     assert "boundary handling is missing" in seen_prompts[0]
+
+
+def test_dev_fix_sweep_stays_narrow_when_not_escalated(tmp_path):
+    findings = parse_text_contract(MUST_FIX_TEXT).must_fix
+    seen_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        seen_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=findings, dev_model=_RESOLVED["dev"],
+        escalated_model=None, rundir=tmp_path / "run", cycle=1, run_role_fn=_fn,
+    )
+    assert "every file this PR has already touched" in seen_prompts[0]
+    assert "every file in this repository" not in seen_prompts[0]
+
+
+def test_dev_fix_sweep_widens_to_the_whole_repository_when_escalated(tmp_path):
+    """Escalation is itself the signal the narrow, touched-files-only sweep
+    is not converging (real incident: target-repo, stuck on
+    duplicate logic in files this PR's own commits never touched) -- so a
+    cycle dispatched with an escalated model asks dev to search wider."""
+    findings = parse_text_contract(MUST_FIX_TEXT).must_fix
+    seen_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        seen_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=findings, dev_model=_RESOLVED["dev"],
+        escalated_model="opus", rundir=tmp_path / "run", cycle=1, run_role_fn=_fn,
+    )
+    assert "every file in this repository" in seen_prompts[0]
+    assert "every file this PR has already touched" not in seen_prompts[0]
 
 
 # --- _manifest_fingerprint / _recurrence_from_progress ------------------------

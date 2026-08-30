@@ -179,6 +179,43 @@ def test_fix_accounts_is_empty_when_no_dispatch_recorded_one(tmp_path):
     assert "fix accounts" not in cycles_query.render(tmp_path)
 
 
+def test_fix_accounts_aggregates_by_disposition_across_dispatches(tmp_path):
+    """§3.51: `by_disposition.advisory` is what makes `by_disposition.
+    must_fix.rejection_rate` comparable across projects, regardless of
+    whether either side's ADVISORY accounting policy changes again."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {
+        "fixed": 3, "not_fixed": 1, "unaccounted": [],
+        "by_disposition": {
+            "must_fix": {"fixed": 3, "not_fixed": 1, "unaccounted": [], "reason_missing": 1},
+            "advisory": {"fixed": 2, "not_fixed": 2, "unaccounted": ["k9"]},
+        },
+    })
+
+    r = cycles_query.fix_accounts(tmp_path)
+    assert r.by_disposition["must_fix"].fixed == 3
+    assert r.by_disposition["must_fix"].not_fixed == 1
+    assert r.by_disposition["must_fix"].reason_missing == 1
+    assert r.by_disposition["must_fix"].rejection_rate == 0.25
+    assert r.by_disposition["advisory"].fixed == 2
+    assert r.by_disposition["advisory"].not_fixed == 2
+    assert r.by_disposition["advisory"].unaccounted == 1
+    assert r.by_disposition["advisory"].rejection_rate == 0.5
+    assert "advisory accounted: fixed=2 not fixed=2 (50%)  never mentioned=1" in cycles_query.render(tmp_path)
+
+
+def test_fix_accounts_by_disposition_defaults_to_zero_without_the_field(tmp_path):
+    """A row written before §3.51 (no `by_disposition` key at all) must not
+    raise -- every dispatch this project has ever recorded predates it."""
+    _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
+    _log_fix(tmp_path, "pr-1", {"fixed": 1, "not_fixed": 0, "unaccounted": []})
+
+    r = cycles_query.fix_accounts(tmp_path)
+    assert r.by_disposition["must_fix"].rejection_rate is None
+    assert r.by_disposition["advisory"].rejection_rate is None
+    assert "advisory accounted" not in cycles_query.render(tmp_path)
+
+
 def test_render_shows_the_prior_note_verdicts_only_when_some_were_stated(tmp_path):
     _log(tmp_path, "pr-1", "reviewer", _f("a.rs", "x", "c1"))
     _log_fix(tmp_path, "pr-1", {"fixed": 1, "not_fixed": 0, "unaccounted": []})

@@ -5155,3 +5155,52 @@ proves the whole shape end to end: cycle 1 dispatches under the original model w
 cycle 2, after the switch, dispatches under the NEW model with a GENUINELY DIFFERENT session id and
 `new_session=True` (not silently reusing cycle 1's id, and not withholding `new_session` just because
 `cycle != 1`); cycle 3, with no further switch, resumes cycle 2's own session normally.
+
+## 3.51 ADVISORY joins the accounting demand, negotiated cross-project
+
+§3.48 folded ADVISORY findings into the fix prompt as a soft, optional ask, and deliberately kept
+them OUT of `fix_account.py`'s `- fixed:`/`- not fixed:` accounting -- the reasoning at the time: a
+silently-dropped MUST_FIX is a real defect worth measuring, a silently-dropped ADVISORY item is the
+expected, unremarkable outcome of an optional ask. `target-dev-plugins` had, from the start, asked its
+own dev to account for both dispositions the same way. §3.48's own text named this open cross-project
+question and left it there.
+
+**What closed it was checking, not guessing.** Neither project had -- or has, after checking --
+direct evidence that accounting for ADVISORY changes what dev actually fixes; the peer message that
+opened this section said so explicitly. What both projects DID agree on, once compared side by side,
+is the risk §3.48 accepted without ever measuring it: a block presented with no accounting demand at
+all can silently go unread exactly the way the ORIGINAL MUST_FIX list did before `fix_account.py`
+existed (§3.44's own PR 2 incident: "dev fixed the single most severe item and never so much as
+mentioned the other two"). Framed only as "optional, never gates," ADVISORY had no equivalent
+forcing function -- and no way to tell, after the fact, whether a quiet block went unread or was
+genuinely triaged and declined.
+
+**The negotiated shape, distinct from a straight adoption of either side.** Two costs were named as
+pulling in different directions: `- fixed:`/`- not fixed:` on every ADVISORY item forces dev to
+actually look at each one (closing the silently-unread risk), but the `-- <why>` reason MUST_FIX
+demands would add real per-cycle prompt/output cost for items that never gate anything. The two costs
+turned out to be separable -- "did dev look at this" and "must dev justify not acting on this" are
+different questions, and only the reviewer-target alignment target-dev-plugins had already rejected
+(rationale.md: "aligning the reviewer target doesn't just change counts, it changes what actually
+gets fixed") forced them together. So: ADVISORY gets the identical per-item `- fixed: <path>` /
+`- not fixed: <path>` shape MUST_FIX already has (`role_prompt.fix_task()`), but `not fixed:` on an
+ADVISORY item needs no `-- <why>` -- an unexplained decline there is not a formatting miss, it is
+exactly what "closing none of them is never a failure" already promised.
+
+**`fix_account.reconcile()`/`summarize()` gained an optional `advisory` parameter and a
+`by_disposition` field, backward-compatible with every existing caller.** Omitted (`advisory=None`),
+the return shape is byte-identical to pre-§3.51 -- `population: "must_fix"`, no ADVISORY bucket
+contribution. Given, the top level becomes `population: "mixed"` (spanning both dispositions, the
+shape `target-dev-plugins` already reports at its own top level) while `by_disposition.must_fix`/
+`by_disposition.advisory` (`_bucket()`) carry the decomposed subsets -- `_bucket()`'s own
+`require_reason` flag is what keeps `reason_missing` MUST_FIX-only, omitted from the ADVISORY bucket
+entirely rather than reported as a miss against a rule ADVISORY was never held to.
+
+**Why this is the pair of numbers that actually closes the original cross-project gap (§3.44/§3.48's
+own "population mismatch" finding).** `by_disposition.must_fix.rejection_rate` on both projects now
+means the identical thing -- the same population, the same accounting shape, the same reason
+requirement -- regardless of what either project's ADVISORY wording says or how it changes later.
+`cycles_query.FixAccountReport.by_disposition` (`_DispositionTotals`, its own `rejection_rate`
+property) aggregates it the same fraction-not-percentage way `FixAccountReport.rejection_rate`
+already does, reading a pre-§3.51 log row's absent `by_disposition` key as an all-zero contribution
+rather than raising.

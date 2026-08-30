@@ -278,6 +278,31 @@ def effective_findings(workdir: str | Path, *, window_days: int = 7) -> dict[str
 
 
 @dataclass
+class _DispositionTotals:
+    """One disposition's own subset of `FixAccountReport` -- `by_disposition
+    .must_fix`/`by_disposition.advisory`, summed from `fix_account.
+    reconcile()`'s own `_bucket()` rows (§3.51). `reason_missing` stays 0
+    for `advisory` by construction: ADVISORY's `not fixed:` was never held
+    to the `-- <why>` demand, so there is nothing to call missing."""
+
+    fixed: int = 0
+    not_fixed: int = 0
+    unaccounted: int = 0
+    reason_missing: int = 0
+
+    @property
+    def rejection_rate(self) -> float | None:
+        """Same fraction-not-percentage, same `None`-means-nothing-yet
+        contract as `FixAccountReport.rejection_rate` -- see that
+        property's own docstring. This is the pair of numbers actually
+        comparable across projects end to end (`by_disposition.must_fix.
+        rejection_rate` on both sides), regardless of how either project's
+        ADVISORY policy is worded."""
+        total = self.fixed + self.not_fixed
+        return self.not_fixed / total if total else None
+
+
+@dataclass
 class FixAccountReport:
     """What dev said about the findings it was handed, summed over every
     recorded fix dispatch (`fix_account.summarize()` rows)."""
@@ -291,6 +316,9 @@ class FixAccountReport:
     prior_related: int = 0
     prior_unrelated: int = 0
     dispatches: int = 0
+    by_disposition: dict = field(default_factory=lambda: {
+        "must_fix": _DispositionTotals(), "advisory": _DispositionTotals(),
+    })
     # How each dispatch answered the instruction, which `unaccounted`
     # alone flattens. A dispatch that wrote a summary block instead of
     # itemizing did not ignore the demand -- it answered a different
@@ -370,6 +398,18 @@ def fix_accounts(workdir: str | Path) -> FixAccountReport:
         out.reason_missing += acct.get("reason_missing", 0)
         out.prior_related += acct.get("prior_related", 0)
         out.prior_unrelated += acct.get("prior_unrelated", 0)
+        # `by_disposition` is absent on a row written before §3.51 (or by a
+        # caller that never passed `advisory` to `fix_account.summarize()`)
+        # -- `.get(name, {})` reads that the same way `_bucket()`'s own
+        # empty-findings case does: zero contribution, never a KeyError.
+        by_disp = acct.get("by_disposition") or {}
+        for name in ("must_fix", "advisory"):
+            bucket = by_disp.get(name) or {}
+            totals = out.by_disposition[name]
+            totals.fixed += bucket.get("fixed", 0)
+            totals.not_fixed += bucket.get("not_fixed", 0)
+            totals.unaccounted += len(bucket.get("unaccounted") or [])
+            totals.reason_missing += bucket.get("reason_missing", 0)
     return out
 
 
@@ -430,6 +470,20 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
             lines.append(
                 f"  prior-cycle note judged: related={acct.prior_related} "
                 f"unrelated={acct.prior_unrelated} ({unrelated * 100:.0f}%)"
+            )
+        # ADVISORY items only started carrying an account at all under §3.51
+        # -- a project/version predating it, or one that never had a
+        # reviewer raise an ADVISORY finding, contributes an all-zero
+        # bucket, which stays silent here rather than printing a hollow
+        # "0/0" line.
+        advisory_totals = acct.by_disposition["advisory"]
+        if advisory_totals.fixed or advisory_totals.not_fixed:
+            adv_rate = advisory_totals.rejection_rate
+            lines.append(
+                f"  advisory accounted: fixed={advisory_totals.fixed} "
+                f"not fixed={advisory_totals.not_fixed} "
+                f"({'n/a' if adv_rate is None else f'{adv_rate * 100:.0f}%'})  "
+                f"never mentioned={advisory_totals.unaccounted}"
             )
 
     if include_effective:

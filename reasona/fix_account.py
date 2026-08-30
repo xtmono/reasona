@@ -227,6 +227,35 @@ def parse(text: str) -> ParsedAccount:
     return ParsedAccount(lines=lines, counters=counters)
 
 
+def _bucket(findings: list[Finding], lines: list[AccountLine], *, require_reason: bool) -> dict:
+    """One disposition's own subset of the account -- `reconcile()`'s
+    `by_disposition.must_fix`/`by_disposition.advisory`. A line is counted
+    into a bucket by which finding(s) it matches, same PATH-only rule as
+    the top-level tally (`_matches()`'s own docstring); a line whose path
+    is shared by a MUST_FIX and an ADVISORY finding counts in both, the
+    same ambiguity the top level already tolerates.
+
+    `require_reason` -- only MUST_FIX's `not fixed:` demands a `-- <why>`
+    (`fix_task()`'s own accounting instruction); ADVISORY's does not
+    (§3.48/§3.51's "closing none of them is never a failure" -- a bare
+    `not fixed: <path>` fully satisfies it), so `reason_missing` is
+    omitted from the ADVISORY bucket entirely rather than reported as a
+    miss against a rule that was never asked of it.
+    """
+    bucket_lines = [ln for ln in lines if any(_matches(ln, f) for f in findings)]
+    accounted = {f.key() for f in findings for ln in lines if _matches(ln, f)}
+    result = {
+        "fixed": sum(1 for ln in bucket_lines if ln.outcome == "fixed"),
+        "not_fixed": sum(1 for ln in bucket_lines if ln.outcome == "not_fixed"),
+        "unaccounted": sorted({f.key() for f in findings} - accounted),
+    }
+    if require_reason:
+        result["reason_missing"] = sum(
+            1 for ln in bucket_lines if ln.outcome == "not_fixed" and not ln.reason
+        )
+    return result
+
+
 def _matches(line: AccountLine, finding: Finding) -> bool:
     """Whether an account line names this finding.
 
@@ -243,8 +272,13 @@ def _matches(line: AccountLine, finding: Finding) -> bool:
     return finding.path in line.paths
 
 
-def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
+def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Finding] | None = None) -> dict:
     """What dev said about the findings it was given, as a `cycles.jsonl` row.
+
+    `findings` keeps its original name and meaning (MUST_FIX) for every
+    existing caller; `advisory` is new (§3.51) and optional -- omitted, this
+    function's return shape is byte-identical to before, `by_disposition`
+    included, since an empty ADVISORY bucket costs nothing to compute.
 
     `unaccounted` carries `Finding.key()` values, the same identity every
     other row in that file joins on, so a later reader can follow a
@@ -260,44 +294,57 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding]) -> dict:
     for -- the one failure mode a report of one's own work can have that
     counting only the reported items cannot see. Ported from
     `target-dev-plugins`' own `reconcile`, which added it for the same reason.
+
+    **`population`/`by_disposition`, and why the top level is no longer
+    MUST_FIX-only.** `fix_task()` used to dispatch only MUST_FIX, so every
+    top-level count here answered for a blocking finding and none for an
+    advisory one -- while `target-dev-plugins` asked its dev to account for
+    both, and the two `rejection_rate`s built the same way from different
+    populations were not comparable (§3.48/rationale.md's own "Accounting
+    lines" measurement). §3.51 is the negotiated fix, not a unilateral one:
+    ADVISORY now gets the same per-item `fixed:`/`not fixed:` demand (never
+    `-- <why>`, which stays MUST_FIX-only), and this function's top level
+    now spans BOTH (`population: "mixed"` whenever any `advisory` finding
+    was passed, `"must_fix"` when none was -- the exact pre-§3.51 shape,
+    kept for a caller that never adopts advisory accounting at all).
+    `by_disposition.must_fix`/`by_disposition.advisory` (`_bucket()`) are
+    the decomposed subsets `target-dev-plugins` already reports under the
+    identical name -- the two projects' `by_disposition.must_fix.
+    rejection_rate` are the one pair of numbers actually comparable end to
+    end, regardless of whether either project's advisory policy ever
+    changes again.
     """
     lines = parsed.lines
-    accounted = {f.key() for f in findings for ln in lines if _matches(ln, f)}
-    finding_paths = {f.path for f in findings}
+    advisory = advisory or []
+    all_findings = findings + advisory
+    accounted = {f.key() for f in all_findings for ln in lines if _matches(ln, f)}
+    finding_paths = {f.path for f in all_findings}
     return {
+        "population": "mixed" if advisory else "must_fix",
         # Summary-block counts this dispatch wrote where a location
         # belongs. Reported so `unaccounted` can be READ: findings left
         # unaccounted next to a non-zero `counters` is a dispatch that
         # summarized instead of itemizing, which a sharper instruction can
         # move; the same `unaccounted` next to zero is a dispatch that said
         # nothing, which it cannot.
-        # WHICH findings this rate is over. `fix_task()` dispatches only
-        # MUST_FIX, so every account line here answers for a blocking
-        # finding and none for an advisory one -- while `target-dev-plugins`
-        # asks its dev to account for both. Two `rejection_rate` values
-        # built the same way from different populations are not
-        # comparable, and nothing in either row said so: the scope lived
-        # only in a reader's head, which is the defect this whole
-        # sequence keeps finding. Named here so a later comparison has to
-        # see it.
-        "population": "must_fix",
         "counters": parsed.counters,
         "extra_paths": sorted({p for ln in lines for p in ln.paths} - finding_paths),
         "fixed": sum(1 for ln in lines if ln.outcome == "fixed"),
         "not_fixed": sum(1 for ln in lines if ln.outcome == "not_fixed"),
         "not_fixed_reasons": [ln.reason for ln in lines if ln.outcome == "not_fixed" and ln.reason],
-        # A `not fixed:` with no `-- <why>` breaks `fix_task()`'s stated
-        # contract, and is counted rather than raised: it is a formatting
-        # miss on a report ABOUT a fix, never a reason to re-run the fix
-        # itself. `target-dev-plugins` counts the same thing for the same
-        # reason.
-        "reason_missing": sum(1 for ln in lines if ln.outcome == "not_fixed" and not ln.reason),
+        # MUST_FIX only -- see `_bucket()`'s own docstring on why ADVISORY's
+        # `not fixed:` is never held to the same `-- <why>` demand.
+        "reason_missing": _bucket(findings, lines, require_reason=True)["reason_missing"],
         "prior_related": sum(1 for ln in lines if ln.prior_verdict == "related"),
         "prior_unrelated": sum(1 for ln in lines if ln.prior_verdict == "unrelated"),
-        "unaccounted": sorted({f.key() for f in findings} - accounted),
+        "unaccounted": sorted({f.key() for f in all_findings} - accounted),
+        "by_disposition": {
+            "must_fix": _bucket(findings, lines, require_reason=True),
+            "advisory": _bucket(advisory, lines, require_reason=False),
+        },
     }
 
 
-def summarize(text: str, findings: list[Finding]) -> dict:
-    """`reconcile(parse(text), findings)` -- the one call `pr_cycle` makes."""
-    return reconcile(parse(text), findings)
+def summarize(text: str, findings: list[Finding], advisory: list[Finding] | None = None) -> dict:
+    """`reconcile(parse(text), findings, advisory)` -- the one call `pr_cycle` makes."""
+    return reconcile(parse(text), findings, advisory)

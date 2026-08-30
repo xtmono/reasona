@@ -9,6 +9,13 @@ def _finding(path="src/a.rs", contract="c") -> Finding:
     )
 
 
+def _advisory(path="src/b.rs", note="n") -> Finding:
+    return Finding(
+        disposition=Disposition.ADVISORY, severity=Severity.LOW, path=path, line=20,
+        symbol="bar", note=note,
+    )
+
+
 def test_parses_both_outcomes_and_keeps_the_stated_reason():
     text = (
         "Done. Here is the account:\n"
@@ -223,3 +230,49 @@ def test_the_row_names_which_findings_its_rate_is_over():
     `fix_task()` dispatches MUST_FIX only; `target-dev-plugins` asks its dev to
     account for advisory items too."""
     assert fix_account.summarize("fixed: src/a.rs\n", [_finding()])["population"] == "must_fix"
+
+
+# --- §3.51: ADVISORY accounted, no reason required ------------------------
+
+def test_population_is_mixed_once_any_advisory_finding_is_passed():
+    acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()], advisory=[_advisory()])
+    assert acct["population"] == "mixed"
+
+
+def test_advisory_not_fixed_needs_no_reason_to_avoid_reason_missing():
+    """The negotiated §3.51 shape: ADVISORY's `not fixed:` is never held to
+    the `-- <why>` demand MUST_FIX's is -- an unexplained decline here is
+    not a formatting miss, it is exactly what "closing none of them is
+    never a failure" already promised."""
+    text = "fixed: src/a.rs\nnot fixed: src/b.rs\n"
+    acct = fix_account.summarize(text, [_finding()], advisory=[_advisory()])
+    assert acct["reason_missing"] == 0  # top-level stays MUST_FIX-scoped, and MUST_FIX was fixed
+    assert acct["by_disposition"]["advisory"]["not_fixed"] == 1
+    assert "reason_missing" not in acct["by_disposition"]["advisory"]
+
+
+def test_must_fix_not_fixed_without_reason_still_counts_as_reason_missing():
+    text = "not fixed: src/a.rs\nnot fixed: src/b.rs\n"
+    acct = fix_account.summarize(text, [_finding()], advisory=[_advisory()])
+    assert acct["reason_missing"] == 1
+    assert acct["by_disposition"]["must_fix"]["reason_missing"] == 1
+
+
+def test_by_disposition_buckets_are_separate_populations():
+    text = "fixed: src/a.rs\nfixed: src/b.rs\n"
+    acct = fix_account.summarize(text, [_finding()], advisory=[_advisory()])
+    assert acct["by_disposition"]["must_fix"] == {"fixed": 1, "not_fixed": 0, "unaccounted": [], "reason_missing": 0}
+    assert acct["by_disposition"]["advisory"] == {"fixed": 1, "not_fixed": 0, "unaccounted": []}
+
+
+def test_an_unmentioned_advisory_item_shows_up_in_its_own_bucket_unaccounted():
+    acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()], advisory=[_advisory()])
+    assert acct["by_disposition"]["advisory"]["unaccounted"] == [_advisory().key()]
+
+
+def test_omitting_advisory_entirely_keeps_the_pre_351_shape():
+    """No caller needs to change -- `advisory=None` (the default) reproduces
+    byte-identical output to before §3.51, `population` included."""
+    acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()])
+    assert acct["population"] == "must_fix"
+    assert acct["by_disposition"]["advisory"] == {"fixed": 0, "not_fixed": 0, "unaccounted": []}

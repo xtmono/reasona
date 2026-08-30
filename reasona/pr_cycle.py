@@ -1417,6 +1417,7 @@ def _run_dev_fix(
     try:
         result.fix_account = fix_account.summarize(
             result.raw_output_path.read_text(encoding="utf-8", errors="replace"), list(findings),
+            advisory=list(advisory) if advisory else None,
         )
     except (OSError, ValueError):
         result.fix_account = None

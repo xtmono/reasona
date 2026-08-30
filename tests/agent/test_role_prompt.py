@@ -202,6 +202,16 @@ def test_fix_prompt_a_judged_finding_carries_no_scrutiny_note():
     assert "automated severity scan" not in prompt
 
 
+def test_fix_prompt_demands_a_fixed_not_fixed_line_per_advisory_item_too():
+    """§3.51: ADVISORY items are accounted the same shape as MUST_FIX, so a
+    whole block going silently unread is still visible in
+    `fix_account.reconcile()`'s own `by_disposition.advisory.unaccounted`."""
+    advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
+    assert "Write ONE line per ADVISORY item" in prompt
+    assert "no reason needed" in prompt
+
+
 def test_fix_prompt_never_names_the_internal_tool_in_the_scrutiny_note():
     """dev has no other context about this pipeline's internal tool names --
     the note has to be self-contained without leaking `ocr` or any other

@@ -229,23 +229,30 @@ def fix_task(
     against.
 
     `advisory`, when given, is this cycle's ADVISORY findings -- the ones
-    `ReviewResult.gate()` never blocks on and, until now, this pipeline
-    never showed dev at all (`docs/ARCHITECTURE.md` §3.48). Ported from
-    `reasona.plan.roles.dev_fix_prompt()`'s own `non_blocking_block`
-    (`274e17d`), which already carries the right framing for an optional
-    ask: "close as many as fit ... closing none of them is never a
-    failure." Deliberately NOT folded into the accounting block above --
-    the `- fixed: <path>` / `- not fixed: <path>` demand is specifically
-    about catching a SILENTLY dropped MUST_FIX (`fix_account.py`'s whole
-    reason to exist), and dropping an advisory item silently is the
-    expected, unremarkable outcome, never something worth measuring the
-    same way. No `NON_BLOCKING_CLOSED`-style self-report field either --
-    unlike `plan/roles.py`, this pipeline's own fix loop already refuses to
-    trust anything dev SAYS it did (this function's own note above: "there
-    is no RESULT block parsed here ... the next cycle's reviewer/scanner
-    simply re-runs against the resulting diff"); the next cycle's reviewer
-    re-flagging (or not re-flagging) the same advisory item is that
-    verification, already built, with no new self-report to add.
+    `ReviewResult.gate()` never blocks on and, until §3.48, this pipeline
+    never showed dev at all. Ported from `reasona.plan.roles.
+    dev_fix_prompt()`'s own `non_blocking_block` (`274e17d`), which already
+    carries the right framing for an optional ask: "close as many as fit
+    ... closing none of them is never a failure."
+
+    **§3.48 kept ADVISORY out of the `- fixed:`/`- not fixed:` accounting
+    demand entirely; §3.51 puts it back in, without the `-- <why>` half.**
+    `target-dev-plugins` had, from the start, asked its own dev to account for
+    BOTH dispositions the same way -- and when the two projects compared
+    notes (§3.48's own cross-project relay), neither side had evidence
+    either shape actually changes what dev fixes; what they DID agree on
+    is the risk §3.48 accepted without measuring it: a block with no
+    accounting demand at all can go the way the ORIGINAL MUST_FIX list did
+    before `fix_account.py` existed (this function's own note above, PR 2:
+    "dev fixed the single most severe item and never so much as mentioned
+    the other two") -- silently unread, not silently declined. The
+    negotiated middle: `advisory` items get the SAME per-item `- fixed:
+    <path>` / `- not fixed: <path>` shape as MUST_FIX (so a whole block
+    going unread is still visible in `fix_account.reconcile()`'s own
+    `by_disposition.advisory.unaccounted`), but `not fixed:` on an advisory
+    item needs no `-- <why>` -- unlike MUST_FIX, an unexplained decline
+    here is not a formatting miss, it is exactly what "closing none of
+    them is never a failure" already promised.
     """
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
@@ -282,8 +289,9 @@ def fix_task(
             "whichever you judged. The note is a guess this pipeline makes, and your "
             "verdict on it is the only record of whether the guess was any good.",
         ] if prior_context else []),
-        # Optional, never gating, never accounted for the way the MUST_FIX
-        # list above is -- see this function's own docstring.
+        # Optional and never gating -- but accounted for the same way the
+        # MUST_FIX list above is, minus the reason. See this function's
+        # own docstring (§3.51).
         *([
             "",
             "This cycle's reviewers also raised these ADVISORY items -- close as many as "
@@ -292,6 +300,11 @@ def fix_task(
             "verdict.",
             "",
             *_render_findings(advisory),
+            "Write ONE line per ADVISORY item above too, same shape as the MUST_FIX "
+            "account -- but no reason needed on a `not fixed:` line here:",
+            "",
+            "- fixed: <path>",
+            "- not fixed: <path>",
         ] if advisory else []),
         _ci_line(ci_command),
     ]

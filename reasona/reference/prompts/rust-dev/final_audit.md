@@ -5,9 +5,14 @@ finding on this PR; do not assume anything already got caught.
 
 Audit the complete diff (`git diff origin/main...HEAD`) for: completeness,
 cross-file correctness, regression, backward compatibility, security,
-concurrency/transaction behavior, error handling, and important missing
-failure-path tests. This is a second, independent pass -- not a rubber
-stamp of the earlier review.
+concurrency/transaction behavior, error handling, important missing
+failure-path tests, and -- when the diff changes a boot-time or runtime
+DEFAULT (a path, port, destination, permission, timeout, and the like) --
+whether every consumption site was swept, not only the ones a docs/README
+override list names; a test harness that spawns the process directly is a
+consumption site the earlier review's documentation-driven sweep can miss.
+This is a second, independent pass -- not a rubber stamp of the earlier
+review.
 
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment. A MUST_FIX

@@ -17,6 +17,17 @@ correct. Report it as MUST_FIX [CRITICAL], citing the manifest list and the
 offending file; the fix is either to add the file to THIS unit's manifest
 entry (if it genuinely belongs here) or to revert the out-of-scope edit.
 
+**default-value-sweep** -- when the diff changes a boot-time or runtime
+DEFAULT (a path, port, destination, permission, timeout, and the like),
+find every site that consumes that default, not only the ones a docs/
+README override list happens to name. A test harness that spawns the
+process directly (an integration/e2e suite, a CI script, a container
+compose file) is a consumption site whether or not it appears in any
+"how to override this locally" doc -- and it is exactly the kind of site a
+documentation-driven sweep misses, because it never reads the docs it is
+being swept against. Report a missed site as MUST_FIX, citing the specific
+consumption site and the stale default it still assumes.
+
 This profile has no project-specific compliance skill configured (see
 `.reasona/prompts/<profile>/compliance.md` to add one, e.g. one that
 dispatches to a policy-aware skill this project already has). Analyze

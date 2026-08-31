@@ -132,9 +132,9 @@ def test_collect_state_reports_no_last_event_ts_before_any_cycle_record(tmp_path
 
 
 def test_collect_state_surfaces_a_units_latest_cycle_record_time(tmp_path):
-    _write_cycle_record(tmp_path, stage_name="pr-1", ts=100.0)
-    _write_cycle_record(tmp_path, stage_name="pr-1", ts=200.0)
-    _write_cycle_record(tmp_path, stage_name="pr-2", ts=150.0)
+    _write_cycle_record(tmp_path, plan_name="sample", stage_name="pr-1", ts=100.0)
+    _write_cycle_record(tmp_path, plan_name="sample", stage_name="pr-1", ts=200.0)
+    _write_cycle_record(tmp_path, plan_name="sample", stage_name="pr-2", ts=150.0)
 
     state = collect_state(tmp_path, "sample", PLAN)
     by_index = {u["index"]: u for u in state["units"]}
@@ -146,11 +146,35 @@ def test_collect_state_surfaces_a_units_latest_cycle_record_time(tmp_path):
 def test_collect_state_ignores_a_malformed_cycle_record_line(tmp_path):
     path = cycles_log.cycles_path(tmp_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text('{"stage_name": "pr-1", "ts": 100.0}\nnot json at all\n')
+    path.write_text('{"plan_name": "sample", "stage_name": "pr-1", "ts": 100.0}\nnot json at all\n')
 
     state = collect_state(tmp_path, "sample", PLAN)
     unit = next(u for u in state["units"] if u["index"] == "1")
     assert unit["last_event_ts"] == 100.0
+
+
+def test_collect_state_ignores_a_stale_record_from_a_different_plans_same_stage_name(tmp_path):
+    """a GitHub issue: most plans in this repo share the generic
+    `pr-1`/`pr-2`/`pr-3` stage names, so an earlier, already-shipped OTHER
+    plan's own `pr-1` record must never be read as this plan's latest
+    event -- even when its timestamp is more recent."""
+    _write_cycle_record(tmp_path, plan_name="other-plan", stage_name="pr-1", ts=999999.0)
+    _write_cycle_record(tmp_path, plan_name="sample", stage_name="pr-1", ts=100.0)
+
+    state = collect_state(tmp_path, "sample", PLAN)
+    unit = next(u for u in state["units"] if u["index"] == "1")
+    assert unit["last_event_ts"] == 100.0
+
+
+def test_collect_state_ignores_a_pre_plan_name_record_with_no_plan_name_field(tmp_path):
+    """A record written before this fix carries no
+    `plan_name` key at all -- must not accidentally match a current plan
+    named the empty string or `None`."""
+    _write_cycle_record(tmp_path, stage_name="pr-1", ts=100.0)  # no plan_name at all
+
+    state = collect_state(tmp_path, "sample", PLAN)
+    unit = next(u for u in state["units"] if u["index"] == "1")
+    assert unit["last_event_ts"] is None
 
 
 # ---- collect_make_plan_state -- the single dev<->review loop, no PR graph ---

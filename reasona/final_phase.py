@@ -860,7 +860,8 @@ def run_final_audit(
                 result.guard_tripped = True
         dispatches.append(result)
         cycles_log.record_dispatch(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="final", cycle=cycle,
             role="final_audit", model=audit_model.model,
             adapter=audit_model.adapter, result=result.review_result,
             error_detail=result.error_detail,
@@ -882,12 +883,12 @@ def run_final_audit(
                     f"({guard_inconclusive}/{max_inconclusive}) -- {result.error_detail}"
                 )
                 cycles_log.record_decision(
-                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
+                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     stage="final", cycle=cycle, action="abort", reason=reason,
                 )
                 return False, reason, dispatches
             cycles_log.record_decision(
-                workdir=workdir, log_workdir=log_workdir, stage_name=stage_name,
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="final", cycle=cycle, action="inconclusive_retry",
                 reason=f"worktree guard tripped, attempt {guard_inconclusive}/{max_inconclusive}",
             )
@@ -903,7 +904,8 @@ def run_final_audit(
             limits=dev_limits,
         )
         cycles_log.record_decision(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="final", cycle=cycle,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="final", cycle=cycle,
             action=decision.action, reason=decision.reason,
             escalated_model=decision.escalated_model,
             escalation_trigger=decision.escalation_trigger,
@@ -1312,16 +1314,16 @@ def run_final_stage(
     def _blocked(reason: str, **kw) -> TailResult:
         result = TailResult(stage_name=stage_name, status=BLOCKED, reason=reason, **kw)
         cycles_log.record_ship(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=False,
-            gates={"final_stage": False}, reason=reason,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            passed=False, gates={"final_stage": False}, reason=reason,
         )
         return result
 
     def _stopped(reason: str, **kw) -> TailResult:
         result = TailResult(stage_name=stage_name, status=STOPPED, reason=reason, **kw)
         cycles_log.record_ship(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=False,
-            gates={"final_stage": False}, reason=reason,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            passed=False, gates={"final_stage": False}, reason=reason,
         )
         return result
 
@@ -1344,8 +1346,8 @@ def run_final_stage(
             role_results=dispatches, ship_decision=decision, pr_url=pr_url,
         )
         cycles_log.record_ship(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=False,
-            gates={"final_stage": False}, reason=reason,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            passed=False, gates={"final_stage": False}, reason=reason,
         )
         return result
 
@@ -1499,8 +1501,8 @@ def run_final_stage(
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
 
         cycles_log.record_ship(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=True,
-            gates={"final_stage": True}, reason=merge_reason,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            passed=True, gates={"final_stage": True}, reason=merge_reason,
         )
         return TailResult(
             stage_name=stage_name, status=MERGED, reason=merge_reason, pr_url=url,

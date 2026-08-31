@@ -74,7 +74,7 @@ def _levels(units: list[UnitPlan]) -> dict[str, int]:
     return {u.index: level(u.index, frozenset()) for u in units}
 
 
-def _last_event_ts_by_stage(workdir: Path) -> dict[str, float]:
+def _last_event_ts_by_stage(workdir: Path, plan_name: str) -> dict[str, float]:
     """Each unit's most recent `cycles.jsonl` record time, keyed by
     `stage_name` -- every `record_*()` row in `cycles_log.py` carries both
     fields, and `workdir` here is the same top-level repo every one of
@@ -83,9 +83,20 @@ def _last_event_ts_by_stage(workdir: Path) -> dict[str, float]:
     record yet (not dispatched this run) is simply absent from the
     returned dict, same tolerance `ledger.read_unit()` already applies to
     a missing ledger.
+
+    Filtered to `plan_name` -- a GitHub issue: `cycles.jsonl` is a
+    repository-wide, kept-forever log, and most plans in this repo use the
+    same generic per-unit stage names (`pr-1`, `pr-2`, ...), so an
+    unfiltered per-`stage_name` max collides with every earlier,
+    already-shipped plan's own `pr-1`. A record written before `plan_name`
+    existed on this row (a GitHub issue's own fix) carries `None` there,
+    which never equals a real `plan_name` and so is correctly excluded --
+    exactly the stale cross-plan rows this filter exists to drop.
     """
     latest: dict[str, float] = {}
     for record in cycles_log.read_records(workdir):
+        if record.get("plan_name") != plan_name:
+            continue
         stage_name = record.get("stage_name")
         ts = record.get("ts")
         if not stage_name or not isinstance(ts, (int, float)):
@@ -107,7 +118,7 @@ def collect_state(workdir: str | Path, plan_name: str, plan_text: str) -> dict:
     units = resolve_plan_units(plan_text, workdir)
     by_index = {u.index: u for u in units}
     levels = _levels(units)
-    last_event_ts = _last_event_ts_by_stage(workdir)
+    last_event_ts = _last_event_ts_by_stage(workdir, plan_name)
 
     nodes = []
     for u in units:

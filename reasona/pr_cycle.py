@@ -1128,6 +1128,7 @@ def _record_reviewer_set(
     *,
     workdir: Path,
     log_workdir: Path,
+    plan_name: str | None,
     stage_name: str,
     cycle: int,
     dispatched_count: int,
@@ -1144,7 +1145,8 @@ def _record_reviewer_set(
     if dispatched_count >= resolved_count:
         return
     cycles_log.record_decision(
-        workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage="review", cycle=cycle,
+        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+        stage="review", cycle=cycle,
         action="reviewer_set_smaller",
         reason=(
             f"dispatched {dispatched_count}/{resolved_count} resolved reviewers this cycle -- "
@@ -1751,7 +1753,8 @@ def run_pr_cycle(
 
     def _log(stage: str, cycle: int, result: RoleRunResult, model: ResolvedModel) -> None:
         cycles_log.record_dispatch(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage=stage, cycle=cycle,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage=stage, cycle=cycle,
             role=result.role, model=model.model, adapter=model.adapter,
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
@@ -1760,7 +1763,8 @@ def run_pr_cycle(
 
     def _log_decision(stage: str, cycle: int, decision) -> None:
         cycles_log.record_decision(
-            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, stage=stage, cycle=cycle,
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage=stage, cycle=cycle,
             action=decision.action, reason=decision.reason,
             escalated_model=decision.escalated_model,
             escalation_trigger=decision.escalation_trigger,
@@ -1931,8 +1935,8 @@ def run_pr_cycle(
                     role_results.append(r)
                     _log("review", cycle, r, m)
                 _record_reviewer_set(
-                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, cycle=cycle,
-                    dispatched_count=len(dispatched), resolved_count=resolved_review_count,
+                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                    cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle,
@@ -1983,8 +1987,8 @@ def run_pr_cycle(
                     role_results.append(r)
                     _log("review", cycle, r, m)
                 _record_reviewer_set(
-                    workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, cycle=cycle,
-                    dispatched_count=len(dispatched), resolved_count=resolved_review_count,
+                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                    cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
                 merged_result = merge(*(r.review_result for r, _ in dispatched))
                 result = RoleRunResult(

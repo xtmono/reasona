@@ -122,6 +122,7 @@ def record_dispatch(
     *,
     workdir: str | Path,
     log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
     stage_name: str,
     stage: str,
     cycle: int,
@@ -168,6 +169,14 @@ def record_dispatch(
     Instrumentation must never be able to fail a PR cycle, so every error
     is swallowed. A missing measurement is a cost; a cycle aborted by its
     own logger is a defect.
+
+    `plan_name`, when given, is recorded alongside `stage_name` -- GitHub
+    a GitHub issue: this file is repository-wide and kept forever, so every plan
+    that ever used the same generic per-unit stage name (`pr-1`, `pr-2`,
+    ... `plan-format.md`'s own default) writes into the same `stage_name`
+    bucket. A reader keying purely on `stage_name` (`dashboard_state.
+    _last_event_ts_by_stage()`) cannot tell one plan's `pr-1` from
+    another's without this field to filter on.
     """
     try:
         path = cycles_path(log_workdir if log_workdir is not None else workdir)
@@ -176,6 +185,7 @@ def record_dispatch(
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
             "head_sha": _head_sha(Path(workdir)),
+            "plan_name": plan_name,
             "stage_name": stage_name,
             "stage": stage,
             "cycle": cycle,
@@ -211,6 +221,7 @@ def record_decision(
     *,
     workdir: str | Path,
     log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
     stage_name: str,
     stage: str,
     cycle: int,
@@ -229,8 +240,8 @@ def record_decision(
     what a later budget-shape review needs, and it is not recoverable from
     the finding rows alone.
 
-    `workdir` vs `log_workdir`: see `record_dispatch()`'s own docstring --
-    identical split, identical reason.
+    `workdir` vs `log_workdir`, `plan_name`: see `record_dispatch()`'s own
+    docstring -- identical split, identical reason.
     """
     try:
         path = cycles_path(log_workdir if log_workdir is not None else workdir)
@@ -238,6 +249,7 @@ def record_decision(
         row = {
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
+            "plan_name": plan_name,
             "stage_name": stage_name,
             "stage": stage,
             "cycle": cycle,
@@ -271,6 +283,7 @@ def record_acceptance(
     *,
     workdir: str | Path,
     log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
     stage_name: str,
     results: list[dict],
     declared: bool,
@@ -288,8 +301,8 @@ def record_acceptance(
     an undeclared unit should stop being a warning and start being a
     refusal, and a row that is never written cannot be counted.
 
-    `workdir` vs `log_workdir`: see `record_dispatch()`'s own docstring --
-    identical split, identical reason.
+    `workdir` vs `log_workdir`, `plan_name`: see `record_dispatch()`'s own
+    docstring -- identical split, identical reason.
     """
     try:
         path = cycles_path(log_workdir if log_workdir is not None else workdir)
@@ -298,6 +311,7 @@ def record_acceptance(
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
             "head_sha": _head_sha(Path(workdir)),
+            "plan_name": plan_name,
             "stage_name": stage_name,
             "kind": "acceptance",
             "declared": declared,
@@ -323,6 +337,7 @@ def record_ship(
     *,
     workdir: str | Path,
     log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
     stage_name: str,
     passed: bool,
     gates: dict[str, bool],
@@ -335,11 +350,11 @@ def record_ship(
     reconstructing it from three independent rows would have to re-implement
     the composition rule to do so.
 
-    `workdir` vs `log_workdir`: see `record_dispatch()`'s own docstring --
-    identical split, identical reason. This one matters most of all: a
-    unit's ship verdict is recorded right before `orchestrate.py` deletes
-    its worktree on a successful merge (§3.11.1) -- the ONE record most
-    likely to be lost if `log_workdir` is left to default.
+    `workdir` vs `log_workdir`, `plan_name`: see `record_dispatch()`'s own
+    docstring -- identical split, identical reason. This one matters most
+    of all: a unit's ship verdict is recorded right before `orchestrate.py`
+    deletes its worktree on a successful merge (§3.11.1) -- the ONE record
+    most likely to be lost if `log_workdir` is left to default.
     """
     try:
         path = cycles_path(log_workdir if log_workdir is not None else workdir)
@@ -348,6 +363,7 @@ def record_ship(
             "schema_version": SCHEMA_VERSION,
             "ts": time.time(),
             "head_sha": _head_sha(Path(workdir)),
+            "plan_name": plan_name,
             "stage_name": stage_name,
             "kind": "ship",
             "passed": passed,

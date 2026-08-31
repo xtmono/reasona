@@ -1283,16 +1283,29 @@ def run_gh_pr(
     base_branch = base.split("/", 1)[1] if "/" in base else base
 
     title = build_pr_title(unit_type, subject)
-    dup_num, dup_url = find_duplicate_pr(
-        workdir, title=title, plan_name=plan_name, unit_index=unit.index,
-        identity=title_identity(unit_type, subject),
-    )
-    if dup_num is not None:
-        return GhPrResult(
-            passed=False,
-            reason=f"duplicate: PR #{dup_num} already open for this unit -- not creating a second one",
-            pr_url=dup_url, pr_num=dup_num, duplicate=True,
+    # Read the ledger's own record BEFORE the duplicate search below, and
+    # skip that search entirely when it is already known. `find_duplicate_pr()`
+    # (worker.md's DUP-WORKER guard) exists to catch a DIFFERENT/stray PR
+    # from a LOST ledger record -- it has no way to tell "some other PR for
+    # this unit" apart from "this unit's own already-recorded PR", so a
+    # second `run_gh_pr()` call on the same unit (e.g. `_needs_review()`'s
+    # "retry this whole stage from the top" after a substantive pre-ship
+    # sync conflict) always finds its OWN prior PR and, unguarded, reported
+    # that legitimate resume as a fatal duplicate -- even though the reuse
+    # path a few lines below (`known_pr_url` passed to `create_pr()`) exists
+    # precisely to handle it correctly.
+    known_pr_url = ledger.known_pr_url(log_workdir, plan_name, stage_name) if plan_name else None
+    if not known_pr_url:
+        dup_num, dup_url = find_duplicate_pr(
+            workdir, title=title, plan_name=plan_name, unit_index=unit.index,
+            identity=title_identity(unit_type, subject),
         )
+        if dup_num is not None:
+            return GhPrResult(
+                passed=False,
+                reason=f"duplicate: PR #{dup_num} already open for this unit -- not creating a second one",
+                pr_url=dup_url, pr_num=dup_num, duplicate=True,
+            )
 
     summary = None
     if resolved is not None and rundir is not None:
@@ -1371,7 +1384,7 @@ def run_gh_pr(
             issue_num=issue_num, branch=branch,
         )
 
-    known_pr_url = ledger.known_pr_url(log_workdir, plan_name, stage_name) if plan_name else None
+    # `known_pr_url` was already read above, before the duplicate search.
     url, pr_reason = final_phase.create_pr(
         workdir, title=title, body=body, head=branch, base=base_branch, known_pr_url=known_pr_url,
     )

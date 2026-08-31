@@ -99,6 +99,26 @@ _B8_TAIL = re.compile(r"다[.]?$")
 _BULLET_LINE = re.compile(r"^\s*[-*]\s+\S")
 _CONT_LINE = re.compile(r"^\s+\S")
 
+# dev-ralf squash_guard.py `B5_RE` -- a plan is cited by NAME and unit index,
+# never by its `docs/plans/*.md` path (`gh_pr.build_pr_body()`'s docstring
+# states the same rule for the PR body this module re-checks).
+#
+# Case-SENSITIVE on purpose: `docs/plans/` is a literal on-disk directory,
+# so a body spelling it any other way is not citing a path this repository
+# has, and B5 has nothing to say about it.
+_PLAN_PATH = re.compile(r"docs/plans/\S*\.md")
+# dev-ralf squash_guard.py `B6_RE` -- `PR-<n>` is forbidden, `PR <n>` (a
+# space) is the document's own spelling for a unit and stays allowed.
+#
+# Case-SENSITIVE, unlike `_TRAILER_LINE`/`_CLOSING_REF`: what B6 forbids is
+# the PROSE spelling of a unit, and lowercase `pr-<n>` is not prose here --
+# it is this pipeline's own identifier for a unit's branch and its log
+# directory (`.reasona/log/dev/<plan>/pr-<n>/`). Under `(?i)` a CHANGES
+# bullet describing this pipeline's own plumbing raised B6 for the very
+# directory name it had to write, and the builder rewrote that name into a
+# path no machine has.
+_PR_DASH_NUM = re.compile(r"\bPR-\d+\b")
+
 #: Codes reported without downgrading a merge -- see `classify()`. Must stay
 #: identical to dev-ralf squash_guard.py's own `RECORD_ONLY`: a code that means
 #: one thing in one tool and another in the other is the drift this port exists
@@ -112,11 +132,33 @@ class SquashMessage:
     body: str
 
 
+def _plan_name_for(m: re.Match[str]) -> str:
+    """`docs/plans/02-plan-document-ship.md` -> ``plan `02-plan-document-ship```.
+
+    B5 asks for a citation by NAME, so the repair puts a name there rather
+    than a hole. Deleting the path outright left the sentence around it
+    broken -- "see docs/plans/02-plan-document-ship.md for detail" became
+    "see for detail" -- and lost the one thing the bullet was citing. The
+    name is the document's own stem, the same value `ledger.run_dir()` keys
+    a run by and `gh_pr.plan_unit_reference()` prints.
+    """
+    stem = m.group(0).rsplit("/", 1)[-1][: -len(".md")]
+    return f"plan `{stem}`"
+
+
 def _strip_noise(line: str) -> str:
-    """dev-ralf squash_build.py `_strip_noise` -- drop a trailer or closing-ref
-    embedded mid-line, without dropping the line itself."""
+    """dev-ralf squash_build.py `_strip_noise` -- drop a trailer or a
+    closing-ref embedded mid-line, and rewrite a plan path or a `PR-<n>`
+    spelling into the form its rule asks for, without dropping the line
+    itself. Every body rule the builder CAN repair by substitution is
+    repaired here rather than left for `guard()` to merely report -- the LLM
+    prompt this feeds (`gh_pr._pr_summary_prompt()`) tells the model what a
+    CHANGES bullet must look like but cannot guarantee it, so this is the one
+    place that actually enforces it before the message is built."""
     line = _TRAILER_INLINE.sub("", line)
     line = _CLOSING_REF.sub("", line)
+    line = _PLAN_PATH.sub(_plan_name_for, line)
+    line = _PR_DASH_NUM.sub(lambda m: m.group(0).replace("-", " ", 1), line)
     return re.sub(r"\s{2,}", " ", line).strip(" \t,;:-")
 
 
@@ -166,7 +208,10 @@ def build(pr_type: str, subject: str, body_lines: list[str], issue_num: int | No
 
     Body lines carrying a trailer (Co-Authored-By, Signed-off-by, ...) are
     dropped outright; a closing reference embedded in an otherwise-kept line
-    is stripped in place; a line that is a truncated-headline fragment
+    is stripped, and a `docs/plans/*.md` path or a `PR-<n>` spelling is
+    rewritten in place into the form its rule asks for -- the plan's name,
+    and `PR <n>` -- so `guard()`'s own `B1`/`B5`/`B6` can never fire on this
+    function's output; a line that is a truncated-headline fragment
     (`_FRAGMENT_BULLET`) is dropped so `guard()`'s own `B7` can never fire on
     this function's output; every surviving line is wrapped at
     `_BODY_LINE_LIMIT` codepoints instead of being merged in raw -- dev-ralf
@@ -218,11 +263,30 @@ def guard(msg: SquashMessage) -> list[str]:
                 f"B3: body line {display_width(line)} columns > {_BODY_LINE_LIMIT}: {line[:40]!r}"
             )
             break
-    # Numbered B7, not B4, to stay aligned with dev-ralf's own code list -- this
-    # module implements a subset of B1-B7 and the numbers must mean the same
-    # thing in both, so an operator reading a code from either tool reads one
-    # rule. B4-B6 (line shape, plan-file path, `PR-<n>`) are the unimplemented
-    # members of that subset.
+    # dev-ralf squash_guard.py `B4_RE` -- the body must consist of `- `
+    # bullets only, a prose line mixed in is a violation. Reuses
+    # `_BULLET_LINE`/`_CONT_LINE` (defined above for `_logical_bullets()`'s
+    # `B8` use): a continuation line only stays exempt while it follows a
+    # bullet already seen -- the same `out`-gated rule `_logical_bullets()`
+    # applies -- so an indented line with no preceding bullet (e.g. the
+    # first line of a malformed body) still counts as prose.
+    seen_bullet = False
+    for line in msg.body.splitlines():
+        if not line.strip():
+            continue
+        if _BULLET_LINE.match(line):
+            seen_bullet = True
+            continue
+        if seen_bullet and _CONT_LINE.match(line):
+            continue
+        violations.append(f"B4: body carries a non-bullet line: {line[:40]!r}")
+        break
+    m5 = _PLAN_PATH.search(msg.body)
+    if m5:
+        violations.append(f"B5: body cites a plan by path, not by name and unit index: {m5.group(0)!r}")
+    m6 = _PR_DASH_NUM.search(msg.body)
+    if m6:
+        violations.append(f"B6: body uses `PR-<n>` spelling, not `PR <n>`: {m6.group(0)!r}")
     if _B7_LINE.search(msg.body):
         violations.append(
             "B7: body carries a truncated-headline continuation bullet "

@@ -1,4 +1,4 @@
-from reasona.squash import build, classify, guard
+from reasona.squash import SquashMessage, build, classify, guard
 
 
 def test_clean_title_passes():
@@ -149,3 +149,95 @@ def test_t3_does_not_fire_at_exactly_limit_with_ascii_and_cjk():
     assert display_width(cjk_over) > _TITLE_WIDTH_LIMIT
     v3 = guard(SquashMessage(title=cjk_over, body="- ok"))
     assert any(c.startswith("T3") for c in v3), v3
+
+
+def test_plan_path_in_body_is_rewritten_to_the_plan_name_by_builder():
+    # B5 asks for a citation by NAME, so build() substitutes the name rather
+    # than deleting the path -- deleting it left "see  for detail" behind.
+    msg = build("docs", "align plan decisions", ["see docs/plans/02-plan-document-ship.md for detail"])
+    assert "docs/plans" not in msg.body
+    assert "plan `02-plan-document-ship`" in msg.body
+    assert msg.body == "- see plan `02-plan-document-ship` for detail"
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_plan_path_reaching_guard_directly_is_title_only():
+    # Simulates a path that reaches guard() without going through build().
+    msg = build("docs", "align plan decisions", [])
+    msg.body = "- see docs/plans/02-plan-document-ship.md for detail"
+    v = guard(msg)
+    assert any(c.startswith("B5") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_pr_dash_number_in_body_is_repaired_by_builder():
+    # build() normalizes PR-<n> to PR <n> rather than dropping the bullet --
+    # the unit reference is real content, unlike a trailer or closing ref.
+    msg = build("fix", "correct off-by-one", ["implements PR-1 of the plan"])
+    assert "PR-1" not in msg.body
+    assert "PR 1" in msg.body
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_pr_dash_number_reaching_guard_directly_is_title_only():
+    msg = build("fix", "correct off-by-one", [])
+    msg.body = "- implements PR-1 of the plan"
+    v = guard(msg)
+    assert any(c.startswith("B6") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_pr_space_number_spelling_is_allowed():
+    msg = build("fix", "correct off-by-one", ["implements PR 1 and PR 2 of the plan"])
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_lowercase_pr_dash_number_is_left_alone():
+    # B6 is case-SENSITIVE: lowercase `pr-<n>` is this pipeline's own branch
+    # and log-directory identifier, not the prose spelling B6 forbids.
+    msg = build("fix", "correct off-by-one", ["log under .reasona/log/dev/02-plan-document-ship/pr-2/"])
+    assert "pr-2" in msg.body
+    assert classify(guard(msg)) == "PASS"
+
+
+def test_lowercase_pr_dash_number_reaching_guard_directly_is_not_b6():
+    msg = build("fix", "correct off-by-one", [])
+    msg.body = "- branch reasona/02-plan-document-ship/pr-2 for this unit"
+    v = guard(msg)
+    assert not any(c.startswith("B6") for c in v), v
+    assert classify(v) == "PASS"
+
+
+def test_prose_line_between_bullets_is_title_only():
+    msg = SquashMessage(
+        title="feat: add JWT rotation",
+        body="- first bullet\nthis is a prose line, not a bullet\n- second bullet",
+    )
+    v = guard(msg)
+    assert any(c.startswith("B4") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_bullet_continuation_line_does_not_trigger_b4():
+    msg = SquashMessage(
+        title="feat: add JWT rotation",
+        body="- first bullet\n  continuation of the first bullet\n- second bullet",
+    )
+    v = guard(msg)
+    assert not any(c.startswith("B4") for c in v), v
+    assert classify(v) == "PASS"
+
+
+def test_indented_line_with_no_preceding_bullet_is_prose_not_continuation():
+    # A continuation is only exempt while it follows a bullet already seen
+    # (mirrors `_logical_bullets()`'s own `out`-gated rule) -- an indented
+    # line at the very start of the body has no bullet to continue.
+    msg = SquashMessage(title="feat: add JWT rotation", body="  looks like a continuation but isn't one")
+    v = guard(msg)
+    assert any(c.startswith("B4") for c in v), v
+    assert classify(v) == "TITLE_ONLY"
+
+
+def test_bullets_only_body_passes():
+    msg = build("feat", "add JWT rotation", ["first change", "second change"])
+    assert classify(guard(msg)) == "PASS"

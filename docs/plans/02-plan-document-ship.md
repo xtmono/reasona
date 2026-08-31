@@ -488,6 +488,15 @@ behaviour.
       mixed in is a violation. A bullet's continuation lines (the indented
       follow-ons `squash._logical_bullets()` already folds back in) are not
       prose.
+- [ ] Repair B5 and B6 in the builder, not only report them in the guard.
+      `squash._strip_noise()` is already where a trailer and a closing
+      reference are taken out of an otherwise-kept line, and a plan path and
+      a `PR-<n>` spelling are defects of the same kind -- a spelling, not a
+      claim -- so `build()` rewrites them in place. The path becomes the
+      plan's NAME, which is the citation form B5 asks for and is the
+      document's own stem; `PR-<n>` becomes `PR <n>`. B4 gets no such
+      repair: turning a prose line into a bullet would change what the
+      author said rather than how it was spelled.
 - [ ] Decide whether the three codes belong in the `RECORD_ONLY` set. That
       set is what splits `classify()` between demoting to `TITLE_ONLY` and
       passing as `PASS_WITH_NOTES`. Unlike B8, which is record-only, B4, B5
@@ -515,6 +524,29 @@ preflight rejects a plan whose H1-derived subject contains a
 `docs/plans/<name>.md` path, so nothing downstream has to. A plan's NAME
 appearing in the title is normal and is what the subject is.
 
+**B5 and B6 are repaired by the builder, not only reported by the guard.**
+A body built by `squash.build()` therefore never carries either defect, and
+`guard()`'s B5/B6 fire only on a message that reached it by some other route
+-- a body assembled outside the builder, or one edited after the fact. That
+is the relationship `B1`, `B2` and `B7` already have with `build()`, and it
+is why the repair belongs in this unit rather than a later one:
+`_strip_noise()` is the single place every by-substitution body rule is
+enforced, and splitting the six codes across two layers by accident of
+arrival order would leave one module answering one question two ways. The
+cost is that the builder now rewrites an author's own bullet text. That is
+bounded to a substitution which keeps the sentence intact -- the path is
+replaced by the plan's name, never deleted -- so no bullet loses what it was
+citing.
+
+**Both patterns are case-sensitive.** Lowercase `pr-<n>` is this pipeline's
+own identifier for a unit: its branch, and its
+`.reasona/log/dev/<plan>/pr-<n>/` log directory. It is not the prose
+spelling B6 exists to forbid. A case-insensitive B6 raised a violation for a
+CHANGES bullet that merely named one of those directories, and the builder
+then rewrote that name into a path no machine has. `docs/plans/` is a
+literal on-disk directory for the same kind of reason, so B5's pattern is
+case-sensitive too.
+
 This PR stands alone: `guard()` already has callers, and the three codes
 tighten what they reject without changing any signature or any name PR 1
 imports. It owns `squash.py` -- PR 1 reads from that module and writes
@@ -522,15 +554,22 @@ nothing into it -- so the manifest's `files` lists, not a claim in this
 paragraph, are where the two PRs' independence is stated.
 
 **Tests (positive + negative)**: a normal body with no path giving zero
-violations; the `PR 1` and `PR 2` spellings allowed; a body of bullets only
-passing; the three codes classified `TITLE_ONLY` by `classify()`. On the
-negative path: B5 raised for a body containing a `docs/plans/*.md` path; B6
-raised for a `PR-1` spelling; B4 raised when one prose line sits between
-bullets; an indented continuation line not triggering B4; the existing B1,
-B2, B3, B7 and B8 tests still passing.
+violations; the `PR 1` and `PR 2` spellings allowed; a lowercase `pr-<n>`
+branch or log-directory name left untouched and raising nothing; a body of
+bullets only passing; the three codes classified `TITLE_ONLY` by
+`classify()`. On the builder path: a `docs/plans/*.md` path rewritten to the
+plan's name and the built message passing; a `PR-1` spelling rewritten to
+`PR 1` and the built message passing. On the negative path, where a body
+reaches `guard()` without having gone through `build()`: B5 raised for a
+`docs/plans/*.md` path and classified `TITLE_ONLY`; B6 raised for a `PR-1`
+spelling and classified `TITLE_ONLY`; B4 raised when one prose line sits
+between bullets; an indented continuation line not triggering B4; the
+existing B1, B2, B3, B7 and B8 tests still passing.
 
-**Rollback**: this adds three checks in one existing module, so reverting is
-one commit. Reverting breaks no other unit -- the guard just loosens.
+**Rollback**: this adds three checks and two builder repairs in one existing
+module, so reverting is one commit. Reverting breaks no other unit: the
+guard loosens, and `build()` stops rewriting a plan path and a `PR-<n>`
+spelling, leaving both to be reported rather than repaired.
 
 ## PR 3: Add the ship-plan driver and CLI subcommand
 
@@ -657,7 +696,9 @@ one commit. Reverting breaks no other unit -- the guard just loosens.
       exactly the case PR 2 exists for, because B4, B5 and B6 are body-only
       codes that `classify()` reports as `TITLE_ONLY` and never as `FAIL`. A
       driver merging only on `FAIL` would hand `squash_merge()` the body
-      intact and land the very `docs/plans/*.md` path B5 rejects. Merge the
+      intact and land the very prose line B4 rejects -- B4 being the one of
+      the three PR 2 leaves detection-only, so it is the one that still
+      reaches this decision. Merge the
       returned message when one comes back, report the reason when none
       does, and with `--no-merge` stop at the open PR and report that.
 - [ ] Feed `build_squash_message()` from the one place the body already
@@ -792,7 +833,7 @@ ship branch recorded by `save_progress()` before the commit and cleared by
 `clear_progress()` only after a successful merge; the adapter dispatching the
 role `[key: fix-role]` selects and committing a `doc`-kind edit before the
 loop's push; the reuse mapping's post-condition test passing against the
-driver as written; a squash body tripping B5 merged title-only with the body
+driver as written; a squash body tripping B4 merged title-only with the body
 dropped, asserted through the message `final_phase.build_squash_message()`
 returns rather than through a verdict string; the command starting normally
 in a checkout carrying several untracked sibling drafts, and the adapter

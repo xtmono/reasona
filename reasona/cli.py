@@ -484,6 +484,38 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _cmd_ship_plan(args: argparse.Namespace) -> int:
+    """`ship-plan` -- the equivalent of `run-plan`'s ship path, for a plan
+    DOCUMENT rather than a code unit: preflight -> issue -> PR -> gh-review
+    -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
+    docstring for why this is a new driver rather than `gh_pr.run_gh_pr()`
+    called with a different unit."""
+    from reasona import ship_plan
+    from reasona.model_config import resolve_all
+
+    workdir = _workdir(args)
+    # `_workdir()` always returns an absolute path; `args.plan_file` does
+    # not get the same treatment by default. `ship_plan.run_ship_plan()`
+    # requires its `plan_file` to name the same file `preflight()` reads and
+    # `_ship_set_path()` normalizes (see both of their own docstrings) --
+    # a relative `plan_file` only does that while the process CWD is
+    # `workdir`. Resolved against `workdir` here, absolutely, so a
+    # `--workdir` pointing elsewhere than CWD cannot silently read (or fail
+    # to find) the wrong file -- the same incident class `_read_plan_file()`'s
+    # own docstring names for `compile-plan`.
+    plan_file = args.plan_file
+    if not Path(plan_file).is_absolute():
+        plan_file = str((workdir / plan_file).resolve())
+    resolved = resolve_all(workdir=workdir, flags={"dev": args.dev} if args.dev else {})
+    result = ship_plan.run_ship_plan(
+        plan_file=plan_file, workdir=workdir, base=args.base,
+        merge=not args.no_merge, gh_review_max_wait_seconds=args.gh_review_max_wait,
+        resolved=resolved,
+    )
+    print(result.render(), file=sys.stderr)
+    return 0 if result.passed else 1
+
+
 #: Shown verbatim on `reasona --help` -- every role-model env var this
 #: project reads, in one place, since each subcommand's own `--help` only
 #: names the ones relevant to it. Priority for all of them is the same
@@ -513,6 +545,8 @@ global ~/.reasona/reasona.yaml > hardcoded default.
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from reasona.gh_review import DEFAULT_MAX_WAIT_SECONDS as _gh_review_default_max_wait
+
     parser = argparse.ArgumentParser(
         prog="reasona", epilog=_ENV_VAR_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -573,7 +607,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_run.add_argument(
-        "--gh-review-max-wait", type=int, default=1200, dest="gh_review_max_wait",
+        "--gh-review-max-wait", type=int, default=_gh_review_default_max_wait, dest="gh_review_max_wait",
         metavar="SECONDS",
         help=(
             "Stall budget for gh-review's CI/bot-watch loop per unit "
@@ -750,6 +784,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_dashboard_flags(p_make_plan)
     p_make_plan.set_defaults(func=_cmd_make_plan)
+
+    p_ship_plan = sub.add_parser(
+        "ship-plan",
+        help="Ship a converged plan document to a merged PR -- the step after make-plan",
+    )
+    p_ship_plan.add_argument("plan_file", help="Path to the plan document under docs/plans/")
+    p_ship_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_ship_plan.add_argument("--base", default="origin/main")
+    p_ship_plan.add_argument(
+        "--no-merge", action="store_true",
+        help="Stop at an open PR instead of squash-merging it once it passes the up-to-date gate.",
+    )
+    p_ship_plan.add_argument(
+        "--gh-review-max-wait", type=int, default=_gh_review_default_max_wait, dest="gh_review_max_wait", metavar="SECONDS",
+        help="Stall budget for gh-review's CI/bot-watch loop, same meaning as run-plan's own flag.",
+    )
+    p_ship_plan.add_argument(
+        "--dev", default=None, metavar="MODEL",
+        help="Model for the fix-role dispatch gh-review's watch loop uses when it finds something to fix "
+             "([key: fix-role]: dispatched as the `doc` kind). Highest priority -- overrides "
+             "REASONA_DEV_DEV_MODEL and config file.",
+    )
+    p_ship_plan.set_defaults(func=_cmd_ship_plan)
 
     return parser
 

@@ -488,7 +488,7 @@ def test_every_subcommand_that_takes_workdir_uses_the_same_helper():
     from reasona import cli
 
     for name in ("_cmd_compile_plan", "_cmd_acceptance", "_cmd_prompts",
-                 "_cmd_run_plan", "_cmd_ship_gate", "_cmd_cycles_report"):
+                 "_cmd_run_plan", "_cmd_ship_gate", "_cmd_cycles_report", "_cmd_ship_plan"):
         src = inspect.getsource(getattr(cli, name))
         assert "_workdir(args)" in src, f"{name} does not resolve its workdir"
         assert 'args.workdir or "."' not in src, f"{name} still uses the raw fallback"
@@ -731,3 +731,145 @@ def test_stop_without_after_pr_is_unconditional(tmp_path):
 
     assert rc == 0
     assert ledger.stop_requested(workdir, "plan")["targets"] == []
+
+
+# --- ship-plan ----------------------------------------------------------------
+
+def test_ship_plan_help_exits_0(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["ship-plan", "--help"])
+    assert exc.value.code == 0
+
+
+def test_ship_plan_normalizes_workdir_to_an_absolute_path(tmp_path, monkeypatch):
+    from reasona import ship_plan
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "sub").mkdir()
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+
+    seen = {}
+
+    def _fake_run_ship_plan(*, plan_file, workdir, **kw):
+        seen["workdir"] = workdir
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=True, reason="ok")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", str(plan), "--workdir", "sub"])
+
+    assert rc == 0
+    assert seen["workdir"] == (tmp_path / "sub").resolve()
+    assert seen["workdir"].is_absolute()
+
+
+def test_ship_plan_normalizes_a_relative_plan_file_against_workdir(tmp_path, monkeypatch):
+    """`ship_plan.run_ship_plan()` requires its `plan_file` to name the same
+    file `preflight()`/`_ship_set_path()` read/normalize (see both of their
+    own docstrings), which a relative `plan_file` only does while the
+    process CWD is `workdir` -- not guaranteed here, since `--workdir` can
+    point anywhere. A relative `plan_file` must resolve against `workdir`,
+    not the CWD `_cmd_ship_plan` happens to run from."""
+    from reasona import ship_plan
+
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    workdir = tmp_path / "target-repo"
+    (workdir / "docs" / "plans").mkdir(parents=True)
+    plan_rel = "docs/plans/09-sample.md"
+    (workdir / plan_rel).write_text("# irrelevant\n")
+
+    seen = {}
+
+    def _fake_run_ship_plan(*, plan_file, workdir, **kw):
+        seen["plan_file"] = plan_file
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=True, reason="ok")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", plan_rel, "--workdir", str(workdir)])
+
+    assert rc == 0
+    assert seen["plan_file"] == str((workdir / plan_rel).resolve())
+
+
+def test_ship_plan_dev_flag_reaches_model_resolution(tmp_path, monkeypatch):
+    """`_cmd_ship_plan` resolves models itself (`resolve_all(...,
+    flags={"dev": args.dev})`) and hands the already-resolved dict to
+    `run_ship_plan()` -- `--dev` never reaches `run_ship_plan()`'s own
+    `dev_flag` parameter directly, so the only place this flag's effect is
+    observable is the `resolve_all()` call itself."""
+    from reasona import model_config, ship_plan
+
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    seen = {}
+
+    def _fake_resolve_all(*, workdir, flags=None):
+        seen["flags"] = flags
+        return {}
+
+    def _fake_run_ship_plan(*, plan_file, workdir, **kw):
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=True, reason="ok")
+
+    monkeypatch.setattr(model_config, "resolve_all", _fake_resolve_all)
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", str(plan), "--workdir", str(workdir), "--dev", "opus"])
+
+    assert rc == 0
+    assert seen["flags"] == {"dev": "opus"}
+
+
+def test_ship_plan_no_merge_flag_reaches_the_driver(tmp_path, monkeypatch):
+    from reasona import ship_plan
+
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    seen = {}
+
+    def _fake_run_ship_plan(*, plan_file, workdir, merge, **kw):
+        seen["merge"] = merge
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=True, reason="ok")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", str(plan), "--workdir", str(workdir), "--no-merge"])
+
+    assert rc == 0
+    assert seen["merge"] is False
+
+
+def test_ship_plan_returns_1_on_failure(tmp_path, monkeypatch):
+    from reasona import ship_plan
+
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    def _fake_run_ship_plan(*, plan_file, workdir, **kw):
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=False, reason="nope")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    rc = main(["ship-plan", str(plan), "--workdir", str(workdir)])
+
+    assert rc == 1

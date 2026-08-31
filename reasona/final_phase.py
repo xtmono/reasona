@@ -174,7 +174,7 @@ def _conflicted_files(workdir: Path) -> list[str]:
     return [p for p in out.splitlines() if p.strip()] if code == 0 else []
 
 
-def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
+def sync_main(workdir: Path, *, base: str = "origin/main", discard_config: bool = True) -> tuple[bool, str]:
     """Fetch and merge `base` into the current branch.
 
     Merge, not rebase: the branch may already be pushed, and rebasing
@@ -189,20 +189,28 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     failed, no conflict markers to point to) is not something dev editing
     files can fix, so that case still aborts and returns a plain failure.
 
-    **`worktree.discard_synced_config()` runs first, unconditionally.**
-    `worktree._sync_reasona_config()` writes the top-level's current
-    `.reasona/` config into this worktree on every dispatch as a plain file
-    write, never a commit -- and a target repository is free to track
-    `.reasona/reasona.yaml` in git rather than leaving it gitignored (this
-    repository does, as a live example). The moment that file changes
-    between when this worktree was created and now, the synced copy is an
-    uncommitted change to a TRACKED path, which git refuses to let a merge
-    touch at all ("Your local changes ... would be overwritten by merge"),
-    aborting `sync_main()` outright before it ever reaches a real conflict.
-    Discarding it here costs nothing: `_sync_reasona_config()` rewrites it
-    again before this unit's very next dispatch regardless.
+    **`worktree.discard_synced_config()` runs first when `discard_config` is
+    true (the default).** `worktree._sync_reasona_config()` writes the
+    top-level's current `.reasona/` config into a UNIT worktree on every
+    dispatch as a plain file write, never a commit -- and a target repository
+    is free to track `.reasona/reasona.yaml` in git rather than leaving it
+    gitignored (this repository does, as a live example). The moment that
+    file changes between when the unit worktree was created and now, the
+    synced copy is an uncommitted change to a TRACKED path, which git refuses
+    to let a merge touch at all ("Your local changes ... would be overwritten
+    by merge"), aborting `sync_main()` outright before it ever reaches a real
+    conflict. Discarding it there costs nothing: `_sync_reasona_config()`
+    rewrites it again before that unit's very next dispatch regardless.
+
+    `discard_config=False` is for a caller whose `workdir` is the target
+    repository's OWN primary checkout, not a unit worktree `_sync_reasona_
+    config()` ever wrote into (`ship_plan.run_ship_plan()`) -- there, an
+    uncommitted `.reasona/reasona.yaml` edit is an operator's own change,
+    not a synced copy, and `discard_synced_config()`'s `git checkout --`
+    would silently discard it.
     """
-    worktree.discard_synced_config(workdir)
+    if discard_config:
+        worktree.discard_synced_config(workdir)
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _run(["git", "fetch", remote], workdir)
     if code != 0:

@@ -1,0 +1,1235 @@
+"""`reasona ship-plan` -- the equivalent of `run-plan`'s ship path, for a
+plan DOCUMENT rather than a code unit. Takes `plan_doc.preflight()`'s
+shippability decision and `plan_doc_body.build()`'s four built strings and
+performs the actual shipping: ledger resume -> preflight -> duplicate check
+-> branch -> commit -> issue -> PR -> gh-review watch -> squash-merge.
+
+**Why this is not `gh_pr.run_gh_pr()` called with a different unit.** That
+function takes a single `PRUnit` and runs every step -- including the branch
+rename and the PR body -- against it in one call. A plan document has no
+`PRUnit`, and even if it did that would be the unit the document *describes*,
+not the document itself. See `docs/plans/02-plan-document-ship.md`'s own
+"What can and cannot be reused from run-plan's ship path" for the full
+per-step accounting; `NOT_ON_DOCUMENT_PATH` below is that accounting made
+executable.
+
+**The ship-set delta is the one idea this whole module turns on.** A
+repository in the middle of planning normally carries several untracked plan
+drafts, and this command commits directly in the target repository's own
+checkout -- there is no per-unit worktree to isolate it the way `run-plan`
+has. `_baseline_fingerprints()` snapshots every untracked path (and its
+content hash) before this command does anything at all; `_scope_violations()`
+re-hashes those same paths against a fresh `git status --porcelain -uall` and
+hands both maps to `plan_doc.ship_set_delta()`. A sibling draft left alone is
+excluded (`current == baseline`); the same draft rewritten or deleted is not.
+This one check runs three times: at start-up, right after the commit, and
+inside the fix-role adapter's own post-dispatch check.
+
+**A failed `git status`/`git diff` is never read as "nothing changed".**
+`_status_porcelain()` and `_diff_against_base()` both raise `RuntimeError` on
+a nonzero exit instead of returning an empty list -- an empty list there
+would silently pass the very scope check it feeds. `run_ship_plan()`'s own
+contract is to always return a `ShipPlanResult`, never raise, so every call
+site that can reach one of those two functions -- directly or through
+`_baseline_fingerprints()`/`_scope_violations()`/the fix-role adapter's own
+`_delta()` call -- catches the `RuntimeError` and turns it into a failed
+result instead of letting it escape.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from reasona import _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble
+from reasona import final_phase as final_phase_mod
+from reasona import gh_pr as gh_pr_mod
+from reasona.cycle_gate import FixBudget
+from reasona.finding_adapter import ReviewResult, RoleStatus
+from reasona.model_config import ResolvedModel
+from reasona.pr_cycle import RoleRunResult
+
+#: The `(plan_name, stage_name)` pair `ledger.py` keys every resume marker
+#: by. Unlike `run-plan`, which has one stage per PR unit (`f"pr-{index}"`),
+#: shipping a document has exactly one stage -- the whole document is the
+#: unit -- so this is a fixed constant, not derived per call. Any name works
+#: as long as `ledger.py` never collides it with a real unit's own
+#: `pr-<index>` stage; `plan_compile._stage_name()` never produces this
+#: spelling, so it cannot.
+STAGE_NAME = "ship-plan"
+
+#: This driver's own runtime-state root inside the TARGET repo's checkout --
+#: `ledger.run_dir()`/`ledger.unit_dir()` write `ledger.json` and every
+#: `doc-fix-w<watch_pass>-c<cycle>.{log,raw.txt}` under here (see `ledger.py`'s
+#: own docstring). A repo with no `.gitignore` entry for it leaves these files
+#: `??` in `git status`, and `_untracked_paths()`'s baseline is taken BEFORE
+#: `ledger.save_progress()` ever runs -- so every one of this driver's own
+#: writes would otherwise show up as a brand-new untracked path in `_delta()`,
+#: tripping `scope_guard()`'s non-markdown rule (the post-commit scope check)
+#: or the fix-role adapter's own post-dispatch check on every single run.
+#: Excluded in `_delta()`, the one function both of those read through,
+#: rather than at `_baseline_fingerprints()` -- fingerprinting it too is
+#: harmless, and this is the one place the exclusion has to hold for either
+#: caller to see it.
+_STATE_ROOT = ".reasona/"
+
+#: Every primitive `gh_pr.run_gh_pr()` calls (its own top-level functions,
+#: plus `ledger`/`final_phase`/`config_file`/`ci_gate` calls it makes) that
+#: this driver deliberately does not call, with the reason -- see
+#: `test_ship_plan.py::test_not_on_document_path_mapping_is_exhaustive`,
+#: which walks `run_gh_pr`'s own source and asserts every primitive it finds
+#: is either called somewhere in THIS module or named here. A step added to
+#: `run_gh_pr()` later fails that test until someone decides where it
+#: belongs -- this dict is the decision, not a comment nobody re-reads.
+NOT_ON_DOCUMENT_PATH: dict[str, str] = {
+    "resolve_type_subject": (
+        "a plan document has no PRUnit to derive a type/subject from -- "
+        "plan_doc.preflight() already derives the subject, and the type is "
+        "pinned to `docs` everywhere it appears."
+    ),
+    "build_pr_title": (
+        "called transitively, not by this module: plan_doc_body.build() "
+        "already calls gh_pr.build_pr_title('docs', context.subject) once "
+        "to build the PR/issue title this driver ships verbatim."
+    ),
+    "title_identity": (
+        "this driver calls find_duplicate_pr() with a title and a plan "
+        "name but no unit_index, which falls to that function's title-only "
+        "branch with the default identity=UNIQUE -- correct here because "
+        "plan_doc.preflight() already bounds the subject to the same width "
+        "budget build_pr_title() enforces, so build_pr_title() never "
+        "truncates it a second time and TitleIdentity.TRUNCATED cannot "
+        "occur on this path."
+    ),
+    "generate_pr_summary": (
+        "[key: body-source]: the PR/issue body text this driver ships is "
+        "plan_doc_body.build()'s four deterministic strings -- built from "
+        "PR 1's shippability decision, not a live-diff LLM summary of a "
+        "unit's own worktree, which a plan document does not have."
+    ),
+    "_title_from_summary": "no generate_pr_summary() call means no summary to derive a title from.",
+    "build_issue_body": (
+        "plan_doc_body.build()'s issue_body is what this driver files the "
+        "issue under -- the document path has no PRUnit for build_issue_body() "
+        "to build a fallback from."
+    ),
+    "validate_issue_meta": (
+        "the document path validates and repairs the PR's own meta "
+        "(P1-P10, via validate_pr_meta()/repair_pr()) but does not "
+        "re-validate the issue's -- it is filed under the exact same "
+        "title/skeleton the PR carries, which that check already covers."
+    ),
+    "repair_issue": "no validate_issue_meta() call means nothing to repair.",
+    "rename_branch_for_pr": (
+        "renames whichever branch is CURRENTLY CHECKED OUT -- calling it "
+        "from ship-plan's own starting checkout (usually main) would rename "
+        "main. This driver creates a new branch or takes over an existing "
+        "PR's head instead; see docs/ARCHITECTURE.md's ship-plan section."
+    ),
+    "build_pr_body": (
+        "a plan document has no PRUnit for build_pr_body() to build a "
+        "fallback from -- plan_doc_body.build()'s pr_body is what this "
+        "driver ships instead."
+    ),
+    "resolve_ci_command": (
+        "[key: ci-gate], decided (i): only the markdown lint gate runs on "
+        "this path (plan.format_gate.gate(), already run inside "
+        "plan_doc.preflight()) -- ci.full/ci.doc are never resolved."
+    ),
+    "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
+    "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
+}
+
+
+class FixHalted(Exception):
+    """Raised by the fix-role adapter (`_build_fix_role_adapter()`) to stop
+    `gh_review.run_gh_review()` BEFORE its unconditional post-dispatch push.
+
+    `run_gh_review()`'s own `_dispatch_fix_and_push()` pushes `HEAD`
+    regardless of what the dispatch returned -- the return value is read
+    only to parse `FIXED:`/`DEFERRED:` lines, so no return value can stop
+    that push. Raising is the only seam that reaches before it without
+    editing `gh_review.py`: this exception unwinds out of `run_gh_review()`
+    entirely, and `run_ship_plan()` catches it around that one call and
+    turns it into a terminal result naming `reason`, with the `review`
+    stage never charged for the halted cycle.
+    """
+
+    def __init__(self, reason: str, result: RoleRunResult | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.result = result
+
+
+@dataclass
+class ShipPlanResult:
+    plan_path: str
+    passed: bool
+    reason: str
+    state: str | None = None
+    issue_num: int | None = None
+    pr_num: int | None = None
+    pr_url: str | None = None
+    branch: str | None = None
+    branch_created: bool | None = None  # True=created, False=taken over, None=n/a (rejected before either)
+    ship_branch: str | None = None  # the ledger-recorded resume surface
+    merged: bool = False
+    merge_reason: str = ""
+    merge_sha: str | None = None  # the squash commit `gh pr merge` produced, read back from the PR
+    base_synced: bool = False
+    branch_deleted: bool = False
+    cleanup_warning: str | None = None
+    unit_count: int = 0
+    undecided_count: int = 0
+    restored_branch: str | None = None
+    restore_rule: str = ""
+
+    def render(self) -> str:
+        lines = [
+            f"ship-plan: {'PASSED' if self.passed else 'FAILED'} -- {self.reason}",
+            f"  plan: {self.plan_path} ({self.state or 'n/a'})",
+        ]
+        if self.pr_url:
+            lines.append(f"  PR: {self.pr_url}")
+        if self.issue_num:
+            lines.append(f"  issue: #{self.issue_num}")
+        lines.append(f"  branch: {self.branch or 'n/a'} ({'created' if self.branch_created else 'taken over' if self.branch_created is False else 'n/a'})")
+        merged_line = f"  merged: {self.merged} -- {self.merge_reason}"
+        lines.append(f"{merged_line} ({self.merge_sha})" if self.merge_sha else merged_line)
+        lines.append(f"  restored to: {self.restored_branch or 'n/a'} ({self.restore_rule})")
+        lines.append(f"  units: {self.unit_count}, undecided decisions: {self.undecided_count}")
+        if self.cleanup_warning:
+            lines.append(f"  cleanup warning: {self.cleanup_warning}")
+        return "\n".join(lines)
+
+
+# --- git plumbing ------------------------------------------------------------
+
+class GitStatusError(RuntimeError):
+    """Raised only by `_status_porcelain()`/`_diff_against_base()` on a
+    failed `git status`/`git diff` -- a `RuntimeError` subclass so every
+    existing bare `except RuntimeError:` in this module still catches it,
+    but distinguishable from a RuntimeError of some other origin. The two
+    `except RuntimeError` blocks around `gh_review.run_gh_review()` in
+    `run_ship_plan()` use `isinstance` against this type to report "could
+    not read git status" only when that is actually what happened, instead
+    of relabelling a RuntimeError from anywhere else inside that call --
+    while still catching broadly, matching this module's own "always
+    return a ShipPlanResult, never raise" contract."""
+
+
+def _gh_review_runtime_error_reason(exc: RuntimeError) -> str:
+    """The failure reason for a `RuntimeError` caught around
+    `gh_review.run_gh_review()` -- names "could not read git status" only
+    for a `GitStatusError` (the fix-role adapter's own post-dispatch
+    `_delta()` check, the one documented source on this path today), and
+    reports any other `RuntimeError` for what it is rather than relabelling
+    it with a cause it does not have."""
+    if isinstance(exc, GitStatusError):
+        return f"could not read git status during gh-review: {exc}"
+    return f"gh-review raised an unexpected error: {exc}"
+
+
+def _current_branch(workdir: Path) -> str | None:
+    code, out, _ = _shell.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
+    return out.strip() if code == 0 and out.strip() else None
+
+
+def _branch_exists_locally(workdir: Path, branch: str) -> bool:
+    code, _, _ = _shell.run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], workdir, timeout=30)
+    return code == 0
+
+
+def _is_tracked(workdir: Path, rel_path: str) -> bool:
+    code, _, _ = _shell.run(["git", "ls-files", "--error-unmatch", rel_path], workdir, timeout=30)
+    return code == 0
+
+
+def _status_porcelain(workdir: Path) -> list[str]:
+    """Every scope check in this module (`_untracked_paths()`, `_delta()`)
+    reads this as the ground truth for what changed. A failed `git status`
+    must not be read as "clean tree" -- an empty `out` on a nonzero exit
+    would silently pass the very check this list feeds, so this raises
+    instead of returning it."""
+    code, out, err = _shell.run(["git", "status", "--porcelain", "-uall"], workdir, timeout=60)
+    if code != 0:
+        raise GitStatusError(f"git status --porcelain -uall failed: {(err or out).strip()[:200]}")
+    return out.splitlines()
+
+
+def _untracked_paths(workdir: Path) -> list[str]:
+    return [
+        plan_doc._unquote_porcelain(line[3:])
+        for line in _status_porcelain(workdir)
+        if line[:2] == "??"
+    ]
+
+
+def _hash_paths(workdir: Path, paths) -> dict[str, str | None]:
+    fingerprints: dict[str, str | None] = {}
+    for rel_path in paths:
+        full = Path(workdir) / rel_path
+        if not full.is_file():
+            fingerprints[rel_path] = None
+            continue
+        code, out, _ = _shell.run(["git", "hash-object", rel_path], workdir, timeout=30)
+        fingerprints[rel_path] = out.strip() if code == 0 else None
+    return fingerprints
+
+
+def _baseline_fingerprints(workdir: Path) -> dict[str, str | None]:
+    """Every path already untracked in `workdir`, mapped to its content hash
+    -- the fingerprint map `plan_doc.ship_set_delta()` expects. Taken before
+    anything else this command does, on whichever branch it started on."""
+    return _hash_paths(workdir, _untracked_paths(workdir))
+
+
+def _delta(workdir: Path, *, baseline: dict[str, str | None], ship_set: frozenset[str]) -> frozenset[str]:
+    """Re-hash `baseline`'s own paths against the CURRENT checkout and hand
+    the baseline map, the fresh map, the live `git status --porcelain -uall`
+    output and `ship_set` to `plan_doc.ship_set_delta()`. Shared by
+    `_scope_violations()` (start-up, post-commit) and the fix-role adapter's
+    own post-dispatch check, which reads this delta DIRECTLY rather than
+    through `scope_guard()` -- see that function's own docstring: its
+    ship-set-delta half rejects a NON-MARKDOWN path only, deliberately
+    leaving a rewritten or deleted markdown sibling (still markdown, so
+    still outside `scope_guard()`'s reach on that half) for the adapter to
+    catch, which is the one place that behaviour lives.
+
+    Filters out `_STATE_ROOT` (`.reasona/`) before returning -- see that
+    constant's own docstring for why this driver's own ledger/raw-output
+    writes must never reach a scope check as if they were the dispatched
+    role's."""
+    status_lines = _status_porcelain(workdir)
+    current = _hash_paths(workdir, baseline.keys())
+    delta = plan_doc.ship_set_delta(status_lines, baseline, current, ship_set)
+    return frozenset(path for path in delta if not path.startswith(_STATE_ROOT))
+
+
+def _scope_violations(
+    workdir: Path, *, baseline: dict[str, str | None], ship_set: frozenset[str],
+    diff_against_base: list[str] | None = None,
+) -> list[str]:
+    """The start-up/post-commit scope check: `_delta()` through
+    `plan_doc.scope_guard()`. NOT what the fix-role adapter uses for its own
+    post-dispatch check -- see `_delta()`'s own docstring."""
+    delta = _delta(workdir, baseline=baseline, ship_set=ship_set)
+    return plan_doc.scope_guard(diff_against_base=diff_against_base or [], delta=delta)
+
+
+def _diff_against_base(workdir: Path, base: str) -> list[str]:
+    """Feeds `plan_doc.scope_guard()`'s `diff_against_base` -- the same
+    fail-closed contract as `_status_porcelain()`: an empty result on a
+    failed `git diff` would read as "nothing changed against base", which
+    would silently pass the very scope check this list feeds."""
+    code, out, err = _shell.run(["git", "diff", "--name-only", f"{base}...HEAD"], workdir, timeout=60)
+    if code != 0:
+        raise GitStatusError(f"git diff --name-only {base}...HEAD failed: {(err or out).strip()[:200]}")
+    return [line for line in out.splitlines() if line.strip()]
+
+
+def _commits_touching(workdir: Path, base: str, rel_path: str) -> list[str]:
+    _, out, _ = _shell.run(
+        ["git", "log", "--format=%H", f"{base}..HEAD", "--", rel_path], workdir, timeout=60,
+    )
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _committed_file_names(workdir: Path) -> list[str]:
+    """The paths `HEAD`'s own commit introduced -- `git show --name-only`,
+    stripped of its commit-message header. What the assignment's own
+    post-commit check verifies against: exactly the ship-set, nothing else.
+
+    Decoded through `plan_doc._unquote_porcelain()` like every other git
+    listing this module reads: `git show --name-only` C-quotes a non-ASCII
+    path the same way `git status --porcelain`/`git diff --name-only` do
+    (`core.quotePath`), so a plan file with, say, a Korean name would
+    otherwise never compare equal to `ship_set_path` and trip the "commit
+    carried more than the ship-set" refusal on a commit that is, in fact,
+    exactly the ship-set."""
+    _, out, _ = _shell.run(["git", "show", "--name-only", "--pretty=format:", "HEAD"], workdir, timeout=30)
+    return [plan_doc._unquote_porcelain(line.strip()) for line in out.splitlines() if line.strip()]
+
+
+def _head_sha(workdir: Path) -> str:
+    _, out, _ = _shell.run(["git", "rev-parse", "HEAD"], workdir, timeout=30)
+    return out.strip()
+
+
+def _pr_head_branch(workdir: Path, pr_url: str) -> tuple[str | None, str]:
+    code, out, err = _shell.run(["gh", "pr", "view", pr_url, "--json", "headRefName"], workdir, timeout=30)
+    if code != 0:
+        return None, f"gh pr view failed: {err.strip()[:200]}"
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None, f"gh pr view returned unparsable output: {out.strip()[:200]!r}"
+    head = data.get("headRefName")
+    return (head, "") if head else (None, "gh pr view returned no headRefName")
+
+
+def _merge_commit_sha(workdir: Path, pr_url: str) -> str | None:
+    """The squash commit `gh pr merge` produced, read back from the PR
+    itself rather than from the local checkout. The base tip after
+    `_cleanup_after_merge()` would be the same commit only while nothing
+    else has landed since, and that cleanup is allowed to fail outright --
+    its failure is a warning, not a failure -- so the checkout is not a
+    source this can be derived from at all.
+
+    `None` when the read fails: the merge has already happened by the time
+    this runs, so an unreadable SHA leaves the field empty and never turns
+    a merged run into a failed one."""
+    code, out, _ = _shell.run(["gh", "pr", "view", pr_url, "--json", "mergeCommit"], workdir, timeout=30)
+    if code != 0:
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    return (data.get("mergeCommit") or {}).get("oid") or None
+
+
+def _take_over_branch(workdir: Path, head: str) -> tuple[bool, str]:
+    """Move the checkout onto `head`, never by pushing at it -- see the
+    plan's own "Take over an existing PR" item. A fetch that lands the
+    branch locally under its own name, then a plain checkout.
+
+    `git fetch origin <head>:<head>` refuses a non-fast-forward update when
+    a LOCAL branch named `head` already exists and has diverged (an earlier
+    run that committed locally under a different ledger identity, or a
+    manual checkout) -- a diverged local branch can carry real, unpushed
+    work, and force-resetting it to match the remote would silently discard
+    that work. This module's own "never read a failure as nothing changed"
+    contract (see the module docstring) applies just as much to a diverged
+    branch: it must never be read as safely disposable. Refusing outright
+    here -- rather than the force-reset an earlier fix attempted -- is
+    correct even though it leaves nothing to resume from automatically; the
+    divergence needs a human decision, not a silent overwrite.
+    """
+    code, out, err = _shell.run(["git", "fetch", "origin", f"{head}:{head}"], workdir, timeout=120)
+    if code != 0:
+        reason = f"git fetch origin {head}:{head} failed: {(err or out).strip()[:200]}"
+        if _branch_exists_locally(workdir, head):
+            return False, f"local branch {head!r} has diverged from the PR's remote head -- refusing to force-move it ({reason})"
+        return False, reason
+    code, out, err = _shell.run(["git", "checkout", head], workdir, timeout=30)
+    if code != 0:
+        return False, f"git checkout {head} failed: {(err or out).strip()[:200]}"
+    return True, "checked out PR head"
+
+
+def _create_branch(workdir: Path, branch: str) -> tuple[bool, str]:
+    code, out, err = _shell.run(["git", "checkout", "-b", branch], workdir, timeout=30)
+    if code != 0:
+        return False, f"git checkout -b {branch} failed: {(err or out).strip()[:200]}"
+    return True, "branch created"
+
+
+def _stage_and_commit(workdir: Path, rel_path: str, subject: str) -> tuple[bool, str]:
+    code, out, err = _shell.run(["git", "add", "--", rel_path], workdir, timeout=30)
+    if code != 0:
+        return False, f"git add failed: {(err or out).strip()[:200]}"
+    code, out, err = _shell.run(["git", "commit", "-m", subject], workdir, timeout=30)
+    if code != 0:
+        return False, f"git commit failed: {(err or out).strip()[:200]}"
+    return True, "committed"
+
+
+def _fetch_base(workdir: Path, base: str) -> tuple[bool, str]:
+    """Fetch `base`'s remote before the up-to-date gate's first read.
+
+    `final_phase.is_up_to_date()` runs `git merge-base --is-ancestor base
+    HEAD` against whatever the local `base` ref (e.g. `origin/main`) last
+    fetched -- it does not fetch itself. `run_final_stage()`'s own first
+    gate read is always preceded by a `run_sync_cycle()` -> `sync_main()`
+    call earlier in that function, which fetches as a side effect; this
+    driver's up-to-date loop has no such earlier call, so without this its
+    very first `fresh` read could compare against a local ref that is
+    stale relative to the real remote -- reporting fresh (and merging) on a
+    branch that is not actually caught up. Later rounds of the loop stay
+    correct on their own: a not-fresh read runs `sync_main()`, which fetches
+    again before merging.
+    """
+    remote = base.split("/", 1)[0] if "/" in base else "origin"
+    code, out, err = _shell.run(["git", "fetch", remote], workdir, timeout=120)
+    if code != 0:
+        return False, f"git fetch {remote} failed: {(err or out).strip()[:200]}"
+    return True, "fetched"
+
+
+def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
+    """Push `HEAD` to `branch` on origin, explicitly -- never left for
+    `final_phase.create_pr()` to do on this driver's behalf.
+
+    `create_pr()` only pushes on its own "no existing PR, no known ledger
+    URL" path -- it returns straight from `existing_pr_url()`/`known_pr_url`
+    without pushing anything whenever either is truthy. That is exactly the
+    taken-over-branch path (an existing PR found via `find_duplicate_pr()`
+    or the ledger): the commit `_stage_and_commit()` just made on top of
+    that branch would otherwise never reach the remote at all, leaving the
+    PR's actual head stale while this driver believes it shipped. Pushing
+    here, right after the commit and before `create_pr()` is ever called,
+    closes that gap regardless of which path `create_pr()` takes.
+    """
+    code, out, err = _shell.run(["git", "push", "-u", "origin", f"HEAD:{branch}"], workdir, timeout=180)
+    if code != 0:
+        return False, f"git push failed: {(err or out).strip()[:200]}"
+    return True, "pushed"
+
+
+def _cleanup_after_merge(workdir: Path, *, base_branch: str, ship_branch: str) -> tuple[bool, bool, str]:
+    """Return to `base_branch`, fast-forward it, then delete the ship
+    branch remotely and locally, pruning a SECOND time afterwards -- the
+    first pull's own prune ran before the remote ref was deleted, so a
+    stale tracking ref survives it. Best-effort: a failure here is a
+    warning, never a failure -- the document is already on the base branch.
+
+    Returns `(base_synced, branch_deleted, reason)` -- two independent
+    facts, not one collapsed flag: a run whose `git pull --ff-only`
+    succeeded but whose later `git branch -D` failed DID sync base, and
+    `ShipPlanResult.base_synced` must say so even though the cleanup as a
+    whole is not fully clean."""
+    code, out, err = _shell.run(["git", "checkout", base_branch], workdir, timeout=30)
+    if code != 0:
+        return False, False, f"git checkout {base_branch} failed: {(err or out).strip()[:200]}"
+    code, out, err = _shell.run(["git", "pull", "-p", "--ff-only"], workdir, timeout=120)
+    if code != 0:
+        return False, False, f"git pull --ff-only failed: {(err or out).strip()[:200]}"
+    _shell.run(["git", "push", "origin", "--delete", ship_branch], workdir, timeout=60)
+    code, out, err = _shell.run(["git", "branch", "-D", ship_branch], workdir, timeout=30)
+    branch_deleted = code == 0
+    _shell.run(["git", "fetch", "--prune"], workdir, timeout=60)
+    if not branch_deleted:
+        return True, False, f"git branch -D {ship_branch} failed: {(err or out).strip()[:200]}"
+    return True, True, "cleaned up"
+
+
+# --- fix-role adapter ---------------------------------------------------------
+
+def _dispatch_doc_fix(
+    *, workdir: Path, prompt: str, model: ResolvedModel, rundir: Path, cycle: int, raw_output_path: Path,
+):
+    """The real dispatch this adapter uses by default -- a `"doc"`-kind
+    dispatch through `reasona.agent.dispatch` directly, NOT through
+    `pr_cycle.run_role()`, which re-wraps a prompt based on
+    `role_preamble.role_kind(role)` and that function only ever produces
+    `"dev"` or `"review"`, never `"doc"` (see `role_preamble.role_kind()`'s
+    own docstring). `prompt` here is already `role_preamble.prefix(...,
+    "doc")`-wrapped by the caller, matching how `reasona.plan.roles`
+    builds every `"doc"`-kind prompt this project dispatches.
+    """
+    from reasona.agent import dispatch as agent_dispatch
+
+    rundir.mkdir(parents=True, exist_ok=True)
+    raw_output_path.unlink(missing_ok=True)
+    # Derived from `raw_output_path`'s own name, not re-built from `cycle`
+    # alone: the caller (`_build_fix_role_adapter()`) already namespaces
+    # that name by watch pass as well as cycle so a post-base-sync re-watch
+    # never overwrites the first watch's own cycle-1 output -- rebuilding
+    # the name here from `cycle` alone would silently drop that namespacing
+    # for this sibling file. Asserted rather than blindly `.replace()`d: a
+    # name not ending in `.raw.txt` would leave `.replace()` a no-op,
+    # collapsing `log_path` onto `raw_output_path` itself -- and this
+    # function unlinks `raw_output_path` immediately above, right before
+    # the dispatch below would write its log to that same collapsed path.
+    # Raised explicitly rather than a bare `assert`: `python -O` strips
+    # `assert` statements, which would silently turn this invariant off.
+    if not raw_output_path.name.endswith(".raw.txt"):
+        raise ValueError(f"raw_output_path must end in .raw.txt, got {raw_output_path.name!r}")
+    log_path = rundir / (raw_output_path.name[: -len(".raw.txt")] + ".log")
+    dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+    # `agent_dispatch.role_dispatch_timeout()` only grants the longer
+    # `dev_dispatch_timeout_s` budget to `role_preamble.DEV_ROLES` (just
+    # `{"backend"}`) -- `"doc"` falls through to the shorter
+    # `review_dispatch_timeout_s` bucket by default even though this is a
+    # dev-shaped edit dispatch, not a review. Passed explicitly here so a
+    # doc fix gets the same budget `"backend"` would.
+    return agent_dispatch.run_role(
+        role="doc", prompt=prompt, model=model, workdir=workdir, log_path=log_path, limits=dev_limits,
+        timeout=dev_limits["dev_dispatch_timeout_s"],
+    )
+
+
+def _dispatch_failed(dispatch_result) -> bool:
+    """Whether `dispatch_result` (whatever `dispatch_fn` returned -- a real
+    `agent_dispatch.DispatchResult` by default, a test double otherwise)
+    reports its OWN failure, independent of whether it left a raw-output
+    file behind. Prefers the real `.ok` property (`returncode == 0`) when
+    present; falls back to a bare `.returncode` for a double that supplies
+    one without `.ok`, and treats an object with NEITHER as successful --
+    the same "assume the defaults" reasoning `pr_cycle._provider_or_none()`
+    already applies to an unregistered adapter."""
+    ok = getattr(dispatch_result, "ok", None)
+    if ok is not None:
+        return not ok
+    return getattr(dispatch_result, "returncode", 0) != 0
+
+
+#: The literal opening sentence `gh_review.run_gh_review()`'s own
+#: BACKLOG-ONLY cycle prompt begins with (its `status == "terminal"` branch,
+#: dispatched only once every gating signal -- CI, compliance, bugbot -- has
+#: already passed, to try closing a standing `deferred_notes` backlog). The
+#: ACTIONABLE-cycle branch never produces this exact sentence: it always
+#: concatenates at least one CI/compliance/bugbot fix prompt alongside its
+#: own, differently-worded backlog notice, since `status == "actionable"`
+#: requires one of those three to be failing. `run_gh_review()` calls
+#: `run_role_fn` with `prompt` as a plain string and no separate flag naming
+#: which kind of cycle this is -- matching this exact wording is the only
+#: signal available to this adapter without widening `run_role_fn`'s shared
+#: signature (used by `pr_cycle.run_role()` too) past what this PR's own
+#: document-ship path needs.
+_BACKLOG_ONLY_PROMPT_PREFIX = "Every gating signal on this PR (CI, compliance, bugbot) has already passed."
+
+
+def _build_fix_role_adapter(
+    *, plan_file: str, ship_set: frozenset[str], baseline: dict[str, str | None],
+    dispatch_fn=_dispatch_doc_fix, watch_pass: int = 1,
+):
+    """Builds the callable `run_ship_plan()` passes to
+    `gh_review.run_gh_review(run_role_fn=...)`. `run_gh_review()`'s own
+    `_dispatch_fix_and_push()` calls this with a fixed `role="backend"` and
+    pushes `HEAD` unconditionally right after -- the adapter ignores that
+    role name ([key: fix-role], decided: `"doc"`), builds a `"doc"`-kind
+    prompt, scopes the dispatch to `ship_set`, commits the edit itself (the
+    `"doc"` kind is forbidden to run `git` at all), and either returns a
+    productive `pr_cycle.RoleRunResult` or raises `FixHalted` -- see that
+    exception's own docstring for why raising, not the return value, is
+    what has to stop the push.
+
+    `watch_pass` distinguishes ONE call to this function from another --
+    `run_gh_review()` restarts its own cycle counter at 1 on every call, and
+    `run_ship_plan()` calls it more than once (the initial watch, and again
+    after every up-to-date-gate round that syncs `base` in and pushes a new
+    commit): without this, a re-watch's cycle-1 dispatch would silently
+    overwrite the FIRST watch's own cycle-1 raw output/log, the only record
+    of what that earlier dispatch actually did. The caller builds a fresh
+    adapter (this function is cheap -- a closure, no I/O) for each watch
+    pass rather than mutating shared state inside one long-lived adapter.
+    """
+    ship_set_path = next(iter(ship_set))
+
+    def _adapter(*, workdir, role, title, prompt, model, rundir, cycle, **_ignored):
+        del role, title  # gh_review always passes "backend" -- the fix-role kind is fixed to "doc"
+        workdir = Path(workdir)
+        rundir = Path(rundir).resolve()
+        raw_output_path = rundir / f"doc-fix-w{watch_pass}-c{cycle}.raw.txt"
+        pre_plan_hash = _hash_paths(workdir, [ship_set_path])[ship_set_path]
+        is_backlog_only_cycle = prompt.startswith(_BACKLOG_ONLY_PROMPT_PREFIX)
+
+        wrapped = role_preamble.prefix(
+            f"{prompt}\n\nEdit only `{plan_file}` -- no other file. When you are "
+            "completely done, write your ENTIRE output above (the markdown "
+            "report, plus one `FIXED:`/`DEFERRED:` line per item as "
+            f"instructed) to the file `{raw_output_path}` as your final "
+            "action, then stop.\n\n"
+            "Note on the STAY IN THE WORKTREE rule above: this dispatch has "
+            "no per-unit worktree to isolate it -- the path you were given "
+            "IS the target repository's own checkout (see this project's "
+            "own docs/ARCHITECTURE.md, ship-plan section), so editing "
+            f"`{plan_file}` inside it is the assignment, not a violation of "
+            "that rule.",
+            "doc",
+        )
+        dispatch_result = dispatch_fn(
+            workdir=workdir, prompt=wrapped, model=model, rundir=rundir, cycle=cycle,
+            raw_output_path=raw_output_path,
+        )
+
+        if not raw_output_path.is_file():
+            failed = RoleRunResult(
+                role="doc", cycle=cycle,
+                review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                raw_output_path=raw_output_path,
+                error_detail=f"doc fix role produced no output (exit={getattr(dispatch_result, 'returncode', None)})",
+            )
+            raise FixHalted("fix-role dispatch produced no output", failed)
+
+        # A dispatch can leave a raw-output file behind -- a stale one from
+        # an earlier cycle this call never got to unlink, or a partial write
+        # before it crashed -- and still report its own failure. Trusting
+        # the file's mere presence would read that as a productive cycle;
+        # this is the "role failed" halt the plan's own item names alongside
+        # "changed nothing" and "wrote outside the ship-set".
+        if _dispatch_failed(dispatch_result):
+            failed = RoleRunResult(
+                role="doc", cycle=cycle,
+                review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                raw_output_path=raw_output_path,
+                error_detail=f"doc fix role dispatch failed despite producing output (exit={getattr(dispatch_result, 'returncode', None)})",
+            )
+            raise FixHalted("fix-role dispatch failed", failed)
+
+        # Any delta member at all -- regardless of extension -- is out of
+        # bounds here. Unlike `scope_guard()`'s own ship-set-delta half
+        # (non-markdown only), a markdown SIBLING rewritten or deleted by
+        # this dispatch is exactly the case this check exists for; see
+        # `_delta()`'s own docstring.
+        outside = _delta(workdir, baseline=baseline, ship_set=ship_set)
+        result = RoleRunResult(
+            role="doc", cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=raw_output_path,
+        )
+        if outside:
+            raise FixHalted(
+                f"fix-role dispatch wrote outside the ship-set: {sorted(outside)}", result,
+            )
+
+        post_plan_hash = _hash_paths(workdir, [ship_set_path])[ship_set_path]
+        # A fix-role dispatch that DELETES the ship-set file (rather than
+        # editing it) is inside the ship-set, so `outside` above never flags
+        # it -- and `None != pre_plan_hash` would otherwise read as a
+        # productive edit, reaching `_stage_and_commit()` below and
+        # committing the deletion of the very document this driver ships.
+        if post_plan_hash is None:
+            raise FixHalted("fix-role dispatch deleted the ship-set file", result)
+        if post_plan_hash == pre_plan_hash:
+            if is_backlog_only_cycle:
+                # A BACKLOG-ONLY cycle's own items are non-blocking by
+                # definition (see `gh_review._dispatch_fix_and_push()`'s own
+                # docstring) -- "nothing fit at this low risk" is a
+                # legitimate outcome here, not a failure. `_stage_and_commit()`
+                # below would itself fail on an unchanged file ("nothing to
+                # commit"), so this returns straight away rather than
+                # reaching it.
+                return result
+            raise FixHalted("fix-role dispatch changed nothing", result)
+
+        commit_ok, commit_reason = _stage_and_commit(
+            workdir, ship_set_path, f"docs: address review findings (cycle {cycle})",
+        )
+        if not commit_ok:
+            raise FixHalted(f"fix-role dispatch could not be committed: {commit_reason}", result)
+        # Same post-commit check `run_ship_plan()`'s own `_stage_and_commit()`
+        # call runs right after the commit -- "confirm ... that only that one
+        # file went in, and if more did, fail out". This is the fix-role
+        # adapter's OWN commit, on a different code path with no shared
+        # caller, so it needs the same check made here rather than assumed
+        # from the other call site.
+        committed_paths = _committed_file_names(workdir)
+        if committed_paths != [ship_set_path]:
+            raise FixHalted(f"fix-role commit carried more than the ship-set: {committed_paths}", result)
+        return result
+
+    return _adapter
+
+
+# --- terminal branch rule ------------------------------------------------------
+
+def _restore_terminal_branch(workdir: Path, *, starting_branch: str | None, base_branch: str) -> tuple[str | None, str]:
+    """On every path OTHER than a successful merge, end on the branch this
+    command started on when it still exists, else on `base_branch` -- and
+    say which happened. Never called on the merged path: `_cleanup_after_merge()`
+    already left the checkout on `base_branch` by the time this would run.
+
+    Reports the branch actually reached, re-read from the checkout AFTER
+    each attempted `git checkout` -- never the branch this function merely
+    intended to reach. A checkout blocked by a dirty tree (or any other
+    failure) would otherwise report success on a name the checkout never
+    landed on, which is the one thing the terminal branch rule exists to
+    make knowable."""
+    current = _current_branch(workdir)
+    if current == starting_branch:
+        return starting_branch, "already there"
+    if starting_branch and _branch_exists_locally(workdir, starting_branch):
+        _shell.run(["git", "checkout", starting_branch], workdir, timeout=30)
+        return _current_branch(workdir), "starting branch"
+    _shell.run(["git", "checkout", base_branch], workdir, timeout=30)
+    return _current_branch(workdir), "starting branch no longer exists -- base"
+
+
+# --- main entry point ----------------------------------------------------------
+
+def run_ship_plan(
+    *,
+    plan_file: str,
+    workdir: str | Path,
+    base: str = "origin/main",
+    merge: bool = True,
+    gh_review_max_wait_seconds: int = gh_review.DEFAULT_MAX_WAIT_SECONDS,
+    resolved: dict[str, ResolvedModel] | None = None,
+    dev_flag: str | None = None,
+) -> ShipPlanResult:
+    workdir = Path(workdir).resolve()
+    base_branch = base.split("/", 1)[1] if "/" in base else base
+    plan_name = Path(plan_file).stem
+
+    if resolved is None:
+        from reasona.model_config import resolve_all
+
+        resolved = resolve_all(workdir=workdir, flags={"dev": dev_flag} if dev_flag else {})
+
+    # Read by `_fail()` below, set once `context` is known (right after
+    # preflight passes) -- so a rejection reached AFTER that point (a
+    # scope-guard or PR/issue failure, say) still reports the plan's own
+    # unit count and open-decision count instead of leaving both at the
+    # dataclass default of `0`, which reads as "the document had no units"
+    # rather than "this failure happened before units were ever known".
+    unit_count = 0
+    undecided_count = 0
+
+    def _fail(reason: str, **kw) -> ShipPlanResult:
+        kw.setdefault("unit_count", unit_count)
+        kw.setdefault("undecided_count", undecided_count)
+        return ShipPlanResult(plan_path=plan_file, passed=False, reason=reason, **kw)
+
+    starting_branch = _current_branch(workdir)
+
+    def _terminal(outcome: ShipPlanResult) -> ShipPlanResult:
+        restored, rule = _restore_terminal_branch(workdir, starting_branch=starting_branch, base_branch=base_branch)
+        outcome.restored_branch, outcome.restore_rule = restored, rule
+        return outcome
+
+    # `_baseline_fingerprints()` fails closed with a `RuntimeError` on a
+    # nonzero `git status` exit (see `_status_porcelain()`'s own docstring)
+    # -- correct for the scope checks that read it, but this function's own
+    # contract is to always RETURN a `ShipPlanResult`, never raise. Contained
+    # here, at the driver, the same way the two `_scope_violations()` calls
+    # and the fix-role adapter's `gh_review.run_gh_review()` calls below are.
+    try:
+        baseline = _baseline_fingerprints(workdir)
+    except RuntimeError as exc:
+        return _terminal(_fail(f"could not read baseline git status: {exc}"))
+
+    # --- ledger read + branch restore, before the plan file is read at all -
+    progress = ledger.load_progress(workdir, plan_name, STAGE_NAME) or {}
+    ship_branch_from_ledger: str | None = progress.get("ship_branch")
+    if ship_branch_from_ledger:
+        if _branch_exists_locally(workdir, ship_branch_from_ledger):
+            code, out, err = _shell.run(["git", "checkout", ship_branch_from_ledger], workdir, timeout=30)
+            if code != 0:
+                return _terminal(_fail(
+                    f"could not check out recorded ship branch {ship_branch_from_ledger!r}: "
+                    f"{(err or out).strip()[:200]}"
+                ))
+        else:
+            console.report(STAGE_NAME, f"recorded ship branch {ship_branch_from_ledger!r} no longer exists -- starting fresh")
+            ship_branch_from_ledger = None
+
+    # --- preflight ------------------------------------------------------------
+    ship_set_path = plan_doc._ship_set_path(plan_file, workdir)
+    tracked = _is_tracked(workdir, ship_set_path)
+    # Scoped to `ship_set_path` alone, so `_status_porcelain()` (whole-tree,
+    # `-uall`) does not apply here -- but the module's own "a failed git
+    # status is never read as nothing changed" invariant still does. A
+    # discarded exit code would let a nonzero exit's empty `out` read as
+    # `working_tree_changed = False`, silently steering `plan_doc.preflight()`
+    # onto the "clean" branch instead of failing the run.
+    status_code, status_out, status_err = _shell.run(
+        ["git", "status", "--porcelain", "--", ship_set_path], workdir, timeout=30,
+    )
+    if status_code != 0:
+        return _terminal(_fail(
+            f"could not read git status for {ship_set_path!r}: {(status_err or status_out).strip()[:200]}"
+        ))
+    working_tree_changed = bool(status_out.strip())
+    try:
+        diff_against_base = _diff_against_base(workdir, base)
+    except RuntimeError as exc:
+        return _terminal(_fail(f"could not read git diff against {base!r}: {exc}"))
+    commits_ahead = _commits_touching(workdir, base, ship_set_path)
+    branch_now = _current_branch(workdir)
+
+    result = plan_doc.preflight(
+        plan_file=plan_file, repo_root=workdir, tracked=tracked,
+        working_tree_changed=working_tree_changed, commits_ahead=commits_ahead, branch=branch_now,
+    )
+    if not result.passed:
+        return _terminal(_fail(result.reason, state=result.state.value if result.state else None))
+
+    # `PlanDocResult` types `state` and `context` optional for its REJECTION
+    # shape (`_rejected()` builds several of them with neither), so a passing
+    # result carries both by contract but not by type. Bound once here, right
+    # after the one branch that proves the result passed, rather than
+    # dereferenced unchecked at each of the eighteen places below.
+    if result.state is None or result.context is None:
+        return _terminal(_fail("preflight passed without a document state or a body context"))
+    doc_state = result.state.value
+    context = result.context
+    unit_count, undecided_count = len(context.units), context.open_decision_undecided
+    body = plan_doc_body.build(context, issue_num=0)  # issue number unknown yet; rebuilt once known below
+
+    # --- start-up scope check --------------------------------------------------
+    try:
+        violations = _scope_violations(
+            workdir, baseline=baseline, ship_set=result.ship_set, diff_against_base=diff_against_base,
+        )
+    except RuntimeError as exc:
+        return _terminal(_fail(f"could not read git status for the start-up scope check: {exc}", state=doc_state))
+    if violations:
+        return _terminal(_fail(f"scope guard: {'; '.join(violations)}", state=doc_state))
+
+    # --- remaining reads, before any creation ----------------------------------
+    known_issue = ledger.known_issue_number(workdir, plan_name, STAGE_NAME)
+    known_pr_url = ledger.known_pr_url(workdir, plan_name, STAGE_NAME)
+
+    pr_url = known_pr_url
+    if pr_url is None:
+        _dup_num, dup_url = gh_pr_mod.find_duplicate_pr(workdir, title=body.pr_title, plan_name=plan_name)
+        if dup_url:
+            pr_url = dup_url
+
+    # --- branch: take over an existing PR, or create a new one -----------------
+    branch_created: bool | None
+    if pr_url is not None:
+        head, head_reason = _pr_head_branch(workdir, pr_url)
+        if head is None:
+            return _terminal(_fail(f"could not read PR head branch: {head_reason}", state=doc_state))
+        if _current_branch(workdir) != head:
+            ok, reason = _take_over_branch(workdir, head)
+            if not ok:
+                return _terminal(_fail(f"could not take over PR head {head!r}: {reason}", state=doc_state))
+        branch = head
+        branch_created = False
+    elif ship_branch_from_ledger:
+        branch = ship_branch_from_ledger
+        branch_created = False
+    else:
+        branch = f"docs/{plan_name}"
+        # Branch creation is not the only possibility here: a same-named
+        # local branch can outlive its own ledger entry (a prior run that
+        # got as far as `_create_branch()` but never reached
+        # `ledger.save_progress()`, or a manual checkout) -- `git checkout
+        # -b` on a name that already exists fails outright rather than
+        # picking the branch back up.
+        if _branch_exists_locally(workdir, branch):
+            code, out, err = _shell.run(["git", "checkout", branch], workdir, timeout=30)
+            if code != 0:
+                return _terminal(_fail(
+                    f"could not check out existing local branch {branch!r}: {(err or out).strip()[:200]}",
+                    state=doc_state,
+                ))
+            branch_created = False
+        else:
+            ok, reason = _create_branch(workdir, branch)
+            if not ok:
+                return _terminal(_fail(f"could not create branch {branch!r}: {reason}", state=doc_state))
+            branch_created = True
+
+    def _identity_violation(step: str) -> str | None:
+        """`ship_plan`'s own equivalent of `run_final_stage()`'s identity
+        invariant: `final_phase.create_pr()` and `gh_review.run_gh_review()`
+        both push `HEAD`, and `final_phase.squash_merge()` runs `gh pr merge`
+        with no PR selector -- all three act on the CURRENT checkout, so a
+        mismatch here would push to, or merge, the wrong PR. Checked
+        immediately before each."""
+        current = _current_branch(workdir)
+        if current == branch:
+            return None
+        return f"checked-out branch {current!r} drifted from the PR's head branch {branch!r} before {step}"
+
+    ledger.save_progress(workdir, plan_name, STAGE_NAME, {"ship_branch": branch})
+
+    # --- stage + commit, skipped when resuming from `committed` ----------------
+    if doc_state != "committed":
+        ok, reason = _stage_and_commit(workdir, ship_set_path, body.pr_title)
+        if not ok:
+            return _terminal(_fail(reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch))
+        committed_paths = _committed_file_names(workdir)
+        if committed_paths != [ship_set_path]:
+            return _terminal(_fail(
+                f"commit carried more than the ship-set: {committed_paths}",
+                state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+            ))
+
+    # Re-checked regardless of whether THIS run performed the commit above --
+    # taking over an EXISTING PR's head branch (the branch-resolution block
+    # above) can land the checkout on a DIFFERENT branch than the one the
+    # start-up scope check ran against, whose content that earlier check
+    # never saw. Cheap when nothing changed: a fresh `_diff_against_base()`
+    # against the same branch just re-derives what the start-up check
+    # already found clean.
+    try:
+        post_commit_violations = _scope_violations(
+            workdir, baseline=baseline, ship_set=result.ship_set, diff_against_base=_diff_against_base(workdir, base),
+        )
+    except RuntimeError as exc:
+        return _terminal(_fail(
+            f"could not read git status for the post-commit scope check: {exc}",
+            state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+        ))
+    if post_commit_violations:
+        return _terminal(_fail(
+            f"scope guard after commit: {'; '.join(post_commit_violations)}",
+            state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+        ))
+
+    # --- issue -------------------------------------------------------------------
+    if known_issue is not None:
+        issue_num = known_issue
+    else:
+        issue_num, issue_reason = gh_pr_mod.create_issue(workdir, title=body.issue_title, body=body.issue_body)
+        if issue_num is None:
+            return _terminal(_fail(issue_reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch))
+        ledger.mark_issue_created(workdir, plan_name, STAGE_NAME, issue_num)
+
+    body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
+
+    # --- PR ------------------------------------------------------------------------
+    if (reason := _identity_violation("the PR-creating push")) is not None:
+        return _terminal(_fail(
+            reason, state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num,
+        ))
+    push_ok, push_reason = _push_branch(workdir, branch)
+    if not push_ok:
+        return _terminal(_fail(
+            push_reason, state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num,
+        ))
+    pr_url, pr_reason = final_phase_mod.create_pr(
+        # `pr_url` (not `known_pr_url`, which is `None` whenever a DUPLICATE
+        # check -- not the ledger -- is what found this PR) is the value
+        # this driver actually holds; passing it for both sources means
+        # `create_pr()`'s own remembered-URL fallback no longer depends on
+        # the takeover above having already put `gh pr view` back in reach.
+        workdir, title=body.pr_title, body=body.pr_body, head=branch, base=base_branch, known_pr_url=pr_url,
+    )
+    if pr_url is None:
+        return _terminal(_fail(
+            pr_reason, state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num,
+        ))
+    if known_pr_url is None:
+        ledger.mark_pr_created(workdir, plan_name, STAGE_NAME, pr_url)
+    pr_num_match = re.search(r"/pull/(\d+)\s*$", pr_url)
+    if pr_num_match is None:
+        # `gh_review.run_gh_review()` types `pr_num` as a plain `int` and
+        # uses it to build API paths (`issues/{pr_num}/comments`) and
+        # `watch.take_snapshot()` calls -- letting `None` through here would
+        # not fail until one of those, far from the actual cause (an
+        # unparsable `pr_url`). Failing right here names that cause instead.
+        return _terminal(_fail(
+            f"could not parse a PR number out of {pr_url!r}", state=doc_state,
+            branch=branch, branch_created=branch_created, ship_branch=branch,
+            issue_num=issue_num, pr_url=pr_url,
+        ))
+    pr_num = int(pr_num_match.group(1))
+
+    dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+    actual_title, actual_body, view_reason = gh_pr_mod._view_meta(workdir, kind="pr", ref=pr_url)
+    if view_reason:
+        actual_title, actual_body = body.pr_title, body.pr_body
+    pr_violations = gh_pr_mod.validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
+    if pr_violations:
+        repaired, repair_reason = gh_pr_mod.repair_pr(
+            workdir, pr_url=pr_url, title=body.pr_title, body=body.pr_body, issue_num=issue_num,
+            max_attempts=dev_limits["pr_repair_attempts"],
+        )
+        if not repaired:
+            return _terminal(_fail(
+                f"pr-meta violation: {pr_violations}; {repair_reason}", state=doc_state,
+                branch=branch, branch_created=branch_created, ship_branch=branch,
+                issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+            ))
+
+    # --- identity invariant: standing on the PR's own head branch ------------------
+    if (reason := _identity_violation("gh-review")) is not None:
+        return _terminal(_fail(
+            reason, state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+        ))
+
+    # --- gh-review watch, with the fix-role adapter installed -----------------------
+    watch_pass = 1
+    adapter = _build_fix_role_adapter(
+        plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+    )
+    # Constructed fresh on every invocation of this driver, never restored
+    # from the ledger: `ship_branch` alone is enough to resume (a fresh
+    # `FixBudget()` is never more permissive than the caps `can_spend()`
+    # itself enforces, only more permissive across an INTERRUPTED run's own
+    # resumes of ONE document). `run-plan`'s equivalent budget rides along
+    # in `pr_cycle.run_pr_cycle()`'s own per-cycle ledger checkpoint because
+    # that loop already checkpoints after every cycle; `run_gh_review()` has
+    # no such per-cycle checkpoint hook for a caller outside that loop, and
+    # adding one is a `gh_review.py` change this PR's own manifest does not
+    # carry (see `NOT_ON_DOCUMENT_PATH`'s own reasoning for why this driver
+    # does not reach into that module's internals). Deliberate, not an
+    # oversight: a resumed ship-plan run gets a full allowance again rather
+    # than none.
+    budget = FixBudget()
+    try:
+        review_result = gh_review.run_gh_review(
+            workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+            resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+            budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+        )
+    except FixHalted as exc:
+        return _terminal(_fail(
+            f"fix-role halted: {exc.reason}", state=doc_state, branch=branch,
+            branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+        ))
+    except RuntimeError as exc:
+        # The fix-role adapter's own post-dispatch check (`_delta()`, inside
+        # `_build_fix_role_adapter()`) reads `_status_porcelain()` directly,
+        # not through `_scope_violations()` -- same fail-closed `GitStatusError`
+        # on a nonzero `git status` exit, contained here for the same reason.
+        # `_gh_review_runtime_error_reason()` only names that cause when the
+        # exception actually IS one -- see `GitStatusError`'s own docstring.
+        return _terminal(_fail(
+            _gh_review_runtime_error_reason(exc), state=doc_state, branch=branch,
+            branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+        ))
+    if not review_result.passed:
+        return _terminal(_fail(
+            review_result.reason, state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+        ))
+
+    base_outcome = ShipPlanResult(
+        plan_path=plan_file, passed=True, reason="",
+        state=doc_state, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
+        branch=branch, branch_created=branch_created, ship_branch=branch,
+        unit_count=len(context.units), undecided_count=context.open_decision_undecided,
+    )
+
+    if not merge:
+        base_outcome.reason = "merge not requested (pass merge=True or omit --no-merge to squash-merge)"
+        return _terminal(base_outcome)
+
+    # --- up-to-date gate, retried within the attempt limit --------------------------
+    fetch_ok, fetch_reason = _fetch_base(workdir, base)
+    if not fetch_ok:
+        base_outcome.passed, base_outcome.reason = False, fetch_reason
+        return _terminal(base_outcome)
+    final_phase_rounds = dev_limits["final_phase_rounds"]
+    gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
+    for _ in range(final_phase_rounds):
+        fresh, gate_reason = final_phase_mod.is_up_to_date(workdir, base=base)
+        if fresh:
+            break
+        head_before = _head_sha(workdir)
+        # `discard_config=False`: `workdir` here is the target repository's
+        # OWN primary checkout, not a unit worktree `worktree._sync_reasona_
+        # config()` ever copied `.reasona/reasona.yaml` into -- see
+        # `sync_main()`'s own docstring for why the default would silently
+        # discard an operator's real edit to that file instead.
+        sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base, discard_config=False)
+        if not sync_ok:
+            base_outcome.passed, base_outcome.reason = False, f"could not merge {base} in: {sync_reason}"
+            return _terminal(base_outcome)
+        head_after = _head_sha(workdir)
+        if head_after != head_before:
+            if (id_reason := _identity_violation("the re-watch after syncing base in")) is not None:
+                base_outcome.passed, base_outcome.reason = False, id_reason
+                return _terminal(base_outcome)
+            # `sync_main()` just committed a merge of `base` in, locally --
+            # pushed here, explicitly, rather than left for `run_gh_review()`
+            # below: that call only pushes when its own fix-role adapter has
+            # something actionable to dispatch (see `gh_review.py`'s "one
+            # push per cycle" rule), so a CLEAN re-watch would otherwise
+            # never push the synced merge commit at all, and the squash-merge
+            # that follows would ship whatever the remote PR still holds --
+            # stale, not the up-to-date tree this gate exists to guarantee.
+            push_ok, push_reason = _push_branch(workdir, branch)
+            if not push_ok:
+                base_outcome.passed, base_outcome.reason = False, push_reason
+                return _terminal(base_outcome)
+            # A fresh adapter, namespaced by the NEW `watch_pass` -- see
+            # `_build_fix_role_adapter()`'s own docstring: `run_gh_review()`
+            # restarts its cycle counter at 1 on every call, so reusing the
+            # first watch's adapter here would let this re-watch's cycle-1
+            # dispatch silently overwrite the first watch's cycle-1 raw
+            # output/log.
+            watch_pass += 1
+            adapter = _build_fix_role_adapter(
+                plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+            )
+            try:
+                review_result = gh_review.run_gh_review(
+                    workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+                    resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+                    budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+                )
+            except FixHalted as exc:
+                base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
+                return _terminal(base_outcome)
+            except RuntimeError as exc:
+                base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
+                return _terminal(base_outcome)
+            if not review_result.passed:
+                base_outcome.passed, base_outcome.reason = False, review_result.reason
+                return _terminal(base_outcome)
+    else:
+        # Carries the gate's OWN last reason, not the round count alone --
+        # `final_phase.run_final_stage()`'s equivalent exhaustion path reports
+        # the specific `is_up_to_date()` failure for the same reason: "did not
+        # converge" names when the driver gave up, never what it gave up on.
+        base_outcome.passed, base_outcome.reason = False, (
+            f"up-to-date gate did not converge after {final_phase_rounds} attempt(s): {gate_reason}"
+        )
+        return _terminal(base_outcome)
+
+    # --- squash-merge -----------------------------------------------------------------
+    # Routed through the same neutralizer `plan_doc_body._build_changes()`
+    # applies to a unit title before it reaches the PR body's own `##
+    # Changes` bullets -- the plan's stated reason for sharing this list is
+    # that "the squash body and the PR body cannot describe the change
+    # differently", which a raw `#12`-shaped title would break twice: the
+    # two bodies would read the reference differently (rendered vs. escaped)
+    # and the raw form would put a closing reference into the squash body
+    # `squash.guard()`'s own B1 exists to reject.
+    body_lines = [f"PR {u.index}: {plan_doc_body._neutralize_refs(u.title)}" for u in context.units]
+    msg, msg_reason = final_phase_mod.build_squash_message(
+        unit_type="docs", title=context.subject, body_lines=body_lines,
+    )
+    if msg is None:
+        base_outcome.passed, base_outcome.reason = False, msg_reason
+        return _terminal(base_outcome)
+
+    if (id_reason := _identity_violation("the merge")) is not None:
+        base_outcome.passed, base_outcome.reason = False, id_reason
+        return _terminal(base_outcome)
+
+    # The last thing before the merge, unconditionally -- `squash_merge()`
+    # runs `gh pr merge`, which squashes whatever ORIGIN's PR head holds, not
+    # the local checkout. Every earlier push in this driver is conditional on
+    # the path that reached it: `run_gh_review()` pushes only when its own
+    # fix-role adapter had something actionable to dispatch, and its
+    # backlog-cleanup branch treats a failed push as non-fatal and returns
+    # green regardless -- leaving a commit THIS driver's own adapter made
+    # (it commits the edit itself, see `_build_fix_role_adapter()`) sitting
+    # local while the up-to-date gate is perfectly fresh on it. Merging then
+    # ships the remote's stale head and silently drops that fix. A push here
+    # is an "Everything up-to-date" no-op whenever the earlier ones already
+    # landed, and the only thing that closes the gap when they did not.
+    push_ok, push_reason = _push_branch(workdir, branch)
+    if not push_ok:
+        base_outcome.passed, base_outcome.reason = False, push_reason
+        return _terminal(base_outcome)
+
+    merged, merge_reason = final_phase_mod.squash_merge(workdir, msg)
+    base_outcome.merge_reason = merge_reason
+    if not merged:
+        base_outcome.passed = False
+        base_outcome.reason = merge_reason
+        return _terminal(base_outcome)
+
+    base_outcome.merged = True
+    base_outcome.reason = merge_reason
+    base_outcome.merge_sha = _merge_commit_sha(workdir, pr_url)
+    base_synced, branch_deleted, cleanup_reason = _cleanup_after_merge(
+        workdir, base_branch=base_branch, ship_branch=branch,
+    )
+    base_outcome.base_synced = base_synced
+    base_outcome.branch_deleted = branch_deleted
+    if not (base_synced and branch_deleted):
+        base_outcome.cleanup_warning = cleanup_reason
+    # The whole ledger entry, not just `clear_progress()`'s own `progress`
+    # row: `mark_issue_created()`/`mark_pr_created()` would otherwise still
+    # name this now-merged PR and its now-deleted head branch, and a LATER
+    # `ship-plan` run on the same document (state `update`) would read that
+    # stale `pr_url` as a takeover target it can never reach.
+    ledger.clear(workdir, plan_name, [STAGE_NAME])
+    # The branch actually reached, re-read from the checkout -- the same way
+    # `_restore_terminal_branch()` reports every other terminal path. The
+    # merged path reaches base through `_cleanup_after_merge()`, whose own
+    # `git checkout` is allowed to fail (a cleanup failure is a warning),
+    # and naming `base_branch` regardless would claim a checkout this
+    # command never landed on -- the one thing the terminal branch rule
+    # exists to make knowable.
+    base_outcome.restored_branch, base_outcome.restore_rule = _current_branch(workdir), "merged"
+    return base_outcome

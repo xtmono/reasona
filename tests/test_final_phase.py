@@ -1641,3 +1641,23 @@ def test_sync_main_discards_a_synced_config_diff_before_merging():
 
         assert ok is True, reason
         assert (work / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 3\n"
+
+
+def test_sync_main_with_discard_config_false_never_touches_a_primary_checkouts_own_edit():
+    """`discard_config=False` is for a caller whose `workdir` is the target
+    repository's OWN primary checkout (`ship_plan.run_ship_plan()`), where
+    an uncommitted `.reasona/reasona.yaml` change is an operator's own edit,
+    not a synced copy `worktree._sync_reasona_config()` ever wrote -- the
+    fix `discard_synced_config()`'s `git checkout --` must never run there,
+    even when that leaves the merge refused instead of silently discarding
+    the edit."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        work = _repo_with_a_tracked_config_that_moved_on_origin(Path(tmp))
+
+        ok, reason = sync_main(work, base="origin/main", discard_config=False)
+
+        assert ok is False, reason
+        # The operator's own uncommitted edit survives untouched -- neither
+        # discarded back to the pre-edit commit nor silently merged over.
+        assert (work / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 3\n"

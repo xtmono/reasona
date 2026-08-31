@@ -1,0 +1,1820 @@
+import ast
+import inspect
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, ship_plan
+from reasona.gh_review import GhReviewResult
+from reasona.squash import SquashMessage
+
+# --- fixtures & helpers -------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+
+@pytest.fixture
+def repo(tmp_path) -> Path:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", str(origin), str(work)], check=True, capture_output=True)
+    _git(work, "checkout", "-B", "main")
+    _git(work, "config", "user.email", "t@example.com")
+    _git(work, "config", "user.name", "Test")
+    (work / "README.md").write_text("hello\n", encoding="utf-8")
+    (work / ".gitignore").write_text(".reasona/*\n!.reasona/reasona.yaml\n", encoding="utf-8")
+    _git(work, "add", "README.md", ".gitignore")
+    _git(work, "commit", "-m", "init")
+    _git(work, "push", "-u", "origin", "main")
+    return work
+
+
+def _pr_unit_yaml(index: int, title: str) -> str:
+    return f'  - index: {index}\n    title: "{title}"\n    type: feat\n    depends_on: []\n    files: []\n'
+
+
+def _section(index: int, title: str) -> str:
+    return (
+        f"## PR {index}: {title}\n\n**Items**:\n- [ ] do the thing\n\n"
+        "**Design / cross-PR notes**: notes\n\n**Tests (positive + negative)**: tests\n\n"
+        "**Rollback**: revert\n"
+    )
+
+
+def _plan_text(h1: str = "Plan 9: Sample plan title") -> str:
+    return f"""---
+plan: sample
+index_family: arabic
+pr_units:
+{_pr_unit_yaml(1, "Add a feature")}---
+
+# {h1}
+
+Some background prose describing why this plan exists. It has two sentences.
+
+{_section(1, "Add a feature")}
+"""
+
+
+def _write_plan(repo: Path, name: str = "09-sample.md") -> Path:
+    plans_dir = repo / "docs" / "plans"
+    plans_dir.mkdir(parents=True, exist_ok=True)
+    p = plans_dir / name
+    p.write_text(_plan_text(), encoding="utf-8")
+    return p
+
+
+def _skip_lint(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+
+
+def _stub_gh(
+    monkeypatch, *, duplicate=(None, None), issue=(101, "issue created"),
+    pr=("https://github.com/o/r/pull/5", "PR created"), pr_meta_violations=None,
+    review=None, up_to_date=(True, "ok"), sync=(True, "ok"), squash_ok=True,
+    squash_msg=None, merge_sha="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", calls: list[str] | None = None,
+):
+    def _record(name):
+        if calls is not None:
+            calls.append(name)
+
+    def _find_duplicate_pr(*a, **k):
+        _record("find_duplicate_pr")
+        return duplicate
+
+    def _create_issue(*a, **k):
+        _record("create_issue")
+        return issue
+
+    def _create_pr(*a, **k):
+        _record("create_pr")
+        return pr
+
+    def _run_gh_review(**k):
+        _record("run_gh_review")
+        return review or GhReviewResult(passed=True, reason="ci green")
+
+    def _squash_merge(w, m):
+        _record("squash_merge")
+        return (squash_ok, "squash-merged" if squash_ok else "merge failed")
+
+    monkeypatch.setattr(gh_pr, "find_duplicate_pr", _find_duplicate_pr)
+    monkeypatch.setattr(gh_pr, "create_issue", _create_issue)
+    monkeypatch.setattr(gh_pr, "_view_meta", lambda *a, **k: ("t", "b", ""))
+    monkeypatch.setattr(gh_pr, "validate_pr_meta", lambda *a, **k: pr_meta_violations or [])
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (True, "repaired"))
+    monkeypatch.setattr(final_phase, "create_pr", _create_pr)
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: up_to_date)
+    monkeypatch.setattr(final_phase, "sync_main", lambda *a, **k: sync)
+    monkeypatch.setattr(
+        final_phase, "build_squash_message",
+        lambda **k: squash_msg or (SquashMessage(title="docs: sample plan title PRD author", body=""), "ok"),
+    )
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+    # `gh pr view --json mergeCommit`, the same shape `_pr_head_branch()`
+    # reads and stubbed for the same reason: no test may reach the network.
+    monkeypatch.setattr(ship_plan, "_merge_commit_sha", lambda w, url: merge_sha)
+
+
+def _resolved(monkeypatch):
+    from reasona.model_config import ResolvedModel
+
+    return {
+        "dev": ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default"),
+    }
+
+
+# --- NOT_ON_DOCUMENT_PATH / AST completeness ----------------------------------
+
+
+_CROSS_MODULE_PREFIXES = ("ledger", "final_phase", "config_file", "ci_gate")
+
+
+def _own_functions(module) -> set[str]:
+    return {
+        name for name, obj in vars(module).items()
+        if inspect.isfunction(obj) and obj.__module__ == module.__name__
+    }
+
+
+def _primitives_called_by(func, *, own_functions: set[str]) -> set[str]:
+    src = inspect.getsource(func)
+    tree = ast.parse(src)
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Name) and f.id in own_functions:
+            names.add(f.id)
+        elif isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.value.id in _CROSS_MODULE_PREFIXES:
+            names.add(f.attr)
+    return names
+
+
+def _leaf_names_called_by_ship_plan() -> set[str]:
+    src = inspect.getsource(ship_plan)
+    tree = ast.parse(src)
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Name):
+            names.add(f.id)
+        elif isinstance(f, ast.Attribute):
+            names.add(f.attr)
+    return names
+
+
+def test_not_on_document_path_mapping_is_exhaustive():
+    own_functions = _own_functions(gh_pr)
+    primitives = _primitives_called_by(gh_pr.run_gh_pr, own_functions=own_functions)
+    called_by_driver = _leaf_names_called_by_ship_plan()
+    missing = [
+        name for name in sorted(primitives)
+        if name not in called_by_driver and name not in ship_plan.NOT_ON_DOCUMENT_PATH
+    ]
+    assert missing == [], (
+        f"run_gh_pr() now calls {missing}, which ship_plan.py neither calls itself nor "
+        "names in NOT_ON_DOCUMENT_PATH -- decide where it belongs."
+    )
+
+
+def test_not_on_document_path_entries_are_all_real_primitives():
+    """The inverse direction: every mapping entry actually names something
+    `run_gh_pr()` calls -- a stale entry (the primitive was renamed or
+    removed) is exactly as misleading as a missing one."""
+    own_functions = _own_functions(gh_pr)
+    primitives = _primitives_called_by(gh_pr.run_gh_pr, own_functions=own_functions)
+    stale = [name for name in ship_plan.NOT_ON_DOCUMENT_PATH if name not in primitives]
+    assert stale == []
+
+
+def _gh_review_backlog_only_prompt_prefix() -> str:
+    """The literal string `gh_review.run_gh_review()` builds its BACKLOG-ONLY
+    cycle prompt from, read straight out of its own source via `ast` rather
+    than duplicated by hand -- the one `prompt = (...)` assignment in that
+    function whose value is string concatenation."""
+    src = inspect.getsource(gh_review.run_gh_review)
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        is_prompt_assign = isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "prompt" for target in node.targets
+        )
+        if not is_prompt_assign:
+            continue
+        value = node.value
+        if isinstance(value, ast.BinOp) and isinstance(value.left, ast.Constant) and isinstance(value.left.value, str):
+            return value.left.value
+    raise AssertionError("run_gh_review() no longer builds a concatenated `prompt` string -- update this test")
+
+
+def test_backlog_only_prompt_prefix_pinned_to_gh_review_source():
+    """`ship_plan._BACKLOG_ONLY_PROMPT_PREFIX` recognizes a BACKLOG-ONLY
+    cycle purely by matching `gh_review.py`'s own prompt wording verbatim
+    (see that constant's own docstring) -- there is no shared constant or
+    flag between the two modules. This pins the coupling: if `gh_review.py`
+    ever rewords its opening sentence, this test fails at the source of the
+    change instead of the adapter silently misclassifying every
+    BACKLOG-ONLY cycle as actionable and halting on "changed nothing"."""
+    assert _gh_review_backlog_only_prompt_prefix().startswith(ship_plan._BACKLOG_ONLY_PROMPT_PREFIX)
+
+
+# --- call order ----------------------------------------------------------------
+
+
+def test_call_order_ledger_through_merge(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+
+    orig_load_progress = ledger.load_progress
+    orig_known_issue = ledger.known_issue_number
+    orig_known_pr = ledger.known_pr_url
+    orig_create_branch = ship_plan._create_branch
+    orig_save_progress = ledger.save_progress
+    orig_stage_commit = ship_plan._stage_and_commit
+    orig_clear = ledger.clear
+
+    def _load_progress(*a, **k):
+        calls.append("load_progress")
+        return orig_load_progress(*a, **k)
+
+    def _known_issue(*a, **k):
+        calls.append("known_issue_number")
+        return orig_known_issue(*a, **k)
+
+    def _known_pr(*a, **k):
+        calls.append("known_pr_url")
+        return orig_known_pr(*a, **k)
+
+    def _create_branch(*a, **k):
+        calls.append("create_branch")
+        return orig_create_branch(*a, **k)
+
+    def _save_progress(*a, **k):
+        calls.append("save_progress")
+        return orig_save_progress(*a, **k)
+
+    def _stage_commit(*a, **k):
+        calls.append("stage_and_commit")
+        return orig_stage_commit(*a, **k)
+
+    def _clear(*a, **k):
+        calls.append("clear")
+        return orig_clear(*a, **k)
+
+    monkeypatch.setattr(ledger, "load_progress", _load_progress)
+    monkeypatch.setattr(ledger, "known_issue_number", _known_issue)
+    monkeypatch.setattr(ledger, "known_pr_url", _known_pr)
+    monkeypatch.setattr(ship_plan, "_create_branch", _create_branch)
+    monkeypatch.setattr(ledger, "save_progress", _save_progress)
+    monkeypatch.setattr(ship_plan, "_stage_and_commit", _stage_commit)
+    monkeypatch.setattr(ledger, "clear", _clear)
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    expected_prefix = [
+        "load_progress", "known_issue_number", "known_pr_url", "find_duplicate_pr",
+        "create_branch", "save_progress", "stage_and_commit", "create_issue", "create_pr", "run_gh_review",
+    ]
+    assert calls[: len(expected_prefix)] == expected_prefix
+    # `save_progress()` -- the ship branch marker -- lands strictly before
+    # the commit, and `clear()` -- wiping that marker along with the issue
+    # and PR ones -- only after the merge that follows `squash_merge`.
+    assert calls.index("save_progress") < calls.index("stage_and_commit")
+    assert calls[-2:] == ["squash_merge", "clear"]
+
+
+def test_no_merge_stops_before_squash_merge(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.merged is False
+    assert result.merge_sha is None  # no merge, so no squash commit to name
+    assert "squash_merge" not in calls
+    assert result.pr_url == "https://github.com/o/r/pull/5"
+    # Open-PR success is not a merge -- the ship_branch/issue/PR markers
+    # this run just saved must survive for a later resume.
+    plan_name = plan.stem
+    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": f"docs/{plan_name}"}
+    assert ledger.known_pr_url(repo, plan_name, ship_plan.STAGE_NAME) == "https://github.com/o/r/pull/5"
+
+
+def test_failed_merge_leaves_the_ledger_markers_in_place(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    _stub_gh(monkeypatch, squash_ok=False)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert result.merged is False
+    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": f"docs/{plan_name}"}
+    assert result.restored_branch == "main"  # the terminal branch rule on a failure path
+
+
+def test_merge_true_reaches_the_merge(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert calls[-1] == "squash_merge"
+
+
+def test_non_ascii_plan_name_survives_the_post_commit_scope_check(repo, monkeypatch):
+    """`git show --name-only` C-quotes a non-ASCII path the same way `git
+    status --porcelain`/`git diff --name-only` do -- `_committed_file_names()`
+    must decode it back before comparing against `ship_set_path`, or a
+    Korean-named plan document trips the "commit carried more than the
+    ship-set" refusal on a commit that is, in fact, exactly the ship-set."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo, name="09-계획.md")
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert "carried more than the ship-set" not in result.reason
+
+
+def test_identity_mismatch_before_the_pr_creating_push_fails_without_creating_a_pr(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    # Something switches the checkout away from the branch this driver just
+    # created, right after the issue is filed but before the PR's own push
+    # -- a concurrent process, or an earlier bug -- simulated by pinning
+    # what the driver itself observes as "current branch" to the starting
+    # one regardless of the real branch this call creates.
+    monkeypatch.setattr(ship_plan, "_current_branch", lambda w: "main")
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "drifted" in result.reason
+    assert "before the PR-creating push" in result.reason
+    assert calls.count("create_issue") == 1  # filed BEFORE the guard fired -- the ordering this test pins
+    assert "create_pr" not in calls
+
+
+def test_unparsable_pr_number_fails_cleanly_instead_of_carrying_none(repo, monkeypatch):
+    """`gh_review.run_gh_review()` types `pr_num` as a plain `int` and
+    builds GitHub API paths straight from it -- a `pr_url` this regex
+    cannot parse must fail right here, not hand `None` on to a much later,
+    harder-to-diagnose failure deep inside that call."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, pr=("https://github.com/o/r/pull/5/files", "PR created"), calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not parse a PR number" in result.reason
+    assert "run_gh_review" not in calls
+
+
+# --- takeover --------------------------------------------------------------------
+
+
+def test_takeover_from_duplicate_pr_uses_no_second_branch(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)  # an untracked draft sitting in the working tree on `main`
+
+    # A PR already exists with its head pushed to origin -- pushed straight
+    # from a branch pointer, never checked out locally, so the untracked
+    # draft above is never touched by this setup.
+    _git(repo, "branch", "docs/existing-pr")
+    subprocess.run(["git", "push", "origin", "docs/existing-pr"], cwd=repo, check=True, capture_output=True)
+    _git(repo, "branch", "-D", "docs/existing-pr")
+    # An unrelated starting branch, like the ledger takeover's own: on `main`
+    # the restored branch would equally be the base fallback, so the two
+    # halves of the terminal rule would be indistinguishable here.
+    _git(repo, "checkout", "-b", "feature/unrelated-dup")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, duplicate=(5, "https://github.com/o/r/pull/5"), calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: ("docs/existing-pr", ""))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.branch == "docs/existing-pr"
+    assert result.branch_created is False
+    # Restored to the branch it started on, since this is an open-PR success, not a merge.
+    assert result.restored_branch == "feature/unrelated-dup"
+
+
+def test_takeover_commit_reaches_the_prs_remote_head(repo, monkeypatch):
+    """`final_phase.create_pr()` short-circuits to `known_pr_url`/`existing`
+    without ever pushing once either is truthy -- exactly the takeover path
+    below. The commit `_stage_and_commit()` makes on top of the taken-over
+    branch must still reach origin on its own, or the PR's real remote head
+    stays on whatever it was before this run."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    _git(repo, "branch", "docs/existing-pr")
+    subprocess.run(["git", "push", "origin", "docs/existing-pr"], cwd=repo, check=True, capture_output=True)
+    _git(repo, "branch", "-D", "docs/existing-pr")
+    _git(repo, "checkout", "-b", "feature/unrelated-dup")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, duplicate=(5, "https://github.com/o/r/pull/5"), calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: ("docs/existing-pr", ""))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert result.passed is True
+
+    local_head = subprocess.run(
+        ["git", "rev-parse", "docs/existing-pr"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    origin = repo.parent / "origin.git"
+    remote_head = subprocess.run(
+        ["git", "rev-parse", "refs/heads/docs/existing-pr"], cwd=origin, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert remote_head == local_head
+
+
+def test_takeover_refuses_to_force_move_a_diverged_local_branch(repo, monkeypatch):
+    """`git fetch origin <head>:<head>` refuses a non-fast-forward update
+    when a local branch named `head` already exists and carries commits the
+    remote PR head does not -- an earlier fix force-reset the local branch
+    onto the remote in that case, silently discarding whatever local-only
+    commits it carried. `_take_over_branch()` must instead refuse outright
+    and leave the local branch exactly where it was."""
+    _git(repo, "branch", "docs/existing-pr")
+    subprocess.run(["git", "push", "origin", "docs/existing-pr"], cwd=repo, check=True, capture_output=True)
+
+    _git(repo, "checkout", "docs/existing-pr")
+    (repo / "local-only.md").write_text("work nobody pushed\n", encoding="utf-8")
+    _git(repo, "add", "local-only.md")
+    _git(repo, "commit", "-m", "docs: local-only work")
+    diverged_head = subprocess.run(
+        ["git", "rev-parse", "docs/existing-pr"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    _git(repo, "checkout", "main")
+
+    ok, reason = ship_plan._take_over_branch(repo, "docs/existing-pr")
+
+    assert ok is False
+    assert "diverged" in reason
+    local_head = subprocess.run(
+        ["git", "rev-parse", "docs/existing-pr"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert local_head == diverged_head  # never force-moved
+
+
+def test_resume_from_committed_state_does_not_commit_again(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    _git(repo, "checkout", "-b", f"docs/{plan_name}")
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+    _git(repo, "checkout", "main")
+
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": f"docs/{plan_name}"})
+
+    calls: list[str] = []
+    orig_stage_commit = ship_plan._stage_and_commit
+
+    def _stage_commit(*a, **k):
+        calls.append("stage_and_commit")
+        return orig_stage_commit(*a, **k)
+
+    monkeypatch.setattr(ship_plan, "_stage_and_commit", _stage_commit)
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.state == "committed"
+    assert "stage_and_commit" not in calls
+    assert result.branch == f"docs/{plan_name}"
+    assert result.branch_created is False
+
+
+def test_ledger_checkout_failure_is_a_terminal_failure_not_a_silent_continue(repo, monkeypatch):
+    """A recorded ship branch that DOES exist locally (unlike the "no
+    longer exists" case) can still fail to check out -- a dirty tree, say.
+    The command must not silently keep going as though it were standing on
+    that branch; it has no idea which branch it is actually on."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    _git(repo, "checkout", "-b", f"docs/{plan_name}")
+    _git(repo, "checkout", "main")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": f"docs/{plan_name}"})
+
+    real_run = ship_plan._shell.run
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:2] == ["git", "checkout"] and cmd[-1] == f"docs/{plan_name}":
+            return 1, "", "error: Your local changes would be overwritten by checkout"
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(ship_plan._shell, "run", _fake_run)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not check out recorded ship branch" in result.reason
+    assert "overwritten by checkout" in result.reason
+
+
+# --- terminal branch rule --------------------------------------------------------
+
+
+def test_rejection_restores_starting_branch(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    # tracked, unchanged, no commit ahead -> nothing-to-ship
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: pre-existing")
+    _git(repo, "push", "origin", "main")
+
+    _git(repo, "checkout", "-b", "feature/unrelated")
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "nothing to ship" in result.reason
+    assert result.restored_branch == "feature/unrelated"
+
+
+def test_scope_guard_refuses_a_tracked_modification_outside_the_ship_set(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _git(repo, "checkout", "-b", "docs/scope-test")
+    other = repo / "README.md"
+    other.write_text("changed outside the ship-set\n", encoding="utf-8")
+    _git(repo, "add", "README.md")
+    _git(repo, "commit", "-m", "unrelated change")
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "scope guard" in result.reason
+    assert result.restored_branch == "docs/scope-test"
+
+
+def test_sibling_untracked_draft_left_alone_does_not_refuse_startup(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    sibling = repo / "docs" / "plans" / "10-sibling-draft.md"
+    sibling.write_text("# A sibling draft nobody committed yet\n", encoding="utf-8")
+    second_sibling = repo / "docs" / "plans" / "11-another-draft.md"
+    second_sibling.write_text("# A second draft nobody committed yet\n", encoding="utf-8")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert sibling.read_text(encoding="utf-8") == "# A sibling draft nobody committed yet\n"
+    assert second_sibling.read_text(encoding="utf-8") == "# A second draft nobody committed yet\n"
+
+
+def test_merge_success_ends_on_base(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _git(repo, "checkout", "-b", "feature/unrelated-start")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert result.restored_branch == "main"
+    assert result.restore_rule == "merged"
+
+
+# --- open-pr / merge gating ------------------------------------------------------
+
+
+def test_no_merge_never_calls_the_up_to_date_gate_or_squash_message(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    def _fail_is_up_to_date(*a, **k):
+        pytest.fail("must not check up-to-date without --merge")
+
+    def _fail_build_squash(**k):
+        pytest.fail("must not build a squash message without --merge")
+
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(final_phase, "is_up_to_date", _fail_is_up_to_date)
+    monkeypatch.setattr(final_phase, "build_squash_message", _fail_build_squash)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert result.passed is True
+    assert result.merged is False
+
+
+def test_merge_function_never_called_when_no_message_comes_back(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls, squash_msg=(None, "squash message rejected by its own guard: T1"))
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "squash message rejected" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_up_to_date_gate_exhaustion_fails_without_merging(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls, up_to_date=(False, "branch is behind origin/main"))
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "up-to-date gate" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_base_sync_never_discards_an_operator_edit_to_the_primary_reasona_yaml(repo, monkeypatch):
+    """`workdir` here is the target repository's OWN primary checkout, not a
+    unit worktree `worktree._sync_reasona_config()` ever copied `.reasona/
+    reasona.yaml` into -- so the up-to-date gate's sync must not route
+    through `worktree.discard_synced_config()`, which would silently discard
+    an operator's own uncommitted edit to that tracked file."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    sync_kwargs: dict = {}
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        sync_kwargs.update(k)
+        return True, "already up to date"
+
+    _stub_gh(monkeypatch, calls=calls, up_to_date=(False, "branch is behind origin/main"))
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+
+    ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert "sync_main" in calls
+    assert sync_kwargs.get("discard_config") is False
+
+
+def _commit_on_top(repo: Path, text: str) -> None:
+    """A commit that moves `HEAD` the way `final_phase.sync_main()` moves it
+    when it really does merge the base branch in."""
+    (repo / "README.md").write_text(text, encoding="utf-8")
+    subprocess.run(["git", "commit", "-am", "chore: sync base in"], cwd=repo, check=True, capture_output=True)
+
+
+def test_a_base_sync_that_moves_the_head_is_watched_again_before_the_merge(repo, monkeypatch):
+    """The gate's own reason for existing: once the base branch is merged
+    in, the PR's head is no longer the commit CI passed on, so the watch
+    runs a second time before the merge."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        return True, "merged origin/main in"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert calls[-4:] == ["run_gh_review", "sync_main", "run_gh_review", "squash_merge"]
+
+
+def test_synced_base_merge_commit_reaches_origin_even_on_a_clean_rewatch(repo, monkeypatch):
+    """`run_gh_review()` only pushes when its own fix-role adapter dispatches
+    something actionable (`_stub_gh`'s stand-in never does) -- a clean
+    re-watch after `sync_main()` merged base in must not leave that merge
+    commit stranded locally, or the squash-merge that follows ships whatever
+    the remote PR still holds."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        return True, "merged origin/main in"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+
+    # Captured from inside the (stubbed) squash-merge call -- BEFORE
+    # `_cleanup_after_merge()` deletes the ship branch both locally and on
+    # origin, which a check made after `run_ship_plan()` returns is too late
+    # to observe at all.
+    captured: dict[str, str] = {}
+
+    def _squash_merge_capture(workdir, msg):
+        calls.append("squash_merge")
+        captured["local_head"] = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        origin = Path(workdir).parent / "origin.git"
+        captured["remote_head"] = subprocess.run(
+            ["git", "rev-parse", f"refs/heads/docs/{plan_name}"], cwd=origin, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        return True, "squash-merged"
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge_capture)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert captured["remote_head"] == captured["local_head"]
+
+
+def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(repo, monkeypatch):
+    """`gh_review.run_gh_review()` can return `passed=True` while a commit the
+    fix-role adapter already made is still local -- its backlog-cleanup branch
+    treats its own push failure as non-fatal and returns green regardless. The
+    up-to-date gate is fresh on that same head, so nothing else pushes before
+    the squash-merge, and `gh pr merge` would ship whatever the remote PR still
+    holds."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    _stub_gh(monkeypatch)
+
+    def _run_gh_review(**k):
+        _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+        return GhReviewResult(passed=True, reason="ci green (backlog cleanup push failed: no network)")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    captured: dict[str, str] = {}
+
+    def _squash_merge_capture(workdir, msg):
+        captured["local_head"] = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        origin = Path(workdir).parent / "origin.git"
+        captured["remote_head"] = subprocess.run(
+            ["git", "rev-parse", f"refs/heads/docs/{plan_name}"], cwd=origin, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        return True, "squash-merged"
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge_capture)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert captured["remote_head"] == captured["local_head"]
+
+
+def test_a_pre_merge_push_that_fails_stops_before_the_merge(repo, monkeypatch):
+    """The other half: an unpushable head is the exact state the pre-merge push
+    exists to catch, so it fails the run rather than merging a remote head this
+    driver's own commit never reached."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    pushes = iter([(True, "pushed")])
+
+    def _push_branch(workdir, branch):
+        calls.append("push")
+        return next(pushes, (False, "git push failed: remote rejected"))
+
+    monkeypatch.setattr(ship_plan, "_push_branch", _push_branch)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "remote rejected" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_a_base_sync_that_leaves_the_head_alone_does_not_watch_a_second_time(repo, monkeypatch):
+    """The other half of the same rule: the watch is re-run for a CHANGED
+    head, not for the sync call itself, so a sync that merged nothing costs
+    no second cycle."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    def _sync_main(*a, **k):
+        calls.append("sync_main")
+        return True, "already up to date"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert calls.count("run_gh_review") == 1
+    assert calls[-3:] == ["run_gh_review", "sync_main", "squash_merge"]
+
+
+def test_an_unconverged_up_to_date_gate_reports_the_gates_own_reason(repo, monkeypatch):
+    """"did not converge" names when this driver gave up, never what it gave
+    up on -- the gate's own last reason is what an operator has to act on."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(
+        monkeypatch, calls=calls, up_to_date=(False, "branch is behind origin/main -- re-run sync"),
+        sync=(True, "already up to date"),
+    )
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "up-to-date gate did not converge" in result.reason
+    assert "branch is behind origin/main -- re-run sync" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_a_preflight_that_passes_without_a_state_is_refused_not_dereferenced(repo, monkeypatch):
+    """`PlanDocResult` types `state`/`context` optional for its rejection
+    shape. A passing result carries both by contract, so this is unreachable
+    in practice -- but it is refused by name rather than raising an
+    `AttributeError` deep inside the shipping steps."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    real_preflight = plan_doc.preflight
+
+    def _stateless_preflight(**kw):
+        passed = real_preflight(**kw)
+        passed.state = None
+        return passed
+
+    monkeypatch.setattr(plan_doc, "preflight", _stateless_preflight)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "preflight passed without a document state" in result.reason
+    assert calls == []
+
+
+def test_a_failed_base_sync_fails_without_merging(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(
+        monkeypatch, calls=calls, up_to_date=(False, "branch is behind origin/main"),
+        sync=(False, "merge conflict in README.md"),
+    )
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not merge origin/main in" in result.reason
+    assert "merge conflict in README.md" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_a_re_watch_that_fails_on_the_synced_head_fails_without_merging(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        return True, "merged origin/main in"
+
+    watches = iter([
+        GhReviewResult(passed=True, reason="ci green"),
+        GhReviewResult(passed=False, reason="ci red on the synced head"),
+    ])
+
+    def _run_gh_review(**k):
+        calls.append("run_gh_review")
+        return next(watches)
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert result.reason == "ci red on the synced head"
+    assert calls.count("run_gh_review") == 2
+    assert "squash_merge" not in calls
+
+
+def test_identity_mismatch_before_the_re_watch_fails_without_merging(repo, monkeypatch):
+    """The synced head is pushed by the re-watch itself, so the identity
+    invariant is checked once more between the sync and that watch."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    drifted = {"yet": False}
+    real_current_branch = ship_plan._current_branch
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        drifted["yet"] = True  # something moves the checkout while the sync runs
+        return True, "merged origin/main in"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+    monkeypatch.setattr(
+        ship_plan, "_current_branch",
+        lambda workdir: "some-other-branch" if drifted["yet"] else real_current_branch(workdir),
+    )
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "drifted" in result.reason
+    assert "the re-watch after syncing base in" in result.reason
+    assert calls.count("run_gh_review") == 1
+    assert "squash_merge" not in calls
+
+
+def test_a_fix_halt_in_the_re_watch_reaches_the_result_without_merging(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(False, "branch is behind origin/main"), (True, "up to date")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        return True, "merged origin/main in"
+
+    def _run_gh_review(**k):
+        calls.append("run_gh_review")
+        if calls.count("run_gh_review") == 1:
+            return GhReviewResult(passed=True, reason="ci green")
+        raise ship_plan.FixHalted("fix-role dispatch changed nothing", None)
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "fix-role halted: fix-role dispatch changed nothing" in result.reason
+    assert "squash_merge" not in calls
+
+
+def test_pr_meta_violation_repaired_before_watching(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls, pr_meta_violations=["P5"])
+    repaired = {"ok": False}
+
+    def _repair_pr(*a, **k):
+        repaired["ok"] = True
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert repaired["ok"] is True
+
+
+def test_dispatch_doc_fix_uses_the_dev_shaped_timeout(repo, monkeypatch, tmp_path):
+    """`"doc"` is not in `role_preamble.DEV_ROLES` (just `{"backend"}`), so
+    `agent_dispatch.role_dispatch_timeout()` would otherwise hand it the
+    shorter `review_dispatch_timeout_s` budget by default -- wrong for a
+    dev-shaped edit dispatch. `_dispatch_doc_fix()` must pass the dev
+    timeout explicitly rather than let that default apply."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona.agent.dispatch import DispatchResult
+    from reasona.model_config import ResolvedModel
+
+    seen = {}
+
+    def _fake_run_role(**kw):
+        seen.update(kw)
+        return DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
+    rundir = tmp_path / "rundir"
+    ship_plan._dispatch_doc_fix(
+        workdir=repo, prompt="do it", model=model, rundir=rundir, cycle=1,
+        raw_output_path=rundir / "doc-fix-c1.raw.txt",
+    )
+
+    assert seen["role"] == "doc"
+    assert seen["timeout"] == seen["limits"]["dev_dispatch_timeout_s"]
+
+
+# --- fix-role adapter / FixHalted -------------------------------------------------
+
+
+def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(repo):
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    sibling = repo / "docs" / "plans" / "10-sibling.md"
+    sibling.write_text("original\n", encoding="utf-8")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
+        sibling.write_text("rewritten by the dispatch\n", encoding="utf-8")  # writes outside the ship-set
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    head_before = ship_plan._head_sha(repo)
+    with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+    assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
+
+
+def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_deletion(repo, monkeypatch):
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    sibling = repo / "docs" / "plans" / "10-sibling.md"
+    sibling.write_text("original\n", encoding="utf-8")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
+        sibling.unlink()  # deletes a sibling draft outside the ship-set
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    head_before = ship_plan._head_sha(repo)
+    with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+    assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
+
+
+def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(repo, monkeypatch):
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "Test")
+
+    sibling = repo / "docs" / "plans" / "10-sibling.md"
+    sibling.write_text("original\n", encoding="utf-8")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("FIXED: closed a review finding\n", encoding="utf-8")
+        (repo / plan_rel).write_text(_plan_text() + "\nAn extra sentence.\n", encoding="utf-8")
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    result = adapter(
+        workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+        rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+    )
+
+    assert result.raw_output_path.read_text(encoding="utf-8") == "FIXED: closed a review finding\n"
+    assert sibling.read_text(encoding="utf-8") == "original\n"
+    code = subprocess.run(
+        ["git", "status", "--porcelain", "--", plan_rel], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    assert code.strip() == ""  # the adapter committed the edit itself
+
+
+def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch):
+    """`run_ship_plan()` builds a fresh adapter per watch pass (the initial
+    watch, and again after every base-sync round) and `run_gh_review()`
+    restarts its own cycle counter at 1 on each call -- without namespacing
+    by `watch_pass` as well as `cycle`, a re-watch's cycle-1 dispatch would
+    silently overwrite the first watch's own cycle-1 raw output, the only
+    record of what that earlier dispatch did."""
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+    rundir = repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan"
+
+    def _make_dispatch_fn(marker: str):
+        def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+            raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+            raw_output_path.write_text(marker, encoding="utf-8")
+            (repo / plan_rel).write_text(_plan_text() + f"\n{marker}\n", encoding="utf-8")
+            return object()
+
+        return _dispatch_fn
+
+    first_adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline,
+        dispatch_fn=_make_dispatch_fn("first watch\n"), watch_pass=1,
+    )
+    first_result = first_adapter(
+        workdir=repo, role="backend", title="t", prompt="fix it", model=None, rundir=rundir, cycle=1,
+    )
+
+    second_adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline,
+        dispatch_fn=_make_dispatch_fn("second watch\n"), watch_pass=2,
+    )
+    second_result = second_adapter(
+        workdir=repo, role="backend", title="t", prompt="fix it", model=None, rundir=rundir, cycle=1,
+    )
+
+    assert first_result.raw_output_path != second_result.raw_output_path
+    assert first_result.raw_output_path.name == "doc-fix-w1-c1.raw.txt"
+    assert second_result.raw_output_path.name == "doc-fix-w2-c1.raw.txt"
+    assert first_result.raw_output_path.read_text(encoding="utf-8") == "first watch\n"
+    assert second_result.raw_output_path.read_text(encoding="utf-8") == "second watch\n"
+
+
+def test_fix_role_adapter_halts_when_nothing_changed(repo, monkeypatch):
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("DEFERRED: nothing fit at this risk\n", encoding="utf-8")
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    with pytest.raises(ship_plan.FixHalted, match="changed nothing"):
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+
+
+def test_fix_role_adapter_halts_when_the_dispatch_produced_no_output(repo, monkeypatch):
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    class _Dispatch:
+        returncode = 1
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        return _Dispatch()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    with pytest.raises(ship_plan.FixHalted, match="no output"):
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+
+
+def test_fix_role_adapter_halts_when_the_dispatch_failed_despite_leaving_output(repo, monkeypatch):
+    """A dispatch can leave a raw-output file behind -- stale from an
+    earlier cycle, or a partial write before it crashed -- and still
+    report its own failure. The file's mere presence must not read as a
+    productive cycle."""
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    baseline = ship_plan._baseline_fingerprints(repo)
+    ship_set = frozenset({plan_rel})
+
+    class _Dispatch:
+        returncode = 1
+
+        @property
+        def ok(self):
+            return False
+
+    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("stale output from an earlier cycle\n", encoding="utf-8")
+        (repo / plan_rel).write_text(_plan_text() + "\nAn extra sentence.\n", encoding="utf-8")
+        return _Dispatch()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+    )
+
+    with pytest.raises(ship_plan.FixHalted, match="dispatch failed"):
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
+        )
+    # Never committed -- the halt must fire before the adapter's own commit step.
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--", plan_rel], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    assert status.strip() != ""
+
+
+def test_identity_mismatch_before_gh_review_fails_without_watching(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    # Something switched the checkout away from the PR's own head branch
+    # right before the watch would start.
+    monkeypatch.setattr(ship_plan, "_current_branch", lambda w: "some-other-branch")
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "drifted" in result.reason
+    assert "run_gh_review" not in calls
+    assert "squash_merge" not in calls
+
+
+@pytest.mark.parametrize("halt_reason", [
+    # The three halts `_build_fix_role_adapter()` raises, each asserted to
+    # reach the driver's own result rather than only the adapter's caller.
+    "fix-role dispatch changed nothing",
+    "fix-role dispatch failed",
+    "fix-role dispatch wrote outside the ship-set: ['docs/plans/10-sibling.md']",
+])
+def test_fix_halted_from_gh_review_stops_before_any_push_and_reaches_the_result(repo, monkeypatch, halt_reason):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    watched: dict = {}
+
+    def _run_gh_review(**k):
+        calls.append("run_gh_review")
+        watched["budget"] = k["budget"]  # the FixBudget the driver itself constructed
+        role_run_fn = k["run_role_fn"]
+        role_run_fn(workdir=k["workdir"], role="backend", title="t", prompt="p", model=None, rundir=k["rundir"], cycle=1)
+        pytest.fail("must not reach a push after the adapter halts")
+
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    def _fake_adapter_build(*, plan_file, ship_set, baseline, dispatch_fn=None, watch_pass=1):
+        def _adapter(**kw):
+            raise ship_plan.FixHalted(halt_reason, None)
+        return _adapter
+
+    monkeypatch.setattr(ship_plan, "_build_fix_role_adapter", _fake_adapter_build)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "fix-role halted" in result.reason
+    assert halt_reason in result.reason
+    # The `review` stage is never charged for a halted cycle: `FixHalted`
+    # unwinds out of `run_gh_review()` before it spends anything, and the
+    # driver builds no second budget to hide that in.
+    assert watched["budget"].review_cycles == 0
+    assert watched["budget"].total_used == 0
+
+
+# --- takeover and resume from the ledger's own markers ----------------------------
+
+
+def _local_branches(repo: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "branch", "--format=%(refname:short)"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    return sorted(line.strip() for line in out.splitlines() if line.strip())
+
+
+def _push_branch(repo: Path, branch: str) -> None:
+    subprocess.run(["git", "push", "origin", branch], cwd=repo, check=True, capture_output=True)
+
+
+def test_takeover_from_a_remembered_ledger_pr_uses_no_second_branch(repo, monkeypatch):
+    """The ledger's PR marker -- not a duplicate check -- is what names the
+    PR on this path, and the command still ends up standing on that PR's
+    own head branch, creating none of its own, and returning to the
+    unrelated branch it started on."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    # The PR's head is already on the remote, exactly as an earlier
+    # interrupted run would have left it.
+    _git(repo, "branch", "docs/remembered-pr")
+    _push_branch(repo, "docs/remembered-pr")
+    _git(repo, "branch", "-D", "docs/remembered-pr")
+    _git(repo, "checkout", "-b", "feature/unrelated")
+    ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/7")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: ("docs/remembered-pr", ""))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.branch == "docs/remembered-pr"
+    assert result.branch_created is False
+    assert f"docs/{plan_name}" not in _local_branches(repo)
+    assert "find_duplicate_pr" not in calls  # the ledger already named the PR
+    assert result.restored_branch == "feature/unrelated"
+
+
+def test_a_remembered_pr_url_is_handed_to_create_pr_rather_than_re_checked(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    _git(repo, "branch", "docs/remembered-pr")
+    _push_branch(repo, "docs/remembered-pr")
+    _git(repo, "branch", "-D", "docs/remembered-pr")
+    ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/7")
+
+    calls: list[str] = []
+    seen: dict = {}
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: ("docs/remembered-pr", ""))
+
+    def _create_pr(workdir, **kw):
+        calls.append("create_pr")
+        seen.update(kw)
+        return "https://github.com/o/r/pull/7", "PR already open"
+
+    monkeypatch.setattr(final_phase, "create_pr", _create_pr)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert seen["known_pr_url"] == "https://github.com/o/r/pull/7"
+    assert "find_duplicate_pr" not in calls
+
+
+def test_a_run_interrupted_after_the_issue_resumes_without_a_second_issue(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    first_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=first_calls, pr=(None, "gh pr create failed: network"))
+    first = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert first.passed is False
+    assert first.issue_num == 101
+    assert first.restored_branch == "main"
+    assert ledger.known_issue_number(repo, plan_name, ship_plan.STAGE_NAME) == 101
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is True
+    assert second.state == "committed"
+    assert second.issue_num == 101
+    assert "create_issue" not in second_calls
+    assert _local_branches(repo) == [f"docs/{plan_name}", "main"]
+
+
+def test_a_run_interrupted_after_the_pr_resumes_without_a_second_pr(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    first_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=first_calls, review=GhReviewResult(passed=False, reason="ci red"))
+    first = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert first.passed is False
+    assert first.pr_url == "https://github.com/o/r/pull/5"
+    assert ledger.known_pr_url(repo, plan_name, ship_plan.STAGE_NAME) == "https://github.com/o/r/pull/5"
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (f"docs/{plan_name}", ""))
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is True
+    assert second.state == "committed"
+    assert second.pr_url == "https://github.com/o/r/pull/5"
+    assert "find_duplicate_pr" not in second_calls  # the ledger's own URL, not a second look
+    assert "create_issue" not in second_calls
+    assert _local_branches(repo) == [f"docs/{plan_name}", "main"]
+
+
+def test_a_recorded_ship_branch_that_no_longer_exists_continues_as_a_fresh_run(repo, monkeypatch, capsys):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": "docs/deleted-by-somebody"})
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.branch == f"docs/{plan_name}"
+    assert result.branch_created is True
+    assert "no longer exists" in capsys.readouterr().err
+
+
+def test_a_plan_absent_on_the_recorded_branch_is_rejected_not_classified_new(repo, monkeypatch):
+    """The document lives only in a commit on its own branch, and the
+    recorded ship branch is a different one that never received it. The
+    file is therefore absent on the branch the command finally stands on,
+    which is a rejection naming the read failure -- never a silent `new`."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    _git(repo, "checkout", "-b", f"docs/{plan_name}")
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample")
+    _git(repo, "checkout", "main")
+    _git(repo, "branch", "docs/wrong-branch")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": "docs/wrong-branch"})
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not be read" in result.reason
+    assert result.state is None
+    assert calls == []
+
+
+# --- negative paths: nothing created before the refusal ---------------------------
+
+
+def test_no_branch_is_created_when_the_preflight_rejects(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    # tracked, unchanged, no commit ahead -> nothing-to-ship
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: pre-existing")
+    _git(repo, "push", "origin", "main")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "nothing to ship" in result.reason
+    assert _local_branches(repo) == ["main"]
+    assert calls == []
+
+
+def test_a_duplicate_whose_head_cannot_be_fetched_creates_no_branch_and_no_pr(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, duplicate=(5, "https://github.com/o/r/pull/5"), calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (None, "gh pr view failed: not found"))
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not read PR head branch" in result.reason
+    assert _local_branches(repo) == ["main"]  # no second branch for a PR that already has one
+    assert "create_issue" not in calls
+    assert "create_pr" not in calls
+    assert result.restored_branch == "main"
+
+
+def test_a_commit_carrying_a_second_path_fails_before_the_issue_and_the_pr(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    real_stage_and_commit = ship_plan._stage_and_commit
+
+    def _stage_a_stowaway_too(workdir, rel_path, subject):
+        # A second markdown document under `docs/plans/` -- inside the scope
+        # guard's own reach on both halves, so the ONLY check that can
+        # reject this commit is the post-commit `git show --name-only` one.
+        stowaway = Path(workdir) / "docs" / "plans" / "10-stowaway.md"
+        stowaway.write_text("# A second document nobody asked to ship\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "add", "--", "docs/plans/10-stowaway.md"], cwd=workdir, check=True, capture_output=True,
+        )
+        return real_stage_and_commit(workdir, rel_path, subject)
+
+    monkeypatch.setattr(ship_plan, "_stage_and_commit", _stage_a_stowaway_too)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "carried more than the ship-set" in result.reason
+    assert "create_issue" not in calls
+    assert "create_pr" not in calls
+
+
+def test_identity_mismatch_before_the_merge_fails_without_merging(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    # The drift starts only once the squash message has been built, so every
+    # earlier identity check (the PR-creating push, the watch) passes and the
+    # one that fires is the merge's own.
+    drifted = {"yet": False}
+    real_current_branch = ship_plan._current_branch
+
+    def _current_branch(workdir):
+        return "some-other-branch" if drifted["yet"] else real_current_branch(workdir)
+
+    def _build_squash_message(**k):
+        drifted["yet"] = True
+        return SquashMessage(title="docs: sample plan title", body=""), "ok"
+
+    monkeypatch.setattr(ship_plan, "_current_branch", _current_branch)
+    monkeypatch.setattr(final_phase, "build_squash_message", _build_squash_message)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "drifted" in result.reason
+    assert "before the merge" in result.reason
+    assert "squash_merge" not in calls
+
+
+# --- the merge tail: SHA, cleanup warning, terminal branch -------------------------
+
+
+def test_the_merge_sha_is_recorded_and_rendered_on_the_merged_path(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch, merge_sha="feedfacefeedfacefeedfacefeedfacefeedface")
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is True
+    assert result.merge_sha == "feedfacefeedfacefeedfacefeedfacefeedface"
+    assert "feedfacefeedfacefeedfacefeedfacefeedface" in result.render()
+
+
+def test_a_cleanup_failure_is_a_warning_and_not_a_failed_run(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+    real_run = ship_plan._shell.run
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["git", "pull", "-p"]:
+            return 1, "", "fatal: Not possible to fast-forward, aborting"
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(ship_plan._shell, "run", _fake_run)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert result.base_synced is False
+    assert "git pull --ff-only failed" in result.cleanup_warning
+
+
+def test_a_merge_whose_cleanup_never_reached_base_reports_the_branch_it_stands_on(repo, monkeypatch):
+    """The terminal branch rule reports the branch actually REACHED. A
+    post-merge cleanup whose own `git checkout <base>` failed leaves the
+    checkout on the ship branch, and the result has to say so rather than
+    name a base branch the command never landed on."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    _stub_gh(monkeypatch)
+    real_run = ship_plan._shell.run
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd == ["git", "checkout", "main"]:
+            return 1, "", "error: Your local changes would be overwritten by checkout"
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(ship_plan._shell, "run", _fake_run)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert result.restored_branch == f"docs/{plan_name}"
+    assert result.restore_rule == "merged"
+    assert "git checkout main failed" in result.cleanup_warning
+
+
+def test_a_body_tripping_b4_merges_title_only_with_the_body_dropped(repo, monkeypatch):
+    """Two halves of one rule, both read off real code rather than off a
+    verdict string. `build_squash_message()` itself turns the manifest unit
+    list into the `- ` bullets B4 asks for, so B4 never fires on the
+    driver's own body; and when a body-only code DOES fire, what that
+    function returns is a message with the body already dropped -- which is
+    all the driver looks at, since it merges the returned message and never
+    classifies anything itself.
+
+    B4 rather than the B5 the plan's own Tests block names: `squash.build()`
+    rewrites every `docs/plans/*.md` path into the plan's name before it
+    assembles the body, so a message that function produced can never carry
+    a B5 violation and no test can reach one through this driver. B4 is the
+    body-only code that IS reachable from a hand-built message, and the
+    half the plan asks to pin -- a body-only code collapsing to a title-only
+    message -- is identical either way."""
+    from reasona import squash
+
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    real_build_squash_message = final_phase.build_squash_message
+    built, build_reason = real_build_squash_message(
+        unit_type="docs", title="sample plan title", body_lines=["PR 1: Add a feature"],
+    )
+    assert built.body == "- PR 1: Add a feature"
+    assert squash.guard(built) == []
+    assert build_reason == "ok"
+
+    # The B4 case itself: a prose body line, guarded and classified by the
+    # same two functions `build_squash_message()` calls, collapses to a
+    # title-only message -- never to the FAIL a driver would refuse on.
+    prose = SquashMessage(title=built.title, body="a prose line, not a bullet")
+    violations = squash.guard(prose)
+    assert any(v.startswith("B4") for v in violations)
+    assert squash.classify(violations) == "TITLE_ONLY"
+
+    merged_with: dict = {}
+
+    def _squash_merge(workdir, msg):
+        merged_with["msg"] = msg
+        return True, "squash-merged"
+
+    _stub_gh(
+        monkeypatch,
+        squash_msg=(SquashMessage(title=prose.title, body=""), "body dropped (guard: body-only violation)"),
+    )
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert merged_with["msg"].title == prose.title
+    assert merged_with["msg"].body == ""
+
+
+# --- the two `gh pr view` reads ----------------------------------------------------
+
+
+@pytest.mark.parametrize(("shell_result", "expected"), [
+    ((0, '{"headRefName": "docs/09-sample"}', ""), ("docs/09-sample", "")),
+    ((1, "", "no pull requests found"), (None, "gh pr view failed: no pull requests found")),
+    ((0, "not json at all", ""), (None, "gh pr view returned unparsable output: 'not json at all'")),
+    ((0, '{"url": "https://github.com/o/r/pull/5"}', ""), (None, "gh pr view returned no headRefName")),
+])
+def test_pr_head_branch_reports_its_read_failures_by_cause(tmp_path, monkeypatch, shell_result, expected):
+    """Every driver test that reaches a takeover stubs this function out to
+    keep the network out of the suite, so its own failure branches are
+    exercised here instead -- against a stubbed `_shell.run`, one cause per
+    case, since the driver turns each of them into the same refusal."""
+    monkeypatch.setattr(ship_plan._shell, "run", lambda *a, **k: shell_result)
+
+    assert ship_plan._pr_head_branch(tmp_path, "https://github.com/o/r/pull/5") == expected
+
+
+@pytest.mark.parametrize(("shell_result", "expected"), [
+    ((0, '{"mergeCommit": {"oid": "feedfacefeedfacefeedfacefeedfacefeedface"}}', ""),
+     "feedfacefeedfacefeedfacefeedfacefeedface"),
+    ((1, "", "could not resolve to a PullRequest"), None),
+    ((0, "}{ not json", ""), None),
+    ((0, '{"mergeCommit": null}', ""), None),
+    ((0, '{"mergeCommit": {"oid": ""}}', ""), None),
+])
+def test_merge_commit_sha_is_none_on_every_unreadable_answer(tmp_path, monkeypatch, shell_result, expected):
+    """The merge has already happened by the time this runs, so every
+    failure shape yields `None` rather than an exception or a partial SHA."""
+    monkeypatch.setattr(ship_plan._shell, "run", lambda *a, **k: shell_result)
+
+    assert ship_plan._merge_commit_sha(tmp_path, "https://github.com/o/r/pull/5") == expected

@@ -194,6 +194,7 @@ Every role-model env var this project reads, by half -- also printed by
 | half | env var |
 |---|---|
 | `run-plan` / `compile-plan` | `REASONA_DEV_DEV_MODEL`, `REASONA_DEV_REVIEW_MODEL`, `REASONA_DEV_RECHECK_MODEL`, `REASONA_DEV_BUGBOT_MODEL`, `REASONA_DEV_COMPLIANCE_MODEL`, `REASONA_DEV_FINAL_AUDIT_MODEL`, `REASONA_DEV_DEV_ESCALATION_MODEL` |
+| `ship-plan` | `REASONA_DEV_DEV_MODEL` -- same namespace as `run-plan`/`compile-plan` (`_cmd_ship_plan()` resolves through the same `model_config.resolve_all()`), but only the `dev` role: the one role `ship-plan` ever dispatches (see "Shipping a plan document" below) |
 | `make-plan` | `REASONA_PLAN_DEV_MODEL`, `REASONA_PLAN_REVIEW_MODEL` (comma-separated -- one entry per reviewer), `REASONA_PLAN_FINAL_AUDIT_MODEL` |
 
 Each value is the same `agent[:model[:effort]]` grammar above. Priority is
@@ -381,3 +382,44 @@ plan-models:
   review: claude:opus:high
   final_audit: claude:opus:high
 ```
+
+## Shipping a plan document (`ship-plan`)
+
+`make-plan` converges a document; it does not put it on `main`. Once a
+plan's reviewers agree (any `## Open decisions (human)` a person still owns
+notwithstanding), `ship-plan` is the step that opens the issue, the PR, and
+squash-merges it -- `run-plan`'s own ship path (`gh-pr` -> `gh-review` ->
+squash-merge), reassembled for a document instead of a code unit:
+
+```bash
+reasona ship-plan docs/plans/<plan>.md --workdir <target-repo>
+reasona ship-plan docs/plans/<plan>.md --workdir <target-repo> --no-merge  # open the PR, stop before merging
+```
+
+Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`
+opts out and stops at the open PR. `--gh-review-max-wait` is the same stall
+budget `run-plan --gh-review-max-wait` names. `--dev` selects the model for
+the one role `ship-plan` ever dispatches: fixing a CI/bot finding
+`gh-review`'s watch loop picks up, run as the `doc` kind (edit exactly the
+one named document, commit nothing itself outside it). Omitting `--dev`
+falls through the same priority chain as every other role -- env var
+(`REASONA_DEV_DEV_MODEL`, see "Environment variables" above) > project
+`.reasona/reasona.yaml` > global `~/.reasona/reasona.yaml` > hardcoded
+default.
+
+Only the ONE plan file named on the command line is ever staged or
+committed -- every other untracked file in the target repository (an
+ordinary state while another plan is mid-draft) is left alone, and the
+command refuses outright if a NON-MARKDOWN path is modified, or a markdown
+change outside `docs/plans/` is already COMMITTED, when it starts. The one
+exception is its own `.reasona/` runtime-state root (ledger and fix-role
+raw output/log), excluded from that check so the command's own writes never
+trip it. No worktree is created; `ship-plan` runs directly
+against `--workdir`'s own checkout, and it interrupts cleanly: a plain
+re-run of the same command resumes from wherever an earlier attempt left
+off (the ledger under `.reasona/log/dev/<plan-name>/ship-plan/` names the
+branch, the issue and the PR it already created). See
+`docs/ARCHITECTURE.md`'s own section on `ship-plan` for why it does not
+reuse `gh_pr.run_gh_pr()` whole and what it deliberately leaves for a human
+(review/scan cycles, acceptance criteria -- `make-plan` and a person already
+own those).

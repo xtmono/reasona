@@ -5548,7 +5548,7 @@ before the second process's `stop` call lands). `--until-pr` remains the only ra
 pre-declare a run's scope from the start; `stop --after-pr` is its live counterpart, for bounding a
 run already in flight from outside.
 
-## 3.56 `sync_main()` discards its own synced config before merging, never lets it block one
+## 3.56 `sync_main()` discards a UNIT WORKTREE's synced config before merging, never lets it block one
 
 **The incident.** `docs/plans/02-plan-document-ship.md` PR 2's `run_sync_cycle()` hit `blocked --
 merge with origin/main failed: error: Your local changes to the following files would be
@@ -5565,9 +5565,14 @@ an uncommitted change to a TRACKED path, and `git merge` refuses to touch any tr
 edit has not committed, full stop, regardless of whether the incoming content actually agrees with
 it.
 
-**The fix: discard it right before the merge, unconditionally.** `worktree.discard_synced_config()`
-runs `git checkout -- .reasona/<entry>` for each entry `_sync_reasona_config()` ever writes, called
-from `final_phase.sync_main()` before its own `git fetch`/`git merge`. Costs nothing: the entry is
+**The fix: discard it right before the merge, by default.** `worktree.discard_synced_config()` runs
+`git checkout -- .reasona/<entry>` for each entry `_sync_reasona_config()` ever writes, called from
+`final_phase.sync_main()` before its own `git fetch`/`git merge` whenever `sync_main()`'s
+`discard_config` parameter is left at its default of `True` -- `ship_plan.run_ship_plan()` (§3.57)
+is the one caller that opts out, since its `workdir` is the target repository's own primary
+checkout, not a unit worktree `_sync_reasona_config()` ever wrote into, and discarding there would
+silently drop an operator's own uncommitted edit rather than a stale synced copy. For the default
+path, this costs nothing: the entry is
 rewritten fresh by `_sync_reasona_config()` before this unit's very next dispatch regardless of what
 this restores it to -- the merge is the only caller that needs the tracked path clean for one
 moment, not a state anything else depends on holding. An entry this repository leaves gitignored
@@ -5583,4 +5588,140 @@ does nothing for the general case, though: any target repository that deliberate
 `.reasona/reasona.yaml` -- a legitimate choice `worktree.py`'s docstring does not forbid, just does
 not anticipate -- hits the identical failure the moment that file changes mid-run, independent of
 what this repository names its own copy. `sync_main()` discarding its own synced config before every
-merge closes the failure at its actual source instead of at one instance of it.
+unit-worktree merge closes the failure at its actual source instead of at one instance of it.
+
+## 3.57 `ship-plan` -- why `run_gh_pr()` is not reused whole, the branch-rename hazard, and the terminal branch rule
+
+**Why this is a new driver, not `gh_pr.run_gh_pr()` called with a different unit.**
+`run_gh_pr()` takes one `PRUnit` and runs every step -- duplicate check, title/body
+derivation, branch securing, PR creation, meta repair -- against it in a single call.
+A plan document has no `PRUnit`, and even if it did, that would be the unit the
+document *describes*, not the document itself. Two of `run_gh_pr()`'s own steps make
+it uncallable whole for this path regardless: the branch step and the PR body (see
+below). `reasona/ship_plan.py` assembles the primitives underneath it directly
+instead, and keeps a `NOT_ON_DOCUMENT_PATH` mapping naming every OTHER primitive
+`run_gh_pr()` calls that this path deliberately skips, with the reason -- a test
+walks `run_gh_pr()`'s own source and asserts every primitive it finds is either
+called by `ship_plan.py` or named in that mapping, so a step added to `run_gh_pr()`
+later fails the test until someone decides where it belongs, instead of quietly
+falling out of a prose list nobody re-reads.
+
+**The branch-rename hazard.** `gh_pr.rename_branch_for_pr()` renames whichever
+branch is CURRENTLY CHECKED OUT (`git branch -m`) -- safe under `run-plan`, which
+calls it from a unit's own dedicated worktree, always on a unit-named branch it
+just created, never on `main`. `ship-plan` starts on the target repository's own
+checkout, which is usually `main` (or whatever branch the operator happened to be
+on). Calling `rename_branch_for_pr()` from there would rename `main` itself. So
+`ship-plan` never renames: it either takes over an existing PR's head branch
+(`gh pr view --json headRefName`, fetch, checkout -- moving the checkout, not
+pushing at it) or creates a fresh `docs/<plan-name>` branch, and only stages
+anything once it is standing on one of the two.
+
+**Three reused functions act on the current checkout, not on a PR you name.**
+`gh_review.run_gh_review()` pushes `HEAD`, `final_phase.create_pr()` pushes `HEAD`,
+and `final_phase.squash_merge()` runs `gh pr merge` with no PR selector. Under
+`run-plan` that is safe because each unit owns a worktree whose only branch is
+that unit's own. `ship-plan` can legitimately end up on a branch that is not the
+PR's head -- it takes PRs over, and a takeover can start from any branch the
+operator happened to be on -- so it asserts the checked-out branch equals the PR's
+head branch immediately before each of the three, and fails out on a mismatch
+rather than risk pushing to, or merging, the wrong PR.
+
+**The `.reasona/` state-root carve-out.** `ship-plan` writes its own ledger
+(`ledger.json`) and every fix-role dispatch's raw output/log under
+`.reasona/log/dev/<plan-name>/ship-plan/`, inside the SAME checkout the scope
+guard inspects. A target repository with no `.gitignore` entry for `.reasona/`
+would otherwise leave those writes `??` in `git status`, and the baseline
+fingerprint snapshot runs before `ledger.save_progress()` ever writes anything
+-- so every one of this driver's own writes would show up as a brand-new
+untracked, non-markdown path in the ship-set delta and trip the scope guard's
+non-markdown rule on every single run. `ship_plan._delta()`, the one function
+both the start-up/post-commit scope check and the fix-role adapter's own
+post-dispatch check read through, excludes any path starting with `.reasona/`
+before either ever sees it.
+
+**The `sync_main()` config-discard carve-out.** `ship-plan`'s `workdir` is the
+target repository's own primary checkout, never a unit worktree
+`worktree._sync_reasona_config()` wrote into (§3.56) -- so an uncommitted
+`.reasona/reasona.yaml` there is an operator's own edit, not a stale synced
+copy. `run_ship_plan()` calls `final_phase.sync_main(workdir, base=base,
+discard_config=False)` for exactly this reason: the default `discard_config=
+True` would run `git checkout --` over that edit and silently drop it.
+Refusing to discard means a genuine conflict between an operator's local edit
+and `base` surfaces as a failed merge ("could not merge `<base>` in: ...")
+instead of resolving itself by erasing one side -- the correct fail-closed
+outcome here, unlike the unit-worktree case §3.56 covers, where the synced
+copy is disposable by construction.
+
+**The BACKLOG-ONLY carve-out on the fix-role halt.** The fix-role adapter
+halts with `FixHalted("fix-role dispatch changed nothing")` when a dispatch
+leaves the ship-set file byte-for-byte unchanged -- normally a legitimate halt
+condition alongside "produced no output" and "wrote outside the ship-set".
+`gh_review.run_gh_review()`'s own BACKLOG-ONLY cycle (`status == "terminal"`,
+dispatched only once CI/compliance/bugbot have all already passed, to try
+closing a standing `deferred_notes` backlog) is different: "nothing fit at
+this low risk" is an expected outcome there, not a failure. The adapter
+recognizes that cycle by matching `gh_review.py`'s own prompt wording verbatim
+(`ship_plan._BACKLOG_ONLY_PROMPT_PREFIX`) -- there is no shared flag or
+constant between the two modules -- and returns a productive result instead of
+halting when that prefix matches and nothing changed.
+
+**The pre-merge push.** `squash_merge()` runs `gh pr merge`, which squashes
+what ORIGIN's PR head holds -- never the local checkout. Every push before
+that point is conditional on the path that reached it: `gh_review.run_gh_review()`
+pushes only when its own fix-role adapter had something actionable to dispatch,
+and its backlog-cleanup branch treats a failed push as non-fatal and returns
+green regardless. Every role this pipeline dispatches is told LOCAL COMMITS
+ONLY (`role_preamble.py`), so a fix commit made after that last conditional
+push -- `ship-plan`'s own fix-role adapter commits the edit itself -- sits
+local while the up-to-date gate reads perfectly fresh on it. Merging there
+ships the remote's stale head and silently drops the fix. So `ship-plan`
+pushes unconditionally as the last step before the merge (`ship_plan._push_branch()`)
+and fails out when that push does not land: an "Everything up-to-date" no-op
+whenever the earlier push already covered it, and the only thing that closes
+the gap when it did not.
+
+**The terminal branch rule.** `ship-plan` changes the target repository's own
+checkout directly -- there is no throwaway worktree to discard afterward the way
+`run-plan`'s unit worktrees are. So where the command LEAVES the checkout is a
+rule of its own, orthogonal to the identity invariant above: that invariant
+governs where the command STANDS while it pushes, watches and merges (a takeover's
+own PR head); this rule governs where it ends. On a successful merge, the ship
+branch is deleted (remote and local) and the checkout ends on the base branch,
+freshly pulled. On every other terminal path -- a preflight rejection, a scope-guard
+refusal, a `FixHalted` fix-role halt, any other failure, or a deliberate `--no-merge`
+stop at an open PR -- the checkout ends on the branch it STARTED on, when that
+branch still exists; when it does not (the rare case an interrupted earlier run's
+own cleanup, or an operator, deleted it), it ends on the base branch instead and the
+result records which of the two happened. Nothing else in this driver decides where
+the checkout is left -- one function (`_restore_terminal_branch()` for every
+non-merge exit, the merge's own cleanup step for the successful one) owns the whole
+rule, so a new failure path added later inherits it automatically rather than
+needing its own copy. Both report the branch RE-READ from the checkout after the
+attempt, never the branch they meant to reach: a `git checkout` blocked by a dirty
+tree (or a post-merge cleanup that failed before its own checkout landed) would
+otherwise have the result name a branch the command never stood on, which is the one
+thing this rule exists to make knowable.
+
+**What the ledger keeps once the merge lands.** The post-merge wipe is
+`ledger.clear()` -- the whole `ledger.json` for this stage -- and not
+`clear_progress()`, which drops the `progress` row alone. A merged document's
+`ship_branch` is not the only marker that goes stale with it: `mark_issue_created()`
+and `mark_pr_created()` would still name the now-merged PR and its now-deleted head
+branch, and a LATER `ship-plan` run on the same document (state `update`) reads that
+`pr_url` as a takeover target it can never reach. So all three go together, and the
+wipe runs after a successful merge and at no other time -- on every failure the
+recorded branch, issue and PR are the resume surface. What a shipped run leaves an
+operator is the `ShipPlanResult` and its rendered summary, which name the issue
+number, the PR number and URL, and the squash commit SHA (`gh pr view --json
+mergeCommit`, read back from the PR after the merge) -- the ledger is resume state,
+not a shipping record.
+
+**What this buys, together.** A resumed run (the ledger's own `ship_branch` marker)
+checks that branch out before the plan file is even read, because the document may
+be absent or stale on whatever branch the command happens to start on -- the commit
+that carries it exists only on the ship branch until the merge lands. A takeover
+moves onto a PR's head to do its work and the terminal rule moves back off it
+afterward; the two never compete, because the identity invariant only constrains
+where the command stands for a push/watch/merge, and the terminal rule only decides
+where it is left once none of those remain to run.

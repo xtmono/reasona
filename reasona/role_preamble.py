@@ -67,6 +67,12 @@ this loop and no supervisor of any kind.
   these rules win."""
 
 _DEV_EXTRA = """\
+- APPLY AGENTS.md. Treat this repository's AGENTS.md (or its equivalent
+  contributor-conventions doc, if the repository names it something else)
+  as the primary correctness criterion for every change you make, not
+  background reading -- true for cycle-0 and for every fix cycle alike.
+  AGENTS.md itself may point further at another document (e.g.
+  `agent-guide.md`); follow that pointer too.
 - LOCAL COMMITS ONLY. Do not push, create or switch branches, create issues,
   open or edit pull requests, or run any `gh` command. The driver ships your
   work; local commits in this worktree are your entire output.

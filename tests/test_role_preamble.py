@@ -54,3 +54,16 @@ def test_body_limit_matches_the_squash_guard():
     """The prompt states a limit the guard enforces -- two values would drift."""
     from reasona.squash import _BODY_LINE_LIMIT
     assert f"under {_BODY_LINE_LIMIT} display columns" in role_preamble.preamble("dev")
+
+
+def test_only_the_dev_kind_is_told_to_apply_agents_md():
+    """Every `backend` dispatch -- cycle-0 and every later fix cycle alike,
+    since `_DEV_EXTRA` wraps both -- must be told to treat AGENTS.md as the
+    correctness criterion, not just review's own profile-template prompts
+    (`reference/prompts/*/review.md`, `compliance.md`). `review`/`doc` are
+    unaffected: dev-ralf's own bugbot/recheck/final_audit templates never
+    carried this instruction either, and moving it into the shared block
+    would apply it somewhere the port source never did."""
+    assert "AGENTS.md" in role_preamble.preamble("dev")
+    assert "AGENTS.md" not in role_preamble.preamble("review")
+    assert "AGENTS.md" not in role_preamble.preamble("doc")

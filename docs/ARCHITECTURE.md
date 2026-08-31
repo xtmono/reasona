@@ -5802,3 +5802,28 @@ exactly the way an absent record already does -- "no event yet" for that plan, s
 
 **Scope.** Display-only, same as the incident itself -- `run-plan`'s own execution, ledger and
 resume behavior read from `ledger.json`, never from `cycles.jsonl`, and are unaffected.
+
+## 3.60 `run_final_audit()`'s ordinary INCONCLUSIVE now retries -- the counter it never carried
+
+**The incident.** Reported by a peer session dogfooding `run-plan` against `target-repo`
+(plan 52, PR 4): `final_audit` blocked with `"final audit inconclusive -- verification did not
+run"` after exactly ONE dispatch. `compliance-c1.raw.txt` never landed -- the underlying agent's
+own stream showed a clean `exit=0` with the verdict text ("VERDICT: PAS...") cut off mid-write, no
+timeout, no rate limit -- a transient write truncation, not a code defect in the audit itself.
+
+**Root cause.** `cycle_gate.evaluate()`'s own `INCONCLUSIVE` branch already carries a bounded retry
+budget (`inconclusive_attempts`/`max_inconclusive`, the same shape `pr_cycle.py`'s review/scan
+loops use for `review_inconclusive`/`scan_inconclusive` -- see that function's own comment: "It
+used to be passed as a literal 0 ... which made this branch return `inconclusive_retry` forever").
+`run_final_audit()` passed a literal `0` for `inconclusive_attempts` on every cycle and, on
+`decision.action == "inconclusive_retry"`, returned `False` immediately instead of looping -- the
+counter this stage needed to retry like review/scan simply never existed here, even though the
+worktree-GUARD-trip branch two cases above it (`guard_inconclusive`) already had the identical
+pattern for a DIFFERENT inconclusive cause.
+
+**The fix.** Added `final_inconclusive`, a local counter mirroring `guard_inconclusive` exactly:
+passed as `inconclusive_attempts=final_inconclusive` to `evaluate()`, incremented and `continue`d
+on `inconclusive_retry`, reset to 0 on any conclusive decision. `evaluate()`'s own cap still governs
+termination -- once exhausted it returns `"abort"`, handled by the existing `fail`/`abort` branch,
+so a genuinely stuck INCONCLUSIVE still blocks the unit, just after the same configured
+`inconclusive_attempts` budget every other role gets, not on the first transient glitch.

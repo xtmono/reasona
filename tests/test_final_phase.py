@@ -9,6 +9,7 @@ from reasona.cycle_gate import (
     MAX_ESCALATIONS,
     MAX_FINAL_CYCLES,
     MAX_FINAL_PHASE_ROUNDS,
+    MAX_INCONCLUSIVE_ATTEMPTS,
     MAX_SHIP_CYCLES,
     MAX_SYNC_CYCLES,
     FixBudget,
@@ -354,9 +355,10 @@ def test_final_audit_single_role_step_still_gets_its_own_guard_pair(tmp_path, ru
 
 def test_final_audit_guard_trip_is_inconclusive_not_error_and_retries(tmp_path, rust_dev_prompts):
     """A guard trip on the audit's own step is classified INCONCLUSIVE, not
-    ERROR, produces no Finding, and -- unlike an ordinary role-reported
-    INCONCLUSIVE, which this stage still refuses to retry -- gets a bounded
-    retry of the SAME step; a clean re-run recovers to PASS."""
+    ERROR, produces no Finding, and gets a bounded retry of the SAME step
+    (its own `guard_inconclusive` counter, separate from an ordinary
+    role-reported INCONCLUSIVE's `final_inconclusive` -- see the sibling
+    test below); a clean re-run recovers to PASS."""
     _init_repo(tmp_path)
     calls = {"n": 0}
 
@@ -401,6 +403,71 @@ def test_final_audit_guard_trip_exhausts_its_budget_and_aborts_naming_the_step(t
     assert all(d.guard_tripped for d in dispatches)
     assert all(d.review_result.role_status is RoleStatus.INCONCLUSIVE for d in dispatches)
     assert not (tmp_path / "rogue.txt").exists()
+
+
+def test_final_audit_ordinary_inconclusive_now_retries_and_can_recover(tmp_path, rust_dev_prompts):
+    """The bug this closes: an ordinary role-reported INCONCLUSIVE (e.g. a
+    dispatch that exits 0 but leaves a truncated/missing output file, no
+    guard trip involved) used to be treated as an immediate hard stop --
+    `run_final_audit()` always passed `inconclusive_attempts=0` to
+    `evaluate()`, so `cycle_gate.evaluate()` could never see more than
+    "attempt 1/N" and this stage's own `if decision.action ==
+    "inconclusive_retry"` branch returned False on the very first one,
+    unlike `pr_cycle.py`'s review/scan loops, which retry the same cycle
+    on this exact verdict. A single transient INCONCLUSIVE dispatch now
+    retries instead, and a clean second attempt still recovers to PASS."""
+    _init_repo(tmp_path)
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return RoleRunResult(
+                role=role, cycle=cycle,
+                review_result=ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
+                raw_output_path=Path("/dev/null"),
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert len(dispatches) == 2  # the inconclusive attempt, then a clean retry
+    assert dispatches[0].review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert dispatches[0].guard_tripped is False
+
+
+def test_final_audit_ordinary_inconclusive_exhausts_its_own_budget_and_aborts(tmp_path, rust_dev_prompts):
+    """An ordinary INCONCLUSIVE that never clears aborts once
+    `inconclusive_attempts` reaches the configured cap -- the SAME cap
+    `cycle_gate.evaluate()` already enforces for review/scan, now actually
+    reached here instead of firing on the very first attempt."""
+    _init_repo(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(
+            role=role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
+            raw_output_path=Path("/dev/null"),
+        )
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is False
+    assert "inconclusive retry budget exhausted" in reason
+    # MAX_INCONCLUSIVE_ATTEMPTS retries, then the abort itself on the next
+    # cycle -- same off-by-one `pr_cycle.py`'s review/scan loops have,
+    # since `evaluate()` checks the counter BEFORE this loop increments it.
+    assert len(dispatches) == MAX_INCONCLUSIVE_ATTEMPTS + 1
+    assert all(d.review_result.role_status is RoleStatus.INCONCLUSIVE for d in dispatches)
+    assert all(not d.guard_tripped for d in dispatches)
 
 
 def test_guard_trip_does_not_erase_the_previous_cycle_findings(tmp_path, rust_dev_prompts):

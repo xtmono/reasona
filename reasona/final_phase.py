@@ -796,6 +796,7 @@ def run_final_audit(
     cycle = 0
     prev_must: list = []
     guard_inconclusive = 0
+    final_inconclusive = 0
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -897,7 +898,7 @@ def run_final_audit(
 
         decision = evaluate(
             result.review_result, budget, "final", recurrence,
-            inconclusive_attempts=0, escalation_model=models["dev_escalation"].model,
+            inconclusive_attempts=final_inconclusive, escalation_model=models["dev_escalation"].model,
             dev_model=models["dev"].model,
             convergence=convergence,
             convergence_window=dev_limits["final_convergence_window"],
@@ -916,10 +917,22 @@ def run_final_audit(
         if decision.action in ("fail", "abort"):
             return False, f"final audit: {decision.reason}", dispatches
         if decision.action == "inconclusive_retry":
-            # The audit is the last gate; an INCONCLUSIVE one cannot be
-            # retried indefinitely here without the counter the review/scan
-            # loops carry, and re-auditing is cheaper to simply refuse.
-            return False, "final audit inconclusive -- verification did not run", dispatches
+            # `evaluate()` already carries a bounded retry budget for this
+            # exact case (`inconclusive_attempts`/`max_inconclusive`, same
+            # shape `pr_cycle.py`'s review/scan loops use for
+            # `review_inconclusive`/`scan_inconclusive`) -- it returns
+            # `"abort"` once that budget is exhausted, handled by the
+            # `fail`/`abort` branch above. What used to be missing here was
+            # the counter itself: this loop passed a literal `0` every
+            # cycle, so `evaluate()` could never see more than "attempt
+            # 1/N" and this branch treated a SINGLE inconclusive dispatch
+            # (e.g. a truncated write with no output file, exit=0, no
+            # timeout) as a hard stop instead of a retry -- unlike
+            # review/scan, which retries the same cycle on this exact
+            # verdict. `final_inconclusive` below is that missing counter.
+            final_inconclusive += 1
+            continue
+        final_inconclusive = 0  # conclusive result -- the streak is over
 
         # B-5: same CI-fast gate the review/scan fix loops apply. Read from
         # `log_workdir` (the top-level repo), not `workdir` (this unit's

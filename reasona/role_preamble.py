@@ -91,7 +91,11 @@ _REVIEW_EXTRA = """\
 - REPORT, DO NOT ADJUDICATE. Emit findings in the shape your assignment
   specifies. Which section a finding sits in is what gates the pipeline; your
   own opinion about whether the work should ship is not read. Do not add a
-  verdict the contract did not ask for."""
+  verdict the contract did not ask for.
+- APPLY AGENTS.md. Judge the work against this repository's AGENTS.md (or its
+  equivalent contributor-conventions doc, if the repository names it something
+  else) as a primary correctness criterion, not background -- including
+  wherever AGENTS.md itself points further, e.g. `agent-guide.md`."""
 
 _DOC_EXTRA = """\
 - ONE FILE. Your assignment names exactly one document to edit. Do not edit any

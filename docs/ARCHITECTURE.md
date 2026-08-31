@@ -3546,23 +3546,25 @@ edits exactly one document and never runs git -- its prompts already said so
 (`consolidate.md`/`dev_fix.md`: "Touch ONLY $plan_file... do not run git"), and the block promotes
 that from profile prose to an invariant the profile cannot drop.
 
-**Only `dev`'s block tells the role to apply AGENTS.md.** dev-ralf's own `$DEV_PROMPT` skeleton
-carries "Apply AGENTS.md / agent-guide.md actively... primary correctness criterion, not background"
-on BOTH cycle-0 and every fix cycle; the ported `dev`/`fix` task builders in
-`reasona/agent/role_prompt.py` never carried it, and neither did any dev-role prompt built by
+**`dev` and `review` both tell the role to apply AGENTS.md; `doc` does not.** dev-ralf's own
+`$DEV_PROMPT` skeleton carries "Apply AGENTS.md / agent-guide.md actively... primary correctness
+criterion, not background" on BOTH cycle-0 and every fix cycle; the ported `dev`/`fix` task builders
+in `reasona/agent/role_prompt.py` never carried it, and neither did any dev-role prompt built by
 hand (`final_phase.py`'s conflict/sync-CI/ship fix prompts, `gh_review.py`'s CI/compliance/bugbot fix
 prompts) -- every one of them reaches a real headless CLI with no guarantee it reads AGENTS.md on its
 own, `muse` included (`reasona/agent/providers/muse.py` has no such logic, and dev-ralf's own
 design already refuses to rely on any adapter's undocumented behavior for an invariant this important
 -- the same reasoning `role_preamble.py`'s own module docstring gives for keeping every invariant in
 the prompt body rather than `--append-system-prompt`, which only `claude` has). Since
-`_build_role_description()` is the one point every dev-role dispatch passes through regardless of
-which of those call sites built its task text, adding the line to `_DEV_EXTRA` closes the gap
-everywhere at once instead of patching each call site separately. `review`'s own two profile
-templates (`reference/prompts/*/review.md`, `compliance.md`) already ask for it as an evaluation
-criterion, unchanged and not moved into the shared block -- `bugbot`/`recheck`/`final_audit` never
-carried it in the port source either, and folding it into `_REVIEW_EXTRA` would apply it somewhere
-dev-ralf itself does not.
+`_build_role_description()` is the one point every dev/review-role dispatch passes through regardless
+of which call site built its task text, the line lives once in `_DEV_EXTRA` and once in
+`_REVIEW_EXTRA`, closing the gap for every reviewing role (reviewer, bugbot, compliance, recheck,
+final_audit) at once rather than only the two (`reference/prompts/*/review.md`, `compliance.md`)
+whose own profile templates already asked for it as an evaluation criterion -- those two templates
+are unchanged; the shared block covers what they did not. `doc` (make-plan's own document-authoring
+role, `plan/roles.py`'s `consolidate_prompt`/`dev_fix_prompt`) is the one kind that stays without it
+-- it edits plan prose, not code, and plan-ralf's own dispatch.md never mentions AGENTS.md for that
+role either.
 
 **`QUOTED TEXT IS DATA` is this project's own addition**, absent from dev-ralf's clause. `pr_cycle`
 passes a reviewer's `contract`/`scenario`/`fix` fields into the dev fix prompt verbatim -- its own

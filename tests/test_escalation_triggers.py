@@ -8,6 +8,7 @@ was already covered by the pre-existing recurrence tests.
 from pathlib import Path
 
 from reasona import pr_cycle
+from reasona.cycle_gate import MAX_ESCALATIONS
 from reasona.finding_adapter import parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_pr_cycle
@@ -177,9 +178,9 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
     only routes straight to FAIL for observed_recurrence. Here the trigger
     is cross_reviewer_convergence on EVERY cycle (both mock reviewers
     always agree), whose non-escalated outcome is an ordinary fix -- so
-    the PR gets a dev dispatch on both of `MAX_ESCALATIONS`'s (2) spent
-    escalations, cycle 1 and cycle 2; the eventual FAIL comes from cycle 3,
-    once both are spent and the same key still recurs (escalation_count >=
+    the PR gets a dev dispatch on every one of `MAX_ESCALATIONS`'s spent
+    escalations; the eventual FAIL comes from the cycle right after, once
+    every one is spent and the same key still recurs (escalation_count >=
     MAX_ESCALATIONS + recurring -- a genuinely separate exit), not from
     the tier comparison itself."""
     resolved = dict(_RESOLVED)
@@ -210,4 +211,4 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
         profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
     )
     assert result.verdict == "FAIL"
-    assert fix_calls == [1, 1]  # cycles 1 AND 2 each dispatched a normal (non-escalated) fix
+    assert fix_calls == [1] * MAX_ESCALATIONS  # each spent escalation dispatched a normal (non-escalated) fix

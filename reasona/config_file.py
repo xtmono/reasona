@@ -196,11 +196,18 @@ def resolve_ci_command(kind: str, project_cfg: dict, global_cfg: dict) -> str | 
 DEFAULT_LIMITS: dict[str, int] = {
     "review_cycles": 8,
     "scan_cycles": 8,
-    "final_cycles": 5,
+    # Was 5, matched to `final_convergence_window`(3) + `escalations`(then
+    # 2) so `diverging` had room to escalate before this cap bound. Raised
+    # to 6 alongside `escalations`'s own 2 -> 3 widening (`cycle_gate.py`'s
+    # own comment above `MAX_ESCALATIONS`) to keep that headroom -- 3 + 3
+    # stays exactly at the cap the same way 3 + 2 did against 5, rather
+    # than silently swallowing the escalation this stage's own §3.53
+    # design promises with the stage's own budget cap.
+    "final_cycles": 6,
     "sync_cycles": 3,
     "ship_cycles": 3,
     "total_fix_cycles": 16,
-    "escalations": 2,
+    "escalations": 3,
     "convergence_window": 5,
     "final_convergence_window": 3,
     # Was 3, tight enough to fail a large PR's long-but-genuinely-converging

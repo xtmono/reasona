@@ -66,20 +66,34 @@ MAX_TOTAL_FIX_CYCLES = DEFAULT_LIMITS["total_fix_cycles"]
 # `MAX_ESCALATIONS` gives a stalled PR a second, independent escalated fix
 # rather than stopping the world on the first one's incomplete result;
 # `CONVERGENCE_WINDOW` gives ordinary (non-recurring-key) non-convergence
-# two more cycles to actually show a trend before giving up on it. Both
-# stay well under `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES` (8): two escalated
-# attempts plus a 5-cycle convergence window is 7 cycles at the outside,
-# not a materially longer worst case than today's stage cap already
-# allows for a PR that never escalates at all.
+# two more cycles to actually show a trend before giving up on it.
+#
+# Widened again, 2 -> 3, after docs/plans/02-plan-document-ship.md PR 1
+# (2026-08-31): the escalation budget is spent per-PR, not per-key, and
+# this PR's two escalations had already gone to two EARLIER, unrelated
+# findings (a `build`/`_porcelain_path` pair, then a `scope_guard` one)
+# before a THIRD, genuinely distinct finding (`_neutralize_refs`) ever
+# needed one -- so a dev misread that finding once, self-reported it
+# fixed, and the very next cycle's recurrence hit stop-the-world with
+# zero escalated attempts ever spent on it. A PR whose units each raise
+# several distinct findings across their lifetime can exhaust this pool
+# on early, unrelated ones before a later one gets a fair shot -- one
+# spare escalation is not enough headroom for that ordinary case, the
+# same reasoning that raised this from 1 to 2 the first time. Three
+# escalations plus a 5-cycle convergence window is 8 cycles at the
+# outside -- no longer well under `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES`
+# (8), but exactly at it, same worst case as a PR that never escalates
+# at all.
 MAX_ESCALATIONS = DEFAULT_LIMITS["escalations"]
 CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
 
 # The final audit's own window, narrower because its stage cap is narrower.
 # `CONVERGENCE_WINDOW` (5) was sized against a stage cap of 8; against
-# `MAX_FINAL_CYCLES` (5) a 5-cycle window can only ever be evaluated on the
-# very cycle the budget check already terminates, so wiring the default
-# there would be indistinguishable from not wiring it at all. 3 is the
-# value `CONVERGENCE_WINDOW` itself carried before it was widened, and the
+# `MAX_FINAL_CYCLES` (originally 5, now 6 -- see that constant's own
+# comment) a window that size can only ever be evaluated on the very cycle
+# the budget check already terminates, so wiring the default there would
+# be indistinguishable from not wiring it at all. 3 is the value
+# `CONVERGENCE_WINDOW` itself carried before it was widened, and the
 # widening's reason -- leaving an escalated fix room to show a trend -- has
 # little force in a stage whose only cross-cycle escalation trigger is
 # `observed_recurrence` (the audit is a single role, so no
@@ -87,8 +101,10 @@ CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
 # scope_exceeded) -- `diverging` (the fourth trigger,
 # `RecurrenceTracker.escalation_decision()`'s own docstring) is available
 # here too, but only fires once this same window has already run out, so
-# it cannot shorten the window's own case for staying narrow. Two of five
-# cycles still remain after `observed_recurrence` can first fire.
+# it cannot shorten the window's own case for staying narrow. Three of six
+# cycles still remain after `observed_recurrence` can first fire, same
+# margin the original "two of five" carried before `MAX_FINAL_CYCLES` was
+# widened alongside `MAX_ESCALATIONS`.
 FINAL_CONVERGENCE_WINDOW = DEFAULT_LIMITS["final_convergence_window"]
 
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first

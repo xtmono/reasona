@@ -3,6 +3,7 @@ import subprocess
 import pytest
 
 from reasona.cycle_gate import (
+    MAX_ESCALATIONS,
     MAX_FINAL_CYCLES,
     MAX_FINAL_PHASE_ROUNDS,
     GH_REVIEW_MAX_CYCLE,
@@ -75,7 +76,7 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     """
     assert MAX_REVIEW_CYCLES == 8       # budget.py STAGE_CAPS["review"]
     assert MAX_SCAN_CYCLES == 8         # budget.py STAGE_CAPS["scan"]
-    assert MAX_FINAL_CYCLES == 5        # budget.py STAGE_CAPS["final"]  (3 -> 2 -> 3 -> 5, both projects together)
+    assert MAX_FINAL_CYCLES == 6        # budget.py STAGE_CAPS["final"]  (3 -> 2 -> 3 -> 5 -> 6, both projects together)
     assert MAX_SYNC_CYCLES == 3         # budget.py STAGE_CAPS["sync"]
     assert MAX_SHIP_CYCLES == 3         # budget.py STAGE_CAPS["ship"]
     assert MAX_TOTAL_FIX_CYCLES == 16   # cycle_gate.py TOTAL_FIX_BUDGET, imported by budget.py
@@ -120,11 +121,14 @@ def test_spawn_fix_first_occurrence():
 
 
 def test_recurring_key_escalates_up_to_max_escalations_then_fails():
-    """`MAX_ESCALATIONS` (2): a key that survives the FIRST escalated fix
-    earns a SECOND escalated attempt rather than failing immediately --
-    widened from the original one-escalation cap after a real PR's single
-    escalated fix addressed only one of three findings and left no further
-    attempt (`MAX_ESCALATIONS`'s own comment)."""
+    """`MAX_ESCALATIONS`: a key that survives an escalated fix earns
+    ANOTHER escalated attempt rather than failing immediately, up to the
+    cap -- widened from the original one-escalation cap after a real PR's
+    single escalated fix addressed only one of three findings and left no
+    further attempt (`MAX_ESCALATIONS`'s own comment). Generalized over
+    the cap's current value rather than hardcoding it, so a later widening
+    (as already happened once, 1 -> 2 -> 3) does not leave this test
+    describing a smaller pipeline than the one actually running."""
     tracker = RecurrenceTracker()
     f = _mf()
     budget = FixBudget()
@@ -134,24 +138,19 @@ def test_recurring_key_escalates_up_to_max_escalations_then_fails():
     d1 = evaluate(_result_with([f]), budget, "review", tracker, 0)
     assert d1.action == "spawn_fix"
 
-    # cycle 2: the SAME key is still here, so it survived cycle 1's fix
-    tracker.record_cycle([f])
-    d2 = evaluate(_result_with([f]), budget, "review", tracker, 0)
-    assert d2.action == "spawn_fix_escalated"
-    assert d2.escalated_model is not None
-    assert d2.escalation_trigger == "observed_recurrence"
+    # cycles 2..MAX_ESCALATIONS+1: the SAME key recurs each time, earning
+    # one more escalated attempt each cycle, up to the cap.
+    for _ in range(MAX_ESCALATIONS):
+        tracker.record_cycle([f])
+        d = evaluate(_result_with([f]), budget, "review", tracker, 0)
+        assert d.action == "spawn_fix_escalated"
+        assert d.escalated_model is not None
+        assert d.escalation_trigger == "observed_recurrence"
 
-    # cycle 3: it survived the FIRST escalated fix too -- a SECOND
-    # escalated attempt, not stop-the-world yet (MAX_ESCALATIONS == 2)
+    # one more recurrence, with every escalation now spent -- stop-the-world
     tracker.record_cycle([f])
-    d3 = evaluate(_result_with([f]), budget, "review", tracker, 0)
-    assert d3.action == "spawn_fix_escalated"
-    assert d3.escalation_trigger == "observed_recurrence"
-
-    # cycle 4: it survived the SECOND escalated fix too -- stop-the-world
-    tracker.record_cycle([f])
-    d4 = evaluate(_result_with([f]), budget, "review", tracker, 0)
-    assert d4.action == "fail"
+    d_final = evaluate(_result_with([f]), budget, "review", tracker, 0)
+    assert d_final.action == "fail"
 
 
 def test_a_brand_new_finding_on_a_later_cycle_is_not_a_recurrence():
@@ -266,7 +265,7 @@ def test_a_repeat_location_alone_never_escalates():
     (`finding_adapter.prior_location_context()`), and the obvious next step
     -- feeding the same signal to the gate -- was measured and rejected:
     at `path::symbol` granularity roughly half the matches are a new defect
-    at an already-busy location, which at `MAX_ESCALATIONS` 2 would fail
+    at an already-busy location, which at a low `MAX_ESCALATIONS` would fail
     units that were converging normally. If someone wires it in later, this
     fails."""
     same_symbol = Finding(
@@ -341,27 +340,28 @@ def test_no_evidence_outside_a_fix_required_cycle():
 
 
 def test_escalation_is_capped_at_max_escalations_per_pr_not_one_per_key():
-    """`MAX_ESCALATIONS` (2) is a whole-PR budget, not one per key -- a
-    THIRD, unrelated key must not earn its own escalation once the PR's
-    two are both spent (widened from worker.md's original "ONE escalation
-    per PR ... not an uncapped ladder", still a hard cap, just a higher
-    one -- see `MAX_ESCALATIONS`'s own comment)."""
+    """`MAX_ESCALATIONS` is a whole-PR budget, not one per key -- an
+    UNRELATED key must not earn its own escalation once the PR's own cap
+    is spent (widened from worker.md's original "ONE escalation per PR ...
+    not an uncapped ladder", still a hard cap, just a higher one -- see
+    `MAX_ESCALATIONS`'s own comment). One DISTINCT key per cycle, each
+    convergent on its own -- `MAX_ESCALATIONS` of them each earn an
+    escalation, and the next one beyond the cap gets an ordinary fix
+    instead, regardless of the cap's current value."""
     tracker = RecurrenceTracker()
-    first, second, third = _mf(path="a.rs"), _mf(path="b.rs"), _mf(path="c.rs")
     budget = FixBudget()
 
-    tracker.record_cycle([first])
-    d1 = evaluate(_result_with([first]), budget, "review", tracker, 0, convergent_keys={first.key()})
-    assert d1.action == "spawn_fix_escalated"
+    for i in range(MAX_ESCALATIONS):
+        finding = _mf(path=f"{chr(ord('a') + i)}.rs")
+        tracker.record_cycle([finding])
+        d = evaluate(_result_with([finding]), budget, "review", tracker, 0, convergent_keys={finding.key()})
+        assert d.action == "spawn_fix_escalated"  # the PR's Nth escalation, still available
 
-    tracker.record_cycle([second])
-    d2 = evaluate(_result_with([second]), budget, "review", tracker, 0, convergent_keys={second.key()})
-    assert d2.action == "spawn_fix_escalated"  # the PR's SECOND escalation, still available
-
-    tracker.record_cycle([third])
-    d3 = evaluate(_result_with([third]), budget, "review", tracker, 0, convergent_keys={third.key()})
-    assert d3.action == "spawn_fix"  # ordinary fix -- both escalations are now spent
-    assert d3.escalation_trigger is None
+    beyond_cap = _mf(path="z.rs")
+    tracker.record_cycle([beyond_cap])
+    d_final = evaluate(_result_with([beyond_cap]), budget, "review", tracker, 0, convergent_keys={beyond_cap.key()})
+    assert d_final.action == "spawn_fix"  # ordinary fix -- every escalation is now spent
+    assert d_final.escalation_trigger is None
 
 
 def test_a_key_surviving_every_escalated_fix_fails():
@@ -373,10 +373,12 @@ def test_a_key_surviving_every_escalated_fix_fails():
     assert evaluate(_result_with([f]), budget, "review", tracker, 0,
                     convergent_keys={f.key()}).action == "spawn_fix_escalated"
 
-    tracker.record_cycle([f])  # survived the first escalated fix -- a second is still owed
-    assert evaluate(_result_with([f]), budget, "review", tracker, 0).action == "spawn_fix_escalated"
+    # survives one more escalated fix each cycle -- still owed one more, up to the cap
+    for _ in range(MAX_ESCALATIONS - 1):
+        tracker.record_cycle([f])
+        assert evaluate(_result_with([f]), budget, "review", tracker, 0).action == "spawn_fix_escalated"
 
-    tracker.record_cycle([f])  # survived the second escalated fix too -- nothing left to try
+    tracker.record_cycle([f])  # survived every escalated fix -- nothing left to try
     assert evaluate(_result_with([f]), budget, "review", tracker, 0).action == "fail"
 
 
@@ -593,17 +595,24 @@ def test_evaluate_honors_a_limits_override_for_budget_and_inconclusive():
 def test_evaluate_honors_a_limits_override_for_convergence_window_when_unset():
     """`diverging` now escalates before it fails (§3.53) -- a shared
     `RecurrenceTracker` across iterations, so its `escalation_count`
-    actually accumulates towards `max_escalations` (2, the default), is
-    needed to reach the eventual fail this test checks for."""
+    actually accumulates towards `max_escalations` (`MAX_ESCALATIONS`, the
+    default), is needed to reach the eventual fail this test checks for.
+    `window=3` diverges on every cycle from the window's own length
+    onward (the constant count never shows a reduction), so escalation
+    fires on cycles `window`..`window + MAX_ESCALATIONS - 1` and the fail
+    this test checks for lands one cycle after that -- `window +
+    MAX_ESCALATIONS` iterations total, generalized over the cap's current
+    value rather than a hardcoded count."""
     convergence = ConvergenceTracker()
     budget = FixBudget()
     recurrence = RecurrenceTracker()
     d = None
-    for count in [3, 3, 3, 3, 3]:
+    window = 3
+    for count in [3] * (window + MAX_ESCALATIONS):
         d = evaluate(
             _result_with([_mf(desc=str(i)) for i in range(count)]), budget, "review",
             recurrence, 0, convergence=convergence,
-            limits={"convergence_window": 3},
+            limits={"convergence_window": window},
         )
     assert d.action == "fail"
     assert "not converging" in d.reason

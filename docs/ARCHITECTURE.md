@@ -5400,6 +5400,27 @@ the budget-exhausted exit fire first instead, silencing the more diagnostic "not
 reason. Not tightened here since no such gap exists at today's defaults; worth checking again the
 next time `dev-limits:` changes either number.
 
+**That gap materialized, and was closed, the next time `escalations` changed.** `docs/plans/02-
+plan-document-ship.md` PR 1 (2026-08-31) hit `MAX_ESCALATIONS`'s per-PR (not per-key) budget after
+two EARLIER, unrelated findings had already spent both escalations before a third, genuinely
+distinct one ever got a shot -- the same headroom argument that first raised `MAX_ESCALATIONS`
+from 1 to 2 (`cycle_gate.py`'s own comment above that constant), one level up: a PR whose units
+raise several distinct findings across their lifetime can exhaust a two-slot pool on early,
+unrelated ones. `escalations` moved 2 -> 3 (`config_file.DEFAULT_LIMITS`), and this section's own
+warning fired exactly as predicted: `test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_
+non_convergence` started failing with `final budget exhausted (5/16)` instead of the diagnostic
+"not converging" reason, because `FINAL_CONVERGENCE_WINDOW`(3) + the new `MAX_ESCALATIONS`(3) = 6
+now exceeded `MAX_FINAL_CYCLES`(5). `final_cycles` moved 5 -> 6 alongside it, restoring the same
+"exactly at the cap, not past it" relationship this section originally sized (3 + 2 = 5 then;
+3 + 3 = 6 now) -- `review_cycles`/`scan_cycles`(8) needed no matching change, since
+`convergence_window`(5) + the new `MAX_ESCALATIONS`(3) = 8 lands exactly on that cap too, the same
+zero-cushion fit the final stage already had at the old numbers, confirmed by
+`tests/test_convergence.py`'s existing real-defaults case rather than a new one. `sync_cycles`/
+`ship_cycles` needed no check at all: `run_sync_cycle()`/`run_ship_cycle()` never call
+`evaluate()`/`RecurrenceTracker`/`ConvergenceTracker` in the first place, so `MAX_ESCALATIONS`
+does not reach them. This is still the same invitation this section closed with the first time --
+worth checking again, the next time either number moves.
+
 ## 3.54 `reasona stop` -- a checked marker, never a `kill`
 
 **The alternative this replaces.** Stopping a `run-plan` mid-way used to mean watching its own

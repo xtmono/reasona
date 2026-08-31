@@ -1102,12 +1102,7 @@ def run_ship_plan(
         if fresh:
             break
         head_before = _head_sha(workdir)
-        # `discard_config=False`: `workdir` here is the target repository's
-        # OWN primary checkout, not a unit worktree `worktree._sync_reasona_
-        # config()` ever copied `.reasona/reasona.yaml` into -- see
-        # `sync_main()`'s own docstring for why the default would silently
-        # discard an operator's real edit to that file instead.
-        sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base, discard_config=False)
+        sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base)
         if not sync_ok:
             base_outcome.passed, base_outcome.reason = False, f"could not merge {base} in: {sync_reason}"
             return _terminal(base_outcome)

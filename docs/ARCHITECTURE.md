@@ -5550,6 +5550,10 @@ run already in flight from outside.
 
 ## 3.56 `sync_main()` discards a UNIT WORKTREE's synced config before merging, never lets it block one
 
+**Superseded by §3.58.** The workaround this section describes (`worktree.discard_synced_config()`,
+`sync_main()`'s `discard_config` parameter) was reverted once the sync it protected was found to be
+unnecessary at the root -- kept below for the incident record, not as current behavior.
+
 **The incident.** `docs/plans/02-plan-document-ship.md` PR 2's `run_sync_cycle()` hit `blocked --
 merge with origin/main failed: error: Your local changes to the following files would be
 overwritten by merge: .reasona/reasona.yaml` -- not a real merge conflict, `git` refusing to even
@@ -5725,3 +5729,46 @@ moves onto a PR's head to do its work and the terminal rule moves back off it
 afterward; the two never compete, because the identity invariant only constrains
 where the command stands for a push/watch/merge, and the terminal rule only decides
 where it is left once none of those remain to run.
+
+## 3.58 §3.56's workaround reverted -- the sync it protected never needed to exist
+
+**§3.56's own diagnosis carried the seed of this fix.** `worktree._sync_reasona_config()` existed
+because `worktree.py`'s module docstring assumed `config_file.load_project()`/
+`prompt_profile.resolve_prompt()` resolve their project-local layer relative to
+`workdir=<unit's own worktree>`. §3.46 and its own follow-up already established the opposite is
+true: every live call site in this project passes `log_workdir`/`repo_workdir` -- the top-level
+repo -- to both functions, precisely so a `dev-limits:`/`dev-models:` edit reaches the very next
+dispatch regardless of worktree sync timing. An in-session audit confirmed this holds
+for every remaining call site project-wide, `reasona/plan/orchestrate.py`'s own `make-plan`
+driver included (its `paths.workdir` field is commented, in the source, as "the target repo
+`--workdir` pointed at -- config_file/prompt_profile resolution root"). No dispatched role's own
+prompt reads `.reasona/reasona.yaml`/`.reasona/prompts/` from its cwd either -- the two prompt
+files that mention either path (`compliance.md`, `bugbot.md`) only document how an operator adds a
+project-local override, which `prompt_profile.resolve_prompt()` already resolves against the
+top-level repo.
+
+**So the physical copy `_sync_reasona_config()` made was never load-bearing for a config VALUE --
+only for the tracked-path collision §3.56 worked around.** Once that was confirmed, the operator's
+own architectural objection (raised the same day) applied directly: a live-tunable `main`-branch
+config edit flowing into an unrelated, already in-flight PR branch's own commit history the moment
+`sync_main()` merges `origin/main` in is a design smell independent of whether the merge itself
+succeeds -- "the operator edited `main`'s file planning to merge it themselves later, and it got
+pulled into someone else's in-flight PR without their say-so." §3.56's fix made the merge succeed;
+it did nothing about that.
+
+**The fix: stop writing the synced copy at all.** `worktree._sync_reasona_config()`,
+`_REASONA_CONFIG_ENTRIES`, and `worktree.discard_synced_config()` are gone; `_create_worktree_or_raise()`,
+`ensure_unit_worktree()`, and `ensure_run_worktree()` no longer call any of them.
+`final_phase.sync_main()` lost its `discard_config` parameter along with the call it guarded --
+there is no synced copy left to discard before a merge, so nothing needs discarding, and a unit
+worktree's own `.reasona/reasona.yaml` (tracked or not) is now whatever that worktree's own branch
+actually committed, exactly like every other file in it. This closes both halves of §3.56's incident
+at once: the tracked-path collision cannot occur (nothing writes an uncommitted copy over a tracked
+path anymore), and a `main`-branch config edit no longer has a path into an unrelated in-flight PR's
+history at all -- only that unit's OWN commits ever land on its OWN branch now.
+
+**Nothing downstream regresses.** Every config/prompt read already went through `repo_workdir`
+before this change (confirmed above), so removing the worktree-local fallback removes a write
+nothing ever read. `tests/test_worktree.py`'s old copy-in/resync/discard tests (pinning the removed
+behavior) are replaced by tests asserting the OPPOSITE -- that `ensure_unit_worktree()`/
+`ensure_run_worktree()` never put `.reasona/` in the worktree at all.

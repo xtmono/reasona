@@ -67,12 +67,12 @@ def test_ensure_unit_worktree_reuses_an_existing_worktree_on_resume(tmp_path):
     assert (path2 / "mid-run.txt").is_file()  # not recreated -- in-progress work survives
 
 
-def test_ensure_unit_worktree_copies_the_project_local_reasona_config(tmp_path):
-    """The incident this closes: `config_file.load_project()`/
-    `prompt_profile.resolve_prompt()` both resolve relative to
-    `workdir=<worktree>`, and `.reasona/` is gitignored everywhere, so a
-    plain `git worktree add` never carries the project-local config/prompts
-    across on its own."""
+def test_ensure_unit_worktree_never_copies_reasona_config_into_the_worktree(tmp_path):
+    """a GitHub issue: every config/prompt read this project makes
+    (`config_file.load_project()`, `prompt_profile.resolve_prompt()`)
+    resolves against the top-level repo directly, never against
+    `workdir=<worktree>` -- so nothing needs `.reasona/` physically inside
+    a unit worktree, and this must not put it there."""
     repo = _repo(tmp_path)
     (repo / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)
     (repo / ".reasona" / "reasona.yaml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
@@ -80,39 +80,7 @@ def test_ensure_unit_worktree_copies_the_project_local_reasona_config(tmp_path):
 
     path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
 
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-models:\n  dev: claude:sonnet:high\n"
-    assert (path / ".reasona" / "prompts" / "rust-dev" / "review.md").read_text() == "review this\n"
-    assert not (path / ".legacy").exists()
-    assert not (path / "legacy.yaml").exists()
-
-
-def test_ensure_unit_worktree_skips_reasona_config_missing_at_the_source(tmp_path):
-    """An operator relying purely on the global `~/.reasona/` layer has
-    nothing project-local to copy -- that is a supported configuration,
-    not something to fail or warn about."""
-    repo = _repo(tmp_path)
-
-    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-
     assert not (path / ".reasona").exists()
-
-
-def test_ensure_unit_worktree_resyncs_reasona_config_on_resume_too(tmp_path):
-    """A resumed run against an already-existing worktree must pick up
-    whatever the top-level repo's config currently is, not a stale copy
-    from when the worktree was first created."""
-    repo = _repo(tmp_path)
-    (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yaml").write_text("goal: v1\n")
-
-    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "goal: v1\n"
-
-    (repo / ".reasona" / "reasona.yaml").write_text("goal: v2\n")
-    path2, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-
-    assert path2 == path
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "goal: v2\n"
 
 
 def test_remove_unit_worktree_deletes_the_checkout_and_its_current_branch(tmp_path):
@@ -240,7 +208,8 @@ def test_ensure_run_worktree_refuses_to_reuse_a_directory_that_is_not_its_own_wo
     assert raised
 
 
-def test_ensure_run_worktree_copies_the_project_local_reasona_config(tmp_path):
+def test_ensure_run_worktree_never_copies_reasona_config_into_the_worktree(tmp_path):
+    """a GitHub issue -- same reasoning as the unit-worktree sibling test."""
     repo = _repo(tmp_path)
     (repo / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)
     (repo / ".reasona" / "reasona.yaml").write_text("dev-models:\n  dev: claude:sonnet:high\n")
@@ -248,8 +217,7 @@ def test_ensure_run_worktree_copies_the_project_local_reasona_config(tmp_path):
 
     path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main")
 
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-models:\n  dev: claude:sonnet:high\n"
-    assert (path / ".reasona" / "prompts" / "rust-dev" / "review.md").read_text() == "review this\n"
+    assert not (path / ".reasona").exists()
 
 
 def test_ensure_run_worktree_reuses_an_existing_worktree_on_resume(tmp_path):
@@ -260,21 +228,6 @@ def test_ensure_run_worktree_reuses_an_existing_worktree_on_resume(tmp_path):
     path2, branch2 = worktree.ensure_run_worktree(repo, "my-plan", base="main")
     assert path2 == path and branch2 == branch
     assert (path2 / "mid-run.txt").is_file()  # not recreated -- in-progress work survives
-
-
-def test_ensure_run_worktree_resyncs_reasona_config_on_resume_too(tmp_path):
-    repo = _repo(tmp_path)
-    (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yaml").write_text("goal: v1\n")
-
-    path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main")
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "goal: v1\n"
-
-    (repo / ".reasona" / "reasona.yaml").write_text("goal: v2\n")
-    path2, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main")
-
-    assert path2 == path
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "goal: v2\n"
 
 
 def test_ensure_run_worktree_rejects_a_non_git_target_without_a_partial_directory(tmp_path):
@@ -405,66 +358,3 @@ def test_remove_unit_worktree_reaps_leftover_processes_before_removal(tmp_path, 
     pkill_idx = next(i for i, c in enumerate(calls) if c[0] == "pkill")
     assert pkill_idx < remove_idx
 
-
-def _repo_with_tracked_reasona_yaml(tmp_path, content):
-    """Same shape as `_repo()`, plus a `.reasona/reasona.yaml` actually
-    COMMITTED to the repo -- this repository's own choice (§3.46's own
-    live example), not the gitignored default `.reasona/`'s module
-    docstring otherwise assumes."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-    (repo / "a.txt").write_text("x\n")
-    (repo / ".reasona").mkdir()
-    (repo / ".reasona" / "reasona.yaml").write_text(content)
-    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
-    subprocess.run(
-        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
-        cwd=repo, check=True,
-    )
-    return repo
-
-
-def test_discard_synced_config_restores_a_tracked_entry_to_the_worktrees_own_commit(tmp_path):
-    """The incident this closes: `.reasona/reasona.yaml` changing on the
-    top-level repo AFTER a unit's worktree already exists leaves that
-    worktree's synced copy as an uncommitted change to a TRACKED path --
-    exactly what blocks `git merge` outright
-    (`final_phase.sync_main()`'s own docstring)."""
-    repo = _repo_with_tracked_reasona_yaml(tmp_path, "dev-limits:\n  escalations: 2\n")
-    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 2\n"
-
-    # The top-level config changes, and a resumed dispatch resyncs it --
-    # `ensure_unit_worktree()` itself calls `_sync_reasona_config()` again
-    # on an already-existing worktree, the same call site a real resumed
-    # `run-plan` invocation goes through.
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  escalations: 3\n")
-    worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 3\n"
-
-    status = subprocess.run(
-        ["git", "status", "--porcelain", ".reasona/reasona.yaml"],
-        cwd=path, capture_output=True, text=True, check=True,
-    ).stdout
-    assert status.strip() != ""  # uncommitted change to a tracked path -- would block a merge
-
-    worktree.discard_synced_config(path)
-
-    status = subprocess.run(
-        ["git", "status", "--porcelain", ".reasona/reasona.yaml"],
-        cwd=path, capture_output=True, text=True, check=True,
-    ).stdout
-    assert status.strip() == ""
-    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 2\n"
-
-
-def test_discard_synced_config_does_not_raise_on_an_untracked_or_missing_entry(tmp_path):
-    """`.reasona/prompts` is gitignored even in this repository's own
-    tracked-`reasona.yaml` setup -- `git checkout --` on a path git does
-    not track fails ("did not match any file(s) known to git"), and that
-    failure must never surface: an untracked entry was never the thing
-    blocking the merge in the first place."""
-    repo = _repo(tmp_path)
-    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
-    worktree.discard_synced_config(path)  # no .reasona/ at all here -- must not raise

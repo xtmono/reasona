@@ -30,28 +30,22 @@ named by the PR unit itself; `gh_pr.py` renames it in place
 (`git branch -m`) once the issue exists, the same "on a feature/temp
 branch: rename" path `/gh-pr` itself takes when it is not sitting on base.
 
-**`reasona.yaml` and the prompt profile need to exist in the worktree too
--- `_sync_reasona_config()` below closes this.** Cycle-0 and every dispatch
-after it (review, scan, final-audit, sync-fix) all run with
-`workdir=<worktree>` (`orchestrate._process_unit()`), and `config_file.
-load_project()`/`prompt_profile.resolve_prompt()` both resolve their
-project-local layer relative to WHATEVER `workdir` they are called with --
-never the top-level repo automatically. `.reasona/` is gitignored in every
-target repo (`docs/INSTALL.md` §4), so a fresh `git worktree add` -- which
-only checks out git-TRACKED content -- never carries a project-local
-`reasona.yaml`/`prompts/` across into the new worktree on its own.
-`_sync_reasona_config()` copies these two from the top-level `workdir` into
-the worktree, every call (not just on first creation -- a resumed run
-against an already-existing worktree gets the CURRENT top-level config
-too). Nothing is copied if the top-level `workdir` has neither -- an
-operator relying purely on the global `~/.reasona/` layer needs nothing
-copied, since `config_file`/`prompt_profile` both fall back to the SAME
-global paths regardless of which worktree they run in. (Until PR 9,
-docs/plans/01-native-agent-provider.md, a third entry --
-`legacy-template.yaml`, plus a call to `legacy_config.
-ensure_legacy_yaml()` at the end of this function -- kept `.legacy/
-legacy.yaml` seeded in every worktree too; nothing dispatched through
-`reasona.agent.dispatch` reads that file, so both are gone.)
+**`.reasona/` is never synced into a unit worktree, on purpose.** Every
+config/prompt read this project actually makes (`config_file.load_project()`,
+`prompt_profile.resolve_prompt()`) resolves against the TOP-LEVEL repo
+(`repo_workdir`/`log_workdir`), never against `workdir=<worktree>`, even
+from a dispatch that runs INSIDE the worktree -- confirmed project-wide, see
+A GitHub issue's audit. Earlier versions of this module physically copied
+`.reasona/reasona.yaml`/`.reasona/prompts/` into every unit worktree so a
+call site that read `workdir=<worktree>` would still find them there; that
+copy turned out to be vestigial, since no live call site ever did. Worse,
+a target repository free to COMMIT `.reasona/reasona.yaml` (this repository
+does, as a live example) meant the copy could itself become an uncommitted
+change to a git-tracked path, which blocked `final_phase.sync_main()`'s own
+merge outright the moment the top-level file changed after a unit's worktree
+was created -- a real incident, worked around for one release
+(`worktree.discard_synced_config()`, reverted here) before this removal
+closed the gap at the root instead.
 
 **`make-plan` gets a worktree of its own too, and it is NOT a unit
 worktree.** `ensure_run_worktree()`/`remove_run_worktree()` below are a
@@ -64,7 +58,6 @@ stopping at the plan name.
 
 from __future__ import annotations
 
-import shutil
 import threading
 from pathlib import Path
 
@@ -82,15 +75,6 @@ from reasona import _shell
 # the config-lock step) were left behind with no worktree to match.
 _WORKTREE_ADD_LOCK = threading.Lock()
 
-# The project-local config `config_file.load_project()`/
-# `prompt_profile.resolve_prompt()` each look for relative to whatever
-# `workdir` they are called with -- copied into every unit worktree so
-# those lookups succeed there too, not just at the top level.
-_REASONA_CONFIG_ENTRIES: tuple[str, ...] = (
-    "reasona.yaml",
-    "prompts",
-)
-
 
 def unit_worktree_path(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
     return Path(workdir) / ".worktrees" / plan_name / stage_name
@@ -98,65 +82,6 @@ def unit_worktree_path(workdir: str | Path, plan_name: str, stage_name: str) -> 
 
 def unit_branch_name(plan_name: str, stage_name: str) -> str:
     return f"reasona/{plan_name}/{stage_name}"
-
-
-def _sync_reasona_config(workdir: Path, path: Path) -> None:
-    """Copy the project-local `.reasona/` config trio from `workdir` (the
-    top-level repo) into `path` (a unit's own worktree), overwriting
-    whatever is already there -- see this module's own docstring for why.
-    Silently skips any entry missing at the source (an operator relying on
-    the global `~/.reasona/` layer alone has nothing local to copy, and
-    that is a supported, not a broken, configuration).
-    """
-    src_root = workdir / ".reasona"
-    dst_root = path / ".reasona"
-    for entry in _REASONA_CONFIG_ENTRIES:
-        src = src_root / entry
-        if not src.exists():
-            continue
-        dst = dst_root / entry
-        if src.is_dir():
-            shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst)
-        else:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(src, dst)
-
-
-def discard_synced_config(path: Path) -> None:
-    """Undo whatever `_sync_reasona_config()` last wrote into `path` (a
-    unit's own worktree) that git still sees as an uncommitted change to a
-    TRACKED path -- called by `final_phase.sync_main()` right before its
-    own `git merge origin/main`, which git refuses outright the moment a
-    tracked file the merge would touch carries a local, uncommitted edit
-    ("Your local changes ... would be overwritten by merge").
-
-    A target repository is free to commit its own `.reasona/reasona.yaml`
-    (this repository does, as a live example) rather than leaving it
-    gitignored the way this module's own docstring otherwise assumes --
-    and the sync above writes the top-level's CURRENT copy into every unit
-    worktree on every dispatch, as a plain file write, never a commit. The
-    moment that top-level file changes between when a unit's worktree was
-    created and when its own `sync_main()` next runs, the synced copy
-    becomes exactly the kind of uncommitted change to a tracked path that
-    blocks the merge outright -- observed live merging `escalations: 2 ->
-    3` into a plan already mid-flight (docs/plans/02-plan-document-ship.md
-    PR 2).
-
-    `git checkout -- <entry>` restores each entry to what THIS worktree's
-    own branch has committed, discarding the synced copy -- never a
-    problem for the entry ITSELF, since `_sync_reasona_config()` rewrites
-    it again before the unit's very next dispatch regardless of what this
-    function just restored it to; the merge that follows is the only
-    caller that needs the tracked path clean for one moment. An entry
-    that is untracked here (this repository's own `.reasona/prompts/` is
-    gitignored even though `.reasona/reasona.yaml` is not) makes `git
-    checkout` fail with nothing to discard -- exactly the case that never
-    blocked the merge in the first place, so that failure is swallowed
-    rather than surfaced.
-    """
-    for entry in _REASONA_CONFIG_ENTRIES:
-        _shell.run(["git", "checkout", "--", f".reasona/{entry}"], path, timeout=30)
 
 
 def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str, label: str) -> None:
@@ -185,7 +110,6 @@ def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str,
         # a rejected non-git/non-empty target is left exactly as it was.
         _cleanup_empty_ancestors(path.parent, workdir)
         raise RuntimeError(f"git worktree add failed for {label}: {(err or out).strip()[:300]}")
-    _sync_reasona_config(workdir, path)
 
 
 def _cleanup_empty_ancestors(start: Path, stop: Path) -> None:
@@ -222,17 +146,12 @@ def ensure_unit_worktree(
     already exists, it is assumed to be a valid worktree left by an earlier,
     interrupted run of this same unit and is reused as-is -- `git worktree
     add` would fail on an existing path anyway, and recreating it would
-    throw away whatever cycle-0/review/fix work already landed there. The
-    project-local `.reasona/` config is (re)synced into it either way, so a
-    resumed run against an already-existing worktree picks up whatever the
-    top-level repo's config currently is, not whatever it was when the
-    worktree was first created.
+    throw away whatever cycle-0/review/fix work already landed there.
     """
     workdir = Path(workdir)
     path = unit_worktree_path(workdir, plan_name, stage_name)
     branch = unit_branch_name(plan_name, stage_name)
     if path.is_dir():
-        _sync_reasona_config(workdir, path)
         return path, branch
 
     _create_worktree_or_raise(workdir, path, branch, base, f"{stage_name!r}")
@@ -314,7 +233,7 @@ def ensure_run_worktree(
     something else's plain directory and reuse would silently hand back an
     unregistered path, so this raises instead. When it IS this run's own
     worktree, it is assumed to be an earlier, interrupted run of this same
-    plan and reused as-is, with `.reasona/` resynced either way.
+    plan and reused as-is.
     """
     workdir = Path(workdir)
     path = run_worktree_path(workdir, plan_name)
@@ -325,7 +244,6 @@ def ensure_run_worktree(
                 f"{path} exists but is not a git worktree for plan {plan_name!r} -- "
                 "refusing to reuse a directory this run did not create"
             )
-        _sync_reasona_config(workdir, path)
         return path, branch
 
     _create_worktree_or_raise(workdir, path, branch, base, f"plan {plan_name!r}")

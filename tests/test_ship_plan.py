@@ -678,31 +678,6 @@ def test_up_to_date_gate_exhaustion_fails_without_merging(repo, monkeypatch):
     assert "squash_merge" not in calls
 
 
-def test_base_sync_never_discards_an_operator_edit_to_the_primary_reasona_yaml(repo, monkeypatch):
-    """`workdir` here is the target repository's OWN primary checkout, not a
-    unit worktree `worktree._sync_reasona_config()` ever copied `.reasona/
-    reasona.yaml` into -- so the up-to-date gate's sync must not route
-    through `worktree.discard_synced_config()`, which would silently discard
-    an operator's own uncommitted edit to that tracked file."""
-    _skip_lint(monkeypatch)
-    plan = _write_plan(repo)
-    calls: list[str] = []
-    sync_kwargs: dict = {}
-
-    def _sync_main(workdir, **k):
-        calls.append("sync_main")
-        sync_kwargs.update(k)
-        return True, "already up to date"
-
-    _stub_gh(monkeypatch, calls=calls, up_to_date=(False, "branch is behind origin/main"))
-    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
-
-    ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
-
-    assert "sync_main" in calls
-    assert sync_kwargs.get("discard_config") is False
-
-
 def _commit_on_top(repo: Path, text: str) -> None:
     """A commit that moves `HEAD` the way `final_phase.sync_main()` moves it
     when it really does merge the base branch in."""

@@ -644,9 +644,16 @@ def dispatch_unit_cycle0(
             f"({resolution.spec}): {resolution.reason}"
         )
 
+    # `workdir` here is already the top-level repo (see `repo_workdir=workdir`
+    # just above) -- `.reasona/reasona.yaml` inside `worktree_path` is only a
+    # synced COPY of it, not the source of truth.
+    dev_limits = config_file.resolve_dev_limits(
+        config_file.load_project(workdir), config_file.load_global(),
+    )
     dispatch = agent_dispatch.run_role(
         role="backend", prompt=prompt, model=resolved_dev,
         workdir=worktree_path, log_path=log_dir / "cycle0.log",
+        limits=dev_limits,
         session_id=resolution.session_id, new_session=resolution.new_session,
     )
     if dispatch.returncode != 0:

@@ -222,6 +222,23 @@ DEFAULT_LIMITS: dict[str, int] = {
     "ci_full_timeout_s": 1200,
     "acceptance_timeout_s": 600,
     "gh_timeout_s": 30,
+    # How long ONE agent role dispatch may run before its own process is
+    # killed -- `agent.dispatch.role_dispatch_timeout()`'s two module
+    # constants, ported to a `dev-limits:` key so a project whose PRs are
+    # large enough to need more than the stock 60/30 minutes can raise it
+    # without editing installed source (target-repo plan 52 PR 1:
+    # an atomic type-migration PR -- 46 files, 3291 net lines, five crates
+    # -- ran the dev role out its full 3600s with the compile clean and
+    # every test green, purely for lack of time, not a stuck loop).
+    # `dev_dispatch_timeout_s` covers the `dev`-shaped roles
+    # (`role_preamble.DEV_ROLES`); every other role (review/recheck/bugbot/
+    # compliance/final_audit) uses `review_dispatch_timeout_s`. Deliberately
+    # NOT extended to `WARMUP_TIMEOUT_SECONDS`/`POLL_INTERVAL_SECONDS`/
+    # `POST_PUSH_SETTLE_SECONDS` -- those bound a trivial session-mint
+    # dispatch or GitHub's own infrastructure latency, neither of which
+    # scales with a project's PR size the way real dev/review work does.
+    "dev_dispatch_timeout_s": 3600,
+    "review_dispatch_timeout_s": 1800,
 }
 
 

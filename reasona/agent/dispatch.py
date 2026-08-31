@@ -67,6 +67,15 @@ FINAL_AUDIT_ROLE = "final_audit"
 # day (`1edd066`), so the two agreed again rather than this being a local
 # divergence -- dev-ralf then raised it again, 1200s -> 1800s (`fc8b4f1`),
 # ported here unchanged for the same reason.
+#
+# Now also `config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]`/
+# `["review_dispatch_timeout_s"]` -- these two module constants are only
+# the fallback `role_dispatch_timeout()` uses when no caller-resolved
+# `limits` dict is given (every test, and any caller that genuinely has no
+# project to read `reasona.yaml` from). Production callers resolve
+# `config_file.resolve_dev_limits()` fresh and pass it through instead, so
+# a large PR whose dev role needs longer than the stock hour does not have
+# to edit installed source (target-repo plan 52 PR 1).
 ROLE_DISPATCH_TIMEOUT_SECONDS = 1800
 DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 
@@ -85,9 +94,19 @@ DEFAULT_MAX_RETRIES = 0
 RETRY_BACKOFF_SECONDS = 2.0
 
 
-def role_dispatch_timeout(role: str) -> int:
-    """The per-role dispatch timeout `run_role()` uses when none is given."""
-    return DEV_ROLE_DISPATCH_TIMEOUT_SECONDS if role in DEV_SHAPED_ROLES else ROLE_DISPATCH_TIMEOUT_SECONDS
+def role_dispatch_timeout(role: str, limits: dict | None = None) -> int:
+    """The per-role dispatch timeout `run_role()` uses when none is given.
+
+    `limits`, when given (`config_file.resolve_dev_limits()`'s shape, same
+    convention as `cycle_gate.FixBudget.can_spend()`), overrides the two
+    module-constant fallbacks below with `dev_dispatch_timeout_s`/
+    `review_dispatch_timeout_s` for exactly the keys it carries. Omitted
+    (every test, and a caller with no project to resolve `reasona.yaml`
+    from), the module constants apply unchanged."""
+    limits = limits or {}
+    if role in DEV_SHAPED_ROLES:
+        return limits.get("dev_dispatch_timeout_s", DEV_ROLE_DISPATCH_TIMEOUT_SECONDS)
+    return limits.get("review_dispatch_timeout_s", ROLE_DISPATCH_TIMEOUT_SECONDS)
 
 
 class DispatchKind(str, Enum):
@@ -527,6 +546,7 @@ def run_role(
     workdir: Path,
     log_path: Path,
     timeout: int | None = None,
+    limits: dict | None = None,
     session_id: str = "",
     new_session: bool = False,
     run_process_fn=None,
@@ -559,7 +579,7 @@ def run_role(
     log_path = Path(log_path)
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
-    effective_timeout = timeout if timeout is not None else role_dispatch_timeout(role)
+    effective_timeout = timeout if timeout is not None else role_dispatch_timeout(role, limits)
     argv_prompt = _prompt_for_argv(prompt, log_path) if provider.reads_paths else prompt
     cmd = provider.build_command(
         prompt=argv_prompt,

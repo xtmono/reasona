@@ -189,7 +189,7 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         seen["prompt"] = prompt
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
@@ -219,7 +219,7 @@ def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch
 
     seen = {}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         seen["role"] = role
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="no output")
 
@@ -359,7 +359,7 @@ def test_run_pr_cycle_shares_one_dispatch_tracker_across_the_units_whole_life(
 
     seen_trackers = []
 
-    def fake_run(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         seen_trackers.append(tracker)
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
@@ -409,7 +409,7 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
     seen = []  # (role, out_path stem, tracker_key)
     state = {"reviewer_incomplete_count": 0}
 
-    def fake_run(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
         out_path = Path(prompt[start:prompt.index("`", start)])
@@ -506,7 +506,7 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
         out_path = prompt[start:prompt.index("`", start)]
@@ -530,7 +530,7 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         out_path = tmp_path / "run" / "dev-c1.raw.txt"
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(PASS_TEXT)
@@ -579,7 +579,7 @@ def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         (workdir / "a.txt").write_text("mutated by a reviewer\n")
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
@@ -606,7 +606,7 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         marker = "to the file `"
         start = prompt.index(marker) + len(marker)
         out_path = prompt[start:prompt.index("`", start)]
@@ -631,7 +631,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
 
-    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         import subprocess
 
         (workdir / "b.txt").write_text("added by dev\n")

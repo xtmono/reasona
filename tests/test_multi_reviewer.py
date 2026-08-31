@@ -527,7 +527,7 @@ def test_two_reviewers_get_distinct_sessions_and_resume_them_on_the_next_cycle(
     calls = []
 
     def fake_dispatch_run_role(
-        *, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None,
+        *, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None,
         session_id="", new_session=False,
     ):
         stem = log_path.stem  # e.g. "reviewer_2-c1"

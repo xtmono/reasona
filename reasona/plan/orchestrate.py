@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import console, session_store, worktree
+from reasona import config_file, console, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -65,6 +65,12 @@ from reasona.plan.roles import DevResult, Finding, ReviewResult
 #: -- `review`/`final` (both dispatched under role `"plan_reviewer"`, the
 #: only other role `dispatch_role()` is ever called with -- see
 #: `_parsed_ok()`) stay at the pre-existing flat 1800s.
+#:
+#: Fallbacks only, as of `config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]`/
+#: `["review_dispatch_timeout_s"]` -- `dispatch_role()` resolves those fresh
+#: from `reasona.yaml` and passes the result through instead, same reason
+#: `reasona.agent.dispatch.role_dispatch_timeout()` gained the same
+#: `limits` parameter (target-repo plan 52 PR 1).
 DEV_ROLE_TIMEOUT = 3600
 REVIEW_ROLE_TIMEOUT = 1800
 MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
@@ -459,11 +465,12 @@ def dispatch_role(
     after an attempt that never got far enough to create one must still be
     allowed to create it.
 
-    `timeout` is passed explicitly (`DEV_ROLE_TIMEOUT` for `role == "dev"`,
-    `REVIEW_ROLE_TIMEOUT` otherwise) rather than left to
-    `reasona.agent.dispatch`'s own dev-vs-review default: that default
-    keys off `reasona.role_preamble.DEV_ROLES` (`{"backend"}`), a
-    vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
+    `timeout` is passed explicitly (`dev_dispatch_timeout_s` resolved fresh
+    for `role == "dev"`, `review_dispatch_timeout_s` otherwise, both via
+    `config_file.resolve_dev_limit()` against `paths.workdir`) rather than
+    left to `reasona.agent.dispatch`'s own dev-vs-review default: that
+    default keys off `reasona.role_preamble.DEV_ROLES` (`{"backend"}`),
+    a vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
     never part of.
 
     Retry is THIS call site's own policy now (worker.md:129, PR 6) --
@@ -538,10 +545,16 @@ def dispatch_role(
         if attempt > 0:
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         result_path.unlink(missing_ok=True)
+        # Re-resolved every attempt, same reasoning as every other live
+        # `dev-limits` read in this project -- a `reasona.yaml` edit
+        # changes the very next attempt, not just the next process launch.
+        limit_key = "dev_dispatch_timeout_s" if role == "dev" else "review_dispatch_timeout_s"
+        timeout = config_file.resolve_dev_limit(
+            limit_key, config_file.load_project(paths.workdir), config_file.load_global(),
+        )
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
-            log_path=log_path,
-            timeout=DEV_ROLE_TIMEOUT if role == "dev" else REVIEW_ROLE_TIMEOUT,
+            log_path=log_path, timeout=timeout,
             tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
         )

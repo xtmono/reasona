@@ -1824,7 +1824,7 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
         captured["session_id"] = session_id
         captured["new_session"] = new_session
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -1887,7 +1887,7 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
         captured["model"] = model
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1899,6 +1899,42 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
     )
     assert ok, reason
     assert captured["model"].model == "claude-opus-5"
+
+
+def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path, monkeypatch):
+    """target-repo plan 52 PR 1: this exact dispatch -- cycle-0's
+    dev role -- ran the hardcoded 3600s out with the compile clean and
+    every test green, purely for lack of time. `dev-limits:
+    dev_dispatch_timeout_s` in the TOP-LEVEL repo's `reasona.yaml` (never
+    the worktree's, same split the model-resolution test above pins) must
+    reach the actual dispatch as `limits`."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  dev_dispatch_timeout_s: 9000\n")
+    worktree = tmp_path / "worktree-with-no-reasona-dir"
+    worktree.mkdir()
+
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    captured = {}
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+        captured["limits"] = limits
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=worktree, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+    assert captured["limits"]["dev_dispatch_timeout_s"] == 9000
 
 
 def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_path, monkeypatch):
@@ -1917,7 +1953,7 @@ def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_
         "## PR 1: x\n\n- [ ] do it\n"
     )
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)

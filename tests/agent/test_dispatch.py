@@ -44,6 +44,43 @@ def test_review_shaped_role_gets_the_short_timeout():
     assert dispatch.role_dispatch_timeout("compliance") == dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS
 
 
+def test_limits_overrides_the_dev_shaped_timeout():
+    """target-repo plan 52 PR 1: an atomic type-migration PR ran
+    the dev role out its full hardcoded hour with the compile clean and
+    every test green, purely for lack of time. `limits` (the same
+    `config_file.resolve_dev_limits()` shape `cycle_gate.FixBudget.
+    can_spend()` already takes) is what lets a project raise this without
+    editing installed source."""
+    assert dispatch.role_dispatch_timeout("backend", {"dev_dispatch_timeout_s": 7200}) == 7200
+
+
+def test_limits_overrides_the_review_shaped_timeout():
+    assert dispatch.role_dispatch_timeout("reviewer", {"review_dispatch_timeout_s": 3600}) == 3600
+
+
+def test_limits_missing_the_relevant_key_falls_back_to_the_module_constant():
+    assert dispatch.role_dispatch_timeout("backend", {"review_dispatch_timeout_s": 3600}) == (
+        dispatch.DEV_ROLE_DISPATCH_TIMEOUT_SECONDS
+    )
+
+
+def test_no_limits_falls_back_to_the_module_constants():
+    assert dispatch.role_dispatch_timeout("backend", None) == dispatch.DEV_ROLE_DISPATCH_TIMEOUT_SECONDS
+
+
+def test_run_role_s_limits_reaches_the_actual_subprocess_timeout(tmp_path):
+    """End to end, not just `role_dispatch_timeout()` in isolation: a
+    caller-resolved `limits` dict must reach the actual `timeout=` the
+    runner is invoked with, the value that kills the process."""
+    spy = _Spy()
+    dispatch.run_role(
+        role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        limits={"dev_dispatch_timeout_s": 9000},
+    )
+    assert spy.calls[0]["timeout"] == 9000
+
+
 # ---- no turn budget in argv --------------------------------------------------
 
 

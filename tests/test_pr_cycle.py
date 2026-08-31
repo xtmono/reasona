@@ -1503,7 +1503,7 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
     own."""
     captured = []
 
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         captured.append((session_id, new_session))
         raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
         raw_output_path.write_text(PASS_TEXT)
@@ -1527,6 +1527,40 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
     assert new2 is False
 
 
+def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
+    """`pr_cycle.run_role()` resolves `dev-limits:` fresh every dispatch and
+    passes it through to `agent_dispatch.run_role()` as `limits` -- read
+    from `repo_workdir` (the top-level repo), never `workdir` (this unit's
+    own worktree, whose `.reasona/reasona.yaml` is only a synced copy),
+    same split every other live `dev-limits` read in this project makes."""
+    captured = {}
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
+        captured["limits"] = limits
+        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
+        raw_output_path.write_text(PASS_TEXT)
+        log_path.write_text("done")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    unit_worktree = tmp_path / "worktree"
+    unit_worktree.mkdir()
+    top_level_repo = tmp_path / "repo"
+    (top_level_repo / ".reasona").mkdir(parents=True)
+    (top_level_repo / ".reasona" / "reasona.yaml").write_text(
+        "dev-limits:\n  dev_dispatch_timeout_s: 9000\n"
+    )
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    run_role(
+        workdir=unit_worktree, repo_workdir=top_level_repo, role="backend", title="t",
+        prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
+    )
+
+    assert captured["limits"]["dev_dispatch_timeout_s"] == 9000
+
+
 def test_run_role_missing_output_after_a_clean_exit_is_inconclusive_not_error(tmp_path, monkeypatch):
     """Real incident (01-4-review-ship-hardening pr-1, 2026-08-27; the
     identical pattern independently reproduced on project-e's own ocr reviewer,
@@ -1542,7 +1576,7 @@ def test_run_role_missing_output_after_a_clean_exit_is_inconclusive_not_error(tm
     verification failure -- never the immediate `role/model unavailable
     -- hard blocker, never swap` abort `RoleStatus.ERROR` earns via
     `cycle_gate.evaluate()`'s `gate == "ERROR"` branch."""
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         log_path.write_text("substantive completed output, but no raw_output_path written\n=== REASONA-AGENT DONE 0 ===\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1562,7 +1596,7 @@ def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, m
     with no output file is still treated as ERROR (unchanged), since a
     real crash is not the ambiguous "agent forgot the handoff step" case
     the fix above carves out."""
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         log_path.write_text("crashed\n")
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
 
@@ -1588,7 +1622,7 @@ def test_ocr_findings_come_from_its_stdout_not_a_handoff_file(tmp_path, monkeypa
     is told to write. Waiting for one turned every ocr dispatch this
     project ever made into an empty INCONCLUSIVE, with `parse_ocr_result()`
     reachable only from tests."""
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         log_path.write_text(f"{_OCR_JSON}\n=== REASONA-AGENT DONE 0 ===\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1606,7 +1640,7 @@ def test_ocr_findings_come_from_its_stdout_not_a_handoff_file(tmp_path, monkeypa
 
 
 def test_ocr_unparseable_stdout_is_inconclusive_never_a_silent_pass(tmp_path, monkeypatch):
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         log_path.write_text("Error: resolve LLM endpoint\n=== REASONA-AGENT DONE 0 ===\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1628,7 +1662,7 @@ def test_ocr_background_names_no_worktree_path(tmp_path, monkeypatch):
     in 'HEAD'" (project-e plan 51 PR4). Nothing ocr receives may name a path."""
     seen = {}
 
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         seen["prompt"] = prompt
         log_path.write_text(f"{_OCR_JSON}\n=== REASONA-AGENT DONE 0 ===\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -1655,7 +1689,7 @@ def test_ocr_background_names_no_worktree_path(tmp_path, monkeypatch):
 def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, rust_dev_prompts, monkeypatch):
     from reasona import cycles_log
 
-    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, tracker=None, tracker_key=None, session_id="", new_session=False):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
         raw_output_path.write_text(PASS_TEXT)
         log_path.write_text("done")

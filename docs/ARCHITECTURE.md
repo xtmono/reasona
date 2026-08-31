@@ -4970,6 +4970,28 @@ so every one of the 38 pre-existing test call sites needed no change) and its on
 (`run_final_stage()`, which already had `log_workdir` in scope) passing it through, the same
 fresh-every-poll resolution now reads from the top-level repo like everywhere else.
 
+**Two more joined the list later (target-repo plan 52 PR 1): `dev_dispatch_timeout_s`/
+`review_dispatch_timeout_s`.** These bound one agent role DISPATCH itself -- how long the actual
+LLM process may run before it is killed -- not a downstream CI/verification command, which is what
+every other entry in this section's own opening list already covered. They had stayed genuine
+module constants (`agent.dispatch.ROLE_DISPATCH_TIMEOUT_SECONDS`/`DEV_ROLE_DISPATCH_TIMEOUT_SECONDS`,
+and `plan.orchestrate.py`'s own separate `DEV_ROLE_TIMEOUT`/`REVIEW_ROLE_TIMEOUT` for the `make-plan`
+path) with no `dev-limits:` key at all, because no PR had ever needed more room than the stock
+30/60 minutes -- until an atomic type-migration PR (46 files, 3291 net lines, five crates) ran the
+dev role's dispatch out its full hardcoded hour with the compile clean and every test green,
+purely for lack of time, not a stuck loop. `agent.dispatch.role_dispatch_timeout(role, limits=None)`
+now takes the same `limits` shape `FixBudget.can_spend()` does; `run-plan`'s two real dispatch call
+sites (`pr_cycle.run_role()`, keyed on `repo_workdir`; `orchestrate.dispatch_unit_cycle0()`, keyed on
+its own top-level `workdir`) resolve `dev_limits` fresh and pass it through, same discipline as
+everything else in this section. `make-plan`'s `plan.orchestrate.dispatch_role()` resolves the two
+keys directly (its own roles, `"dev"`/`"plan_reviewer"`, are outside `role_preamble.DEV_ROLES`, so it
+was never going to share `role_dispatch_timeout()`'s dev/review split) -- fresh every retry attempt,
+not once before the loop, so a `reasona.yaml` edit mid-run reaches the very next attempt. Deliberately
+NOT extended to `agent.warmup.WARMUP_TIMEOUT_SECONDS`/`gh_review.POLL_INTERVAL_SECONDS`/
+`POST_PUSH_SETTLE_SECONDS`: a warmup dispatch mints a session from a trivial prompt, and the other two
+are GitHub's own infrastructure cadence/latency -- none of the three scales with a project's PR size
+the way a real dev/review dispatch does, so none of the three needed a project-tunable knob.
+
 ## 3.47 `dev-models:` gets the same live-tuning property `dev-limits:` has -- with one deliberate exception
 
 §3.46 made every stage cap and timeout re-readable mid-run. `dev-models:` -- which role dispatches

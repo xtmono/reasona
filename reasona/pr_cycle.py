@@ -677,10 +677,19 @@ def run_role(
         else _build_ocr_background(prompt)
     )
 
+    # `log_workdir`, not `workdir` -- `workdir` here is this unit's own
+    # worktree, and `.reasona/reasona.yaml` inside it is only a synced
+    # COPY of the top-level repo's (`worktree._sync_reasona_config()`),
+    # same split every other live `dev-limits` read in this project makes.
+    log_workdir = repo_workdir if repo_workdir is not None else workdir
+    dev_limits = config_file.resolve_dev_limits(
+        config_file.load_project(log_workdir), config_file.load_global(),
+    )
     dispatch = agent_dispatch.run_role(
         role=role,
         prompt=description,
         model=model, workdir=workdir, log_path=log_path,
+        limits=dev_limits,
         tracker=tracker, tracker_key=(tracker_key or file_key),
         session_id=session_id, new_session=new_session,
     )

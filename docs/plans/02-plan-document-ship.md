@@ -86,10 +86,14 @@ of quietly falling out of a list nobody re-reads.
 - **Structure gate.** None today, because CI judges the code. On the document
   path, reuse `plan.check_plan.check()` together with
   `plan.parse_plan.parse()`.
-- **Markdown lint.** `ci_gate.run_full()` with the configured `ci.full`
-  command, run inside `gh_pr` right before the PR is created. On the document
-  path, reuse `plan.format_gate.gate()`; whether `ci.full` also runs is
-  `[key: ci-gate]`.
+- **Markdown lint.** `ci_gate.run_full()`, run inside `gh_pr` right before the
+  PR is created -- as of `ci.doc` (`feat: Add ci.doc gate for markdown-only PR
+  units`, landed after this plan's own decisions were made), the command it
+  runs is no longer always `ci.full`: `ci_gate.classify_change()` picks
+  `ci.full`/`ci.doc`/`None` from the live diff, and a markdown-only diff --
+  which is what shipping a plan document always is -- already gets `ci.doc`
+  there. On the document path, reuse `plan.format_gate.gate()` instead of
+  either; whether `ci.doc` also runs is `[key: ci-gate]`.
 - **Title derivation.** `gh_pr.resolve_type_subject()` ->
   `gh_pr.build_pr_title()`. Reused, with the type pinned to `docs`.
 - **Duplicate PR check.** `gh_pr.find_duplicate_pr()`, run before anything is
@@ -866,14 +870,32 @@ reverting does not change the behaviour of the existing commands.
     opening a PR. Running it on a PR where not a line of code changed costs
     time and can fail for reasons unrelated to the change. Not running it, on
     the other hand, misses the rare case where a document change breaks the
-    build.
+    build. **Updated after this decision was first made:** `ci.doc`
+    (`feat: Add ci.doc gate for markdown-only PR units`, landed after the
+    decision below) means `run_gh_pr()` no longer reaches for `ci.full`
+    unconditionally either -- `ci_gate.classify_change()` already routes a
+    markdown-only diff, exactly the shape a document-only PR always has, to
+    `ci.doc` instead. This repository's own `.reasona/reasona.yaml` configures
+    `ci.doc` as `npx --yes markdownlint-cli2 '**/*.md'`, a repo-wide lint, not
+    the single-file scope `format_gate.gate()` runs.
   - Options: (i) run the markdown lint only -- `format_gate.gate()`;
     (ii) run `ci.full` too; (iii) lint only by default, with a `--full-ci`
-    flag for the full run
-  - decided: (i) -- `gh-plan` itself never runs anything but the markdown
-    gate on a plan-only PR: §2.1's preflight is `check_plan`/`parse_plan`,
-    and §3's only cited gate is `/gh-pr`'s own `make lint-md`. Nothing in
-    the source touches a full CI/build step for this path at all.
+    flag for the full run; (iv) run `ci.doc` too, alongside
+    `format_gate.gate()`, the way a markdown-only code PR already would
+    through `run_gh_pr()`
+  - decided: (i), unchanged -- `gh-plan` itself never runs anything but the
+    markdown gate on a plan-only PR: §2.1's preflight is
+    `check_plan`/`parse_plan`, and §3's only cited gate is `/gh-pr`'s own
+    `make lint-md`. Nothing in the source touches a full CI/build step for
+    this path at all. (iv) was considered once `ci.doc` surfaced, and
+    rejected as redundant rather than wrong: `ci.doc` here is configured to
+    run `markdownlint-cli2` over the whole repository, while
+    `format_gate.gate()` already lints the one file this command touches --
+    running both would fail (or pass) on the same tool's verdict twice, once
+    scoped and once not. PR 3's `NOT_ON_DOCUMENT_PATH` mapping records `ci.doc`
+    by name, alongside `ci.full`, as a step this path does not call, so the
+    AST-walk test that derives the mapping from `run_gh_pr()`'s own source
+    has a name to match against instead of failing on an unrecognized call.
 - [key: body-source] What to build the PR and issue BODY text from -- the
   TITLE is out of this decision's scope, see PR 1's own item on it.
   - Background: `run-plan` has an LLM summarize the actual diff through
@@ -938,21 +960,33 @@ reverting does not change the behaviour of the existing commands.
 - [key: md-lint-config] Which markdownlint configuration the format gate
   judges a plan document against.
   - Background: `plan.format_gate.gate()` runs `markdownlint-cli2` with
-    whatever configuration the target repository provides. This repository
-    provides none, so markdownlint's defaults apply, and the default
-    `MD025.front_matter_title` pattern matches the per-unit `title:` keys
-    that `plan-format.md` requires in the manifest. Every plan document under
-    `docs/plans/` therefore reports a false `MD025`. This document carries an
-    inline `markdownlint-configure-file` comment that clears it.
+    whatever configuration the target repository provides. At the time this
+    decision was first made, this repository provided none, so markdownlint's
+    defaults applied, and the default `MD025.front_matter_title` pattern
+    matched the per-unit `title:` keys that `plan-format.md` requires in the
+    manifest. Every plan document under `docs/plans/` therefore reported a
+    false `MD025`. This document carries an inline
+    `markdownlint-configure-file` comment that clears it. **Updated after this
+    decision was first made:** `ci.doc` (the same change noted under
+    `[key: ci-gate]`) added a repository-level `.markdownlint-cli2.jsonc`,
+    unrelated to this plan, that turns `MD025` off for every markdown file in
+    the repository. Option (ii) below, previously rejected as its own
+    separate change, has therefore already happened -- just not for this
+    plan's own reason. The inline comment this document already carries is
+    now redundant with the repository config, not in conflict with it.
   - Options: (i) keep the per-file inline comment in each plan document;
     (ii) add a repository-level `.markdownlint-cli2.jsonc` that clears
     `MD025.front_matter_title` for `docs/plans/**`; (iii) change
     `format_gate` to pass its own configuration so no repository file is
     needed
-  - decided: (i) -- the inline comment is the only remedy that works for a
-    document shipped BEFORE any of this plan's PRs land, which is this
-    document's own case, and it adds no file that no PR in this plan owns.
-    Options (ii) and (iii) also change the lint verdict of the five plan
+  - decided: (i), unchanged -- the inline comment is harmless to leave in
+    place even now that (ii) exists for an unrelated reason, and removing it
+    is not a prerequisite for any PR here. The reasoning that first chose (i)
+    still holds for why this plan itself does not add or own
+    `.markdownlint-cli2.jsonc`: the inline comment was the only remedy that
+    worked for a document shipped BEFORE any of this plan's PRs land, which
+    is this document's own case, and it adds no file that no PR in this plan
+    owns. Options (ii) and (iii) also change the lint verdict of the five plan
     documents already under `docs/plans/`, which is a separate change with
     its own review; whoever takes it up owns
     `.markdownlint-cli2.jsonc` or `reasona/plan/format_gate.py` and

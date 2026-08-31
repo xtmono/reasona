@@ -2505,6 +2505,32 @@ dev-ralf's own title-normalization + body-scoring fuzzy-match heuristic
 body-identity checks are enough for the local-ledger-lost case this closes, and
 the fuzzy heuristic's own fragility is not worth importing for it.
 
+**B-4.1 (an untracked OPEN PR is reported, never resumed).** The gap B-4 leaves is the mirror
+case: a unit whose ledger AND local worktree both know nothing, but whose PR is already open
+(un-merged) on GitHub -- a `--restart`-cleared machine, a deleted worktree, or a different tool's
+earlier work. `gh_pr.list_open_pr_titles()` (same one-fetch-per-run shape as `list_merged_pr_titles()`,
+a second `gh pr list --state open` call, since `gh` has no single flag for "merged or open") feeds
+`orchestrate._open_pr_for_unit()`, which reuses `_match_unit_pr()` -- the identical matching core
+`_shipped_on_github()` calls, factored out for this. Unlike a MERGED match, whose only sane action is
+"skip it, it's done," an open match has none that is safe unconditionally: fetching and pushing to an
+unverified branch, or letting it reach squash-merge, are exactly the class of hard-to-reverse actions
+on shared state this project does not take without a human's own judgment -- the branch could be a
+lost run's own resumable work, a stale/abandoned attempt, or a person's in-progress review, and a
+title/body match cannot distinguish those. So `orchestrate._open_pr_blocker()` marks the unit
+`blocked` and names the PR, rather than fetching/checking it out (`ship_plan.py`'s planned "take over
+by moving onto the PR's head, never by pushing at it" design, docs/plans/02-plan-document-ship.md, is
+a DIFFERENT command taking that on deliberately) or silently redeveloping it (which would open a
+second, competing version of the same PR's content). This check is skipped entirely when a local
+worktree already exists for the unit (`worktree.unit_worktree_path().is_dir()`) -- that is THIS
+machine's own trusted evidence of in-progress work, resumed the ordinary way regardless of what
+GitHub separately shows.
+
+An `--until-pr`-style manual override was considered and rejected for the same reason `--from-pr`
+was removed (§ above): trusting a caller's "yes, resume this" would skip the identity verification
+this check already does for free, for a class of action whose actual safety this project cannot
+verify from `gh` alone anyway -- a human resolving it by hand (merge, close, or delete the stray PR)
+remains the correct next step either way.
+
 **B-1 (the Open Decisions Gate).** plan-ralf's own Report already tells the human "reasona
 refuses to start while [an Open-decisions] entry lacks an explicit `decided: <choice>` tag" -- a
 contract stated on the producer side that had nothing enforcing it on the consumer side.

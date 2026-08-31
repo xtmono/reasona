@@ -66,7 +66,11 @@ already ran (reusing that unit's own worktree), resumes any PR unit's
 review/scan cycle from where it stopped (not from cycle 1), and skips any
 PR unit that already shipped -- all automatically, no flags needed, even
 when the ledger itself is empty or missing: each not-yet-known unit is also
-checked against GitHub's own merged PRs before it is re-run. `--until-pr
+checked against GitHub's own merged PRs before it is re-run. A unit whose
+ledger AND worktree are both empty but whose PR is already OPEN on GitHub is
+never auto-resumed into -- there is no way to verify from a title/body match
+alone that the branch is still safe to push to or merge, so it is reported
+`blocked` and left for a human to resolve. `--until-pr
 <index>[,<index>...]` stops the run after those units ship (inclusive), for
 bounding one invocation's blast radius -- a plan whose units fork into
 independent branches needs one index per branch, and naming only some of

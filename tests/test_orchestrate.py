@@ -891,6 +891,28 @@ def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_pat
     assert set(order[1:]) == {"pr-2", "pr-3"}
 
 
+def test_the_open_pr_blocker_applies_under_the_concurrent_scheduler_too(tmp_path, monkeypatch):
+    """`_run_units_concurrently()` has its own copy of the shipped/blocked
+    pre-checks (`_resolve_immediately()`) -- the untracked-open-PR guard
+    must fire there too, not only in the `job=1` sequential loop."""
+    from reasona import gh_pr
+
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_open_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(4, "https://gh/pr/4", f"## Plan reference\n\n{reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, job=2)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "blocked"
+    assert "pr-1" not in {c["stage_name"] for c in cycle_fn.calls}
+
+
 def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
     from reasona.cli import main
 
@@ -1568,6 +1590,122 @@ def test_a_fresh_run_never_calls_the_github_merged_pr_sweep(tmp_path, monkeypatc
 
     fetch_calls = []
     monkeypatch.setattr(gh_pr, "list_merged_pr_titles", lambda workdir, **kw: fetch_calls.append(1) or {})
+
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, resume=False)
+    assert fetch_calls == []
+
+
+# --- an OPEN GitHub PR with no local trace: report, never resume ------------
+
+def test_an_untracked_open_pr_blocks_the_unit_without_dispatching(tmp_path, monkeypatch):
+    """Neither the ledger nor a local worktree knows about this unit's PR,
+    but GitHub shows one already open -- resuming into it (pushing,
+    eventually merging) would act on a branch this run cannot verify is
+    still safe to touch, so the unit is `blocked` and reported, not
+    resumed and not redeveloped."""
+    from reasona import gh_pr
+
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_open_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(4, "https://gh/pr/4", f"## Plan reference\n\n{reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "blocked"
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "open PR #4" in reason and "https://gh/pr/4" in reason
+    assert "pr-1" not in {c["stage_name"] for c in cycle_fn.calls}
+    # pr-2/pr-3 depend on pr-1, which never shipped this run -- skipped, not attempted
+    assert statuses["pr-2"] == "skipped" and statuses["pr-3"] == "skipped"
+
+
+def test_an_open_pr_with_a_colliding_title_does_not_block_a_different_unit(tmp_path, monkeypatch):
+    """Same identity gate `_shipped_on_github()` uses -- an open PR whose
+    title collides but whose body names a DIFFERENT unit must not stop
+    this one from being developed normally."""
+    from reasona import gh_pr
+
+    other_reference = gh_pr.plan_unit_reference("testplan", "99")
+    monkeypatch.setattr(
+        gh_pr, "list_open_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(4, "https://gh/pr/4", f"## Plan reference\n\n{other_reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "open PR" not in reason
+
+
+def test_a_local_worktree_takes_priority_over_an_open_pr_match(tmp_path, monkeypatch):
+    """A local worktree is this machine's own, trusted evidence of
+    in-progress work -- its mere presence must skip the open-PR check
+    entirely and proceed as an ordinary resume, even when GitHub also
+    shows a title/body match."""
+    from reasona import gh_pr, worktree
+
+    repo = _repo(tmp_path)
+    worktree.unit_worktree_path(repo, "testplan", "pr-1").mkdir(parents=True)
+
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_open_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(4, "https://gh/pr/4", f"## Plan reference\n\n{reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo)
+
+    assert "pr-1" in {c["stage_name"] for c in cycle_fn.calls}
+    reason = next(o.reason for o in result.outcomes if o.stage_name == "pr-1")
+    assert "open PR" not in reason
+
+
+def test_a_merged_match_is_checked_before_the_open_pr_sweep(tmp_path, monkeypatch):
+    """A unit can be BOTH: merged already (this exact title/body) and,
+    coincidentally, matched by a stale open-PR listing entry (e.g. a
+    slightly delayed `gh` index). The merged, terminal signal must win --
+    `shipped`, not `blocked`."""
+    from reasona import gh_pr
+
+    reference = gh_pr.plan_unit_reference("testplan", "1")
+    monkeypatch.setattr(
+        gh_pr, "list_merged_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(5, "https://gh/pr/5", f"## Plan reference\n\n{reference}")],
+        },
+    )
+    monkeypatch.setattr(
+        gh_pr, "list_open_pr_titles",
+        lambda workdir, **kw: {
+            "feat: shared contract": [(4, "https://gh/pr/4", f"## Plan reference\n\n{reference}")],
+        },
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn)
+
+    assert next(o.status for o in result.outcomes if o.stage_name == "pr-1") == "shipped"
+
+
+def test_a_fresh_run_never_calls_the_github_open_pr_sweep(tmp_path, monkeypatch):
+    from reasona import gh_pr
+
+    fetch_calls = []
+    monkeypatch.setattr(gh_pr, "list_open_pr_titles", lambda workdir, **kw: fetch_calls.append(1) or {})
 
     cycle_fn, ship_fn = _recorder()
     _run(tmp_path, cycle_fn, ship_fn, resume=False)

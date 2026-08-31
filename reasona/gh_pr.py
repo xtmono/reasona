@@ -1030,6 +1030,40 @@ def find_duplicate_pr(
         if exact_candidates + prefix_candidates:
             return (exact_candidates + prefix_candidates)[0].get("number"), (exact_candidates + prefix_candidates)[0].get("url")
         return None, None
+def _list_pr_titles_by_state(
+    workdir: Path, *, state: str, limit: int,
+) -> dict[str, list[tuple[int, str, str]]]:
+    """Shared fetch/parse core for `list_merged_pr_titles()` and
+    `list_open_pr_titles()` -- title -> a list of `(pr_number, pr_url,
+    pr_body)`, in ONE `gh pr list --state <state>` call. See
+    `list_merged_pr_titles()`'s own docstring for why a list, not a single
+    tuple, and why a batch fetch rather than a per-unit search.
+
+    Empty dict (never raises) on an unreachable `gh`/empty result -- the
+    caller degrades to "ledger is the only source of truth", the behavior
+    before this existed.
+    """
+    code, out, _ = _shell.run(
+        ["gh", "pr", "list", "--state", state, "--limit", str(limit), "--json", "number,title,url,body"],
+        workdir, timeout=60,
+    )
+    if code != 0 or not out.strip():
+        return {}
+    try:
+        items = json.loads(out)
+    except json.JSONDecodeError:
+        return {}
+    titles: dict[str, list[tuple[int, str, str]]] = {}
+    for item in items:
+        title = item.get("title")
+        if not title:
+            continue
+        titles.setdefault(title, []).append(
+            (item.get("number"), item.get("url"), item.get("body") or "")
+        )
+    return titles
+
+
 def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[tuple[int, str, str]]]:
     """B-4 (a scoped-down GitHub-state sweep): title -> a list of
     `(pr_number, pr_url, pr_body)` for every recently-merged PR carrying
@@ -1060,30 +1094,23 @@ def list_merged_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[
     calls, every single run including a completely fresh one with nothing
     to find yet, was the wrong shape for what is meant to be a rare-path
     safety net, not a per-unit step).
-
-    Empty dict (never raises) on an unreachable `gh`/empty result -- the
-    caller degrades to "ledger is the only source of truth", the behavior
-    before this existed.
     """
-    code, out, _ = _shell.run(
-        ["gh", "pr", "list", "--state", "merged", "--limit", str(limit), "--json", "number,title,url,body"],
-        workdir, timeout=60,
-    )
-    if code != 0 or not out.strip():
-        return {}
-    try:
-        items = json.loads(out)
-    except json.JSONDecodeError:
-        return {}
-    merged: dict[str, list[tuple[int, str, str]]] = {}
-    for item in items:
-        title = item.get("title")
-        if not title:
-            continue
-        merged.setdefault(title, []).append(
-            (item.get("number"), item.get("url"), item.get("body") or "")
-        )
-    return merged
+    return _list_pr_titles_by_state(workdir, state="merged", limit=limit)
+
+
+def list_open_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[tuple[int, str, str]]]:
+    """Same shape and fetch discipline as `list_merged_pr_titles()`, for
+    OPEN PRs instead -- `orchestrate._open_pr_for_unit()`'s own source.
+
+    Deliberately used only to WARN a caller that a unit's PR already
+    exists unmerged (`orchestrate.run_plan()`'s own docstring on why this
+    never triggers an automatic resume): unlike a merged PR, where the
+    only meaningful action is "skip, it's done", an open PR neither the
+    ledger nor a local worktree knows about could be stale, abandoned, or
+    a person's in-progress review -- there is no safe automatic action to
+    take on it, only a safe automatic action to STOP and report it.
+    """
+    return _list_pr_titles_by_state(workdir, state="open", limit=limit)
 
 
 def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, str]:

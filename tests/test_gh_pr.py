@@ -1213,6 +1213,22 @@ def test_list_merged_pr_titles_returns_empty_on_malformed_json(tmp_path, monkeyp
     assert gh_pr.list_merged_pr_titles(tmp_path) == {}
 
 
+def test_list_open_pr_titles_queries_the_open_state(tmp_path, monkeypatch):
+    def _fake_run(cmd, workdir, **kw):
+        assert cmd[:3] == ["gh", "pr", "list"]
+        assert "--state" in cmd and "open" in cmd
+        return 0, '[{"number": 4, "title": "feat: in progress", "url": "https://gh/pr/4", "body": "b4"}]', ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    titles = gh_pr.list_open_pr_titles(tmp_path)
+    assert titles == {"feat: in progress": [(4, "https://gh/pr/4", "b4")]}
+
+
+def test_list_open_pr_titles_returns_empty_on_gh_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
+    assert gh_pr.list_open_pr_titles(tmp_path) == {}
+
+
 # --- run_gh_pr composition -------------------------------------------------------
 
 def test_run_gh_pr_refuses_to_create_a_duplicate(tmp_path, monkeypatch):

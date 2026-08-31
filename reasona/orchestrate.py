@@ -306,17 +306,14 @@ def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
     return bool(a_src & b_src)
 
 
-def _shipped_on_github(
-    merged_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+def _match_unit_pr(
+    pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
 ) -> tuple[int | None, str | None]:
-    """B-4: a lightweight fallback for `ledger.unit_status()` -- when the
-    local ledger does not know a unit shipped (lost, cleared by
-    `--restart`, or simply never seen on this machine), check whether
-    `merged_pr_titles` (ONE `gh_pr.list_merged_pr_titles()` fetch per
-    `run_plan()` call, not per unit -- see that function's own docstring)
-    already shows a MERGED PR with this unit's exact title before
-    re-developing it from scratch. Pure dict lookup, no `gh` call of its
-    own, safe to call for every unit on every run.
+    """Shared identity-matching core for `_shipped_on_github()` (against a
+    MERGED listing) and `_open_pr_for_unit()` (against an OPEN one) --
+    both differ only in which `gh pr list --state ...` fetch they pass in
+    as `pr_titles`; the matching rules below are identical either way.
+    See `_shipped_on_github()`'s own docstring for why they need to be.
 
     A title match alone is not enough: `gh_pr.build_pr_title()` truncates
     an overlong subject, so a DIFFERENT unit's merged PR can carry this
@@ -343,7 +340,7 @@ def _shipped_on_github(
     referenceless body under a truncated title would report the OTHER
     unit's merged PR as this one already shipped.
 
-    `merged_pr_titles` is keyed on each PR's own recorded title, so a PR
+    `pr_titles` is keyed on each PR's own recorded title, so a PR
     merged before `gh_pr.build_pr_title()` started truncating carries the
     full, untruncated subject as its key -- never an exact match for the
     truncated `title` this run builds. When `title` has no exact key, this
@@ -371,7 +368,7 @@ def _shipped_on_github(
     # exact `plan_unit_reference(plan_name, unit.index)` line.
     exact_candidates: list[tuple[int, str, str]] = []
     prefix_candidates: list[tuple[int, str, str]] = []
-    for key, entries in merged_pr_titles.items():
+    for key, entries in pr_titles.items():
         norm_key = " ".join(key.split())
         if norm_key == norm_title:
             exact_candidates.extend(entries)
@@ -392,6 +389,66 @@ def _shipped_on_github(
         ):
             return number, url
     return None, None
+
+
+def _shipped_on_github(
+    merged_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+) -> tuple[int | None, str | None]:
+    """B-4: a lightweight fallback for `ledger.unit_status()` -- when the
+    local ledger does not know a unit shipped (lost, cleared by
+    `--restart`, or simply never seen on this machine), check whether
+    `merged_pr_titles` (ONE `gh_pr.list_merged_pr_titles()` fetch per
+    `run_plan()` call, not per unit -- see that function's own docstring)
+    already shows a MERGED PR with this unit's exact title before
+    re-developing it from scratch. Pure dict lookup, no `gh` call of its
+    own, safe to call for every unit on every run. Matching rules:
+    `_match_unit_pr()`'s own docstring."""
+    return _match_unit_pr(merged_pr_titles, unit, plan_name)
+
+
+def _open_pr_for_unit(
+    open_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+) -> tuple[int | None, str | None]:
+    """Same identity match as `_shipped_on_github()`, against an OPEN-PR
+    listing (`gh_pr.list_open_pr_titles()`) instead of a merged one.
+
+    Used only to WARN and stop, never to resume -- see `run_plan()`'s own
+    docstring on why. Unlike a merged PR, where the only meaningful action
+    on a match is "skip it, it's done", an open PR neither the ledger nor
+    a local worktree (`worktree.unit_worktree_path()` missing -- checked
+    by the caller, not here) knows about could be stale, abandoned, or a
+    person's in-progress review. reasona has no way to tell "safe to
+    push/merge into" from "someone is looking at this" purely from a
+    title/body identity match, so it never fetches or checks the branch
+    out; it reports the match and lets a person decide."""
+    return _match_unit_pr(open_pr_titles, unit, plan_name)
+
+
+def _open_pr_blocker(
+    open_pr_titles: dict[str, list[tuple[int, str, str]]],
+    workdir: Path, plan_name: str, up: UnitPlan,
+) -> UnitOutcome | None:
+    """`UnitOutcome` for `run_plan()`'s two per-unit loops to settle on
+    when this unit has no local worktree (nothing on this machine to
+    trust) AND `_open_pr_for_unit()` finds an OPEN PR already claiming to
+    be it -- `None` when neither condition holds, meaning the caller
+    should proceed to `_process_unit()` as normal. See `run_plan()`'s own
+    docstring for why this stops rather than resuming."""
+    if worktree.unit_worktree_path(workdir, plan_name, up.stage_name).is_dir():
+        return None
+    pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name)
+    if pr_num is None:
+        return None
+    return UnitOutcome(
+        unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
+        reason=(
+            f"GitHub already shows an open PR #{pr_num} for this unit ({pr_url}), but "
+            "neither the ledger nor a local worktree on this machine has any record of "
+            "it -- refusing to guess whether it is safe to resume, push to, or merge. "
+            "Resolve it by hand (merge or close the PR, or delete it if it does not "
+            "actually belong to this unit) before re-running."
+        ),
+    )
 
 
 def _ancestor_closure(units: list[UnitPlan], targets: set[str]) -> set[str]:
@@ -1016,6 +1073,7 @@ def _run_units_concurrently(
     warm_sessions_fn,
     known: set[str],
     merged_pr_titles: dict[str, list[tuple[int, str, str]]],
+    open_pr_titles: dict[str, list[tuple[int, str, str]]],
     plan_path: str | None = None,
     resolve_models_fn=None,
 ) -> list[UnitOutcome]:
@@ -1109,6 +1167,10 @@ def _run_units_concurrently(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
                     reason=f"GitHub already shows PR #{gh_pr_num} merged for this unit ({gh_pr_url}) -- the ledger did not know",
                 ))
+                return True
+            blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
+            if blocker is not None:
+                _settle(up, blocker)
                 return True
         return False
 
@@ -1252,6 +1314,27 @@ def run_plan(
     done, and `_shipped_on_github()` already covers the case that override
     existed for.
 
+    **A GitHub-only OPEN PR is reported, never resumed.** `resume=True`
+    also checks each not-yet-known unit whose local worktree does not
+    exist (`worktree.unit_worktree_path()` -- a unit WITH a worktree
+    already has whatever branch an earlier run of THIS machine left it
+    on, which is trusted the same way the ledger's own `known_pr_url` is)
+    against `gh_pr.list_open_pr_titles()` (`_open_pr_for_unit()` below).
+    A match means this unit's PR is already open somewhere, but neither
+    this machine's ledger nor its worktree remembers creating it -- it
+    could be this same plan's own PR from a lost/`--restart`-cleared run,
+    a stale/abandoned attempt, or a person's in-progress review, and
+    there is no way to tell which from a title/body match alone. Unlike
+    a merged PR (skip it, always safe) there is no automatic action here
+    that is safe in every one of those cases -- fetching and pushing to
+    an unverified branch, or squash-merging it, are exactly the kind of
+    hard-to-reverse actions on shared state this project does not take
+    without a human's own judgment. So the unit is marked `blocked` with
+    the PR named, and the run stops there for that unit -- redeveloping
+    it is not attempted either, since that would silently create a SECOND
+    version of the same PR's content alongside whatever the open one
+    already holds.
+
     `until_pr`, when given, is the set of LAST units this call may ship:
     every named unit's transitive `depends_on` closure (the named units
     themselves included) is what runs; everything else is dropped from
@@ -1341,6 +1424,12 @@ def run_plan(
     # is even in play; a fresh (`resume=False`) run has nothing to recover
     # and must not pay this network cost.
     merged_pr_titles = gh_pr.list_merged_pr_titles(workdir) if resume else {}
+    # Same discipline, same one-fetch-per-run cost, for `_open_pr_blocker()`
+    # below -- a SECOND `gh pr list` call rather than folding into the one
+    # above because `--state merged`/`--state open` are two disjoint
+    # queries `gh` has no single flag for; still O(1) per run, not O(N)
+    # per unit.
+    open_pr_titles = gh_pr.list_open_pr_titles(workdir) if resume else {}
 
     if job > 1:
         result.outcomes = _run_units_concurrently(
@@ -1352,7 +1441,7 @@ def run_plan(
             dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
             ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
             warm_sessions_fn=warm_sessions_fn, known=known,
-            merged_pr_titles=merged_pr_titles, plan_path=plan_path,
+            merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
             resolve_models_fn=resolve_models_fn,
         )
         return result
@@ -1387,6 +1476,12 @@ def run_plan(
                 )
                 result.outcomes.append(outcome)
                 by_index[up.index] = outcome
+                continue
+
+            blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
+            if blocker is not None:
+                result.outcomes.append(blocker)
+                by_index[up.index] = blocker
                 continue
 
         outcome = _process_unit(

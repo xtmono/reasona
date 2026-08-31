@@ -1549,7 +1549,7 @@ def test_run_gh_pr_persists_issue_and_pr_ledger_entries_to_repo_workdir(tmp_path
     recorded where `orchestrate.py`'s resume-merge check will actually look
     -- the top-level repo -- not the unit's own worktree, which
     `worktree.remove_unit_worktree()` deletes outright on a successful
-    merge and which a fresh `--from-pr` invocation may not even reuse."""
+    merge and which a fresh `run-plan` invocation may not even reuse."""
     from reasona import ledger
 
     repo = tmp_path / "top-level-repo"

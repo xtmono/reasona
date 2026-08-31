@@ -197,37 +197,55 @@ def test_run_plan_teardown_reads_the_plan_file_a_unit_amended_mid_run(tmp_path, 
     assert any("amended_mid_run" in s for s in seen["sections"])
 
 
-def test_run_plan_from_pr_reaches_orchestrate(tmp_path, monkeypatch):
+def test_run_plan_until_pr_reaches_orchestrate_as_a_list(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
     seen = {}
 
     def _fake_run_plan(**kw):
-        seen["from_pr"] = kw["from_pr"]
+        seen["until_pr"] = kw["until_pr"]
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--from-pr", "2"])
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--until-pr", "2"])
     assert rc == 0
-    assert seen == {"from_pr": "2"}
+    assert seen == {"until_pr": ["2"]}
 
 
-def test_run_plan_without_from_pr_passes_none(tmp_path, monkeypatch):
+def test_run_plan_until_pr_splits_a_comma_separated_list(tmp_path, monkeypatch):
     from reasona import orchestrate
 
     plan, workdir = _plan(tmp_path)
     seen = {}
 
     def _fake_run_plan(**kw):
-        seen["from_pr"] = kw["from_pr"]
+        seen["until_pr"] = kw["until_pr"]
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--until-pr", "2, 3"])
+    assert rc == 0
+    assert seen == {"until_pr": ["2", "3"]}
+
+
+def test_run_plan_without_until_pr_passes_none(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["until_pr"] = kw["until_pr"]
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
+    assert seen == {"until_pr": None}
 
 
 def test_run_plan_job_defaults_to_4(tmp_path, monkeypatch):

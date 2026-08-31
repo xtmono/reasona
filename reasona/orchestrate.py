@@ -394,6 +394,81 @@ def _shipped_on_github(
     return None, None
 
 
+def _ancestor_closure(units: list[UnitPlan], targets: set[str]) -> set[str]:
+    """Every unit in `targets`, plus every unit any of them (transitively)
+    `depends_on` -- what `--until-pr` actually needs to run for its named
+    units to be buildable at all. A dependency naming an index outside this
+    plan is ignored, same as `order_units()`'s own rule (merged elsewhere)."""
+    by_index = {u.index: u for u in units}
+    closure: set[str] = set()
+    stack = list(targets)
+    while stack:
+        idx = stack.pop()
+        if idx in closure or idx not in by_index:
+            continue
+        closure.add(idx)
+        stack.extend(by_index[idx].unit.depends_on)
+    return closure
+
+
+def _descendants_of(units: list[UnitPlan], roots: set[str]) -> set[str]:
+    """Every unit that (transitively) `depends_on` something in `roots`,
+    `roots` itself included -- the units a plain "stop after this PR"
+    naturally excludes. Deliberately walked from the NAMED units
+    themselves, not from their whole ancestor closure: a unit that merely
+    shares an ANCESTOR with a named unit (a common foundation both branch
+    off from) is not on the named unit's own completion path and must not
+    be swept in here -- only a unit actually downstream of what was named
+    counts."""
+    by_index = {u.index: u for u in units}
+    dependents: dict[str, set[str]] = {u.index: set() for u in units}
+    for u in units:
+        for dep in u.unit.depends_on:
+            if dep in dependents:
+                dependents[dep].add(u.index)
+    seen: set[str] = set()
+    stack = [r for r in roots if r in by_index]
+    while stack:
+        idx = stack.pop()
+        if idx in seen:
+            continue
+        seen.add(idx)
+        stack.extend(dependents[idx] - seen)
+    return seen
+
+
+def _weakly_connected_components(units: list[UnitPlan]) -> list[set[str]]:
+    """Connected components of the plan's `depends_on` graph, edges treated
+    as undirected -- two units in the same component share SOME dependency
+    path between them (one depends on the other, or both feed a common
+    descendant), even with no direct edge of their own. `--until-pr`'s own
+    validation below uses this to find a branch left half-in, half-out."""
+    by_index = {u.index: u for u in units}
+    adjacency: dict[str, set[str]] = {u.index: set() for u in units}
+    for u in units:
+        for dep in u.unit.depends_on:
+            if dep not in by_index:
+                continue
+            adjacency[u.index].add(dep)
+            adjacency[dep].add(u.index)
+    seen: set[str] = set()
+    components: list[set[str]] = []
+    for u in units:
+        if u.index in seen:
+            continue
+        component: set[str] = set()
+        stack = [u.index]
+        while stack:
+            cur = stack.pop()
+            if cur in component:
+                continue
+            component.add(cur)
+            stack.extend(adjacency[cur] - component)
+        seen |= component
+        components.append(component)
+    return components
+
+
 def _blocking_dependency(unit: UnitPlan, outcomes: dict[str, UnitOutcome], known: set[str]) -> str | None:
     for dep in unit.unit.depends_on:
         if dep not in known:
@@ -1114,7 +1189,7 @@ def run_plan(
     head: str = "HEAD",
     ship: bool = False,
     merge: bool = False,
-    from_pr: str | None = None,
+    until_pr: list[str] | None = None,
     resume: bool = True,
     skip_dev: bool = False,
     dev_flag: str | None = None,
@@ -1163,12 +1238,44 @@ def run_plan(
     resume. Pass `resume=False` to force every unit to run fresh regardless
     of what an earlier run recorded (`--restart` at the CLI).
 
-    `from_pr` is a manual override of the same idea: every unit ordered
-    BEFORE the one named by `from_pr` is dropped from this run entirely,
-    not re-attempted and not reported, regardless of ledger state. This
-    reuses `_blocking_dependency`'s existing rule for a dependency this run
-    never touches -- a unit outside `known` is treated as already merged.
-    Useful when the ledger itself is unavailable or wrong.
+    Resuming a run that started with no ledger at all (or one `--restart`
+    cleared, or a run this machine never saw -- another tool did the
+    earlier PR units) works the same way: `resume=True` also checks each
+    not-yet-known unit against `gh_pr.list_merged_pr_titles()` before
+    dispatching it (`_shipped_on_github()` below), so a unit whose PR is
+    already merged on GitHub is skipped even with an empty local ledger --
+    verified against the PR's actual title/body identity, not merely
+    assumed from a caller-given index. There is deliberately no manual
+    "start at unit N" override: one existed (`from_pr`) and was removed --
+    trusting a caller-given starting point skips the identity check above
+    and can silently treat a dependency that never actually shipped as
+    done, and `_shipped_on_github()` already covers the case that override
+    existed for.
+
+    `until_pr`, when given, is the set of LAST units this call may ship:
+    every named unit's transitive `depends_on` closure (the named units
+    themselves included) is what runs; everything else is dropped from
+    this run entirely, not attempted and not reported. A single-branch
+    plan needs only one index; a plan whose units fork into independent
+    branches (no `depends_on` path between them) needs one per branch --
+    naming only the branch(es) you want built.
+
+    **A branch left half-named is rejected outright** (`PlanError`),
+    rather than silently deciding for the caller whether it should run.
+    `_weakly_connected_components()` groups units connected by ANY
+    `depends_on` path -- ancestor, descendant, or a shared descendant
+    neither is an ancestor of the other for (a later unit depending on
+    both a named branch and an un-named one). Within a touched component,
+    every unit must be either in the closure or downstream of a NAMED
+    unit specifically (`_descendants_of()`, walked from `until_pr` itself,
+    not from the whole closure -- a unit that only shares an ANCESTOR with
+    a named unit, branching off the same foundation, is not on that named
+    unit's own completion path and must not be waved through as if it
+    were). Anything else in a touched component is a stray sibling branch
+    the caller never named; the error lists it so the caller can either
+    name its own endpoint too or drop the units that pulled it in. A
+    component `--until-pr` never touches at all needs no naming -- that
+    branch is simply not part of this invocation.
 
     `plan_name` namespaces every ledger/run-output path under
     `<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/` (`reasona.ledger`)
@@ -1196,7 +1303,7 @@ def run_plan(
         # conversations about a superseded plan revision
         # (`session_store.clear()`'s own module docstring: "meant to sit
         # right next to" `ledger.clear()`). Scoped to every unit THIS plan
-        # resolves to, before any `from_pr` slicing narrows what actually
+        # resolves to, before any `until_pr` slicing narrows what actually
         # runs this invocation -- the same full scope `ledger.clear()`
         # already uses. A no-op for a unit never warmed yet (`clear()`
         # tolerates a missing `sessions/` directory), so this is safe to run
@@ -1204,14 +1311,29 @@ def run_plan(
         # own `--restart` flag was the actual cause.
         session_store.clear(workdir, plan_name, [u.stage_name for u in units])
 
-    if from_pr is not None:
+    if until_pr:
         positions = {u.index: i for i, u in enumerate(units)}
-        if from_pr not in positions:
+        targets = set(until_pr)
+        unknown = sorted(targets - positions.keys())
+        if unknown:
             raise PlanError(
-                f"--from-pr {from_pr!r} does not match any PR unit in this plan "
+                f"--until-pr {unknown!r} does not match any PR unit in this plan "
                 f"(have: {', '.join(u.index for u in units)})"
             )
-        units = units[positions[from_pr]:]
+        included = _ancestor_closure(units, targets)
+        accounted = included | _descendants_of(units, targets)
+        for component in _weakly_connected_components(units):
+            stray = component - accounted
+            if stray and (component & included):
+                raise PlanError(
+                    "--until-pr must name every branch it touches: "
+                    f"{sorted(stray)} share a depends_on path with "
+                    f"{sorted(component & included)} but were not named and are not "
+                    "downstream of anything named. Name each branch's own endpoint "
+                    f"explicitly, or drop {sorted(component & included)} from "
+                    "--until-pr if that branch should not run at all."
+                )
+        units = [u for u in units if u.index in included]
 
     known = {u.index for u in units}
     # B-4: ONE `gh pr list --state merged` fetch for the whole run (never

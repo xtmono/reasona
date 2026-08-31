@@ -916,35 +916,79 @@ def _cli_plan(tmp_path):
     return plan, workdir
 
 
-# --- resuming with from_pr ---------------------------------------------------
+# --- stopping early with until_pr --------------------------------------------
 
-def test_from_pr_skips_units_ordered_before_it(tmp_path):
+LINEAR_PLAN = """\
+---
+plan: linear
+pr_units:
+  - index: 1
+    title: "step one"
+  - index: 2
+    title: "step two"
+    depends_on: [1]
+  - index: 3
+    title: "step three"
+    depends_on: [2]
+---
+
+## PR 1: step one
+
+- [ ] x
+
+## PR 2: step two
+
+- [ ] x
+
+## PR 3: step three
+
+- [ ] x
+"""
+
+
+def test_until_pr_keeps_only_the_named_unit_s_own_dependency_closure(tmp_path):
+    """`MIXED_PLAN` forks at pr-1 into pr-2 and pr-3, neither depending on
+    the other. Naming the FORK POINT itself needs no other index: nothing
+    downstream of pr-1 was asked for on either branch, so there is nothing
+    left half-decided."""
     cycle_fn, ship_fn = _recorder()
-    result = _run(tmp_path, cycle_fn, ship_fn, from_pr="2")
-    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-2", "pr-3"]
-    assert {o.stage_name for o in result.outcomes} == {"pr-2", "pr-3"}
+    result = _run(tmp_path, cycle_fn, ship_fn, until_pr=["1"])
+    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-1"]
+    assert {o.stage_name for o in result.outcomes} == {"pr-1"}
 
 
-def test_from_pr_treats_earlier_units_as_already_shipped(tmp_path):
-    """A dependency on a unit this resumed run never touches is ignored,
-    the same rule an earlier plan's already-merged unit already gets --
-    resuming asserts pr-1 shipped in a prior attempt, it does not re-verify it."""
+def test_until_pr_on_a_linear_chain_drops_only_what_comes_after(tmp_path):
+    """A plain single-branch plan: stopping at pr-2 correctly excludes pr-3
+    with no error -- pr-3 is downstream of the NAMED unit itself (not
+    merely a sibling sharing an ancestor with it), which is exactly what
+    `--until-pr` is for."""
     cycle_fn, ship_fn = _recorder()
-    _run(tmp_path, cycle_fn, ship_fn, from_pr="2")
-    # pr-2 depends on pr-1, which is not in this run -- must not be blocked
-    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-2", "pr-3"]
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=LINEAR_PLAN, until_pr=["2"])
+    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-1", "pr-2"]
+    assert {o.stage_name for o in result.outcomes} == {"pr-1", "pr-2"}
 
 
-def test_from_pr_matching_the_first_unit_is_a_no_op(tmp_path):
+def test_until_pr_naming_only_one_branch_of_a_fork_raises(tmp_path):
+    """`MIXED_PLAN`: pr-2 and pr-3 both depend on pr-1 but not on each
+    other. Naming only pr-2 leaves pr-3 -- a sibling sharing a `depends_on`
+    path with the closure via pr-1 -- neither included nor accounted for
+    as pr-2's own downstream. This must be an error, not a silent guess
+    about whether pr-3 should run."""
     cycle_fn, ship_fn = _recorder()
-    result = _run(tmp_path, cycle_fn, ship_fn, from_pr="1")
-    assert len(result.outcomes) == 3
+    with pytest.raises(PlanError, match="until-pr"):
+        _run(tmp_path, cycle_fn, ship_fn, until_pr=["2"])
 
 
-def test_from_pr_with_an_unknown_index_raises(tmp_path):
+def test_until_pr_naming_every_branch_of_a_fork_succeeds(tmp_path):
     cycle_fn, ship_fn = _recorder()
-    with pytest.raises(PlanError, match="from-pr"):
-        _run(tmp_path, cycle_fn, ship_fn, from_pr="99")
+    result = _run(tmp_path, cycle_fn, ship_fn, until_pr=["2", "3"])
+    assert {o.stage_name for o in result.outcomes} == {"pr-1", "pr-2", "pr-3"}
+
+
+def test_until_pr_with_an_unknown_index_raises(tmp_path):
+    cycle_fn, ship_fn = _recorder()
+    with pytest.raises(PlanError, match="until-pr"):
+        _run(tmp_path, cycle_fn, ship_fn, until_pr=["99"])
 
 
 # --- automatic resume via the ledger -----------------------------------------

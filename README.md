@@ -64,10 +64,16 @@ reasona run-plan docs/plans/<plan>.md --workdir .
 A progress ledger (`.reasona/log/dev/<plan>/`) skips cycle-0 per unit if it
 already ran (reusing that unit's own worktree), resumes any PR unit's
 review/scan cycle from where it stopped (not from cycle 1), and skips any
-PR unit that already shipped -- all automatically, no flags needed.
-`--from-pr <index>`/`--skip-dev` are manual overrides for when the ledger
-itself is unavailable; `--restart` clears it and reruns everything from
-scratch (use only when the plan itself changed).
+PR unit that already shipped -- all automatically, no flags needed, even
+when the ledger itself is empty or missing: each not-yet-known unit is also
+checked against GitHub's own merged PRs before it is re-run. `--until-pr
+<index>[,<index>...]` stops the run after those units ship (inclusive), for
+bounding one invocation's blast radius -- a plan whose units fork into
+independent branches needs one index per branch, and naming only some of
+a touched branch is an error rather than a guess; `--skip-dev` is a manual
+override for the rare
+case cycle-0 ran by hand; `--restart` clears the ledger and reruns
+everything from scratch (use only when the plan itself changed).
 
 Details, global vs. per-repo config, and everything else: `docs/INSTALL.md`.
 Design rationale for every decision below: `docs/ARCHITECTURE.md`.
@@ -266,7 +272,7 @@ cycle-0 even runs. Progress is recorded in a ledger (`reasona/
 ledger.py`) as each unit ships, so a re-run after an interruption resumes
 at the first not-yet-shipped unit automatically -- no flags needed for the
 common case. `--no-ship`/`--no-merge` opt OUT of PR creation and squash-merge
-(both on by default -- see the PR caveat above); `--from-pr`/`--skip-dev`
+(both on by default -- see the PR caveat above); `--until-pr`/`--skip-dev`
 manually override the ledger, and `--restart` clears it. Design rationale
 for each of these choices, plus how a role is dispatched
 (`reasona/agent/dispatch.py`, no batch engine or server), the

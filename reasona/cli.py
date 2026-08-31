@@ -294,6 +294,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             return 1
         ledger.clear(workdir, plan_name, [u.stage_name for u in units])
 
+    until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+
     try:
         result = orchestrate.run_plan(
             workdir=workdir,
@@ -306,7 +308,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             head=args.head,
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
-            from_pr=args.from_pr,
+            until_pr=until_pr,
             resume=not args.restart,
             skip_dev=args.skip_dev,
             dev_flag=flags.get("dev"),
@@ -561,13 +563,16 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_run.add_argument(
-        "--from-pr", default=None, metavar="INDEX",
+        "--until-pr", default=None, metavar="INDEX[,INDEX...]",
         help=(
-            "Manual override of the automatic ledger-based resume: start at the PR "
-            "unit with this index regardless of what the ledger says, dropping every "
-            "unit ordered before it from this run entirely. Only needed when the "
-            "ledger is unavailable or wrong -- a plain re-run already resumes at the "
-            "first not-yet-shipped unit on its own."
+            "Stop after these PR unit(s) ship (each is included, along with "
+            "everything it depends on); anything else is dropped from this run "
+            "entirely -- not attempted, not reported. A plan whose units fork into "
+            "independent branches needs one index per branch you want built -- "
+            "naming only one and leaving a branch it shares a depends_on path with "
+            "un-named is an error, not a guess. Where to resume needs no flag of "
+            "its own: a plain re-run always picks up at the first not-yet-shipped "
+            "unit, checking both the ledger and GitHub's actual merged PRs."
         ),
     )
     _add_role_flags(p_run, _ROLE_FLAGS)

@@ -410,12 +410,17 @@ before the URL was read back). `sync_main()` uses no ledger at all -- git's
 own merge is already idempotent, so re-running it is always safe on its
 own.
 
-`--from-pr <index>` / `--skip-dev` manually override this when the ledger
-itself is unavailable or wrong -- they drop units / skip cycle-0 dispatch
-(the worktree is still created either way) regardless of what's recorded,
-trusting the caller instead of the ledger. `--restart` clears every unit's
-ledger and reruns the whole plan from scratch; use it only when the plan
-document itself changed, not for a plain retry.
+Where to resume needs no manual override -- the checks above (ledger, then
+GitHub) already answer it, ledger or not. `--until-pr <index>[,<index>...]`
+answers a different question -- where THIS invocation should stop: every
+unit outside the named unit(s)' own `depends_on` closure is dropped from
+the run entirely. A plan whose units fork into independent branches needs
+one index per branch; naming only part of a branch that shares a
+`depends_on` path with a named unit is an error, not a guess.
+`--skip-dev` manually overrides the ledger when cycle-0 was run by hand
+(the worktree is still created either way). `--restart` clears every
+unit's ledger and reruns the whole plan from scratch; use it only when the
+plan document itself changed, not for a plain retry.
 
 To parse and validate a plan without dispatching anything, `compile-plan`
 (§6) still works standalone.

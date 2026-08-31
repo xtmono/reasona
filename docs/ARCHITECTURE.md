@@ -1741,14 +1741,23 @@ applies the identical pattern to the GitHub issue it creates (`known_issue_numbe
 (re-running `git merge origin/main` on an already-merged tree is a no-op), so a ledger check there
 would duplicate what `git status` already answers for free.
 
-**Manual overrides exist for when the ledger itself is wrong or unavailable.** `from_pr` drops every
-unit ordered before the named one from the run regardless of ledger state (`run_plan(resume=...)`'s
-own check is skipped for those units by construction -- they are never in the unit list to begin
-with). `--skip-dev` force-skips cycle-0 dispatch for every unit regardless of the ledger (the
-worktree is still created either way -- `--skip-dev` exists for "cycle-0 already ran/was set up by
-hand," not "skip the worktree too"). `--restart` (`ledger.clear()`) wipes every unit's ledger and
-reruns everything fresh -- the right tool when the plan document itself changed since the last run,
-not for a plain retry.
+**Where to resume needs no manual override -- where to STOP does.** An earlier `from_pr` flag let a
+caller force a starting unit regardless of ledger state; it was removed. `_shipped_on_github()`
+(B-4, above) already covers the case it existed for -- a lost or unavailable ledger -- and does it
+more safely: it verifies each unit's actual GitHub state (title + `plan_unit_reference()` identity)
+rather than trusting a caller-given index, which could silently treat a dependency that never
+actually shipped as done. `until_pr`, by contrast, names something no ledger or GitHub check could
+ever answer on its own -- where THIS invocation should stop -- so it stays a manual flag: `until_pr`'s
+own transitive `depends_on` closure (the named unit(s) included) is what runs; everything else is
+dropped from the run entirely, never attempted, never reported. It takes more than one index because
+a plan's `depends_on` graph can fork into independent branches with no path between them -- naming
+one branch's endpoint while leaving a unit that shares a `depends_on` path with it un-named is
+rejected (`orchestrate._weakly_connected_components()`/`_descendants_of()`), not silently guessed at;
+see `run_plan()`'s own docstring for the exact rule (touched-but-not-fully-accounted component -> error). `--skip-dev` force-skips cycle-0 dispatch for every unit regardless
+of the ledger (the worktree is still created either way -- `--skip-dev` exists for "cycle-0 already
+ran/was set up by hand," not "skip the worktree too"). `--restart` (`ledger.clear()`) wipes every
+unit's ledger and reruns everything fresh -- the right tool when the plan document itself changed
+since the last run, not for a plain retry.
 
 ## 3.12 Porting `/gh-pr` -- `reasona/gh_pr.py`
 

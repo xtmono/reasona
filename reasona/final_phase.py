@@ -85,7 +85,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, cycles_log, squash
+from reasona import _shell, ci_gate, config_file, cycles_log, ledger, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -112,6 +112,11 @@ BLOCKED = "blocked"
 # `_process_unit()` is what re-invokes `pr_cycle.run_pr_cycle()` on seeing
 # this, then retries the final stage -- see `docs/ARCHITECTURE.md` §3.14.4.
 NEEDS_REVIEW = "needs_review"
+# A `reasona stop` request (`ledger.stop_requested()`) honored mid-phase
+# -- distinct from BLOCKED because nothing is wrong, the operator asked to
+# pause. Resumes the ordinary way on a plain re-run, same as any other
+# interruption; see `FinalPhaseStopped`'s own docstring for the mechanism.
+STOPPED = "stopped"
 
 
 @dataclass
@@ -295,6 +300,7 @@ def run_sync_cycle(
     base: str = "origin/main",
     run_role_fn=run_role,
     resolve_models_fn=None,
+    plan_name: str | None = None,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
 
@@ -306,9 +312,12 @@ def run_sync_cycle(
     truth. Defaults to `workdir` when not given.
 
     Returns `(status, reason, dispatches, changed, substantive)`. `status`
-    is `"ok"` (in sync, whether or not a conflict needed resolving) or
+    is `"ok"` (in sync, whether or not a conflict needed resolving),
     `"blocked"` (a non-conflict sync failure, or the `"sync"` stage budget
-    ran out while still conflicted). `changed` is True iff a
+    ran out while still conflicted), or `"stopped"` (`plan_name` given and
+    `ledger.stop_requested()` honored right before what would have been
+    this call's own conflict-fix dispatch -- see that function's own
+    module comment). `changed` is True iff a
     conflict-resolution commit was made this call -- the caller uses it to
     decide whether `final_audit` and `ship_gate` need to run again on top
     of it. `substantive` is True iff ANY conflict resolution this call made
@@ -345,6 +354,16 @@ def run_sync_cycle(
         if not budget.can_spend("sync", limits=dev_limits):
             _run(["git", "merge", "--abort"], workdir)
             return "blocked", f"sync budget exhausted: {reason}", dispatches, changed, substantive
+
+        # Checked right before the actual fix dispatch below -- a genuine
+        # conflict was just confirmed, so this is the last safe point before
+        # spending a cycle on it. See `ledger.request_stop()`'s own module
+        # comment; only meaningful with `plan_name` (never fires for a
+        # caller outside ledger-scoped resume).
+        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+            ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            _run(["git", "merge", "--abort"], workdir)
+            return "stopped", "stop requested -- resume with a plain re-run", dispatches, changed, substantive
 
         budget.spend("sync")
         cycle += 1
@@ -631,6 +650,24 @@ def _audit_cycle_prompt(prompt: str, *, cycle: int, prev_must: list, resumed: bo
     return f"{prompt}\n\n---\n{follow_up}"
 
 
+class FinalPhaseStopped(Exception):
+    """Raised internally by `run_final_audit()`/`run_ship_cycle()` when
+    `ledger.stop_requested()` is honored right before what would have been
+    their own next dispatch -- unwinds straight out to `run_final_phase()`,
+    the one place that knows how to report a `"stopped"` status distinctly
+    from `"blocked"`/`"failed"`, without changing either function's plain
+    `(bool, str, list[RoleRunResult])`/`(ShipDecision, bool, list)` return
+    contract that ~15 existing call sites already unpack positionally.
+    Same idiom `pr_cycle.ModelUnavailableAbort` uses for a structurally
+    identical problem (a deep-loop condition that has to skip every
+    intermediate caller's own return shape). `dispatches` carries whatever
+    this call already made before stopping -- never silently lost."""
+
+    def __init__(self, dispatches: list[RoleRunResult]):
+        self.dispatches = dispatches
+        super().__init__("stop requested -- resume with a plain re-run")
+
+
 def should_run_final_audit(budget: FixBudget) -> bool:
     """True when the unit needed at least one fix. See module docstring."""
     return budget.total_used > 0
@@ -651,6 +688,7 @@ def run_final_audit(
     base: str = "origin/main",
     run_role_fn=run_role,
     resolve_models_fn=None,
+    plan_name: str | None = None,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
 
@@ -745,6 +783,14 @@ def run_final_audit(
     guard_inconclusive = 0
     while True:
         cycle += 1
+        # Checked before this cycle's own audit dispatch below -- see
+        # `FinalPhaseStopped`'s own docstring for why this raises rather
+        # than returning, and `ledger.request_stop()`'s module comment for
+        # the mechanism. Only meaningful with `plan_name` (never fires for
+        # a caller outside ledger-scoped resume).
+        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+            ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            raise FinalPhaseStopped(dispatches)
         # Re-resolved every cycle, same reasoning as `pr_cycle.py`'s
         # review/scan loops -- also covers the `ci_fast_command` resolution
         # further below, which used to be the only fresh-per-cycle read
@@ -916,6 +962,7 @@ def run_ship_cycle(
     ship_gate_fn,
     run_role_fn=run_role,
     resolve_models_fn=None,
+    plan_name: str | None = None,
 ) -> tuple[ShipDecision, bool, list[RoleRunResult]]:
     """Runs `ship_gate_fn` and, on a failing acceptance criterion, dispatches
     dev against it and retries -- bounded by the `"ship"` stage of `budget`
@@ -945,6 +992,13 @@ def run_ship_cycle(
         decision = ship_gate_fn(workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir)
         if decision.passed or not budget.can_spend("ship", limits=dev_limits):
             return decision, changed, dispatches
+        # Checked right before the actual fix dispatch below -- a real
+        # failing criterion was just confirmed, so this is the last safe
+        # point before spending a cycle on it. See `FinalPhaseStopped`'s
+        # own docstring.
+        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+            ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            raise FinalPhaseStopped(dispatches)
         budget.spend("ship")
         cycle += 1
         dispatches.append(_run_ship_fix(
@@ -991,6 +1045,7 @@ def run_final_phase(
     base: str = "origin/main",
     run_role_fn=run_role,
     resolve_models_fn=None,
+    plan_name: str | None = None,
 ) -> tuple[ShipDecision | None, str, list[RoleRunResult], str]:
     """`sync -> (conditional) final_audit -> ship_gate (with its own bounded
     dev-fix loop, `run_ship_cycle()`)`, re-run whole as long as a round
@@ -1017,7 +1072,12 @@ def run_final_phase(
     already passed, so nothing failing this deep is treated as an ordinary
     review-found defect (`failed`) -- see `cycle_gate.MAX_SHIP_CYCLES`'s own
     docstring. `ship_decision` is None only when the block happened before
-    ship_gate ever ran.
+    ship_gate ever ran. `"stopped"` is a fourth, orthogonal status: a
+    `reasona stop` request (`ledger.stop_requested()`) honored right
+    before what would have been the next sync-conflict-fix/final_audit/
+    ship-fix dispatch -- nothing is wrong, so it is never conflated with
+    `"blocked"`; resumes the ordinary way on a plain re-run, same as any
+    other interruption.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
@@ -1050,8 +1110,11 @@ def run_final_phase(
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=models, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+            plan_name=plan_name,
         )
         dispatches.extend(sync_dispatches)
+        if sync_status == "stopped":
+            return None, "stopped", dispatches, sync_reason
         if sync_status != "ok":
             return None, "blocked", dispatches, sync_reason
         if sync_substantive:
@@ -1079,12 +1142,17 @@ def run_final_phase(
             # A, round 2's unrelated finding B then read as "still not
             # converging" after only 2 of its own cycles).
             round_convergence = ConvergenceTracker()
-            passed, audit_reason, audit_dispatches = run_final_audit(
-                workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
-                profile=profile, resolved=models, rundir=rundir, budget=budget,
-                recurrence=recurrence, convergence=round_convergence, base=base,
-                run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-            )
+            try:
+                passed, audit_reason, audit_dispatches = run_final_audit(
+                    workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
+                    profile=profile, resolved=models, rundir=rundir, budget=budget,
+                    recurrence=recurrence, convergence=round_convergence, base=base,
+                    run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+                    plan_name=plan_name,
+                )
+            except FinalPhaseStopped as exc:
+                dispatches.extend(exc.dispatches)
+                return None, "stopped", dispatches, str(exc)
             dispatches.extend(audit_dispatches)
             if not passed:
                 return None, "blocked", dispatches, audit_reason
@@ -1114,11 +1182,16 @@ def run_final_phase(
                 )
             seen_final_audit_keys |= round_keys
 
-        decision, ship_changed, ship_dispatches = run_ship_cycle(
-            workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,
-            rundir=rundir, budget=budget, cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn,
-            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-        )
+        try:
+            decision, ship_changed, ship_dispatches = run_ship_cycle(
+                workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,
+                rundir=rundir, budget=budget, cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn,
+                run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+                plan_name=plan_name,
+            )
+        except FinalPhaseStopped as exc:
+            dispatches.extend(exc.dispatches)
+            return None, "stopped", dispatches, str(exc)
         dispatches.extend(ship_dispatches)
         if not decision.passed:
             return decision, "blocked", dispatches, f"ship gate did not pass: {decision.reason}"
@@ -1207,6 +1280,14 @@ def run_final_stage(
 
     def _blocked(reason: str, **kw) -> TailResult:
         result = TailResult(stage_name=stage_name, status=BLOCKED, reason=reason, **kw)
+        cycles_log.record_ship(
+            workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=False,
+            gates={"final_stage": False}, reason=reason,
+        )
+        return result
+
+    def _stopped(reason: str, **kw) -> TailResult:
+        result = TailResult(stage_name=stage_name, status=STOPPED, reason=reason, **kw)
         cycles_log.record_ship(
             workdir=workdir, log_workdir=log_workdir, stage_name=stage_name, passed=False,
             gates={"final_stage": False}, reason=reason,
@@ -1309,12 +1390,14 @@ def run_final_stage(
             workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, profile=profile,
             resolved=resolved, rundir=rundir, budget=budget, recurrence=recurrence,
             cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn, base=base,
-            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn, plan_name=plan_name,
         )
         dispatches = dispatches + phase_dispatches
         audit = next((d for d in phase_dispatches if d.role == "compliance"), audit)
         if status == "needs_review":
             return _needs_review(reason, dispatches, decision, pr_url=url)
+        if status == "stopped":
+            return _stopped(reason, pr_url=url, final_audit=audit, role_results=dispatches, ship_decision=decision)
         if status != "passed":
             return _blocked(reason, pr_url=url, final_audit=audit, role_results=dispatches, ship_decision=decision)
 

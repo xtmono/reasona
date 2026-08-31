@@ -79,6 +79,16 @@ override for the rare
 case cycle-0 ran by hand; `--restart` clears the ledger and reruns
 everything from scratch (use only when the plan itself changed).
 
+To stop a running (or future) `run-plan` gracefully -- instead of watching
+its logs and killing the process, which can cut a dispatch off mid-turn --
+run `reasona stop docs/plans/<plan>.md --workdir .` from another
+terminal. It only leaves a marker every cycle/unit boundary already checks
+(the same points that re-read `reasona.yaml` live), so the in-flight
+dispatch always finishes and checkpoints normally; nothing is killed. A
+plain re-run of `run-plan` afterward resumes exactly where it stopped, the
+same as any other interruption. `--clear` cancels a pending request instead
+of making one.
+
 Details, global vs. per-repo config, and everything else: `docs/INSTALL.md`.
 Design rationale for every decision below: `docs/ARCHITECTURE.md`.
 

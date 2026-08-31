@@ -5379,3 +5379,54 @@ that widens `convergence_window` or `escalations` without a matching stage-cap i
 the budget-exhausted exit fire first instead, silencing the more diagnostic "not converging"
 reason. Not tightened here since no such gap exists at today's defaults; worth checking again the
 next time `dev-limits:` changes either number.
+
+## 3.54 `reasona stop` -- a checked marker, never a `kill`
+
+**The alternative this replaces.** Stopping a `run-plan` mid-way used to mean watching its own
+logs and `kill`-ing the process once it looked far enough along. That can cut a dispatch off
+mid-turn -- wasting whatever fix-budget cycle it spent -- and leaves no record of WHY the run
+ended where it did, only that it did.
+
+**The mechanism: a marker every already-existing cycle boundary checks.** Every loop in this
+project that re-resolves `dev-limits:` fresh at the top of each cycle -- `orchestrate.run_plan()`'s
+per-unit loop (both the `job=1` sequential path and `job>1`'s `_run_units_concurrently()`),
+`pr_cycle.run_pr_cycle()`'s review and scan loops, and `final_phase.py`'s `run_sync_cycle()`/
+`run_final_audit()`/`run_ship_cycle()` loops -- now also checks `ledger.stop_requested(workdir,
+plan_name)` at that same point, right before what would otherwise be its next dispatch. Nothing new
+to build for resumability: the unit's existing per-cycle checkpoint (already written for
+interruption recovery) is exactly where a graceful stop leaves it, so a plain re-run of `run-plan`
+afterward resumes precisely where it stopped, the same as any other interruption -- `reasona
+stop` needed no new resume logic of its own. `request_stop()`/`stop_requested()`/`clear_stop()`
+live under `.reasona/log/dev/<plan_name>/stop.json`, one level up from any single unit's own
+ledger -- a plan-wide concept, not a per-PR one. The request is one-shot: whichever loop first
+observes it clears it immediately, before honoring it, so a later run of the same plan does not
+stop again for no reason.
+
+**Granularity: bounded by "the next cycle," never mid-dispatch.** An in-flight LLM turn cannot be
+interrupted safely, so every check sits at a point already safe to stop at -- before a role
+dispatch, never during one. Two different return shapes carry that signal depending on what the
+function already returns: `pr_cycle`'s `CycleResult`/`orchestrate`'s `UnitOutcome` already carry a
+`verdict`/`status` string, so `"STOPPED"`/`"stopped"` is just one more value alongside `PASS`/
+`FAIL`/`blocked`. `run_sync_cycle()`'s first return element is already a bare status string too
+(`"ok"`/`"blocked"`), so `"stopped"` slots in the same way. `run_final_audit()`/`run_ship_cycle()`
+return a plain `bool`/`ShipDecision` with no room for a third state, and ~15 existing test call
+sites already unpack their 3-tuple shape positionally -- changing that shape for every one of them
+was rejected as needless churn for a rare path. `FinalPhaseStopped` (a module-level exception,
+carrying the dispatches already made) unwinds straight out to `run_final_phase()`, the one caller
+that knows how to report `"stopped"` distinctly from `"blocked"`/`"failed"`, without touching
+either function's return contract -- the identical idiom `pr_cycle.ModelUnavailableAbort` already
+uses for a structurally identical problem (a deep-loop condition that has to skip past an
+intermediate caller's own return shape).
+
+**Under `job>1`, only NOT-YET-SUBMITTED units are suppressed by the scheduler itself** --
+`_run_units_concurrently()`'s `_resolve_immediately()` never touches a `Future` already handed to
+the executor. An already in-flight unit stops itself, independently, at its own next cycle
+boundary inside `pr_cycle`/`final_phase`'s own loops above -- the same check, the same marker, just
+reached from a different call site. So the wait after `reasona stop` is bounded by whichever
+in-flight unit's own current cycle takes longest, never by how many units happen to still be
+running.
+
+**Not yet covered: `gh_review.run_gh_review()`'s own poll-and-fix loop.** It can dispatch CI/bot
+fix cycles across a real wall-clock wait (`DEFAULT_MAX_WAIT_SECONDS`), the same shape as the loops
+above, but was left out of this pass -- a known gap, not an oversight, should it turn out to matter
+in practice.

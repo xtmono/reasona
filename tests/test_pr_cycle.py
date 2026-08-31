@@ -190,6 +190,77 @@ def test_review_fix_required_then_passes(tmp_path, rust_dev_prompts):
     assert any(r.role == "backend" for r in result.role_results)
 
 
+def test_stop_requested_mid_review_stops_before_the_next_cycle(tmp_path, rust_dev_prompts):
+    """A stop requested WHILE cycle 1's own dispatch is running (here, as a
+    side effect of the fake `run_role_fn`, standing in for `reasona
+    stop` issued mid-dispatch) still lets that cycle's own dev fix land --
+    it only suppresses the NEXT cycle's dispatch, checked at the same
+    point `dev_limits` is re-resolved."""
+    from reasona import ledger
+
+    calls = {"n": 0}
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1: FIX_REQUIRED
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),  # review c2 -- must never be reached
+    ]
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if idx == 0:
+            ledger.request_stop(tmp_path, "plan", reason="pausing")
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan",
+    )
+
+    assert result.verdict == "STOPPED"
+    assert result.stage == "review"
+    assert result.review_cycles == 1
+    assert calls["n"] == 2  # review c1 + its dev fix only -- review c2 never dispatched
+    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+
+
+def test_stop_requested_mid_scan_stops_before_the_next_cycle(tmp_path, rust_dev_prompts):
+    """Same check, scan stage: review passes clean (1 cycle), scan's own
+    bugbot+compliance batch finds a MUST_FIX on cycle 1, and a stop
+    requested during that batch's own dev fix must be honored before scan
+    cycle 2 -- never before review, which already finished."""
+    from reasona import ledger
+
+    calls = {"n": 0}
+    script = [
+        parse_text_contract(PASS_TEXT),  # review c1: PASS
+        parse_text_contract(MUST_FIX_TEXT),  # bugbot c1: FIX_REQUIRED
+        parse_text_contract(PASS_TEXT),  # compliance c1: PASS
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),  # bugbot c2 -- must never be reached
+    ]
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if idx == 2:  # right after compliance c1 -- scan cycle 1 is now FIX_REQUIRED
+            ledger.request_stop(tmp_path, "plan", reason="pausing")
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan",
+    )
+
+    assert result.verdict == "STOPPED"
+    assert result.stage == "scan"
+    assert result.review_cycles == 1
+    assert result.scan_cycles == 1
+    assert calls["n"] == 4  # review c1 + scan c1's bugbot/compliance/fix only
+
+
 def test_review_budget_exhausted_fails(tmp_path, rust_dev_prompts):
     # Same finding key every cycle -> RecurrenceTracker escalates once then
     # FAILs; well within MAX_REVIEW_CYCLES so budget itself isn't the

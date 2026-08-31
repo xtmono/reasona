@@ -345,6 +345,32 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _cmd_stop(args: argparse.Namespace) -> int:
+    """Requests (or cancels) a graceful stop of a `run-plan` that may
+    currently be running against this same plan -- see `ledger.
+    request_stop()`'s own module comment for the mechanism. Does not touch
+    any process directly; it only leaves a marker every one of `run_plan()`'s
+    own cycle-boundary checks reads fresh, so this exits immediately whether
+    or not anything is actually running right now."""
+    from reasona import ledger
+
+    if not Path(args.plan_file).is_file():
+        print(f"reasona: plan file not found: {args.plan_file}", file=sys.stderr)
+        return 1
+    workdir = _workdir(args)
+    plan_name = Path(args.plan_file).stem
+    if args.clear:
+        ledger.clear_stop(workdir, plan_name)
+        print(f"reasona: cleared any pending stop request for {plan_name!r}")
+        return 0
+    ledger.request_stop(workdir, plan_name, reason=args.reason)
+    print(
+        f"reasona: stop requested for {plan_name!r} -- honored at the next "
+        "cycle/unit boundary a running (or future) run-plan checks, not immediately"
+    )
+    return 0
+
+
 def _detect_dashboard_mode(plan_text: str, workdir: Path) -> str:
     """`--mode auto`'s own detector: `run-plan`'s own `p_run` help text
     calls its `plan_file` "manifest form" -- i.e. it declares its PR units
@@ -578,6 +604,22 @@ def build_parser() -> argparse.ArgumentParser:
     _add_role_flags(p_run, _ROLE_FLAGS)
     _add_dashboard_flags(p_run)
     p_run.set_defaults(func=_cmd_run_plan)
+
+    p_stop = sub.add_parser(
+        "stop",
+        help="Request a running run-plan to stop gracefully at its next cycle/unit boundary",
+    )
+    p_stop.add_argument("plan_file", help="Path to the same plan document run-plan was given")
+    p_stop.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_stop.add_argument(
+        "--reason", default=None,
+        help="Recorded alongside the request (visible in the run's own logs); purely informational",
+    )
+    p_stop.add_argument(
+        "--clear", action="store_true",
+        help="Cancel a pending stop request instead of making one",
+    )
+    p_stop.set_defaults(func=_cmd_stop)
 
     p_dashboard = sub.add_parser(
         "dashboard",

@@ -924,8 +924,11 @@ def _process_unit(
             # retry budget ran out -- verification never actually ran)
             # is `cycle_gate.evaluate()`'s own "environment problem, not
             # a code one" case (see pr_cycle.py's review/scan branches
-            # on this), so it reports `blocked`, not `failed`.
-            status = "blocked" if cycle.verdict == "ABORT" else "failed"
+            # on this), so it reports `blocked`, not `failed`. `STOPPED`
+            # (`ledger.stop_requested()` honored mid-cycle) is neither --
+            # nothing is wrong, the operator asked to pause -- so it gets
+            # its own status, resumed the same way any interruption is.
+            status = "stopped" if cycle.verdict == "STOPPED" else ("blocked" if cycle.verdict == "ABORT" else "failed")
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status=status,
                 reason=f"{cycle.stage}: {cycle.reason}", cycle_result=cycle,
@@ -1030,7 +1033,13 @@ def _process_unit(
         # `tail.status == NEEDS_REVIEW` never reaches here -- the branch
         # above always retries unconditionally, so `tail` at this point is
         # never that status (see its own comment for why that is safe).
-        if tail is not None and tail.blocked:
+        if tail is not None and tail.status == final_phase_mod.STOPPED:
+            # A `reasona stop` honored somewhere inside the final phase
+            # (sync-conflict-fix/final_audit/ship-fix) -- distinct from
+            # `blocked`: nothing is wrong, resumes the ordinary way on a
+            # plain re-run.
+            status, reason = "stopped", tail.reason
+        elif tail is not None and tail.blocked:
             # Every non-passing outcome inside the final phase (gh
             # unavailable, a sync conflict or ship-gate fix budget
             # exhausted, final_audit failing, non-convergence) is
@@ -1149,11 +1158,33 @@ def _run_units_concurrently(
         """
         return all(dep not in known or dep in by_index for dep in up.unit.depends_on)
 
+    # Checked and (on the first hit) cleared from the main scheduling thread
+    # only -- `_resolve_immediately()` is never called from inside a worker
+    # thread, so this needs no lock of its own, unlike `by_index`.
+    stop_state: dict[str, str | None] = {"reason": None}
+
     def _resolve_immediately(up: UnitPlan) -> bool:
         """Skip/already-shipped units never occupy a worker slot -- same as
         the sequential path, these are decided from state already on disk
         (the ledger), not from a dispatch. Only called once
         `_deps_resolved(up)` is True."""
+        if stop_state["reason"] is None:
+            stop = ledger.stop_requested(workdir, plan_name)
+            if stop is not None:
+                ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
+                extra = f": {stop['reason']}" if stop.get("reason") else ""
+                stop_state["reason"] = f"stop requested{extra} -- resume with a plain re-run"
+        if stop_state["reason"] is not None:
+            # Only suppresses units not yet SUBMITTED -- an already in-flight
+            # unit's own review/scan/final loop checks this same marker at
+            # its own next cycle boundary and stops itself there (§2단계);
+            # this function never touches a Future already handed to the
+            # executor.
+            _settle(up, UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile,
+                status="stopped", reason=stop_state["reason"],
+            ))
+            return True
         blocked_by = _blocking_dependency(up, by_index, known)
         if blocked_by is not None:
             _settle(up, UnitOutcome(
@@ -1454,7 +1485,23 @@ def run_plan(
         return result
 
     by_index: dict[str, UnitOutcome] = {}
+    stop_reason: str | None = None
     for up in units:
+        if stop_reason is None:
+            stop = ledger.stop_requested(workdir, plan_name)
+            if stop is not None:
+                ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
+                extra = f": {stop['reason']}" if stop.get("reason") else ""
+                stop_reason = f"stop requested{extra} -- resume with a plain re-run"
+        if stop_reason is not None:
+            outcome = UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile,
+                status="stopped", reason=stop_reason,
+            )
+            result.outcomes.append(outcome)
+            by_index[up.index] = outcome
+            continue
+
         blocked_by = _blocking_dependency(up, by_index, known)
         if blocked_by is not None:
             outcome = UnitOutcome(

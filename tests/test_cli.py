@@ -589,3 +589,40 @@ def test_make_plan_on_a_non_git_target_runs_in_place_without_a_worktree(tmp_path
 
     assert rc == 0
     assert not (tmp_path / ".worktrees").exists()
+
+
+# --- reasona stop ---------------------------------------------------------
+
+def test_stop_writes_a_pending_request_the_ledger_can_see(tmp_path):
+    from reasona import ledger
+
+    plan, workdir = _plan(tmp_path)
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--reason", "checking something"])
+
+    assert rc == 0
+    stop = ledger.stop_requested(workdir, "plan")
+    assert stop is not None
+    assert stop["reason"] == "checking something"
+
+
+def test_stop_clear_cancels_a_pending_request(tmp_path):
+    from reasona import ledger
+
+    plan, workdir = _plan(tmp_path)
+    ledger.request_stop(workdir, "plan", reason="x")
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--clear"])
+
+    assert rc == 0
+    assert ledger.stop_requested(workdir, "plan") is None
+
+
+def test_stop_on_a_missing_plan_file_fails_without_writing_anything(tmp_path):
+    from reasona import ledger
+
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    rc = main(["stop", str(tmp_path / "never-written.md"), "--workdir", str(workdir)])
+
+    assert rc == 1
+    assert ledger.stop_requested(workdir, "never-written") is None

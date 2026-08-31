@@ -145,7 +145,7 @@ class ModelUnavailableAbort(Exception):
 
 @dataclass
 class CycleResult:
-    verdict: str  # "PASS" | "PASS_WITH_NOTES" | "FAIL" | "ABORT" | "INCONCLUSIVE"
+    verdict: str  # "PASS" | "PASS_WITH_NOTES" | "FAIL" | "ABORT" | "INCONCLUSIVE" | "STOPPED"
     stage: str  # "review" | "scan" -- which stage produced the terminal verdict
     reason: str
     review_cycles: int = 0
@@ -1844,6 +1844,23 @@ def run_pr_cycle(
         )
         while not resuming_into_scan:
             cycle += 1
+            # Checked at the same point `dev_limits` is re-resolved, for the
+            # same reason: a `reasona stop` issued mid-run must reach
+            # the very next cycle, not just a fresh process launch. Only
+            # meaningful with `plan_name` (the ledger's own namespace) --
+            # never fires for a caller that never opted into ledger-scoped
+            # resume at all. `STOPPED` is a genuinely new key/checkpoint,
+            # not the "in-progress" `INCONCLUSIVE` retry cases handle -- it
+            # reports the last COMPLETED cycle count (`cycle - 1`; this
+            # cycle itself never dispatched anything), and `orchestrate.py`
+            # maps it to a `stopped` unit outcome, not `blocked`/`failed`.
+            if plan_name and ledger.stop_requested(log_workdir, plan_name):
+                ledger.clear_stop(log_workdir, plan_name)  # one-shot
+                return CycleResult(
+                    verdict="STOPPED", stage="review",
+                    reason="stop requested -- resume with a plain re-run",
+                    review_cycles=cycle - 1, role_results=role_results,
+                )
             # Re-resolved every cycle, not once before the loop (unlike
             # `ci_fast_command`/`ci_doc_command` above) -- these are the
             # values `evaluate()` weighs to decide whether THIS cycle even
@@ -2091,6 +2108,15 @@ def run_pr_cycle(
         scan_route_full = False
         while True:
             cycle += 1
+            # Same stop check as the review loop above, same reasoning.
+            if plan_name and ledger.stop_requested(log_workdir, plan_name):
+                ledger.clear_stop(log_workdir, plan_name)  # one-shot
+                return CycleResult(
+                    verdict="STOPPED", stage="scan",
+                    reason="stop requested -- resume with a plain re-run",
+                    review_cycles=review_cycles_used, scan_cycles=cycle - 1,
+                    role_results=role_results,
+                )
             # Re-resolved every cycle -- same reasoning as the review loop
             # above.
             dev_limits = config_file.resolve_dev_limits(

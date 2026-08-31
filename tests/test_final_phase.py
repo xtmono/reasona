@@ -116,6 +116,27 @@ def test_audit_blocks_when_the_profile_defines_no_prompt(tmp_path):
     assert "final_audit" in reason
 
 
+def test_run_final_audit_stops_before_its_own_dispatch_when_a_stop_is_pending(tmp_path, rust_dev_prompts):
+    """`FinalPhaseStopped` is raised right before the cycle's own audit
+    dispatch -- checked at the same point `dev_limits` is re-resolved.
+    `run_final_phase()`'s own test covers the caught-and-translated-to-
+    `"stopped"` half; this one is `run_final_audit()` in isolation."""
+    from reasona import ledger
+
+    ledger.request_stop(tmp_path, "plan", reason="pausing")
+
+    with pytest.raises(final_phase.FinalPhaseStopped) as exc_info:
+        final_phase.run_final_audit(
+            workdir=tmp_path, stage_name="pr-1", pr_title="t",
+            profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+            budget=FixBudget(), recurrence=RecurrenceTracker(),
+            run_role_fn=lambda **kw: pytest.fail("must not dispatch"),
+            plan_name="plan",
+        )
+    assert exc_info.value.dispatches == []
+    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+
+
 def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
     seen = {}
 
@@ -573,6 +594,49 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     )
     assert decision.passed and changed is True
     assert len(dispatches) == 1 and budget.ship_cycles == 1
+
+
+def test_run_ship_cycle_stops_before_its_own_fix_dispatch_when_a_stop_is_pending(tmp_path):
+    """A failing criterion was just confirmed (`ship_gate_fn` returned
+    `passed=False`) -- `FinalPhaseStopped` is raised right before the fix
+    dispatch that would otherwise follow."""
+    from reasona import ledger
+
+    ledger.request_stop(tmp_path, "plan", reason="pausing")
+
+    with pytest.raises(final_phase.FinalPhaseStopped) as exc_info:
+        final_phase.run_ship_cycle(
+            workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+            rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+            ship_gate_fn=_ship_fn(passed=False, reason="AC-1 failed"),
+            run_role_fn=lambda **kw: pytest.fail("must not dispatch"),
+            plan_name="plan",
+        )
+    assert exc_info.value.dispatches == []
+    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+
+
+def test_run_sync_cycle_stops_before_the_conflict_fix_dispatch_when_a_stop_is_pending(tmp_path):
+    """A real conflict was just confirmed -- `run_sync_cycle()` returns
+    `"stopped"` (not `"blocked"`) right before the fix dispatch that would
+    otherwise follow, its first tuple element already a plain status
+    string so no exception is needed here (unlike `run_final_audit()`/
+    `run_ship_cycle()`, whose first element is a bare `bool`/`ShipDecision`
+    with no room for a third state -- see `FinalPhaseStopped`'s own
+    docstring)."""
+    from reasona import ledger
+
+    work = _repo_with_conflicting_origin(tmp_path)
+    ledger.request_stop(work, "plan", reason="pausing")
+
+    status, reason, dispatches, changed, substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=lambda **kw: pytest.fail("must not dispatch"),
+        plan_name="plan",
+    )
+    assert status == "stopped"
+    assert dispatches == [] and changed is False
+    assert ledger.stop_requested(work, "plan") is None  # one-shot
 
 
 def test_a_substantive_pre_ship_sync_stops_before_gh_pr_or_gh_review_run(tmp_path, monkeypatch):
@@ -1080,6 +1144,33 @@ def test_run_final_phase_blocks_when_the_same_finding_key_recurs_across_rounds(t
     assert status == "blocked"
     assert "recurred" in reason
     assert state["round"] == 2
+
+
+def test_run_final_phase_reports_stopped_not_blocked_when_final_audit_honors_a_stop(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """`run_final_audit()` raises `FinalPhaseStopped` right before its own
+    dispatch (a pending stop, checked at loop entry); `run_final_phase()`
+    catches it and reports `"stopped"`, not `"blocked"` -- nothing here
+    actually failed."""
+    from reasona import ledger
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+
+    ledger.request_stop(tmp_path, "plan", reason="pausing")
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=lambda **kw: pytest.fail("must not dispatch"),
+        plan_name="plan",
+    )
+
+    assert status == "stopped"
+    assert decision is None
+    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
 
 
 # --- git helpers against a real repo ----------------------------------------

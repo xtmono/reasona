@@ -1013,6 +1013,84 @@ def test_until_pr_with_an_unknown_index_raises(tmp_path):
         _run(tmp_path, cycle_fn, ship_fn, until_pr=["99"])
 
 
+# --- graceful stop (`reasona stop`) --------------------------------------
+
+def test_a_pending_stop_marks_every_unit_stopped_without_dispatching(tmp_path):
+    """`reasona stop` issued before the run even starts -- no unit is
+    ever dispatched, every one is reported `stopped` (not `blocked`/
+    `failed`), and the one-shot marker is cleared once honored."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.request_stop(repo, "testplan", reason="checking something")
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo)
+
+    assert cycle_fn.calls == []
+    assert {o.status for o in result.outcomes} == {"stopped"}
+    assert "checking something" in result.outcomes[0].reason
+    assert ledger.stop_requested(repo, "testplan") is None
+
+
+def test_stop_requested_mid_run_stops_before_the_next_unit(tmp_path):
+    """A stop requested WHILE the first unit is dispatching still lets that
+    unit finish normally -- it only suppresses units not yet started."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    calls = []
+
+    def cycle_fn(**kw):
+        calls.append(kw["stage_name"])
+        if kw["stage_name"] == "pr-1":
+            ledger.request_stop(repo, "testplan", reason="pausing")
+        return _pass_cycle()
+
+    _, ship_fn = _recorder()
+    result = run_plan(
+        workdir=repo, plan_name="testplan", plan_text=MIXED_PLAN, resolved=_RESOLVED,
+        rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+    )
+
+    assert calls == ["pr-1"]  # pr-1 ran to completion; pr-2/pr-3 never dispatched
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert statuses["pr-2"] == "stopped" and statuses["pr-3"] == "stopped"
+
+
+def test_stop_under_job_greater_than_one_only_suppresses_unsubmitted_units(tmp_path):
+    """Same behavior under the concurrent scheduler: a stop requested while
+    pr-1 (the only ready unit at start) is in flight still lets it finish;
+    pr-2/pr-3 (which only become ready once pr-1 ships) are never
+    submitted."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] == "pr-1":
+            ledger.request_stop(repo, "testplan", reason="pausing")
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = run_plan(
+        workdir=repo, plan_name="testplan", plan_text=MIXED_PLAN, resolved=_RESOLVED,
+        rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+        job=2,
+    )
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert statuses["pr-2"] == "stopped" and statuses["pr-3"] == "stopped"
+
+
 # --- automatic resume via the ledger -----------------------------------------
 
 def test_a_unit_already_marked_shipped_is_not_redispatched(tmp_path):

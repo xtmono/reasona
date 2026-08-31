@@ -205,3 +205,40 @@ def test_issue_number_hint_roundtrips(tmp_path):
 
 def test_unit_dir_is_namespaced_by_plan_then_stage(tmp_path):
     assert ledger.unit_dir(tmp_path, "my-plan", "pr-3") == tmp_path / ".reasona" / "log" / "dev" / "my-plan" / "pr-3"
+
+
+# --- graceful stop ------------------------------------------------------------
+
+def test_no_pending_stop_by_default(tmp_path):
+    assert ledger.stop_requested(tmp_path, PLAN) is None
+
+
+def test_request_stop_roundtrips_the_reason(tmp_path):
+    ledger.request_stop(tmp_path, PLAN, reason="pausing for review")
+    stop = ledger.stop_requested(tmp_path, PLAN)
+    assert stop is not None
+    assert stop["reason"] == "pausing for review"
+    assert isinstance(stop["requested_at"], (int, float))
+
+
+def test_request_stop_with_no_reason_is_still_pending(tmp_path):
+    ledger.request_stop(tmp_path, PLAN)
+    stop = ledger.stop_requested(tmp_path, PLAN)
+    assert stop is not None
+    assert stop["reason"] == ""
+
+
+def test_clear_stop_cancels_a_pending_request(tmp_path):
+    ledger.request_stop(tmp_path, PLAN, reason="x")
+    ledger.clear_stop(tmp_path, PLAN)
+    assert ledger.stop_requested(tmp_path, PLAN) is None
+
+
+def test_clear_stop_on_nothing_pending_does_not_raise(tmp_path):
+    ledger.clear_stop(tmp_path, PLAN)  # must not raise
+
+
+def test_stop_request_does_not_touch_a_different_plan(tmp_path):
+    ledger.request_stop(tmp_path, "plan-a", reason="x")
+    assert ledger.stop_requested(tmp_path, PLAN) is None
+    assert ledger.stop_requested(tmp_path, "plan-a") is not None

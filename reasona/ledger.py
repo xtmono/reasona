@@ -69,6 +69,7 @@ back to asking `gh` exactly as before when it doesn't.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from reasona import console
@@ -240,3 +241,46 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
     was."""
     for name in stage_names:
         _unit_ledger_path(workdir, plan_name, name).unlink(missing_ok=True)
+
+
+# --- graceful stop (`reasona stop`) --------------------------------------
+#
+# The alternative this replaces: watching a running process's own logs and
+# `kill`-ing it once it looks far enough along -- which can cut off a
+# dispatch mid-turn, wasting whatever budget that cycle spent, and leaves no
+# record of WHY the run ended where it did. Every loop that already
+# re-resolves `dev-limits:` fresh at the top of each cycle (`run_plan()`'s
+# per-unit loop, `pr_cycle.run_pr_cycle()`'s review/scan loops,
+# `final_phase.py`'s round/sync/final-audit/ship loops) checks this same
+# marker at that same point instead: the next cycle simply never starts, the
+# in-flight one always finishes and checkpoints normally, and the unit's
+# existing resume machinery picks it back up on a plain re-run -- no new
+# resume logic, this piggybacks on the checkpointing every one of those
+# loops already does for interruption recovery.
+
+def _stop_path(workdir: str | Path, plan_name: str) -> Path:
+    return run_dir(workdir, plan_name) / "stop.json"
+
+
+def request_stop(workdir: str | Path, plan_name: str, *, reason: str | None = None) -> None:
+    """`reasona stop <plan>`'s own primitive. One-shot: `honor_stop()`
+    clears it the moment a loop actually stops for it, so a later run of the
+    same plan does not stop again for no reason."""
+    _write(_stop_path(workdir, plan_name), {"requested_at": time.time(), "reason": reason or ""})
+
+
+def stop_requested(workdir: str | Path, plan_name: str) -> dict | None:
+    """The pending stop request, if any -- `{"requested_at": <epoch
+    seconds>, "reason": <str>}` -- or `None` when nothing is pending. Every
+    loop's own stop check calls this fresh (never cached) at the same point
+    it already re-resolves `dev-limits:`, so a request made mid-run reaches
+    the very next cycle."""
+    path = _stop_path(workdir, plan_name)
+    return _read(path) if path.is_file() else None
+
+
+def clear_stop(workdir: str | Path, plan_name: str) -> None:
+    """Cancels a pending request (`reasona stop <plan> --clear`), and is
+    also what a loop that just honored one calls on itself -- see this
+    section's own module comment."""
+    _stop_path(workdir, plan_name).unlink(missing_ok=True)

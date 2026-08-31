@@ -71,8 +71,8 @@ _DEV_EXTRA = """\
   contributor-conventions doc, if the repository names it something else)
   as the primary correctness criterion for every change you make, not
   background reading -- true for cycle-0 and for every fix cycle alike.
-  AGENTS.md itself may point further at another document (e.g.
-  `agent-guide.md`); follow that pointer too.
+  AGENTS.md itself may point further at another document; follow that
+  pointer too.
 - LOCAL COMMITS ONLY. Do not push, create or switch branches, create issues,
   open or edit pull requests, or run any `gh` command. The driver ships your
   work; local commits in this worktree are your entire output.
@@ -95,13 +95,20 @@ _REVIEW_EXTRA = """\
 - APPLY AGENTS.md. Judge the work against this repository's AGENTS.md (or its
   equivalent contributor-conventions doc, if the repository names it something
   else) as a primary correctness criterion, not background -- including
-  wherever AGENTS.md itself points further, e.g. `agent-guide.md`."""
+  wherever AGENTS.md itself points further."""
 
 _DOC_EXTRA = """\
 - ONE FILE. Your assignment names exactly one document to edit. Do not edit any
   other file, do not stage or commit anything, and do not run git at all. A
   later stage commits and ships the document; editing anything else strands work
-  nothing will pick up."""
+  nothing will pick up.
+- READ THIS REPOSITORY'S AGENTS.md (or its equivalent contributor-conventions
+  doc, if the repository names it something else) before deciding what the
+  document should say -- including wherever it points further. A plan that
+  reintroduces a contract, type or module the project already has, or
+  places new work outside the layering the project actually follows, is
+  wrong whether or not it reads well; those facts live in that document,
+  not in this instruction."""
 
 _EXTRAS = {"dev": _DEV_EXTRA, "review": _REVIEW_EXTRA, "doc": _DOC_EXTRA}
 

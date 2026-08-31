@@ -56,16 +56,26 @@ def test_body_limit_matches_the_squash_guard():
     assert f"under {_BODY_LINE_LIMIT} display columns" in role_preamble.preamble("dev")
 
 
-def test_dev_and_review_are_told_to_apply_agents_md_doc_is_not():
+def test_every_kind_is_told_to_read_agents_md():
     """Every `backend` dispatch (cycle-0 and every later fix cycle, since
     `_DEV_EXTRA` wraps both) and every reviewing role (reviewer, bugbot,
     compliance, recheck, final_audit -- everything `_REVIEW_EXTRA` wraps)
-    must be told to treat AGENTS.md as a correctness criterion, not just
+    is told to treat AGENTS.md as a correctness criterion, not just
     review's own profile-template prompts (`reference/prompts/*/review.md`,
-    `compliance.md`). `doc` stays unaffected -- make-plan's own
-    document-authoring role (`plan/roles.py`'s `consolidate_prompt`/
-    `dev_fix_prompt`) edits plan prose, not code, and plan-ralf's own
-    dispatch.md never mentions AGENTS.md for it either."""
-    assert "AGENTS.md" in role_preamble.preamble("dev")
-    assert "AGENTS.md" in role_preamble.preamble("review")
-    assert "AGENTS.md" not in role_preamble.preamble("doc")
+    `compliance.md`).
+
+    `doc` (make-plan's `consolidate_prompt`/`dev_fix_prompt`) carries it
+    too, with different framing -- reading code and reading a code
+    reviewer's diff is not the same task as authoring a plan, but the
+    reference source for the instruction says so for exactly this role:
+    `reference/plan-format.md`'s own "Authoring a detail plan..."
+    procedure opens with "read the source FULLY + the project conventions
+    (AGENTS.md/agent-guide.md...)" -- outside the `<!-- BEGIN/END
+    ROLE-INVARIANTS -->` fence `plan_format_block()` actually injects into
+    the dispatched prompt, so that line never reached the role it was
+    written for until this. `plan-ralf`'s own `plan-format.md` carries the
+    identical sentence at the identical fence boundary -- ARCHITECTURE.md
+    records this as a genuine gap, not a deliberate exclusion, unlike the
+    prior state this test used to assert."""
+    for kind in ("dev", "review", "doc"):
+        assert "AGENTS.md" in role_preamble.preamble(kind), f"{kind} is missing AGENTS.md"

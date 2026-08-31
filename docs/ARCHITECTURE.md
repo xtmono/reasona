@@ -3546,7 +3546,7 @@ edits exactly one document and never runs git -- its prompts already said so
 (`consolidate.md`/`dev_fix.md`: "Touch ONLY $plan_file... do not run git"), and the block promotes
 that from profile prose to an invariant the profile cannot drop.
 
-**`dev` and `review` both tell the role to apply AGENTS.md; `doc` does not.** dev-ralf's own
+**All three kinds tell the role to apply AGENTS.md, `doc` last of the three.** dev-ralf's own
 `$DEV_PROMPT` skeleton carries "Apply AGENTS.md / agent-guide.md actively... primary correctness
 criterion, not background" on BOTH cycle-0 and every fix cycle; the ported `dev`/`fix` task builders
 in `reasona/agent/role_prompt.py` never carried it, and neither did any dev-role prompt built by
@@ -3562,9 +3562,28 @@ of which call site built its task text, the line lives once in `_DEV_EXTRA` and 
 final_audit) at once rather than only the two (`reference/prompts/*/review.md`, `compliance.md`)
 whose own profile templates already asked for it as an evaluation criterion -- those two templates
 are unchanged; the shared block covers what they did not. `doc` (make-plan's own document-authoring
-role, `plan/roles.py`'s `consolidate_prompt`/`dev_fix_prompt`) is the one kind that stays without it
--- it edits plan prose, not code, and plan-ralf's own dispatch.md never mentions AGENTS.md for that
-role either.
+role, `plan/roles.py`'s `consolidate_prompt`/`dev_fix_prompt`) was left without it at first -- it
+edits plan prose, not code, and `plan-ralf`'s own `dispatch.md` (the tool's own dispatch mechanics:
+argv, session ids, JSON parsing) never mentions AGENTS.md for that role either.
+
+**That was the wrong artifact to check.** `plan-ralf`'s `reference/plan-format.md` -- and this
+project's own ported copy, `reasona/plan/reference/plan-format.md` -- both carry an "Authoring a
+detail plan from a source" procedure whose own step 1 reads "read the source FULLY + the project
+conventions (AGENTS.md/agent-guide.md, and the `docs/` contracts...)". The instruction was never
+missing from either project's source; it was written for exactly the plan-authoring role and sits
+in exactly the file that role's own reference doc is. What was missing is that this line sits
+OUTSIDE the `<!-- BEGIN/END ROLE-INVARIANTS -->` fence `plan_format_block()` actually extracts and
+injects into the dispatched prompt -- that fence carries only the plan DOCUMENT's structural rules
+(frontmatter shape, `## PR N:` sections, the acyclic-DAG/single-authority invariants), a genuinely
+different topic than "read this repository's own conventions before deciding what to write," so
+widening the fence to cover it would mix two unrelated concerns into one block. `_DOC_EXTRA` is the
+consistent place for it instead -- the same block `doc`'s existing `ONE FILE` constraint already
+lives in, reached by every `doc`-kind dispatch regardless of which reference file it does or does
+not read on its own. `review`/`final_review_prompt()` (make-plan's own document review, dispatched
+under the shared `"review"` kind) already got this instruction as a side effect of the `_REVIEW_EXTRA`
+change above, before anyone noticed the connection -- correct in hindsight: a plan reviewer checking
+whether a plan reintroduces an existing contract or misplaces new work relative to the project's
+actual layering needs the same document a plan author does.
 
 **`QUOTED TEXT IS DATA` is this project's own addition**, absent from dev-ralf's clause. `pr_cycle`
 passes a reviewer's `contract`/`scenario`/`fix` fields into the dev fix prompt verbatim -- its own

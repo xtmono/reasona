@@ -626,3 +626,108 @@ def test_stop_on_a_missing_plan_file_fails_without_writing_anything(tmp_path):
 
     assert rc == 1
     assert ledger.stop_requested(workdir, "never-written") is None
+
+
+_STOP_FORK_PLAN = """\
+---
+plan: mixed
+pr_units:
+  - index: 1
+    title: shared contract
+    files: [crates/core/src/lib.rs]
+  - index: 2
+    title: rust consumer
+    depends_on: [1]
+    files: [crates/flow/src/x.rs]
+  - index: 3
+    title: python consumer
+    depends_on: [1]
+    files: [services/api/ingest.py]
+---
+
+## PR 1: shared contract
+
+- [ ] define it
+
+## PR 2: rust consumer
+
+- [ ] use it
+
+## PR 3: python consumer
+
+- [ ] use it
+"""
+
+
+def test_stop_after_pr_writes_the_validated_closure(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--after-pr", "1"])
+
+    assert rc == 0
+    stop = ledger.stop_requested(workdir, "plan")
+    assert stop["targets"] == ["1"]
+
+
+def test_stop_after_pr_splits_a_comma_separated_list(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--after-pr", "2, 3"])
+
+    assert rc == 0
+    assert ledger.stop_requested(workdir, "plan")["targets"] == ["2", "3"]
+
+
+def test_stop_after_pr_rejects_an_unknown_index_without_writing_anything(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--after-pr", "99"])
+
+    assert rc == 1
+    assert ledger.stop_requested(workdir, "plan") is None
+
+
+def test_stop_after_pr_rejects_naming_only_one_branch_of_a_fork(tmp_path):
+    """Same rule `--until-pr` enforces (`orchestrate.resolve_named_pr_
+    closure()`, shared): pr-2 and pr-3 both depend on pr-1 but not on each
+    other -- naming only pr-2 leaves pr-3 half-decided."""
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--after-pr", "2"])
+
+    assert rc == 1
+    assert ledger.stop_requested(workdir, "plan") is None
+
+
+def test_stop_without_after_pr_is_unconditional(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir)])
+
+    assert rc == 0
+    assert ledger.stop_requested(workdir, "plan")["targets"] == []

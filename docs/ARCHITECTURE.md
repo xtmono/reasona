@@ -5430,3 +5430,60 @@ running.
 fix cycles across a real wall-clock wait (`DEFAULT_MAX_WAIT_SECONDS`), the same shape as the loops
 above, but was left out of this pass -- a known gap, not an oversight, should it turn out to matter
 in practice.
+
+**Where each stop is honored is reported to the console**, not left implicit -- every check site
+above calls `console.report()` right before honoring the marker, naming the unit/cycle it stopped
+at and echoing the request's own reason (if any). The `reasona stop` command itself also prints
+where the request will be honored, since with no PR/cycle targeting the answer is "wherever a
+running (or future) `run-plan` happens to be" -- not a fixed point the command itself can name.
+
+## 3.55 `stop --after-pr` -- scoping a stop to a closure, without duplicating `--until-pr`
+
+**The gap this closes.** `reasona stop`, as shipped in §3.54, only had one granularity:
+unconditional -- honored at the very next cycle/unit boundary any loop happens to reach, with no
+way to say "let PR 2 finish, just don't start PR 3." That is a real gap: `--until-pr` can pre-declare
+a run's scope before it starts, but nothing let an already-running (or not-yet-launched) run be
+bounded the same way from outside.
+
+**The design: reuse `--until-pr`'s own closure logic, don't reimplement it.** `--until-pr`'s
+validation -- resolving an ancestor closure over the named indices, rejecting an unknown index or a
+branch left half-named -- was already exactly the right rule for `--after-pr`: "let these units (and
+everything they depend on) finish; stop everything else from starting." The inline block that used
+to live inside `run_plan()`'s own `until_pr` handling was extracted into a shared
+`orchestrate.resolve_named_pr_closure(units, targets, *, flag_name)`, parameterized only on the
+error message's flag name so it reports `--until-pr` or `--after-pr` accurately. `run_plan()`'s
+`until_pr` handling and `cli._cmd_stop()`'s new `--after-pr` handling both call this one function --
+no behavior changed for `--until-pr` itself (its existing tests pass unmodified), and `--after-pr`
+gets the same branch-completeness guarantee for free.
+
+**Validated at `stop` time, not at consumption time.** `cli._cmd_stop()` parses the plan document
+and calls `resolve_named_pr_closure()` itself, BEFORE writing the marker -- an unknown index or a
+half-named branch is rejected right there, with nothing written to `stop.json`. The marker itself
+just carries the raw `targets: list[str]`; the unit-boundary loop that later consumes it recomputes
+the closure locally via the same pre-existing `_ancestor_closure()` primitive, trusting the CLI's
+validation rather than re-validating (the marker is written by this project's own CLI, not by an
+untrusted caller).
+
+**Only the unit-boundary layer understands a scoped request -- the deep cycle loops ignore it.**
+`orchestrate.py`'s two unit-boundary checks (the `job=1` sequential loop, and
+`_run_units_concurrently()`'s `_resolve_immediately()`) are the only places that know the full
+unit DAG, so they are the only ones that compute the closure and filter units outside it to
+`status="stopped"` while units inside it proceed untouched. The deeper loops -- `pr_cycle.py`'s
+review/scan loops and `final_phase.py`'s `run_sync_cycle()`/`run_final_audit()`/`run_ship_cycle()`
+-- have no notion of "which unit is this" beyond the one they are already running, so a scoped
+request is meaningless to them: they explicitly skip it (`... and not _stop.get("targets")`),
+leaving it untouched for the unit-boundary layer to consume. A unit that reaches one of these deep
+loops is, by construction, already inside a valid closure (or no targeting is in effect at all), so
+there is nothing for them to filter.
+
+**Why `--until-pr` was kept, not replaced.** The two look interchangeable in the trivial case --
+`stop --after-pr 2` issued at the very start of a run and `--until-pr 2` passed to that same
+invocation produce the same final outcome -- but they differ in timing model, not just spelling.
+`--until-pr` is resolved synchronously inside `run_plan()`'s own process, before its first unit is
+even dispatched: there is no window in which a unit could start before the bound takes effect.
+`stop --after-pr` is an external signal, written by a second, independent process, to a `run-plan`
+that may already be running (or may not have started at all yet) -- using it to try to pre-bind a
+run from before its very first unit has a real race window (the run could dispatch that first unit
+before the second process's `stop` call lands). `--until-pr` remains the only race-free way to
+pre-declare a run's scope from the start; `stop --after-pr` is its live counterpart, for bounding a
+run already in flight from outside.

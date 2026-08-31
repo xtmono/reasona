@@ -1854,7 +1854,11 @@ def run_pr_cycle(
             # reports the last COMPLETED cycle count (`cycle - 1`; this
             # cycle itself never dispatched anything), and `orchestrate.py`
             # maps it to a `stopped` unit outcome, not `blocked`/`failed`.
-            if plan_name and ledger.stop_requested(log_workdir, plan_name):
+            # A `--after-pr`-scoped request (non-empty `targets`) is not
+            # for this loop -- only `run_plan()`'s own unit-boundary check
+            # knows whether THIS unit is inside that closure, so a scoped
+            # request is left untouched here for that check to consume.
+            if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
                 ledger.clear_stop(log_workdir, plan_name)  # one-shot
                 console.report(
                     stage_name or pr_title,
@@ -2113,7 +2117,11 @@ def run_pr_cycle(
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
-            if plan_name and ledger.stop_requested(log_workdir, plan_name):
+            # A `--after-pr`-scoped request (non-empty `targets`) is not
+            # for this loop -- only `run_plan()`'s own unit-boundary check
+            # knows whether THIS unit is inside that closure, so a scoped
+            # request is left untouched here for that check to consume.
+            if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
                 ledger.clear_stop(log_workdir, plan_name)  # one-shot
                 console.report(
                     stage_name or pr_title,

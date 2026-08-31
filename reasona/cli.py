@@ -351,8 +351,22 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     request_stop()`'s own module comment for the mechanism. Does not touch
     any process directly; it only leaves a marker every one of `run_plan()`'s
     own cycle-boundary checks reads fresh, so this exits immediately whether
-    or not anything is actually running right now."""
-    from reasona import ledger
+    or not anything is actually running right now.
+
+    `--after-pr`, when given, is validated HERE -- against the plan document
+    itself, the same `resolve_plan_units()`/`order_units()`/`orchestrate.
+    resolve_named_pr_closure()` pipeline `--until-pr` uses -- before any
+    marker is written, so an unknown index or an incomplete branch is
+    rejected at this command's own exit code rather than reaching a running
+    process as a marker it cannot make sense of. `--until-pr` stays the
+    right choice for bounding a run from before it starts (no race: decided
+    inside `run_plan()`'s own process, before the first unit is even
+    dispatched); this is `--until-pr`'s live counterpart, for a run already
+    going (or not yet told) that a caller now wants to bound after the
+    fact.
+    """
+    from reasona import ledger, orchestrate
+    from reasona.plan_compile import PlanError
 
     if not Path(args.plan_file).is_file():
         print(f"reasona: plan file not found: {args.plan_file}", file=sys.stderr)
@@ -363,11 +377,30 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         ledger.clear_stop(workdir, plan_name)
         print(f"reasona: cleared any pending stop request for {plan_name!r}")
         return 0
-    ledger.request_stop(workdir, plan_name, reason=args.reason)
-    print(
-        f"reasona: stop requested for {plan_name!r} -- honored at the next "
-        "cycle/unit boundary a running (or future) run-plan checks, not immediately"
-    )
+
+    targets: list[str] | None = None
+    if args.after_pr:
+        targets = [p.strip() for p in args.after_pr.split(",") if p.strip()]
+        plan_text = Path(args.plan_file).read_text(encoding="utf-8")
+        units = orchestrate.order_units(orchestrate.resolve_plan_units(plan_text, workdir))
+        try:
+            orchestrate.resolve_named_pr_closure(units, targets, flag_name="--after-pr")
+        except PlanError as exc:
+            print(f"reasona: {exc}", file=sys.stderr)
+            return 1
+
+    ledger.request_stop(workdir, plan_name, reason=args.reason, targets=targets)
+    if targets:
+        print(
+            f"reasona: stop --after-pr {targets} requested for {plan_name!r} -- units "
+            "outside that closure will not start; honored at the next unit boundary a "
+            "running (or future) run-plan checks, not immediately"
+        )
+    else:
+        print(
+            f"reasona: stop requested for {plan_name!r} -- honored at the next "
+            "cycle/unit boundary a running (or future) run-plan checks, not immediately"
+        )
     return 0
 
 
@@ -614,6 +647,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_stop.add_argument(
         "--reason", default=None,
         help="Recorded alongside the request (visible in the run's own logs); purely informational",
+    )
+    p_stop.add_argument(
+        "--after-pr", default=None, metavar="INDEX[,INDEX...]",
+        help=(
+            "Let these PR unit(s) (and everything they depend on) finish normally; only "
+            "units OUTSIDE that closure are stopped from starting. Validated against the "
+            "plan document now, the same way --until-pr is -- an unknown index or a "
+            "branch left half-named is rejected here, before anything is written. Omit "
+            "for an unconditional stop: every loop's own next cycle, not just the unit "
+            "boundary this scopes to."
+        ),
     )
     p_stop.add_argument(
         "--clear", action="store_true",

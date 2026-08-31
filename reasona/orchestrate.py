@@ -526,6 +526,48 @@ def _weakly_connected_components(units: list[UnitPlan]) -> list[set[str]]:
     return components
 
 
+def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_name: str) -> set[str]:
+    """Shared validation for `run_plan()`'s own `until_pr` and `reasona
+    stop --after-pr`: every named unit's transitive `depends_on` closure
+    (the named units themselves included), with `--until-pr`'s own branch
+    check -- a component `_weakly_connected_components()` finds touched by
+    the closure but not fully accounted for (closure union plain
+    downstream, `_descendants_of()`) is a sibling branch left half-named,
+    rejected outright rather than guessed at. `flag_name` only changes the
+    wording of the two errors below, so `stop --after-pr`'s CLI-time
+    validation (`cli._cmd_stop()`) reports the flag a caller actually
+    typed, not a hardcoded `--until-pr`.
+
+    Raises `PlanError` on an unknown index or an incomplete branch;
+    returns the closure otherwise. Callers with no named targets should
+    never call this at all -- an empty `targets` list has no meaningful
+    closure, and both real callers already guard on `if until_pr:`/
+    `if args.after_pr:` before reaching here.
+    """
+    positions = {u.index: i for i, u in enumerate(units)}
+    target_set = set(targets)
+    unknown = sorted(target_set - positions.keys())
+    if unknown:
+        raise PlanError(
+            f"{flag_name} {unknown!r} does not match any PR unit in this plan "
+            f"(have: {', '.join(u.index for u in units)})"
+        )
+    included = _ancestor_closure(units, target_set)
+    accounted = included | _descendants_of(units, target_set)
+    for component in _weakly_connected_components(units):
+        stray = component - accounted
+        if stray and (component & included):
+            raise PlanError(
+                f"{flag_name} must name every branch it touches: "
+                f"{sorted(stray)} share a depends_on path with "
+                f"{sorted(component & included)} but were not named and are not "
+                "downstream of anything named. Name each branch's own endpoint "
+                f"explicitly, or drop {sorted(component & included)} from "
+                f"{flag_name} if that branch should not run at all."
+            )
+    return included
+
+
 def _blocking_dependency(unit: UnitPlan, outcomes: dict[str, UnitOutcome], known: set[str]) -> str | None:
     for dep in unit.unit.depends_on:
         if dep not in known:
@@ -1160,24 +1202,40 @@ def _run_units_concurrently(
 
     # Checked and (on the first hit) cleared from the main scheduling thread
     # only -- `_resolve_immediately()` is never called from inside a worker
-    # thread, so this needs no lock of its own, unlike `by_index`.
-    stop_state: dict[str, str | None] = {"reason": None}
+    # thread, so this needs no lock of its own, unlike `by_index`. `closure`
+    # stays `None` until a `--after-pr`-scoped request is actually read;
+    # `None` means "no targeted filter active" (either nothing pending, or
+    # an unconditional stop already fully handles it via `reason`).
+    stop_state: dict[str, object] = {"reason": None, "closure": None}
 
     def _resolve_immediately(up: UnitPlan) -> bool:
         """Skip/already-shipped units never occupy a worker slot -- same as
         the sequential path, these are decided from state already on disk
         (the ledger), not from a dispatch. Only called once
         `_deps_resolved(up)` is True."""
-        if stop_state["reason"] is None:
+        if stop_state["reason"] is None and stop_state["closure"] is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
                 ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
-                stop_state["reason"] = f"stop requested{extra} -- resume with a plain re-run"
-                console.report(
-                    up.stage_name,
-                    f"stop honored -- not submitting this (or any later) unsubmitted unit{extra}",
-                )
+                targets = stop.get("targets") or []
+                if targets:
+                    # `--after-pr` -- only units OUTSIDE this closure are
+                    # suppressed; already validated (unknown index,
+                    # incomplete branch) by the CLI before this marker was
+                    # ever written, so no re-check here.
+                    stop_state["closure"] = _ancestor_closure(units, set(targets))
+                    console.report(
+                        up.stage_name,
+                        f"stop --after-pr {sorted(targets)} honored -- units outside "
+                        f"that closure will not be submitted{extra}",
+                    )
+                else:
+                    stop_state["reason"] = f"stop requested{extra} -- resume with a plain re-run"
+                    console.report(
+                        up.stage_name,
+                        f"stop honored -- not submitting this (or any later) unsubmitted unit{extra}",
+                    )
         if stop_state["reason"] is not None:
             # Only suppresses units not yet SUBMITTED -- an already in-flight
             # unit's own review/scan/final loop checks this same marker at
@@ -1187,6 +1245,12 @@ def _run_units_concurrently(
             _settle(up, UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile,
                 status="stopped", reason=stop_state["reason"],
+            ))
+            return True
+        if stop_state["closure"] is not None and up.index not in stop_state["closure"]:
+            _settle(up, UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
+                reason="stop --after-pr: outside the named closure -- resume with a plain re-run",
             ))
             return True
         blocked_by = _blocking_dependency(up, by_index, known)
@@ -1437,27 +1501,7 @@ def run_plan(
         session_store.clear(workdir, plan_name, [u.stage_name for u in units])
 
     if until_pr:
-        positions = {u.index: i for i, u in enumerate(units)}
-        targets = set(until_pr)
-        unknown = sorted(targets - positions.keys())
-        if unknown:
-            raise PlanError(
-                f"--until-pr {unknown!r} does not match any PR unit in this plan "
-                f"(have: {', '.join(u.index for u in units)})"
-            )
-        included = _ancestor_closure(units, targets)
-        accounted = included | _descendants_of(units, targets)
-        for component in _weakly_connected_components(units):
-            stray = component - accounted
-            if stray and (component & included):
-                raise PlanError(
-                    "--until-pr must name every branch it touches: "
-                    f"{sorted(stray)} share a depends_on path with "
-                    f"{sorted(component & included)} but were not named and are not "
-                    "downstream of anything named. Name each branch's own endpoint "
-                    f"explicitly, or drop {sorted(component & included)} from "
-                    "--until-pr if that branch should not run at all."
-                )
+        included = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
         units = [u for u in units if u.index in included]
 
     known = {u.index for u in units}
@@ -1490,21 +1534,42 @@ def run_plan(
 
     by_index: dict[str, UnitOutcome] = {}
     stop_reason: str | None = None
+    stop_closure: set[str] | None = None
     for up in units:
-        if stop_reason is None:
+        if stop_reason is None and stop_closure is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
                 ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
-                stop_reason = f"stop requested{extra} -- resume with a plain re-run"
-                console.report(
-                    up.stage_name,
-                    f"stop honored -- stopping before this unit even starts{extra}",
-                )
+                targets = stop.get("targets") or []
+                if targets:
+                    # `--after-pr` -- only units OUTSIDE this closure stop;
+                    # already validated (unknown index, incomplete branch)
+                    # by the CLI before this marker was ever written.
+                    stop_closure = _ancestor_closure(units, set(targets))
+                    console.report(
+                        up.stage_name,
+                        f"stop --after-pr {sorted(targets)} honored -- units outside "
+                        f"that closure will not start{extra}",
+                    )
+                else:
+                    stop_reason = f"stop requested{extra} -- resume with a plain re-run"
+                    console.report(
+                        up.stage_name,
+                        f"stop honored -- stopping before this unit even starts{extra}",
+                    )
         if stop_reason is not None:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile,
                 status="stopped", reason=stop_reason,
+            )
+            result.outcomes.append(outcome)
+            by_index[up.index] = outcome
+            continue
+        if stop_closure is not None and up.index not in stop_closure:
+            outcome = UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
+                reason="stop --after-pr: outside the named closure -- resume with a plain re-run",
             )
             result.outcomes.append(outcome)
             by_index[up.index] = outcome

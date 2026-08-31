@@ -1091,6 +1091,65 @@ def test_stop_under_job_greater_than_one_only_suppresses_unsubmitted_units(tmp_p
     assert statuses["pr-2"] == "stopped" and statuses["pr-3"] == "stopped"
 
 
+def test_stop_after_pr_lets_the_named_closure_finish_and_stops_the_rest(tmp_path):
+    """`MIXED_PLAN` forks at pr-1 into pr-2/pr-3. A `targets=["2"]` request
+    (as `stop --after-pr 2` would write) resolves to the closure {pr-1,
+    pr-2} -- pr-1 already ran, so only pr-2 is still ahead of it and must
+    still be submitted; pr-3, outside the closure, must not."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    calls = []
+
+    def cycle_fn(**kw):
+        calls.append(kw["stage_name"])
+        if kw["stage_name"] == "pr-1":
+            ledger.request_stop(repo, "testplan", targets=["2"])
+        return _pass_cycle()
+
+    _, ship_fn = _recorder()
+    result = run_plan(
+        workdir=repo, plan_name="testplan", plan_text=MIXED_PLAN, resolved=_RESOLVED,
+        rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+    )
+
+    assert calls == ["pr-1", "pr-2"]  # pr-3 never dispatched
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped" and statuses["pr-2"] == "shipped"
+    assert statuses["pr-3"] == "stopped"
+
+
+def test_stop_after_pr_under_job_greater_than_one_only_suppresses_units_outside_the_closure(tmp_path):
+    """Same closure-scoped request under the concurrent scheduler: pr-2 (in
+    the closure) still gets submitted once pr-1 ships; pr-3 (outside it)
+    does not."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] == "pr-1":
+            ledger.request_stop(repo, "testplan", targets=["2"])
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = run_plan(
+        workdir=repo, plan_name="testplan", plan_text=MIXED_PLAN, resolved=_RESOLVED,
+        rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+        job=2,
+    )
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped" and statuses["pr-2"] == "shipped"
+    assert statuses["pr-3"] == "stopped"
+
+
 # --- automatic resume via the ledger -----------------------------------------
 
 def test_a_unit_already_marked_shipped_is_not_redispatched(tmp_path):

@@ -87,7 +87,17 @@ terminal. It only leaves a marker every cycle/unit boundary already checks
 dispatch always finishes and checkpoints normally; nothing is killed. A
 plain re-run of `run-plan` afterward resumes exactly where it stopped, the
 same as any other interruption. `--clear` cancels a pending request instead
-of making one.
+of making one. With no `--after-pr`, the stop is unconditional -- the next
+cycle/unit boundary anywhere honors it. `stop --after-pr <index>[,...]`
+scopes it instead: the named unit(s) and everything they depend on are left
+to finish normally, and only units outside that closure are stopped from
+starting -- validated against the plan document the moment `stop` runs, the
+same branch-completeness check `--until-pr` applies. Unlike `--until-pr`,
+which is decided inside `run-plan`'s own process before its first unit even
+dispatches (so it can safely bound a run from before it starts), `stop
+--after-pr` is a live signal for a run already going (or not yet told) --
+keep `--until-pr` for pre-declaring a run's scope up front, and use `stop
+--after-pr` to bound one already in flight.
 
 Details, global vs. per-repo config, and everything else: `docs/INSTALL.md`.
 Design rationale for every decision below: `docs/ARCHITECTURE.md`.

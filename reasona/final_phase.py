@@ -360,7 +360,11 @@ def run_sync_cycle(
         # spending a cycle on it. See `ledger.request_stop()`'s own module
         # comment; only meaningful with `plan_name` (never fires for a
         # caller outside ledger-scoped resume).
-        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+        # A `--after-pr`-scoped request (non-empty `targets`) is not for
+        # this loop -- only `run_plan()`'s own unit-boundary check knows
+        # whether THIS unit is inside that closure, so a scoped request is
+        # left untouched here for that check to consume.
+        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 pr_title,
@@ -792,7 +796,11 @@ def run_final_audit(
         # than returning, and `ledger.request_stop()`'s module comment for
         # the mechanism. Only meaningful with `plan_name` (never fires for
         # a caller outside ledger-scoped resume).
-        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+        # A `--after-pr`-scoped request (non-empty `targets`) is not for
+        # this loop -- only `run_plan()`'s own unit-boundary check knows
+        # whether THIS unit is inside that closure, so a scoped request is
+        # left untouched here for that check to consume.
+        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 stage_name,
@@ -1004,7 +1012,11 @@ def run_ship_cycle(
         # failing criterion was just confirmed, so this is the last safe
         # point before spending a cycle on it. See `FinalPhaseStopped`'s
         # own docstring.
-        if plan_name and ledger.stop_requested(log_workdir, plan_name):
+        # A `--after-pr`-scoped request (non-empty `targets`) is not for
+        # this loop -- only `run_plan()`'s own unit-boundary check knows
+        # whether THIS unit is inside that closure, so a scoped request is
+        # left untouched here for that check to consume.
+        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 stage_name,

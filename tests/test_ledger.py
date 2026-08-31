@@ -228,6 +228,16 @@ def test_request_stop_with_no_reason_is_still_pending(tmp_path):
     assert stop["reason"] == ""
 
 
+def test_request_stop_with_no_targets_is_unconditional(tmp_path):
+    ledger.request_stop(tmp_path, PLAN)
+    assert ledger.stop_requested(tmp_path, PLAN)["targets"] == []
+
+
+def test_request_stop_roundtrips_targets(tmp_path):
+    ledger.request_stop(tmp_path, PLAN, targets=["3", "5"])
+    assert ledger.stop_requested(tmp_path, PLAN)["targets"] == ["3", "5"]
+
+
 def test_clear_stop_cancels_a_pending_request(tmp_path):
     ledger.request_stop(tmp_path, PLAN, reason="x")
     ledger.clear_stop(tmp_path, PLAN)

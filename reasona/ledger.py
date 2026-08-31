@@ -262,19 +262,35 @@ def _stop_path(workdir: str | Path, plan_name: str) -> Path:
     return run_dir(workdir, plan_name) / "stop.json"
 
 
-def request_stop(workdir: str | Path, plan_name: str, *, reason: str | None = None) -> None:
+def request_stop(
+    workdir: str | Path, plan_name: str, *, reason: str | None = None,
+    targets: list[str] | None = None,
+) -> None:
     """`reasona stop <plan>`'s own primitive. One-shot: `honor_stop()`
     clears it the moment a loop actually stops for it, so a later run of the
-    same plan does not stop again for no reason."""
-    _write(_stop_path(workdir, plan_name), {"requested_at": time.time(), "reason": reason or ""})
+    same plan does not stop again for no reason.
+
+    `targets`, when given (`reasona stop <plan> --after-pr <index>...`),
+    scopes the request to everything OUTSIDE those units' own `depends_on`
+    closure -- already validated (unknown index, incomplete branch) by the
+    CLI (`orchestrate.resolve_named_pr_closure()`) before this is ever
+    called, so a bad `--after-pr` never reaches a running process as a
+    marker it cannot make sense of. Omitted (a plain `reasona stop`),
+    the request is unconditional -- every loop this project's cycle-level
+    checks reach stops at its own very next cycle, not just the unit
+    boundary `targets` alone would let `run_plan()` filter on."""
+    _write(_stop_path(workdir, plan_name), {
+        "requested_at": time.time(), "reason": reason or "", "targets": targets or [],
+    })
 
 
 def stop_requested(workdir: str | Path, plan_name: str) -> dict | None:
     """The pending stop request, if any -- `{"requested_at": <epoch
-    seconds>, "reason": <str>}` -- or `None` when nothing is pending. Every
-    loop's own stop check calls this fresh (never cached) at the same point
-    it already re-resolves `dev-limits:`, so a request made mid-run reaches
-    the very next cycle."""
+    seconds>, "reason": <str>, "targets": list[str]}` (`targets` empty means
+    unconditional) -- or `None` when nothing is pending. Every loop's own
+    stop check calls this fresh (never cached) at the same point it already
+    re-resolves `dev-limits:`, so a request made mid-run reaches the very
+    next cycle."""
     path = _stop_path(workdir, plan_name)
     return _read(path) if path.is_file() else None
 

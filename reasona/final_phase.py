@@ -85,7 +85,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, cycles_log, ledger, squash
+from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -362,6 +362,10 @@ def run_sync_cycle(
         # caller outside ledger-scoped resume).
         if plan_name and ledger.stop_requested(log_workdir, plan_name):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            console.report(
+                pr_title,
+                f"stop honored -- stopping before sync conflict-fix cycle {cycle + 1} (after {cycle} completed)",
+            )
             _run(["git", "merge", "--abort"], workdir)
             return "stopped", "stop requested -- resume with a plain re-run", dispatches, changed, substantive
 
@@ -790,6 +794,10 @@ def run_final_audit(
         # a caller outside ledger-scoped resume).
         if plan_name and ledger.stop_requested(log_workdir, plan_name):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            console.report(
+                stage_name,
+                f"stop honored -- stopping before final_audit cycle {cycle} (after {cycle - 1} completed)",
+            )
             raise FinalPhaseStopped(dispatches)
         # Re-resolved every cycle, same reasoning as `pr_cycle.py`'s
         # review/scan loops -- also covers the `ci_fast_command` resolution
@@ -998,6 +1006,10 @@ def run_ship_cycle(
         # own docstring.
         if plan_name and ledger.stop_requested(log_workdir, plan_name):
             ledger.clear_stop(log_workdir, plan_name)  # one-shot
+            console.report(
+                stage_name,
+                f"stop honored -- stopping before ship-gate fix cycle {cycle + 1} (after {cycle} completed)",
+            )
             raise FinalPhaseStopped(dispatches)
         budget.spend("ship")
         cycle += 1

@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import ci_gate, config_file, cycles_log, fix_account, ledger, memory, role_preamble
+from reasona import ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, role_preamble
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
 from reasona.agent import warmup
@@ -1856,6 +1856,10 @@ def run_pr_cycle(
             # maps it to a `stopped` unit outcome, not `blocked`/`failed`.
             if plan_name and ledger.stop_requested(log_workdir, plan_name):
                 ledger.clear_stop(log_workdir, plan_name)  # one-shot
+                console.report(
+                    stage_name or pr_title,
+                    f"stop honored -- stopping before review cycle {cycle} (after {cycle - 1} completed)",
+                )
                 return CycleResult(
                     verdict="STOPPED", stage="review",
                     reason="stop requested -- resume with a plain re-run",
@@ -2111,6 +2115,10 @@ def run_pr_cycle(
             # Same stop check as the review loop above, same reasoning.
             if plan_name and ledger.stop_requested(log_workdir, plan_name):
                 ledger.clear_stop(log_workdir, plan_name)  # one-shot
+                console.report(
+                    stage_name or pr_title,
+                    f"stop honored -- stopping before scan cycle {cycle} (after {cycle - 1} completed)",
+                )
                 return CycleResult(
                     verdict="STOPPED", stage="scan",
                     reason="stop requested -- resume with a plain re-run",

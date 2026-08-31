@@ -1174,6 +1174,10 @@ def _run_units_concurrently(
                 ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
                 stop_state["reason"] = f"stop requested{extra} -- resume with a plain re-run"
+                console.report(
+                    up.stage_name,
+                    f"stop honored -- not submitting this (or any later) unsubmitted unit{extra}",
+                )
         if stop_state["reason"] is not None:
             # Only suppresses units not yet SUBMITTED -- an already in-flight
             # unit's own review/scan/final loop checks this same marker at
@@ -1493,6 +1497,10 @@ def run_plan(
                 ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
                 stop_reason = f"stop requested{extra} -- resume with a plain re-run"
+                console.report(
+                    up.stage_name,
+                    f"stop honored -- stopping before this unit even starts{extra}",
+                )
         if stop_reason is not None:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile,

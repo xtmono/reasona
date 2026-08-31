@@ -85,7 +85,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, squash
+from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, squash, worktree
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -188,7 +188,21 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     erase exactly the state dev needs to see. Any OTHER merge failure (fetch
     failed, no conflict markers to point to) is not something dev editing
     files can fix, so that case still aborts and returns a plain failure.
+
+    **`worktree.discard_synced_config()` runs first, unconditionally.**
+    `worktree._sync_reasona_config()` writes the top-level's current
+    `.reasona/` config into this worktree on every dispatch as a plain file
+    write, never a commit -- and a target repository is free to track
+    `.reasona/reasona.yaml` in git rather than leaving it gitignored (this
+    repository does, as a live example). The moment that file changes
+    between when this worktree was created and now, the synced copy is an
+    uncommitted change to a TRACKED path, which git refuses to let a merge
+    touch at all ("Your local changes ... would be overwritten by merge"),
+    aborting `sync_main()` outright before it ever reaches a real conflict.
+    Discarding it here costs nothing: `_sync_reasona_config()` rewrites it
+    again before this unit's very next dispatch regardless.
     """
+    worktree.discard_synced_config(workdir)
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _run(["git", "fetch", remote], workdir)
     if code != 0:

@@ -123,6 +123,42 @@ def _sync_reasona_config(workdir: Path, path: Path) -> None:
             shutil.copy(src, dst)
 
 
+def discard_synced_config(path: Path) -> None:
+    """Undo whatever `_sync_reasona_config()` last wrote into `path` (a
+    unit's own worktree) that git still sees as an uncommitted change to a
+    TRACKED path -- called by `final_phase.sync_main()` right before its
+    own `git merge origin/main`, which git refuses outright the moment a
+    tracked file the merge would touch carries a local, uncommitted edit
+    ("Your local changes ... would be overwritten by merge").
+
+    A target repository is free to commit its own `.reasona/reasona.yaml`
+    (this repository does, as a live example) rather than leaving it
+    gitignored the way this module's own docstring otherwise assumes --
+    and the sync above writes the top-level's CURRENT copy into every unit
+    worktree on every dispatch, as a plain file write, never a commit. The
+    moment that top-level file changes between when a unit's worktree was
+    created and when its own `sync_main()` next runs, the synced copy
+    becomes exactly the kind of uncommitted change to a tracked path that
+    blocks the merge outright -- observed live merging `escalations: 2 ->
+    3` into a plan already mid-flight (docs/plans/02-plan-document-ship.md
+    PR 2).
+
+    `git checkout -- <entry>` restores each entry to what THIS worktree's
+    own branch has committed, discarding the synced copy -- never a
+    problem for the entry ITSELF, since `_sync_reasona_config()` rewrites
+    it again before the unit's very next dispatch regardless of what this
+    function just restored it to; the merge that follows is the only
+    caller that needs the tracked path clean for one moment. An entry
+    that is untracked here (this repository's own `.reasona/prompts/` is
+    gitignored even though `.reasona/reasona.yaml` is not) makes `git
+    checkout` fail with nothing to discard -- exactly the case that never
+    blocked the merge in the first place, so that failure is swallowed
+    rather than surfaced.
+    """
+    for entry in _REASONA_CONFIG_ENTRIES:
+        _shell.run(["git", "checkout", "--", f".reasona/{entry}"], path, timeout=30)
+
+
 def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str, label: str) -> None:
     """Shared `git worktree add` + config sync used by both
     `ensure_unit_worktree()` and `ensure_run_worktree()`. `label` is only

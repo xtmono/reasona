@@ -404,3 +404,67 @@ def test_remove_unit_worktree_reaps_leftover_processes_before_removal(tmp_path, 
     remove_idx = next(i for i, c in enumerate(calls) if c[:2] == ["git", "worktree"])
     pkill_idx = next(i for i, c in enumerate(calls) if c[0] == "pkill")
     assert pkill_idx < remove_idx
+
+
+def _repo_with_tracked_reasona_yaml(tmp_path, content):
+    """Same shape as `_repo()`, plus a `.reasona/reasona.yaml` actually
+    COMMITTED to the repo -- this repository's own choice (§3.46's own
+    live example), not the gitignored default `.reasona/`'s module
+    docstring otherwise assumes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("x\n")
+    (repo / ".reasona").mkdir()
+    (repo / ".reasona" / "reasona.yaml").write_text(content)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=repo, check=True,
+    )
+    return repo
+
+
+def test_discard_synced_config_restores_a_tracked_entry_to_the_worktrees_own_commit(tmp_path):
+    """The incident this closes: `.reasona/reasona.yaml` changing on the
+    top-level repo AFTER a unit's worktree already exists leaves that
+    worktree's synced copy as an uncommitted change to a TRACKED path --
+    exactly what blocks `git merge` outright
+    (`final_phase.sync_main()`'s own docstring)."""
+    repo = _repo_with_tracked_reasona_yaml(tmp_path, "dev-limits:\n  escalations: 2\n")
+    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
+    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 2\n"
+
+    # The top-level config changes, and a resumed dispatch resyncs it --
+    # `ensure_unit_worktree()` itself calls `_sync_reasona_config()` again
+    # on an already-existing worktree, the same call site a real resumed
+    # `run-plan` invocation goes through.
+    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  escalations: 3\n")
+    worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
+    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 3\n"
+
+    status = subprocess.run(
+        ["git", "status", "--porcelain", ".reasona/reasona.yaml"],
+        cwd=path, capture_output=True, text=True, check=True,
+    ).stdout
+    assert status.strip() != ""  # uncommitted change to a tracked path -- would block a merge
+
+    worktree.discard_synced_config(path)
+
+    status = subprocess.run(
+        ["git", "status", "--porcelain", ".reasona/reasona.yaml"],
+        cwd=path, capture_output=True, text=True, check=True,
+    ).stdout
+    assert status.strip() == ""
+    assert (path / ".reasona" / "reasona.yaml").read_text() == "dev-limits:\n  escalations: 2\n"
+
+
+def test_discard_synced_config_does_not_raise_on_an_untracked_or_missing_entry(tmp_path):
+    """`.reasona/prompts` is gitignored even in this repository's own
+    tracked-`reasona.yaml` setup -- `git checkout --` on a path git does
+    not track fails ("did not match any file(s) known to git"), and that
+    failure must never surface: an untracked entry was never the thing
+    blocking the merge in the first place."""
+    repo = _repo(tmp_path)
+    path, _ = worktree.ensure_unit_worktree(repo, "plan", "pr-1", base="main")
+    worktree.discard_synced_config(path)  # no .reasona/ at all here -- must not raise

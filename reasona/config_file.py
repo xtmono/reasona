@@ -203,7 +203,18 @@ DEFAULT_LIMITS: dict[str, int] = {
     "escalations": 2,
     "convergence_window": 5,
     "final_convergence_window": 3,
-    "final_phase_rounds": 3,
+    # Was 3, tight enough to fail a large PR's long-but-genuinely-converging
+    # tail of distinct residual findings (target-repo: 3
+    # rounds, 3+ different findings, each fixed and PASSed within its own
+    # round) purely on ROUND COUNT. `final_phase.run_final_phase()`'s own
+    # key-recurrence check (a MUST_FIX key resurfacing across round
+    # boundaries after an earlier round already marked it fixed) is now
+    # what actually detects non-convergence; this cap is a pure backstop
+    # against a pathological non-terminating loop. Raised to match
+    # `total_fix_cycles` -- a round that changes anything spends at least
+    # one fix cycle from that SAME shared pool, so this can never bind
+    # before `total_fix_cycles` does anyway.
+    "final_phase_rounds": 16,
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,

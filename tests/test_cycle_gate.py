@@ -79,7 +79,17 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     assert MAX_SYNC_CYCLES == 3         # budget.py STAGE_CAPS["sync"]
     assert MAX_SHIP_CYCLES == 3         # budget.py STAGE_CAPS["ship"]
     assert MAX_TOTAL_FIX_CYCLES == 16   # cycle_gate.py TOTAL_FIX_BUDGET, imported by budget.py
-    assert MAX_FINAL_PHASE_ROUNDS == 3  # worker.md: MAX_FINAL_PHASE_ROUNDS=3
+    # MAX_FINAL_PHASE_ROUNDS is deliberately EXEMPT from the dev-ralf pin as
+    # of target-repo: run_final_phase() now detects
+    # genuine round-boundary non-convergence by MUST_FIX key recurrence, not
+    # round COUNT (see that function's own docstring/comments), so this cap
+    # is a pure backstop, not the stall detector worker.md's own value still
+    # is -- the two numbers answer different questions until/unless dev-ralf
+    # ports the same key-recurrence check. Pinned instead to the invariant
+    # that actually matters here: it can never bind before MAX_TOTAL_FIX_
+    # CYCLES does, since a round that changes anything spends at least one
+    # cycle from that same shared pool.
+    assert MAX_FINAL_PHASE_ROUNDS == MAX_TOTAL_FIX_CYCLES
     assert GH_REVIEW_MAX_CYCLE == 3     # worker.md /gh-review: --max-cycle 3 (a ceiling, not a stage)
     assert MAX_INCONCLUSIVE_ATTEMPTS == 3  # worker.md: "3 attempts total"
 

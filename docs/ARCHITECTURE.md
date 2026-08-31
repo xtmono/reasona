@@ -1483,10 +1483,15 @@ for round in 1..MAX_FINAL_PHASE_ROUNDS:
     # else: something changed this round -- loop, re-verify from sync
 ```
 
-Bounded by `MAX_FINAL_PHASE_ROUNDS` (3), on the same reasoning as every other cap in this pipeline:
-`origin/main` moving faster than this pipeline's own final-phase processing can settle is not
-something retrying forever would fix, and in practice a pass settles in one or two rounds since the
-window in which base can move again is just this pass's own sync+audit+ship_gate wall-clock time.
+Bounded by `MAX_FINAL_PHASE_ROUNDS`, but that bound is a pure backstop as of target-repo, not the actual stall detector: `origin/main` moving faster than this pipeline can settle
+is still not something retrying forever would fix, but round COUNT alone used to also fail a large
+PR whose `final_audit` raised a genuinely different, real finding every round -- each fixed and
+PASSed cleanly within its own round, nothing actually stuck. The round loop now tracks every
+MUST_FIX key `final_audit` has EVER reported across every round it ran; a key resurfacing after an
+earlier round already marked it fixed blocks immediately, on that recurrence itself (the same
+identity `observed_recurrence` already trusts elsewhere, applied at the round boundary). This is
+why the default is raised to match `MAX_TOTAL_FIX_CYCLES` (16) -- it can never bind before that
+shared budget does, since a round that changes anything spends at least one cycle from it.
 
 **`orchestrate.py`'s non-`--ship` path is unaffected.** Without `--ship`, none of sync,
 `final_audit`, or the authoritative `ship_gate` run at all — the unit is provisionally reported

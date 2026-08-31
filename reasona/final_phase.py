@@ -35,10 +35,23 @@ one did, that pass's ship_gate verdict already covers something the OTHER
 step never saw operating on the pre-change tree, so the whole
 sync -> final_audit -> ship_gate sequence runs again. `run_final_phase()`
 tracks whether anything changed in a round and only accepts the round's
-ship_gate verdict once a round changes nothing -- bounded by
-`MAX_FINAL_PHASE_ROUNDS`, on the same reasoning as every other cap in this
-pipeline: base moving faster than this pipeline can settle is not something
-retrying forever would fix.
+ship_gate verdict once a round changes nothing.
+
+**What actually stops a stuck round is key recurrence, not round count.**
+`MAX_FINAL_PHASE_ROUNDS` still bounds the loop -- base moving faster than
+this pipeline can settle is not something retrying forever would fix -- but
+it is a pure backstop as of target-repo: a large PR whose
+`final_audit` raises a genuinely DIFFERENT, real finding every round (each
+fixed and PASSed cleanly within its own round) used to fail purely on round
+COUNT, with nothing actually stuck. The round loop itself now tracks every
+MUST_FIX key `final_audit` has EVER reported across every round; a key
+resurfacing after an earlier round already marked it fixed blocks
+immediately, on that recurrence itself -- the same identity notion
+`observed_recurrence` already trusts everywhere else in this pipeline,
+applied at the round boundary instead of the cycle boundary. This is why
+`MAX_FINAL_PHASE_ROUNDS`'s own default is raised to match
+`MAX_TOTAL_FIX_CYCLES`: it can never bind before that shared budget does,
+since a round that changes anything spends at least one cycle from it.
 
 **Merging is opt-in.** `merge=False` is the default and stops after the PR
 exists. A squash-merge is outward-facing and hard to undo -- it rewrites the
@@ -943,6 +956,25 @@ def run_ship_cycle(
 
 # --- final phase: sync -> final_audit -> ship_gate, re-verified as a whole -
 
+def _round_final_audit_keys(audit_dispatches: list[RoleRunResult]) -> set[str]:
+    """Every MUST_FIX key `final_audit` itself reported anywhere in ONE
+    round -- not the dev-fix dispatches the SAME round also carries.
+    `run_final_audit()` dispatches the audit under `role="compliance"`
+    (a role name reused from the seed's own role whitelist, see that
+    function's own docstring) and any fix it triggers under `role="backend"`
+    via `_run_dev_fix()`; only the former carries the finding contract
+    `Finding.key()` is meaningful against. A round can call `final_audit`
+    more than once (its own bounded cycle loop keeps dispatching it, and
+    fixing, until it PASSes), so this unions every one of those cycles'
+    findings, not just the last."""
+    return {
+        finding.key()
+        for dispatch in audit_dispatches
+        if dispatch.role == "compliance"
+        for finding in dispatch.review_result.must_fix
+    }
+
+
 def run_final_phase(
     *,
     workdir: Path,
@@ -975,15 +1007,29 @@ def run_final_phase(
     `ship_gate` for that round -- `orchestrate.py`'s `_process_unit()` is
     what actually re-invokes review/scan, see `docs/ARCHITECTURE.md`
     §3.14.4), or `"blocked"` (a sync/audit/ship step's own bounded dev-fix
-    budget ran out while still failing, or `MAX_FINAL_PHASE_ROUNDS` was
-    reached without settling). By the time this runs, review/scan already
-    passed, so nothing failing this deep is treated as an ordinary
+    budget ran out while still failing, a `final_audit` MUST_FIX key
+    recurred across round boundaries after an earlier round already marked
+    it fixed, or `MAX_FINAL_PHASE_ROUNDS` was reached without settling --
+    now a pure backstop against a pathological non-terminating loop, not
+    the stall detector: see the round loop's own comment on why round
+    COUNT alone used to fail a large PR's long, but genuinely converging,
+    tail of distinct residual findings). By the time this runs, review/scan
+    already passed, so nothing failing this deep is treated as an ordinary
     review-found defect (`failed`) -- see `cycle_gate.MAX_SHIP_CYCLES`'s own
     docstring. `ship_decision` is None only when the block happened before
     ship_gate ever ran.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
+    # Every MUST_FIX key any round's `final_audit` has EVER reported, kept
+    # across round boundaries deliberately -- what actually distinguishes a
+    # large PR working through a long tail of genuinely DIFFERENT residual
+    # findings (one per round, target-repo: three rounds,
+    # three-plus distinct docs/*.md findings, all real and all fixed) from a
+    # PR that is not converging at all (the same finding resurfacing after a
+    # round already marked it fixed) is not HOW MANY rounds it took, it is
+    # whether any of them repeats -- see the round loop's own check below.
+    seen_final_audit_keys: set[str] = set()
     round_ = 0
     final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
     while round_ < final_phase_rounds:
@@ -1043,6 +1089,30 @@ def run_final_phase(
             if not passed:
                 return None, "blocked", dispatches, audit_reason
             audit_changed = len(audit_dispatches) > 1  # more than the clean first read means a fix ran
+
+            # This round only reaches here having already PASSed on its own
+            # (the branch above returns on `not passed`), so `round_convergence`
+            # above -- this round's OWN window -- can never be what stops a
+            # large PR's long tail of distinct residual findings, one per
+            # round, from reaching a clean finish (target-repo
+            # a PR: three rounds, three-plus DIFFERENT docs/*.md findings,
+            # each fixed and PASSed within its own round -- `final_phase_rounds`
+            # used to fail this at round 3 regardless, purely on round COUNT).
+            # What actually distinguishes that shape from genuine
+            # non-convergence is not how many rounds ran, it is whether the
+            # SAME finding comes back after an earlier round already marked
+            # it fixed -- checked by identity (`Finding.key()`, the same
+            # notion `observed_recurrence` already trusts everywhere else in
+            # this pipeline), not by count.
+            round_keys = _round_final_audit_keys(audit_dispatches)
+            recurring_keys = round_keys & seen_final_audit_keys
+            if recurring_keys:
+                return None, "blocked", dispatches, (
+                    f"final phase: MUST_FIX key(s) {sorted(recurring_keys)} recurred in round "
+                    f"{round_} after an earlier round's final_audit already marked them fixed "
+                    "-- not converging"
+                )
+            seen_final_audit_keys |= round_keys
 
         decision, ship_changed, ship_dispatches = run_ship_cycle(
             workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,

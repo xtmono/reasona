@@ -996,6 +996,92 @@ def test_final_phase_does_not_carry_a_resolved_round_s_findings_into_the_next(tm
     assert state["round"] == 3
 
 
+def test_run_final_phase_converges_across_many_rounds_of_distinct_findings(tmp_path, rust_dev_prompts, monkeypatch):
+    """target-repo: a large PR's `final_audit` raised a
+    DIFFERENT, genuine finding every round -- each one fixed and PASSed
+    cleanly within its own round -- and used to fail at
+    `final_phase_rounds` (3) purely on ROUND COUNT, even though nothing was
+    actually stuck. Four rounds of distinct findings, the fourth reading
+    clean, must reach a normal "passed" finish."""
+    state = {"round": 0}
+    plan = {1: [True, False], 2: [True, False], 3: [True, False], 4: [False]}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        if cycle == 1:
+            state["round"] += 1
+        has_finding = plan[state["round"]][cycle - 1]
+        if not has_finding:
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        r = state["round"]
+        text = (
+            f"MUST_FIX:\n- [HIGH] docs/r{r}.md:1 sym{r}\n  || contract: distinct finding for round {r}\n"
+            f"  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+        )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=_fn,
+    )
+    assert status == "passed", reason
+    assert state["round"] == 4
+
+
+def test_run_final_phase_blocks_when_the_same_finding_key_recurs_across_rounds(tmp_path, rust_dev_prompts, monkeypatch):
+    """The genuine non-convergence the round-count cap used to (over-broadly)
+    catch: round 1's `final_audit` reports finding K, fixes it, and PASSes.
+    Round 2 reports the IDENTICAL finding (same path/symbol/contract, so the
+    same `Finding.key()`) -- it never actually went away. This must block
+    immediately, on the recurrence itself, not only once some round cap or
+    the total fix-cycle budget eventually runs out."""
+    state = {"round": 0}
+    plan = {1: [True, False], 2: [True, False]}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        if cycle == 1:
+            state["round"] += 1
+        has_finding = plan[state["round"]][cycle - 1]
+        if not has_finding:
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        # Same path/symbol/contract every time it appears -- same key,
+        # regardless of which round or cycle raised it.
+        text = (
+            "MUST_FIX:\n- [HIGH] docs/recurring.md:1 sym\n  || contract: the same finding every time\n"
+            "  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+        )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=_fn,
+    )
+    assert status == "blocked"
+    assert "recurred" in reason
+    assert state["round"] == 2
+
+
 # --- git helpers against a real repo ----------------------------------------
 
 def _repo(tmp_path):

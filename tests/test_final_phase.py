@@ -1255,6 +1255,114 @@ def _git(args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+def _rev_parse_head(cwd) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def test_run_final_phase_skips_a_redispatch_when_head_sha_already_cleanly_audited(
+    tmp_path, monkeypatch,
+):
+    """The incident this closes: a unit stopped mid-final-phase and resumed
+    always restarted the round loop at round 1 and re-dispatched
+    `final_audit` from scratch, even when sync found nothing new and an
+    earlier (since-stopped) run had already gotten a clean PASS at this
+    EXACT `head_sha` -- pure cost, no new information, on every resume.
+    `_load_final_audit_clean_sha()` is what a resumed round 1 checks
+    against; a match must skip the dispatch entirely."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.save_progress(
+        repo, "plan", "pr-1", {"final_audit_clean_sha": _rev_parse_head(repo)},
+    )
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(
+        final_phase, "run_final_audit",
+        lambda **kw: pytest.fail("must not re-dispatch -- head_sha already cleanly audited"),
+    )
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=repo, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        plan_name="plan",
+    )
+
+    assert status == "passed", reason
+    assert decision.passed
+
+
+def test_run_final_phase_redispatches_when_the_checkpointed_sha_does_not_match(
+    tmp_path, monkeypatch,
+):
+    """The other half of the same check: a STALE checkpoint (code changed
+    since the last clean audit -- the ordinary case on a unit's very first
+    run, or after a genuine fix/sync landed) must never suppress a real
+    audit."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.save_progress(repo, "plan", "pr-1", {"final_audit_clean_sha": "not-the-real-sha"})
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    calls = {"n": 0}
+
+    def fake_audit(**kw):
+        calls["n"] += 1
+        return True, "clean", []
+
+    monkeypatch.setattr(final_phase, "run_final_audit", fake_audit)
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=repo, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        plan_name="plan",
+    )
+
+    assert status == "passed", reason
+    assert calls["n"] == 1
+
+
+def test_run_final_phase_checkpoints_the_clean_sha_after_a_passing_audit(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The write half: once a round's `final_audit` genuinely runs and
+    PASSes, the resulting `head_sha` is checkpointed so the NEXT run (if
+    this one is stopped before shipping) can skip re-auditing unchanged
+    code."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=repo, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=_fn, plan_name="plan",
+    )
+
+    assert status == "passed", reason
+    progress = ledger.load_progress(repo, "plan", "pr-1")
+    assert progress["final_audit_clean_sha"] == _rev_parse_head(repo)
+
+
 def _repo_with_conflicting_origin(tmp_path):
     """A work repo whose `origin/main` and local `main` both changed the
     same line of the same file differently -- a real, unresolved merge

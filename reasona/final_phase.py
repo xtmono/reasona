@@ -621,6 +621,19 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path) ->
     else. `""` on any failure -- a warmup that could not produce an id is
     a reason to fall back to today's fresh-session-per-cycle behaviour,
     never a reason to block a PR at its last gate.
+
+    **This is a rule about the SESSION, not about whether the audit runs
+    at all.** `run_final_phase()`'s own round loop separately checkpoints
+    the `head_sha` a round last got a clean audit PASS at
+    (`_load_final_audit_clean_sha()`/`_save_final_audit_clean_sha()`) and
+    skips RE-DISPATCHING the audit on a resumed run when the current
+    `head_sha` still matches it -- never reusing a session (there is none
+    to reuse; every dispatch that skip prevents would have warmed a fresh
+    one anyway), only skipping a second independent look at CODE THAT DID
+    NOT CHANGE since the first one already looked at it and passed. Code
+    that changed at all -- a fix, a sync, anything -- always gets a
+    genuinely fresh audit; the checkpoint only ever matches when there was
+    nothing new to look at in the first place.
     """
     try:
         outcome = warmup.warm(
@@ -681,6 +694,53 @@ class FinalPhaseStopped(Exception):
     def __init__(self, dispatches: list[RoleRunResult]):
         self.dispatches = dispatches
         super().__init__("stop requested -- resume with a plain re-run")
+
+
+#: The `progress` dict key `run_final_phase()`'s own round loop checkpoints
+#: the last `head_sha` a `final_audit` round cleanly PASSed at -- see
+#: `_load_final_audit_clean_sha()`/`_save_final_audit_clean_sha()`.
+_FINAL_AUDIT_CLEAN_SHA_KEY = "final_audit_clean_sha"
+
+
+def _load_final_audit_clean_sha(
+    log_workdir: Path, plan_name: str | None, stage_name: str,
+) -> str | None:
+    """The `head_sha` a PREVIOUS run of this unit's final phase last got a
+    clean `final_audit` PASS at (if any) -- `None` for a caller with no
+    `plan_name` (never checkpointed) or a unit with no checkpoint yet.
+
+    Exists so a resumed run's round 1 can tell "nothing has changed since
+    the last time this exact code was independently audited and passed"
+    apart from "I have simply never checked" -- see `run_final_phase()`'s
+    own round-loop comment for the incident this closes.
+    """
+    if not plan_name:
+        return None
+    progress = ledger.load_progress(log_workdir, plan_name, stage_name)
+    if progress is None:
+        return None
+    return progress.get(_FINAL_AUDIT_CLEAN_SHA_KEY)
+
+
+def _save_final_audit_clean_sha(
+    log_workdir: Path, plan_name: str | None, stage_name: str, head_sha: str | None,
+) -> None:
+    """Checkpoint `head_sha` as the last `head_sha` a `final_audit` round
+    cleanly PASSed at. A no-op when `plan_name` is absent (nothing to key
+    the checkpoint by) or `head_sha` is `None` (`_head_sha()`'s own failure
+    case -- never checkpoint a state that could not actually be read).
+
+    Merges into whatever `progress` review/scan/the budget checkpoint
+    already own, the same "load, set one key, save whole" shape
+    `orchestrate._persist_final_stage_budget()` already uses for the
+    identical reason: `ledger.save_progress()` replaces `progress`
+    wholesale, and this must not discard state those callers still own.
+    """
+    if not plan_name or head_sha is None:
+        return
+    progress = ledger.load_progress(log_workdir, plan_name, stage_name) or {}
+    progress[_FINAL_AUDIT_CLEAN_SHA_KEY] = head_sha
+    ledger.save_progress(log_workdir, plan_name, stage_name, progress)
 
 
 def should_run_final_audit(budget: FixBudget) -> bool:
@@ -1172,62 +1232,83 @@ def run_final_phase(
 
         audit_changed = False
         if should_run_final_audit(budget):
-            # A fresh tracker every round, not one shared across the whole
-            # phase: a round is only re-entered after the PREVIOUS round's
-            # own `run_final_audit()` already returned `passed=True` -- i.e.
-            # its findings are gone -- so there is nothing legitimate for a
-            # later round's window to inherit. `FixBudget.final_cycles`
-            # still doesn't reset per round (a real, shared spend cap), but
-            # that is a different axis from "is THIS round's problem
-            # improving", which is all `diverging()` judges. Sharing the
-            # tracker used to answer that question with a stale count from
-            # an already-resolved, unrelated earlier round's last
-            # FIX_REQUIRED cycle -- `evaluate()` returns on PASS/
-            # PASS_WITH_NOTES before ever calling `convergence.record()`,
-            # so a round's own clean finish never overwrote it (target-
-            # repo: round 1 fixed and PASSed on finding
-            # A, round 2's unrelated finding B then read as "still not
-            # converging" after only 2 of its own cycles).
-            round_convergence = ConvergenceTracker()
-            try:
-                passed, audit_reason, audit_dispatches = run_final_audit(
-                    workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
-                    profile=profile, resolved=models, rundir=rundir, budget=budget,
-                    recurrence=recurrence, convergence=round_convergence, base=base,
-                    run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-                    plan_name=plan_name,
-                )
-            except FinalPhaseStopped as exc:
-                dispatches.extend(exc.dispatches)
-                return None, "stopped", dispatches, str(exc)
-            dispatches.extend(audit_dispatches)
-            if not passed:
-                return None, "blocked", dispatches, audit_reason
-            audit_changed = len(audit_dispatches) > 1  # more than the clean first read means a fix ran
+            # Skip the dispatch entirely when THIS EXACT code (`head_sha`)
+            # already got a clean `final_audit` PASS in an earlier, since-
+            # stopped run of this same unit -- `_load_final_audit_clean_sha()`
+            # checkpoints exactly that. This is not the "trust a stale
+            # session's memory" shortcut the module docstring's own
+            # independence rule forbids -- there is no session involved, and
+            # nothing here skips re-auditing code that actually changed; it
+            # only skips re-asking the identical question against the
+            # identical bytes an earlier, genuinely independent audit already
+            # answered. Real incident: a unit stopped mid-final-phase and
+            # resumed always restarted `round_` at 0 and re-dispatched round
+            # 1's audit from scratch, even when sync above found nothing new
+            # and the last recorded audit had already passed clean -- pure
+            # cost, no new information, on every single resume.
+            current_head = _head_sha(workdir)
+            already_clean = (
+                current_head is not None
+                and current_head == _load_final_audit_clean_sha(log_workdir, plan_name, stage_name)
+            )
+            if not already_clean:
+                # A fresh tracker every round, not one shared across the whole
+                # phase: a round is only re-entered after the PREVIOUS round's
+                # own `run_final_audit()` already returned `passed=True` -- i.e.
+                # its findings are gone -- so there is nothing legitimate for a
+                # later round's window to inherit. `FixBudget.final_cycles`
+                # still doesn't reset per round (a real, shared spend cap), but
+                # that is a different axis from "is THIS round's problem
+                # improving", which is all `diverging()` judges. Sharing the
+                # tracker used to answer that question with a stale count from
+                # an already-resolved, unrelated earlier round's last
+                # FIX_REQUIRED cycle -- `evaluate()` returns on PASS/
+                # PASS_WITH_NOTES before ever calling `convergence.record()`,
+                # so a round's own clean finish never overwrote it (target-
+                # repo: round 1 fixed and PASSed on finding
+                # A, round 2's unrelated finding B then read as "still not
+                # converging" after only 2 of its own cycles).
+                round_convergence = ConvergenceTracker()
+                try:
+                    passed, audit_reason, audit_dispatches = run_final_audit(
+                        workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title,
+                        profile=profile, resolved=models, rundir=rundir, budget=budget,
+                        recurrence=recurrence, convergence=round_convergence, base=base,
+                        run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+                        plan_name=plan_name,
+                    )
+                except FinalPhaseStopped as exc:
+                    dispatches.extend(exc.dispatches)
+                    return None, "stopped", dispatches, str(exc)
+                dispatches.extend(audit_dispatches)
+                if not passed:
+                    return None, "blocked", dispatches, audit_reason
+                audit_changed = len(audit_dispatches) > 1  # more than the clean first read means a fix ran
+                _save_final_audit_clean_sha(log_workdir, plan_name, stage_name, _head_sha(workdir))
 
-            # This round only reaches here having already PASSed on its own
-            # (the branch above returns on `not passed`), so `round_convergence`
-            # above -- this round's OWN window -- can never be what stops a
-            # large PR's long tail of distinct residual findings, one per
-            # round, from reaching a clean finish (target-repo
-            # a PR: three rounds, three-plus DIFFERENT docs/*.md findings,
-            # each fixed and PASSed within its own round -- `final_phase_rounds`
-            # used to fail this at round 3 regardless, purely on round COUNT).
-            # What actually distinguishes that shape from genuine
-            # non-convergence is not how many rounds ran, it is whether the
-            # SAME finding comes back after an earlier round already marked
-            # it fixed -- checked by identity (`Finding.key()`, the same
-            # notion `observed_recurrence` already trusts everywhere else in
-            # this pipeline), not by count.
-            round_keys = _round_final_audit_keys(audit_dispatches)
-            recurring_keys = round_keys & seen_final_audit_keys
-            if recurring_keys:
-                return None, "blocked", dispatches, (
-                    f"final phase: MUST_FIX key(s) {sorted(recurring_keys)} recurred in round "
-                    f"{round_} after an earlier round's final_audit already marked them fixed "
-                    "-- not converging"
-                )
-            seen_final_audit_keys |= round_keys
+                # This round only reaches here having already PASSed on its own
+                # (the branch above returns on `not passed`), so `round_convergence`
+                # above -- this round's OWN window -- can never be what stops a
+                # large PR's long tail of distinct residual findings, one per
+                # round, from reaching a clean finish (target-repo
+                # a PR: three rounds, three-plus DIFFERENT docs/*.md findings,
+                # each fixed and PASSed within its own round -- `final_phase_rounds`
+                # used to fail this at round 3 regardless, purely on round COUNT).
+                # What actually distinguishes that shape from genuine
+                # non-convergence is not how many rounds ran, it is whether the
+                # SAME finding comes back after an earlier round already marked
+                # it fixed -- checked by identity (`Finding.key()`, the same
+                # notion `observed_recurrence` already trusts everywhere else in
+                # this pipeline), not by count.
+                round_keys = _round_final_audit_keys(audit_dispatches)
+                recurring_keys = round_keys & seen_final_audit_keys
+                if recurring_keys:
+                    return None, "blocked", dispatches, (
+                        f"final phase: MUST_FIX key(s) {sorted(recurring_keys)} recurred in round "
+                        f"{round_} after an earlier round's final_audit already marked them fixed "
+                        "-- not converging"
+                    )
+                seen_final_audit_keys |= round_keys
 
         try:
             decision, ship_changed, ship_dispatches = run_ship_cycle(

@@ -6054,3 +6054,44 @@ CLI itself, not assembled by the role across turns. `provider is None` (an adapt
 way that path is reachable at all today. Verified end-to-end against the real CLI for both dispatch
 paths (a plain review-shaped prompt through `pr_cycle.run_role()`, and a doc-fix-shaped prompt
 through `ship_plan._dispatch_doc_fix()`) before merging, not only unit-tested against fakes.
+
+## 3.67 A resumed final phase no longer re-audits code it already cleanly audited
+
+**Raised directly by the operator**, walking through a real cost: `52-dev`'s dev process stopped
+mid-final-phase and, on resume, took a long time re-verifying a unit whose final phase had already
+converged. Two things were worth separating.
+
+**First, whether this contradicts §3.61-style "independent look" design.** It does not, and the
+operator's own reasoning got there first: `_warm_audit_session()`'s "never promoted to
+`session_store`'s plan-wide persistence... undermining the very independence it exists for" is a
+rule about the SESSION (whether the model remembers a prior look at code that has since changed),
+not about whether the audit dispatch happens at all. Skipping a second independent look at CODE THAT
+DID NOT CHANGE since the first one already looked at it and passed is not "trusting a stale record
+over a fresh one" -- there is nothing fresher to look at than the identical bytes.
+
+**Second, whether a concurrent sibling merge is the same failure mode as stop-then-resume.** Also
+not quite: `run_final_phase()`'s own round loop already tracks `sync_changed`/`audit_changed`/
+`ship_changed` per round and returns "passed" the moment nothing changed (§3.14 onward) -- a
+sibling's merge landing mid-run is only re-audited when `sync_changed` fires, i.e. it actually pulled
+something new in. Continuous execution already knows what changed; a process restart does not, and
+that asymmetry -- not the sibling-merge scenario -- is the actual gap.
+
+**The actual gap, confirmed in-session.** `orchestrate._persist_final_stage_budget()` already exists
+and is already wired in, closing the SAFETY half of this (a resumed unit no longer gets a free
+`final_cycles`/`sync_cycles`/`ship_cycles` budget). But nothing persisted the SPEED half: every
+resume still restarts `run_final_phase()`'s round loop at `round_ = 0` and, since `should_run_
+final_audit(budget)` is a coarse "was any fix ever spent" check with no notion of "since when", it
+re-dispatches round 1's `final_audit` from a fresh session even when the code has not moved a single
+byte since an earlier (since-stopped) run's own clean PASS.
+
+**The fix.** `_load_final_audit_clean_sha()`/`_save_final_audit_clean_sha()` checkpoint the `head_sha`
+a `final_audit` round last got a clean PASS at, into the same unit-ledger `progress` dict `_persist_
+final_stage_budget()` already merges into (load-set-one-key-save, never a wholesale overwrite). Every
+round, right where `should_run_final_audit()` would otherwise unconditionally proceed, `run_
+final_phase()` first re-reads `head_sha` (AFTER that round's own `sync` already ran -- main may have
+moved) and compares it to the checkpoint; a match skips the `run_final_audit()` dispatch entirely for
+that round, exactly as if `should_run_final_audit()` itself had returned `False`. A mismatch (the
+ordinary case: first run, or genuine code movement since the last clean audit) dispatches a real,
+fully independent audit as before, and a PASS re-checkpoints the new `head_sha` afterward. Nothing
+here weakens the recurring-MUST_FIX-key cross-round check, the round cap, or the escalation/
+convergence machinery -- they only ever run when an audit actually dispatched.

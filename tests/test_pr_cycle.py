@@ -12,6 +12,7 @@ from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
     RoleRunResult,
     _build_role_description,
+    _current_unit_manifest,
     _is_docs_only,
     _manifest_fingerprint,
     _number_reviewer_elements,
@@ -1053,8 +1054,10 @@ def test_a_fix_widening_this_units_own_manifest_reaches_the_very_next_compliance
     unit's `files:`) could never reach the next cycle's scope-check
     prompt. Same finding recurred identically until the escalation budget
     was exhausted. `plan_path`, given here, must make the very next
-    compliance dispatch see the widened list."""
-    _init_repo(tmp_path)
+    compliance dispatch see the widened list -- and since the fix ALSO
+    genuinely touches `src/b.rs` (not just declares it), the diff-touched
+    guardrail (the sibling test below) must not reject this one."""
+    _git_repo(tmp_path, mark_base=True)
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("original\n")
     plan_file = tmp_path / "docs" / "plans" / "sample.md"
@@ -1079,7 +1082,7 @@ def test_a_fix_widening_this_units_own_manifest_reaches_the_very_next_compliance
         if role == "backend":
             # The fix a dev role would actually make: widen THIS unit's
             # own manifest entry to declare src/b.rs, exactly as
-            # compliance's own finding instructs.
+            # compliance's own finding instructs -- and actually create it.
             (Path(workdir) / "src" / "b.rs").write_text("new\n")
             text = (Path(workdir) / "docs" / "plans" / "sample.md").read_text()
             (Path(workdir) / "docs" / "plans" / "sample.md").write_text(
@@ -1113,12 +1116,114 @@ def test_a_fix_widening_this_units_own_manifest_reaches_the_very_next_compliance
         workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED,
         rundir=tmp_path / "run", profile="rust-dev", run_role_fn=fn,
         files=["src/a.rs"], pr_index="1", pr_section="prose", plan_path=str(plan_file),
+        base_branch="base",
     )
 
     assert result.verdict == "PASS", result.reason
     assert len(compliance_prompts) == 2
     assert "src/b.rs" not in compliance_prompts[0]  # cycle 1: not yet declared
     assert "src/b.rs" in compliance_prompts[1]      # cycle 2: the fix's own manifest edit is live
+
+
+def test_manifest_widening_a_file_this_unit_never_touched_is_ignored(tmp_path, rust_dev_prompts):
+    """The guardrail `test_a_fix_widening_...` above proves does not block:
+    a fix that declares a file it did NOT actually edit must not have that
+    declaration take effect -- otherwise a manifest edit alone becomes a
+    way to pre-emptively grow scope with no corresponding work, defeating
+    the point of a fix ever having to touch a file before claiming it."""
+    _git_repo(tmp_path, mark_base=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    plan_file = tmp_path / "docs" / "plans" / "sample.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(
+        "---\n"
+        "plan: sample\n"
+        "pr_units:\n"
+        '  - index: "1"\n'
+        '    title: "x"\n'
+        "    files: [src/a.rs]\n"
+        "---\n\n"
+        "## PR 1: x\n\n"
+        "- [ ] x\n"
+    )
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs and the plan", cwd=tmp_path)
+
+    compliance_prompts: list[str] = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "backend":
+            # Declares src/c.rs WITHOUT ever touching it.
+            text = (Path(workdir) / "docs" / "plans" / "sample.md").read_text()
+            (Path(workdir) / "docs" / "plans" / "sample.md").write_text(
+                text.replace("files: [src/a.rs]", "files: [src/a.rs, src/c.rs]")
+            )
+            _run("git", "add", "-A", cwd=workdir)
+            _run("git", "commit", "-q", "-m", "fix: declare src/c.rs (never touched)", cwd=workdir)
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=Path("/dev/null"),
+            )
+        if role in ("reviewer", "bugbot"):
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        compliance_prompts.append(prompt)
+        text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(text), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED,
+        rundir=tmp_path / "run", profile="rust-dev", run_role_fn=fn,
+        files=["src/a.rs"], pr_index="1", pr_section="prose", plan_path=str(plan_file),
+        base_branch="base",
+    )
+
+    assert result.verdict == "PASS", result.reason
+    assert len(compliance_prompts) == 2
+    assert "src/c.rs" not in compliance_prompts[1]  # never trusted -- this unit never touched it
+
+
+def test_current_unit_manifest_trusts_its_own_entry_despite_a_sibling_units_defect(tmp_path):
+    """`parse_manifest_units()` validates the WHOLE plan document and
+    returns one shared `errors` list, but builds each `pr_units` entry
+    independently -- a defect in unit 2's `acceptance:` block must not
+    make this function distrust unit 1's own, perfectly valid entry and
+    fall back to the cruder prose parser (which has no manifest data,
+    i.e. no `files:` at all)."""
+    plan_file = tmp_path / "plan.md"
+    plan_file.write_text(
+        "---\n"
+        "plan: sample\n"
+        "pr_units:\n"
+        '  - index: "1"\n'
+        '    title: "x"\n'
+        "    files: [src/a.rs, src/b.rs]\n"
+        '  - index: "2"\n'
+        '    title: "y"\n'
+        "    files: [src/c.rs]\n"
+        "    acceptance:\n"
+        '      - id: ""\n'  # malformed -- triggers a global `errors` entry
+        '        cmd: "true"\n'
+        "        expect: exit0\n"
+        "---\n\n"
+        "## PR 1: x\n\n- [ ] x\n\n"
+        "## PR 2: y\n\n- [ ] y\n"
+    )
+
+    files, section = _current_unit_manifest(
+        workdir=tmp_path, log_workdir=tmp_path, plan_path=str(plan_file), pr_index="1",
+        stage_name="pr-1", base_branch=None,
+        fallback_files=["stale"], fallback_section="stale section",
+    )
+
+    assert files == ["src/a.rs", "src/b.rs"]  # the manifest path, not the prose fallback
+    assert section != "stale section"
 
 
 def test_manifest_files_scope_note_exempts_a_routine_merge_from_origin_main():

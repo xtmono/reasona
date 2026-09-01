@@ -868,6 +868,8 @@ def _current_unit_manifest(
     log_workdir: Path,
     plan_path: str | None,
     pr_index: str | None,
+    stage_name: str | None,
+    base_branch: str | None,
     fallback_files: list[str] | None,
     fallback_section: str | None,
 ) -> tuple[list[str] | None, str | None]:
@@ -884,10 +886,39 @@ def _current_unit_manifest(
     a test or `make-plan`'s own driver), no `pr_index` (same reason), the
     plan file unreadable from `workdir` (never expected for a real git
     worktree, but a read must never raise into the middle of a review/scan
-    cycle), or a re-parse that no longer finds THIS unit's own entry at
-    all (a fix commit deleted it outright -- reverting to "no files
-    declared" would read as fully out-of-scope and flag the entire diff,
-    strictly worse than keeping the last-known-good snapshot).
+    cycle), or a re-parse that finds no units AT ALL, manifest or prose
+    (the frontmatter block itself is unparseable and the document carries
+    no `## PR <N>:` headings either -- reverting to "no files declared"
+    would read as fully out-of-scope and flag the entire diff, strictly
+    worse than keeping the last-known-good snapshot).
+
+    **`errors` from `parse_manifest_units()` are NOT a reason to distrust
+    THIS unit's own entry.** That function validates the WHOLE document
+    and returns one shared `errors` list, but builds each `pr_units` entry
+    independently -- a defect in a DIFFERENT unit's `acceptance:` block, or
+    a missing `## PR <M>:` section for unit `M`, sets `errors` non-empty
+    globally while THIS unit's own `index`/`files`/`section` parsed fine.
+    An earlier version of this function fell back to the cruder prose
+    parser (`parse_plan_units()`, which has no manifest data at all) the
+    moment `errors` was non-empty for ANY reason -- discarding a perfectly
+    good manifest read for THIS unit over a sibling unit's unrelated
+    defect. Only genuinely empty `units` (no frontmatter manifest at all)
+    falls through to the prose parser now.
+
+    **A newly-added file must be one THIS unit's own commits actually
+    touched.** `ci_gate.changed_files(workdir, base_branch)` -- the same
+    live diff `_run_dev_fix()`'s own CI classification already reads, never
+    cached -- is the guard: a file appearing in the live manifest that was
+    NOT already in `fallback_files` AND is not part of this unit's own
+    diff is dropped from the trusted set and reported, not silently
+    accepted. This is what stops a fix dispatch from declaring a file it
+    never even edited to pre-emptively widen its own future scope --
+    `add the file` only takes effect for a file the fix ALSO actually
+    changed, matching the sanctioned remedy (`compliance.md`'s poc-scope
+    check: "add the file to THIS unit's manifest entry [because] it
+    genuinely belongs here") rather than a blank check to grow scope.
+    A file already in `fallback_files` is never re-checked this way -- it
+    was already trusted by an earlier cycle (or the plan author).
     """
     if plan_path is None or pr_index is None:
         return fallback_files, fallback_section
@@ -900,12 +931,33 @@ def _current_unit_manifest(
     except OSError:
         return fallback_files, fallback_section
     units, errors = plan_compile.parse_manifest_units(plan_text)
-    if errors or not units:
+    if not units:
         units = plan_compile.parse_plan_units(plan_text)
-    for u in units:
-        if u.index == pr_index:
-            return list(u.files), u.section
-    return fallback_files, fallback_section
+        if not units:
+            return fallback_files, fallback_section
+    live = next((u for u in units if u.index == pr_index), None)
+    if live is None:
+        return fallback_files, fallback_section
+    if errors:
+        console.report(
+            stage_name or pr_index,
+            f"plan document has {len(errors)} unrelated defect(s) elsewhere -- "
+            f"this unit's own manifest entry still parsed and is trusted",
+        )
+
+    fallback_set = set(fallback_files or [])
+    added = [f for f in live.files if f not in fallback_set]
+    if added and base_branch:
+        touched = ci_gate.changed_files(workdir, base_branch)
+        untrusted = [f for f in added if f not in touched]
+        if untrusted:
+            console.report(
+                stage_name or pr_index,
+                f"manifest widening ignored (not in this unit's own diff): {untrusted}",
+            )
+            trusted_files = [f for f in live.files if f not in untrusted]
+            return trusted_files, live.section
+    return list(live.files), live.section
 
 
 def _pr_unit_context_block(
@@ -1841,16 +1893,6 @@ def run_pr_cycle(
             evidence=decision.evidence,
         )
 
-    # Priors derived from THIS repo's own recorded review history, scoped to
-    # the files this unit declares (`memory.select`). Empty when the unit
-    # declares no files, when nothing has recurred yet, or when nothing
-    # intersects -- so a fresh repo and an unrelated PR both get an unchanged
-    # prompt rather than a growing preamble. Computed once, from the
-    # ORIGINAL snapshot -- unlike `files`/`pr_context_block` below, memory
-    # retrieval is a prioritization heuristic, not a correctness gate, so it
-    # does not need the same per-cycle refresh.
-    memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
-
     # Resolved once -- the profile's own criteria text never changes
     # mid-run. `pr_context_block` (this unit's `files`/`section`) is
     # rebuilt and re-appended FRESH at the top of every cycle below instead
@@ -1969,11 +2011,18 @@ def run_pr_cycle(
             # called with.
             files, pr_section = _current_unit_manifest(
                 workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+                stage_name=stage_name, base_branch=base_branch,
                 fallback_files=files, fallback_section=pr_section,
             )
             pr_context_block = _pr_unit_context_block(
                 pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
             )
+            # Priors derived from THIS repo's own recorded review history,
+            # scoped to the files this unit CURRENTLY declares. Re-derived
+            # alongside `files` above, not once before the loop -- a file a
+            # fix newly declared should surface its own prior history too,
+            # not just reach the scope-check trailer with none.
+            memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
             review_profile_prompt = review_profile_base + memory_block + pr_context_block
             recheck_profile_prompt = (
                 recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
@@ -2236,11 +2285,15 @@ def run_pr_cycle(
             # can change whether this unit's diff still reads as docs-only.
             files, pr_section = _current_unit_manifest(
                 workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+                stage_name=stage_name, base_branch=base_branch,
                 fallback_files=files, fallback_section=pr_section,
             )
             pr_context_block = _pr_unit_context_block(
                 pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
             )
+            # Same reasoning as the review loop above -- re-derived
+            # alongside `files`, not once before the loop.
+            memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
             docs_only = _is_docs_only(files)
             if not docs_only and bugbot_profile_base is None:
                 return CycleResult(

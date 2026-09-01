@@ -192,6 +192,40 @@ def test_review_fix_required_then_passes(tmp_path, rust_dev_prompts):
     assert any(r.role == "backend" for r in result.role_results)
 
 
+def test_review_and_scan_cycles_report_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
+    """The blind window this closes: `console.report()` carried nothing for
+    the review/scan loops' own cycle boundaries -- the same gap
+    `final_phase.py`'s `final_audit` loop had until 0.1.35, but never
+    applied to the stage that usually runs the MOST cycles of all."""
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),  # review c1: FIX_REQUIRED
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),  # review c2: PASS
+        parse_text_contract(MUST_FIX_TEXT),  # bugbot c1: FIX_REQUIRED
+        parse_text_contract(PASS_TEXT),  # compliance c1: PASS
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),  # bugbot c2: PASS
+        parse_text_contract(PASS_TEXT),  # compliance c2: PASS
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    msgs = [m for _, m in reports]
+    assert any("review: dispatching cycle 1" in m for m in msgs)
+    assert any("review cycle 1: 1 MUST_FIX found, dispatching fix" in m for m in msgs)
+    assert any("review: clean after cycle 2" in m for m in msgs)
+    assert any("scan: dispatching cycle 1" in m for m in msgs)
+    assert any("scan cycle 1:" in m and "MUST_FIX found, dispatching fix" in m for m in msgs)
+    assert any("scan: clean after cycle 2" in m for m in msgs)
+
+
 def test_stop_requested_mid_review_stops_before_the_next_cycle(tmp_path, rust_dev_prompts):
     """A stop requested WHILE cycle 1's own dispatch is running (here, as a
     side effect of the fake `run_role_fn`, standing in for `reasona
@@ -1407,6 +1441,49 @@ def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_promp
     assert fix_result.error_detail is not None
     assert "ci-fast failed" in fix_result.error_detail
     assert (tmp_path / "a.txt").read_text() == "v1\n"  # reverted
+
+
+def test_ci_fast_check_reports_via_console_before_running(tmp_path, rust_dev_prompts, monkeypatch):
+    """`ci_gate.run_fast()` is a plain blocking subprocess call with no
+    dispatch log of its own -- the same invisible-block class §3.70's
+    ship_gate fix closed, but this one runs after EVERY dev fix cycle
+    (review, scan, final_audit, sync), more often than ship_gate's own
+    acceptance check."""
+    from reasona import console
+
+    _git_repo(tmp_path)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n")
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            (tmp_path / "a.txt").write_text("v2\n")
+            import subprocess
+
+            subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                cwd=tmp_path, check=True,
+            )
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+        script = [
+            parse_text_contract(MUST_FIX_TEXT), None, parse_text_contract(PASS_TEXT),
+            parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT),
+        ]
+        idx = fn.calls
+        fn.calls += 1
+        result = script[idx] if idx < len(script) and script[idx] is not None else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    msgs = [m for _, m in reports]
+    assert any("dev fix c1: running source CI check" in m for m in msgs)
 
 
 def test_ci_fast_unconfigured_never_touches_git(tmp_path, rust_dev_prompts):

@@ -6240,3 +6240,40 @@ should never be papered over by chasing test failures with more test-specific lo
 instead sets a new `RoleRunResult.is_final_audit = True` directly on its own dispatch (mirroring how
 `guard_tripped` is already set the same way, in the same place) -- immune to whether a caller's stub
 replicates `file_key` logic, and unambiguous regardless of what `.role`/label happens to say.
+
+## 3.71 Observability extended to review/scan, ci-fast, gh-review, and gh-pr
+
+**Follow-up to §3.69/§3.70.** Asked directly whether more of this pipeline deserved the same
+`console.report()` treatment §3.69 gave `final_audit`/`ship_gate`/sync, the answer was yes -- the SAME
+blind-spot class existed in four more places, three of them busier than final_audit itself:
+
+**1. `pr_cycle.py`'s review and scan loops.** Before this, `console.report()` in this file carried only
+"stop honored" and the dev-fix `reason_missing` notice -- exactly the gap `final_audit`'s own cycle loop
+had until 0.1.35, never applied to the stage that usually runs the MOST cycles of the whole pipeline
+(review/recheck, then bugbot+compliance scan, BEFORE final phase even starts). Both loops now report at
+the same three points `final_audit` does: dispatching a cycle (route/reviewer-count for review,
+bugbot+compliance-vs-compliance-only for scan), a clean pass, and a MUST_FIX triggering a fix dispatch.
+
+**2. `ci_gate.run_fast()`.** `_run_dev_fix()` (shared by review, scan, `final_audit`, and indirectly
+`ship_gate`'s own fix loop) and `run_sync_cycle()`'s post-conflict-resolution check both call this as a
+plain blocking subprocess with no dispatch log of its own -- the exact class of invisible block §3.70's
+`ship_gate` fix closed, except THIS one runs after every single fix dispatch across the whole pipeline,
+far more often than `ship_gate`'s acceptance check. Both call sites now report which command is about to
+run before blocking on it.
+
+**3. `gh_review.run_gh_review()`.** Its own poll loop -- bounded by `max_wait_seconds`, potentially the
+single longest wait in the whole pipeline -- had ZERO `console.report()` calls. §3.70's own investigation
+independently confirmed this loop was NOT what filled the 7.5-hour gap that time (`gh pr checks`/`gh run
+list` showed nothing pending), but a future incident could easily be a genuine slow-CI or slow-bot wait,
+and the loop would say nothing about it either. Now reports once at entry, once per observed state change
+(`_progress_signature()` already tracks this -- reused instead of reporting every raw poll, which would
+spam a `poll_interval_seconds`-paced log with near-duplicate lines), and once before each fix dispatch
+(ordinary or backlog-only).
+
+**4. `gh_pr.run_gh_pr()`.** PR creation itself was silent -- no confirmation that a PR was even opened
+until the caller's own eventual result. Reports the PR url on success.
+
+None of these four change any decision logic -- every addition is a `console.report()` call at an
+existing branch point, never a new branch. Six regression tests (one per addition, plus review+scan
+combined) confirm the message text and, via the same before/after check every fix in this dogfooding
+session has used, that each one is absent without its own fix.

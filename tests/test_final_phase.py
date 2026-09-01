@@ -1658,6 +1658,33 @@ def test_sync_cycle_resolves_ci_fast_from_repo_workdir_not_the_worktree(tmp_path
     assert seen["workdir"] == repo
 
 
+def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
+    """`ci_gate.run_fast()` after a conflict resolution is a plain blocking
+    subprocess call with no dispatch log of its own -- same invisible-block
+    class as §3.70's ship_gate fix."""
+    from reasona import console
+
+    work = _repo_with_conflicting_origin(tmp_path)
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: (True, ""))
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+    msgs = [m for _, m in reports]
+    assert any("running CI check on the merge commit" in m for m in msgs)
+
+
 def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path, monkeypatch):
     """N-B: worker.md's *Sync*: "Mechanical -> $CI_FAST -> commit -> retry
     merge." A conflict resolution that passes but leaves the branch

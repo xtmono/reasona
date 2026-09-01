@@ -424,6 +424,7 @@ def run_sync_cycle(
         ci_fast_command = config_file.resolve_ci_command(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
         ci_ok, ci_tail = ci_gate.run_fast(
             workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
         )
@@ -441,6 +442,7 @@ def run_sync_cycle(
                 label=f"{label}-ci",
             )
             dispatches.append(ci_fix_result)
+            console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
             ci_ok, ci_tail = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
             )

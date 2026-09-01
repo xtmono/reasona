@@ -178,7 +178,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, config_file, gh_review_watch as watch
+from reasona import _shell, config_file, console, gh_review_watch as watch
 from reasona.cycle_gate import FixBudget
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_role
@@ -773,6 +773,7 @@ def run_gh_review(
     # settle window.
     dispatch_and_push_elapsed = 0.0
 
+    console.report(pr_title, f"gh-review: polling CI/bot checks (max_wait {max_wait_seconds}s)")
     while True:
         # Re-resolved every poll -- the top-of-function read above only
         # covers `max_cycles` as it stood when this call started.
@@ -816,6 +817,11 @@ def run_gh_review(
         if signature != last_signature:
             last_progress = time.monotonic()
             last_signature = signature
+            console.report(
+                pr_title,
+                f"gh-review: state changed -- ci={snap['ci']['state']} "
+                f"compliance={snap['compliance']['state']} bugbot={snap['bugbot']['state']}",
+            )
 
         status = watch.classify(snap, configured=configured)
         elapsed = time.monotonic() - start
@@ -923,6 +929,7 @@ def run_gh_review(
                     "close what fits at the same low risk:\n\n"
                     + "\n".join(f"- {n}" for n in deferred_notes)
                 )
+                console.report(pr_title, f"gh-review cycle {cycle}: dispatching backlog cleanup fix")
                 dispatch_started_at = time.monotonic()
                 result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
                     workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
@@ -1021,6 +1028,11 @@ def run_gh_review(
         if snap["bugbot"]["state"] == "found":
             prompts.append(_bugbot_fix_prompt(snap["bugbot"]["body"], base=base))
 
+        console.report(
+            pr_title,
+            f"gh-review cycle {cycle}: dispatching fix "
+            f"(ci={snap['ci']['state']} compliance={snap['compliance']['state']} bugbot={snap['bugbot']['state']})",
+        )
         dispatch_started_at = time.monotonic()
         result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
             workdir=workdir, pr_title=pr_title, cycle=cycle,

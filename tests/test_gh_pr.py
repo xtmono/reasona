@@ -1331,6 +1331,25 @@ def test_run_gh_pr_creates_issue_renames_branch_and_creates_pr(tmp_path, monkeyp
     assert seen["title"] == "feat: add subtract()"
 
 
+def test_run_gh_pr_reports_the_created_pr_via_console(tmp_path, monkeypatch):
+    """PR creation was entirely silent before this -- no `console.report()`
+    call anywhere in `run_gh_pr()`."""
+    from reasona import console
+
+    _stub_shell(monkeypatch)
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, *, title, body, head, base, known_pr_url: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    assert result.passed
+    msgs = [(stage, m) for stage, m in reports if stage == "pr-1"]
+    assert any("https://github.com/o/r/pull/7" in m for _, m in msgs)
+
+
 def test_run_gh_pr_uses_the_llm_title_for_issue_pr_and_the_result(tmp_path, monkeypatch):
     """`generate_pr_summary()`'s own `TITLE:` line, when it parses cleanly,
     drives the issue title, the PR title, AND `GhPrResult.title` (which

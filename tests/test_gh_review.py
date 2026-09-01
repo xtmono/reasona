@@ -182,6 +182,22 @@ def test_run_gh_review_reports_a_bad_pr_url_without_polling(tmp_path, monkeypatc
     assert "owner/repo" in result.reason
 
 
+def test_run_gh_review_reports_progress_via_console(tmp_path, monkeypatch):
+    """The poll loop -- potentially the longest wait in the whole pipeline
+    (`max_wait_seconds`) -- carried no `console.report()` at all before
+    this. A state change and each fix dispatch must now be visible."""
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    result = _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()])
+    assert result.passed
+    msgs = [m for _, m in reports]
+    assert any("polling CI/bot checks" in m for m in msgs)
+    assert any("state changed" in m for m in msgs)
+    assert any("dispatching fix" in m and "ci=failing" in m for m in msgs)
+
+
 def test_run_gh_review_dispatches_a_fix_on_ci_failure_then_passes(tmp_path, monkeypatch):
     result = _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()])
     assert result.passed

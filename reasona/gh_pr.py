@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, final_phase, ledger
+from reasona import _shell, ci_gate, config_file, console, final_phase, ledger
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import ModelUnavailableAbort
@@ -1390,6 +1390,7 @@ def run_gh_pr(
     )
     if url is None:
         return GhPrResult(passed=False, reason=pr_reason, issue_num=issue_num, branch=branch)
+    console.report(stage_name, f"gh-pr: {pr_reason} -- {url}")
     if plan_name:
         ledger.mark_pr_created(log_workdir, plan_name, stage_name, url)
 

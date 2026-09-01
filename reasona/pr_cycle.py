@@ -1690,6 +1690,7 @@ def _run_dev_fix(
     change_kind = ci_gate.classify_change(workdir, base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
+        console.report(pr_title, f"dev fix c{cycle}: running {change_kind} CI check ({command!r})")
         ok, tail = ci_gate.run_fast(
             workdir, command, pre_fix_head=pre_fix_head,
             timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
@@ -2181,6 +2182,13 @@ def run_pr_cycle(
             # `recheck_all` (>=1 reviewer) does fan out.
             convergent: set[str] = set()
             scope_exceeded = False
+            _reviewer_count = len(models.get("recheck_all") or [models["recheck"]]) if bounded \
+                else len(models.get("review_all") or [models["review"]])
+            console.report(
+                stage_name or pr_title,
+                f"review: dispatching cycle {cycle} "
+                f"({'BOUNDED' if bounded else 'FULL'}, {_reviewer_count} reviewer(s))",
+            )
             if bounded:
                 # The cheap bounded re-check exists to re-confirm a small,
                 # already-identified set of findings cheaply, not to re-open
@@ -2317,6 +2325,7 @@ def run_pr_cycle(
             )
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
+                console.report(stage_name or pr_title, f"review: clean after cycle {cycle}")
                 break
             if decision.action in ("fail", "abort"):
                 # "fail" -- review actually evaluated the code and it does
@@ -2332,6 +2341,7 @@ def run_pr_cycle(
                 reason = decision.reason
                 if decision.action == "abort":
                     reason = _with_guard_detail(reason, guard_result)
+                console.report(stage_name or pr_title, f"review: {verdict} at cycle {cycle} -- {reason}")
                 return CycleResult(
                     verdict=verdict, stage="review", reason=reason,
                     review_cycles=cycle, role_results=role_results,
@@ -2352,6 +2362,10 @@ def run_pr_cycle(
             pending_confirm = list(result.review_result.must_fix)
             finding_files = _finding_files(pending_confirm)
             pre_fix_head = _head_sha(workdir)
+            console.report(
+                stage_name or pr_title,
+                f"review cycle {cycle}: {len(pending_confirm)} MUST_FIX found, dispatching fix",
+            )
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
                 dev_model=models["dev"], escalated_model=decision.escalated_model,
@@ -2465,6 +2479,10 @@ def run_pr_cycle(
             # `ModelUnavailableAbort` from compliance's dispatch must not
             # skip reverting whatever bugbot's already-completed dispatch
             # left behind.
+            console.report(
+                stage_name or pr_title,
+                f"scan: dispatching cycle {cycle} ({'compliance only, docs-only' if docs_only else 'bugbot+compliance'})",
+            )
             guard_before = worktree_guard.capture(workdir)
             bugbot_result: RoleRunResult | None = None
             compliance_result: RoleRunResult | None = None
@@ -2552,6 +2570,7 @@ def run_pr_cycle(
             )
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":
+                console.report(stage_name or pr_title, f"scan: clean after cycle {cycle}")
                 break
             if decision.action in ("fail", "abort"):
                 # See the review loop's identical branch above: ABORT stays
@@ -2561,6 +2580,7 @@ def run_pr_cycle(
                 reason = decision.reason
                 if decision.action == "abort":
                     reason = _with_guard_detail(reason, guard_result)
+                console.report(stage_name or pr_title, f"scan: {verdict} at cycle {cycle} -- {reason}")
                 return CycleResult(
                     verdict=verdict, stage="scan", reason=reason,
                     review_cycles=review_cycles_used, scan_cycles=cycle, role_results=role_results,
@@ -2574,6 +2594,10 @@ def run_pr_cycle(
             # spawn_fix / spawn_fix_escalated
             finding_files = _finding_files(merged.must_fix)
             pre_fix_head = _head_sha(workdir)
+            console.report(
+                stage_name or pr_title,
+                f"scan cycle {cycle}: {len(merged.must_fix)} MUST_FIX found, dispatching fix",
+            )
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
                 dev_model=models["dev"], escalated_model=decision.escalated_model,

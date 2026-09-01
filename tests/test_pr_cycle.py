@@ -397,6 +397,34 @@ def test_review_cycle_folds_advisory_findings_into_the_dev_fix_prompt(tmp_path, 
     assert "boundary handling is missing" in seen_prompts[0]
 
 
+def test_dev_fix_reports_live_when_a_must_fix_not_fixed_line_has_no_reason(tmp_path, monkeypatch):
+    """The bug this closes: a MUST_FIX `not fixed:` line missing its own
+    `-- <why>` was only ever visible in `cycles-report`'s offline
+    analytics, long after a run finished -- never during the run itself,
+    even though `fix_account.summarize()` already computed `reason_missing`
+    on every dispatch. Surfaced live via `console.report()` now, at zero
+    cost (never gates -- the next review/scan cycle re-verifies the actual
+    code regardless of what dev claimed)."""
+    from reasona import console
+
+    findings = parse_text_contract(MUST_FIX_TEXT).must_fix
+    raw_output_path = tmp_path / "backend-c1.raw.txt"
+    raw_output_path.write_text("- not fixed: src/a.rs\n\nRESULT\nVERDICT: PASS\n")
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=raw_output_path)
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=findings, dev_model=_RESOLVED["dev"],
+        escalated_model=None, rundir=tmp_path / "run", cycle=1, run_role_fn=_fn,
+    )
+
+    assert any("reason_missing" not in msg and "-- <why>" in msg for _, msg in reports)
+
+
 def test_dev_fix_sweep_stays_narrow_when_not_escalated(tmp_path):
     findings = parse_text_contract(MUST_FIX_TEXT).must_fix
     seen_prompts: list[str] = []
@@ -1262,7 +1290,17 @@ def test_role_description_no_longer_instructs_a_task_id_commit_stamp():
     assert "task_id" not in description.lower()
 
 
-# --- B-5: local CI gate ------------------------------------------------------
+def test_role_description_warns_against_rewriting_the_output_file_more_than_once():
+    """Real incident (a peer session, target-repo plan 52 PR 6): a
+    dev fix dispatch wrote its output file three times in one dispatch,
+    revising as it went -- the SECOND write carried a `not fixed: <path>
+    -- <why>` line with a correct, specific reason; the THIRD (final) write
+    recomposed the account from scratch and silently dropped that reason,
+    landing `not fixed: <path>` with none. No prompt or content error, just
+    a later full-file write clobbering what an earlier one had."""
+    description = _build_role_description("do the thing", Path("/tmp/out.txt"))
+    assert "write it once" in description
+    assert "more than once" in description
 
 def _git_repo(tmp_path, *, mark_base=False):
     import subprocess

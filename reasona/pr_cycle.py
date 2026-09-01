@@ -189,7 +189,13 @@ def _build_role_description(prompt: str, raw_output_path: Path, role: str = "rev
         "When you are completely done, write your ENTIRE output above "
         "(the markdown report AND the RESULT block, verbatim, nothing "
         f"added or removed) to the file `{raw_output_path}` as your "
-        "final action, then stop.",
+        "final action, then stop. Compose the complete, final text first, "
+        "THEN write it once -- writing this file more than once risks the "
+        "LAST write silently dropping content only an earlier write had "
+        "(a real incident: a `not fixed:` line's own `-- <why>` survived "
+        "one write and was gone from the next, with no prompt or content "
+        "error involved, just a later write that recomposed the account "
+        "from scratch and forgot it).",
         role_preamble.role_kind(role),
     )
 
@@ -1539,6 +1545,18 @@ def _run_dev_fix(
         )
     except (OSError, ValueError):
         result.fix_account = None
+    # Still never gates (this dispatch already committed, and the NEXT
+    # review/scan cycle re-verifies the actual code regardless of what dev
+    # claimed) -- but a MUST_FIX `not fixed:` line missing its `-- <why>`
+    # used to be visible only in `cycles-report`'s offline analytics, long
+    # after the run finished. Surfaced live here too, at zero cost, so an
+    # operator watching this run sees it the moment it happens.
+    if result.fix_account and result.fix_account.get("reason_missing"):
+        console.report(
+            pr_title,
+            f"dev fix c{cycle}: {result.fix_account['reason_missing']} MUST_FIX "
+            "'not fixed:' line(s) with no '-- <why>' -- account is incomplete, not acted on",
+        )
 
     change_kind = ci_gate.classify_change(workdir, base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]

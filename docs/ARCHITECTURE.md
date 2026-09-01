@@ -5918,3 +5918,41 @@ session's own incident showed exactly this reasoning, checking for `depends_on`/
 conflicts before accepting a widening) -- a hard, code-level cross-branch check would need every
 unit's live worktree state, which is neither available nor reliably fresh across concurrent
 worktrees, and was judged not worth the complexity for now.
+
+## 3.63 A `not fixed:` line lost its own `-- <why>` across a same-dispatch multi-write (GitHub peer report, plan 52 PR 6)
+
+**The incident.** Reported live by a peer session (`target-repo` plan 52 PR 6): an escalated
+dev-fix dispatch's final `backend-c4.raw.txt` carried `- not fixed: crates/target-audit/src/lib.rs` with
+no `-- <why>` -- a MUST_FIX contract violation (`fix_account.py`'s own `require_reason=True` for
+MUST_FIX). The dispatch's own stream-json log showed the SAME output file `Write`-tool'd three times
+within one dispatch: the first write had no reason either, the SECOND had a correct, specific one
+("line 213 targets ... not `should_record`; the truncated note gives no concrete claim ... I could
+verify"), and the THIRD (final) write recomposed the account from scratch and dropped it again.
+Dev's underlying judgment was right (the finding's cited location was stale and unverifiable, a
+legitimate decline) -- the bug was purely a later full-file write clobbering an earlier one's content.
+
+**Two contributing gaps, both closed.**
+
+1. **No live signal.** `fix_account.summarize()` already computes `reason_missing` on every dev-fix
+   dispatch (§3.51) -- but nothing reads it except `cycles-report`'s OFFLINE analytics, long after a
+   run finishes. `_run_dev_fix()` now calls `console.report()` the moment a MUST_FIX `not fixed:`
+   line comes back with no reason, at zero cost and without gating anything (the module's own
+   docstring: "Recorded, never acted on... a builder's own report of its work is worth logging and
+   not worth trusting" -- this is still true; the account is not more trustworthy for being reported
+   live, only more VISIBLE while a run is still in progress).
+
+2. **No warning against the actual root cause.** `_build_role_description()` -- the single point
+   every role dispatch's prompt passes through -- told a role to write its output "as your final
+   action, then stop," but never said the file should be written EXACTLY once. A role composing its
+   account iteratively (writing a draft, revising, writing again) has no signal that a later write
+   can silently drop content only an earlier one had. The instruction now says so explicitly, with
+   this exact incident as the example.
+
+**Why not a re-verification gate instead.** The peer session's own first proposal was a shape-only
+parser gate (no LLM call, same pattern as `cycle_gate.py`'s/`squash.guard()`'s existing shape checks)
+that would force an extra cycle whenever `reason_missing > 0`. Not adopted: `fix_account`'s findings
+are never what decides convergence -- the NEXT review/scan cycle re-inspects the actual code
+independently regardless of what dev's account says, so a missing reason costs nothing but audit-trail
+quality, and spending a whole fix cycle to recover a lost STRING would burn real budget (§3.53's own
+incident) on a problem the live console warning + the sharper instruction already address at the root,
+for free.

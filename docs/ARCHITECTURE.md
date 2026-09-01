@@ -6332,8 +6332,34 @@ build its arguments directly rather than through `pr_cycle.run_role()`) and writ
 JSON fields. Both live callers -- `pr_cycle.py`'s `_log()` helper (review/scan/dev-fix dispatches) and
 `final_phase.py`'s own `run_final_audit()` call -- now pass them through.
 
-**Left out of scope.** `final_phase.py`'s `_run_dev_fix()` calls (sync's conflict-fix, `final_audit`'s
-own fix loop, `ship_gate`'s fix loop) are never logged to `cycles_log` at all -- a PRE-EXISTING gap, not
-one this change introduces or was asked to close; only their raw per-dispatch log files exist today.
-Widening `cycles_log` coverage to those call sites is a separate, larger change than "make the fields
-that already get logged carry the fields they should have."
+**Left out of scope at the time.** `final_phase.py`'s `_run_dev_fix()`-family calls (sync's
+conflict-fix, `final_audit`'s own fix loop, `ship_gate`'s fix loop) were never logged to `cycles_log` at
+all -- a PRE-EXISTING gap, not one this change introduced; only their raw per-dispatch log files existed.
+Closed immediately after, in §3.74.
+
+## 3.74 The final phase's own fix dispatches now reach `cycles_log` too
+
+**Asked directly**, right after §3.73 named this as a pre-existing gap rather than closing it: make
+`_run_dev_fix()`-family calls inside `final_phase.py` log to `cycles_log` "동일하게" -- the same way
+`pr_cycle.py`'s review/scan loops already do for their own fix dispatches, now that the fields to carry
+(`returncode`/`duration_seconds`/`timed_out`) exist.
+
+**Three call sites, three gaps.** `run_sync_cycle()`'s conflict-fix and CI-fix dispatches, `run_final_
+audit()`'s `_run_dev_fix()` call, and `run_ship_cycle()`'s `_run_ship_fix()` call each dispatched and
+moved on -- `dispatches.append(...)`, nothing more. `run_final_audit()`'s OWN compliance dispatch (the
+audit itself) was already logged (§3.69); only the FIX it triggers was not. `run_ship_cycle()` never
+logged anything at all.
+
+**The fix.** `run_sync_cycle()` gains a `stage_name: str | None = None` parameter -- omitted, this
+function behaves exactly as before (no `cycles_log` write, matching every test call site that does not
+care); given (both production callers, `run_final_phase()`'s round loop and `run_final_stage()`'s
+pre-ship sync, already have their own `stage_name` in scope to pass through), both its conflict-fix and
+CI-fix dispatches are recorded with `stage="sync"`. `run_final_audit()`'s fix dispatch is recorded with
+`stage="final"` (it already had `stage_name` as a required parameter). `run_ship_cycle()`'s fix dispatch
+is recorded with `stage="ship"`. All three log `model=models["dev"].model` regardless of escalation --
+the same convention `pr_cycle.py`'s own `_log()` helper already uses for review/scan's fix dispatches
+(the `role` field, `"backend"` vs `"backend-escalated"`, already distinguishes escalation; `cycles_log`
+was never meant to re-resolve which model an escalated cycle actually used).
+
+Three regression tests (one per call site) confirm a fix dispatch now reaches `cycles_log.read_records()`
+under the right `stage`, verified absent without their own fix first.

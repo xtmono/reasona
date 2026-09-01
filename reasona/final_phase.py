@@ -309,8 +309,18 @@ def run_sync_cycle(
     resolve_models_fn=None,
     plan_name: str | None = None,
     label: str = "sync",
+    stage_name: str | None = None,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
+
+    `stage_name`, when given, is threaded into `cycles_log.record_dispatch()`
+    for this call's own conflict-fix/CI-fix dispatches -- omitted (`None`),
+    those dispatches are simply never recorded to `cycles_log` at all
+    (a real, pre-existing gap this closes: `_run_dev_fix()`'s own dispatches
+    inside `run_final_audit()`/`run_ship_cycle()` already got logged, but
+    this function's never did). Every production caller (`run_final_phase()`'s
+    round loop, `run_final_stage()`'s pre-ship sync) already has its own
+    `stage_name` in scope to pass through.
 
     `label`, when the caller gives a scope-specific one (e.g. `"sync-r2"`
     for `run_final_phase()`'s round 2), prefixes the conflict-fix/CI-fix
@@ -401,6 +411,16 @@ def run_sync_cycle(
             label=f"{label}-conflict",
         )
         dispatches.append(fix_result)
+        if stage_name:
+            cycles_log.record_dispatch(
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                stage="sync", cycle=cycle,
+                role=fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                result=fix_result.review_result, error_detail=fix_result.error_detail,
+                session_id=fix_result.session_id or None,
+                returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
+                timed_out=fix_result.timed_out,
+            )
         changed = True
         if fix_result.raw_output_path.is_file():
             kind = parse_conflict_kind(fix_result.raw_output_path.read_text(encoding="utf-8"))
@@ -442,6 +462,16 @@ def run_sync_cycle(
                 label=f"{label}-ci",
             )
             dispatches.append(ci_fix_result)
+            if stage_name:
+                cycles_log.record_dispatch(
+                    workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                    stage="sync", cycle=cycle,
+                    role=ci_fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                    result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
+                    session_id=ci_fix_result.session_id or None,
+                    returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
+                    timed_out=ci_fix_result.timed_out,
+                )
             console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
             ci_ok, ci_tail = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
@@ -1076,6 +1106,15 @@ def run_final_audit(
             label_suffix=f"final-r{round_num}",
         )
         dispatches.append(fix)
+        cycles_log.record_dispatch(
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="final", cycle=cycle,
+            role=fix.role, model=models["dev"].model, adapter=models["dev"].adapter,
+            result=fix.review_result, error_detail=fix.error_detail,
+            session_id=fix.session_id or None, fix_account=fix.fix_account,
+            returncode=fix.returncode, duration_seconds=fix.duration_seconds,
+            timed_out=fix.timed_out,
+        )
 
 
 # --- ship_gate: bounded dev-fix loop for a failing acceptance criterion ----
@@ -1183,11 +1222,21 @@ def run_ship_cycle(
             stage_name,
             f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle}",
         )
-        dispatches.append(_run_ship_fix(
+        ship_fix_result = _run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=f"ship-fix-r{round_num}",
-        ))
+        )
+        dispatches.append(ship_fix_result)
+        cycles_log.record_dispatch(
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="ship", cycle=cycle,
+            role=ship_fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
+            result=ship_fix_result.review_result, error_detail=ship_fix_result.error_detail,
+            session_id=ship_fix_result.session_id or None,
+            returncode=ship_fix_result.returncode, duration_seconds=ship_fix_result.duration_seconds,
+            timed_out=ship_fix_result.timed_out,
+        )
         changed = True
 
 
@@ -1294,7 +1343,7 @@ def run_final_phase(
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=models, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-            plan_name=plan_name, label=f"sync-r{round_}",
+            plan_name=plan_name, label=f"sync-r{round_}", stage_name=stage_name,
         )
         dispatches.extend(sync_dispatches)
         if sync_status == "stopped":
@@ -1538,7 +1587,7 @@ def run_final_stage(
     pre_status, pre_reason, dispatches, pre_changed, pre_substantive = run_sync_cycle(
         workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
         budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-        label="sync-preship",
+        label="sync-preship", stage_name=stage_name,
     )
     if pre_status != "ok":
         return _blocked(pre_reason, role_results=dispatches)

@@ -259,6 +259,31 @@ def test_audit_findings_spend_the_final_stage_budget(tmp_path, rust_dev_prompts)
     assert budget.final_cycles > 0
 
 
+def test_final_audit_logs_its_dev_fix_dispatch_to_cycles_log(tmp_path, rust_dev_prompts):
+    """The pre-existing gap this closes: only the audit's OWN compliance
+    dispatch was ever recorded to `cycles_log` -- the `_run_dev_fix()`
+    dispatch it triggers on a MUST_FIX never was, unlike review/scan's
+    identical fix dispatches (already logged via `pr_cycle.py`'s own
+    `_log()`)."""
+    from reasona import cycles_log
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    rows = cycles_log.read_records(tmp_path)
+    assert any(r["stage"] == "final" and r.get("role", "").startswith("backend") for r in rows)
+
+
 def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` -- the driver's own
     progress channel -- carried nothing for `final_audit`'s own cycle loop,
@@ -768,6 +793,34 @@ def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_pat
     assert decision.passed and seen_labels == ["ship-fix-r2"]
     msgs = [m for stage, m in reports if stage == "pr-1"]
     assert any("evaluating acceptance criteria" in m for m in msgs)
+
+
+def test_run_ship_cycle_logs_its_fix_dispatch_to_cycles_log(tmp_path):
+    """The pre-existing gap this closes: `_run_ship_fix()`'s dispatch was
+    never recorded to `cycles_log` at all -- only its raw per-dispatch log
+    file existed, unlike review/scan's identical fix dispatches."""
+    from reasona import cycles_log
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+        return _ship_fn(passed=flaky_ship_gate.calls > 0, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
+    flaky_ship_gate.calls = 0
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        flaky_ship_gate.calls += 1
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn,
+    )
+    rows = cycles_log.read_records(tmp_path)
+    assert any(r["stage"] == "ship" and r.get("role", "").startswith("backend") for r in rows)
 
 
 def test_run_ship_cycle_stops_before_its_own_fix_dispatch_when_a_stop_is_pending(tmp_path):
@@ -1530,6 +1583,32 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     assert budget.sync_cycles == 1
     assert len(dispatches) == 1
     assert (work / "a.txt").read_text() == "resolved\n"
+
+
+def test_sync_cycle_logs_its_conflict_fix_to_cycles_log_when_given_a_stage_name(tmp_path):
+    """The pre-existing gap this closes: `_run_dev_fix()`'s own dispatches
+    inside `run_final_audit()`/`run_ship_cycle()` were already recorded to
+    `cycles_log`, but `run_sync_cycle()`'s conflict-fix never was -- only
+    its raw per-dispatch log file existed. `stage_name`, when given,
+    records this call's own fix dispatches the same way."""
+    from reasona import cycles_log
+
+    work = _repo_with_conflicting_origin(tmp_path)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve, stage_name="pr-1",
+    )
+    rows = cycles_log.read_records(work)
+    assert any(r["stage"] == "sync" and r["stage_name"] == "pr-1" for r in rows)
 
 
 def test_sync_cycle_labels_its_conflict_fix_by_the_callers_own_scope(tmp_path):

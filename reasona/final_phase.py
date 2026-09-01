@@ -973,6 +973,8 @@ def run_final_audit(
             role="final_audit", model=audit_model.model,
             adapter=audit_model.adapter, result=result.review_result,
             error_detail=result.error_detail,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            timed_out=result.timed_out,
         )
         # Every cycle -- see `RecurrenceTracker.record_cycle`. The audit is a
         # single role, so it has no cross-reviewer convergence signal, and it

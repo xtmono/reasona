@@ -385,10 +385,23 @@ class DispatchResult:
     a `DispatchResult` directly in tests (outside this module's own) keep
     working unchanged -- this PR adds no call site of its own, per its own
     rollback note.
+
+    `duration_seconds` (real `time.monotonic()` elapsed around the `run()`
+    call, not the child's own self-reported `duration_ms` from inside its
+    stream-json -- that number is unavailable for a killed/empty dispatch,
+    and is a different clock's measurement of a different span) and
+    `timed_out` (this module's own `rc == 124` classification, computed
+    once here rather than left for every caller to re-derive) exist so a
+    dispatch's actual timing survives past this function's return, into
+    `RoleRunResult` and `cycles_log.record_dispatch()`'s durable record --
+    see `docs/ARCHITECTURE.md` §3.72/§3.73 for the incident neither of
+    these existed to answer.
     """
 
     returncode: int
     stderr_tail: str
+    duration_seconds: float = 0.0
+    timed_out: bool = False
     classification: DispatchClassification | None = None
 
     @property
@@ -602,6 +615,7 @@ def run_role(
         new_session=new_session,
     )
 
+    dispatch_started_at = time.monotonic()
     rc = run(
         cmd,
         cwd=str(workdir),
@@ -611,7 +625,9 @@ def run_role(
         merge_logs=provider.exec_spec.merge_logs,
         env=env_mod.filtered_env(),
     )
-    if rc == 124:
+    duration_seconds = time.monotonic() - dispatch_started_at
+    timed_out = rc == 124
+    if timed_out:
         # Distinct from an ordinary nonzero-exit dispatch, which reads
         # identically otherwise (`error_detail`'s own `dispatch exit=124`
         # requires knowing 124 is this module's own timeout convention, by
@@ -632,6 +648,7 @@ def run_role(
         return DispatchResult(
             returncode=1,
             stderr_tail=f"no output at {log_path.name}: dispatch produced no log file",
+            duration_seconds=duration_seconds, timed_out=timed_out,
             classification=DispatchClassification(_empty_kind(count), consecutive_empty=count),
         )
 
@@ -641,7 +658,10 @@ def run_role(
     log_text = log_path.read_text(encoding="utf-8", errors="replace")
     classification = _classify_log_text(log_text, tracker_key=key, adapter=model.adapter, tracker=tracker)
     tail = log_text.strip()[-400:]
-    return DispatchResult(returncode=rc, stderr_tail=tail, classification=classification)
+    return DispatchResult(
+        returncode=rc, stderr_tail=tail, duration_seconds=duration_seconds, timed_out=timed_out,
+        classification=classification,
+    )
 
 
 def run_role_with_retry(

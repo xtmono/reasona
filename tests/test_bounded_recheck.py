@@ -563,6 +563,33 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     assert r.error_detail is None
 
 
+def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_path, monkeypatch):
+    """`DispatchResult.returncode`/`.duration_seconds`/`.timed_out` used to
+    stop at this function's own boundary -- only `error_detail`'s free
+    text carried the exit code onward, and duration/timed_out were not
+    carried anywhere at all. `cycles_log.record_dispatch()` needs these as
+    queryable fields, not text a reader has to already know how to parse."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+        _fake_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(
+            returncode=124, stderr_tail="", duration_seconds=3600.0, timed_out=True,
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
+    monkeypatch.chdir(tmp_path)
+
+    r = pc.run_role(
+        workdir=Path("."), role="dev", title="t", prompt="p",
+        model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
+    )
+    assert r.returncode == 124
+    assert r.duration_seconds == 3600.0
+    assert r.timed_out is True
+
+
 # --- worktree guard moved to STEP scope (PR 10) -----------------------------
 # PR 8 had `pr_cycle.run_role()` capture/enforce `worktree_guard` itself,
 # around every single dispatch; PR 10 moves that pair to the CALLER, once

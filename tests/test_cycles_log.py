@@ -60,6 +60,34 @@ def test_dispatch_row_carries_disposition_basis_per_finding(tmp_path):
     assert by_path["src/b.rs"] == "severity_mapped"
 
 
+def test_dispatch_row_carries_returncode_duration_and_timed_out(tmp_path):
+    """These used to be buried inside `error_detail`'s free text
+    (`"dispatch exit=124 ..."`), which requires knowing 124 is this
+    project's own timeout convention, by hand, to mean anything -- not a
+    queryable field a later measurement pass could group or filter on."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
+        role="reviewer", model="opus", adapter="claude", result=_result(),
+        returncode=124, duration_seconds=3600.5, timed_out=True,
+    )
+    row = cycles_log.read_records(tmp_path)[0]
+    assert row["returncode"] == 124
+    assert row["duration_seconds"] == 3600.5
+    assert row["timed_out"] is True
+
+
+def test_dispatch_row_defaults_returncode_and_timed_out_when_omitted(tmp_path):
+    """A caller with no `RoleRunResult` to read them from (every
+    pre-existing test call site) must keep working unchanged."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
+        role="reviewer", model="opus", adapter="claude", result=_result(),
+    )
+    row = cycles_log.read_records(tmp_path)[0]
+    assert row["returncode"] is None
+    assert row["timed_out"] is False
+
+
 def test_record_dispatch_writes_to_log_workdir_not_workdir(tmp_path):
     """The incident this closes: a PR unit's own worktree gets deleted
     outright by `worktree.remove_unit_worktree()` on a successful merge --

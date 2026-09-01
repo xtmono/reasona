@@ -133,8 +133,21 @@ def record_dispatch(
     error_detail: str | None = None,
     session_id: str | None = None,
     fix_account: dict | None = None,
+    returncode: int | None = None,
+    duration_seconds: float | None = None,
+    timed_out: bool = False,
 ) -> None:
     """Append one role dispatch's outcome. Never raises.
+
+    `returncode`/`duration_seconds`/`timed_out` are the underlying
+    `agent_dispatch.DispatchResult`'s own return, carried here as queryable
+    fields rather than left buried inside `error_detail`'s free text
+    (`"dispatch exit=124 ..."`, which requires knowing 124 is this
+    project's own timeout convention, by hand, to mean anything). All
+    three default to `None`/`False` for a caller with no `RoleRunResult` to
+    read them from at all -- every pre-existing test call site that builds
+    `record_dispatch()`'s arguments directly rather than through
+    `pr_cycle.run_role()`'s own dispatch-collecting paths.
 
     `session_id` (`docs/plans/01-2-session-reuse.md` PR 5), when the
     dispatch resumed or created a session, is recorded next to `model` --
@@ -210,6 +223,9 @@ def record_dispatch(
             # worth trusting.
             "fix_account": fix_account,
             "findings": _finding_rows(result),
+            "returncode": returncode,
+            "duration_seconds": duration_seconds,
+            "timed_out": timed_out,
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

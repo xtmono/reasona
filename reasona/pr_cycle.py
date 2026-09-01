@@ -124,6 +124,18 @@ class RoleRunResult:
     # teardown removes (`cycles_log.record_dispatch()`'s own
     # `workdir`/`log_workdir` note).
     fix_account: dict | None = None
+    # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
+    # `.timed_out` -- the actual subprocess return, carried through so
+    # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
+    # field rather than leaving it buried inside `error_detail`'s free text
+    # (`"dispatch exit=124 ..."`, which requires knowing 124 is this
+    # project's own timeout convention to mean anything). `None`/`0.0`/
+    # `False` for the `provider is None` file-wait fallback path in
+    # `run_role()` below, which never sees a `DispatchResult` at all -- see
+    # `docs/ARCHITECTURE.md` §3.73 for the incident this closes.
+    returncode: int | None = None
+    duration_seconds: float = 0.0
+    timed_out: bool = False
 
 
 class ModelUnavailableAbort(Exception):
@@ -306,6 +318,8 @@ def _collect_stdout_result(
             review_result=ReviewResult(role_status=status),
             raw_output_path=raw_output_path, error_detail=detail,
             session_id=session_id,
+            returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+            timed_out=dispatch.timed_out,
         )
 
     if not log_path.is_file():
@@ -337,6 +351,8 @@ def _collect_stdout_result(
         role=file_key, cycle=cycle,
         review_result=parse_ocr_result(payload), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
+        returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+        timed_out=dispatch.timed_out,
     )
 
 
@@ -363,6 +379,8 @@ def _collect_extracted_text_result(
             review_result=ReviewResult(role_status=status),
             raw_output_path=raw_output_path, error_detail=detail,
             session_id=session_id,
+            returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+            timed_out=dispatch.timed_out,
         )
 
     if not log_path.is_file():
@@ -396,6 +414,8 @@ def _collect_extracted_text_result(
         role=file_key, cycle=cycle,
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
+        returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+        timed_out=dispatch.timed_out,
     )
 
 
@@ -808,6 +828,8 @@ def run_role(
                 review_result=ReviewResult(role_status=RoleStatus.ERROR),
                 raw_output_path=raw_output_path,
                 error_detail=reason, session_id=session_id,
+                returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+                timed_out=dispatch.timed_out,
             ),
             reason=reason, model=model,
         )
@@ -869,6 +891,8 @@ def run_role(
                 f"stderr={dispatch.stderr_tail[:200]!r}"
             ),
             session_id=session_id,
+            returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+            timed_out=dispatch.timed_out,
         )
 
     text = raw_output_path.read_text(encoding="utf-8")
@@ -890,6 +914,8 @@ def run_role(
         role=file_key, cycle=cycle,
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
+        returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+        timed_out=dispatch.timed_out,
     )
 
 
@@ -2029,6 +2055,8 @@ def run_pr_cycle(
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             fix_account=result.fix_account,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            timed_out=result.timed_out,
         )
 
     def _log_decision(stage: str, cycle: int, decision) -> None:

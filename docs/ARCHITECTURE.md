@@ -6307,3 +6307,33 @@ each, verified absent without its own fix first.
 **What this does not answer.** The user's own dev-fix-timeout-loop hypothesis for PR-6 specifically
 remains unconfirmed -- that incident's own logs were already overwritten (§3.70) before this fix existed
 to mark them. Only a FUTURE recurrence can be diagnosed with it.
+
+## 3.73 A dispatch's own return (exit code, duration, timed out) now persists structurally
+
+**Asked directly**, after §3.72: "각 에이전트 도구등 외부 호출시 리턴 결과를 저장하는게 좋겟다" -- save
+the return of each external dispatch, not just narrate it live. `cycles_log.record_dispatch()`
+(`.reasona/log/dev/<plan>/pr-N/cycles.jsonl`, kept forever, the durable substrate every forensic read in
+this dogfooding session has reached for) already recorded `error_detail`, but only as FREE TEXT --
+`"dispatch exit=124 despite producing output; stderr=..."` -- never as a field a later measurement pass
+could group or filter on without re-parsing that string and knowing 124 means timeout by convention.
+
+**The fix.** `agent_dispatch.DispatchResult` gains `duration_seconds` (real `time.monotonic()` elapsed
+around the `run()` call -- a DIFFERENT measurement than the child's own self-reported `duration_ms`
+inside its stream-json, which does not exist for a killed or empty dispatch) and `timed_out` (this
+module's own `rc == 124` classification, computed once in `run_role()` rather than left for every
+caller to re-derive from the raw code). `pr_cycle.RoleRunResult` gains the same three fields
+(`returncode`/`duration_seconds`/`timed_out`), set at every point a `DispatchResult` becomes a
+`RoleRunResult` -- both text-extraction paths (`_collect_stdout_result()`/`_collect_extracted_text_
+result()`), the `ModelUnavailableAbort` path, and the `provider is None` test-double file-wait fallback
+(which, checked directly, DOES still see a real `DispatchResult` -- only the extraction METHOD differs
+for that path, not whether one exists). `cycles_log.record_dispatch()` takes the same three as new
+optional parameters (defaulting to `None`/`False` for the many existing call sites, mostly tests, that
+build its arguments directly rather than through `pr_cycle.run_role()`) and writes them as their own
+JSON fields. Both live callers -- `pr_cycle.py`'s `_log()` helper (review/scan/dev-fix dispatches) and
+`final_phase.py`'s own `run_final_audit()` call -- now pass them through.
+
+**Left out of scope.** `final_phase.py`'s `_run_dev_fix()` calls (sync's conflict-fix, `final_audit`'s
+own fix loop, `ship_gate`'s fix loop) are never logged to `cycles_log` at all -- a PRE-EXISTING gap, not
+one this change introduces or was asked to close; only their raw per-dispatch log files exist today.
+Widening `cycles_log` coverage to those call sites is a separate, larger change than "make the fields
+that already get logged carry the fields they should have."

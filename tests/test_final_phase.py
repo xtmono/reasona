@@ -291,6 +291,44 @@ def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, mo
     assert any("clean after cycle 2" in m for m in msgs)
 
 
+def test_final_audit_labels_its_own_dispatch_by_round_and_marks_it(tmp_path, rust_dev_prompts):
+    """The bug this closes: a forensic read of a real 8-hour ship stage
+    found `compliance-c1.log`'s content was from a LATER round -- the
+    SCAN stage's own bare `role="compliance"` dispatch and `run_final_
+    audit()`'s own (cycle numbers reset every round) both write
+    `compliance-c{cycle}.log` with no distinguishing label, so a later
+    round's cycle 1 silently overwrote the round that actually triggered
+    the fix, and that evidence was unrecoverable. The label must carry
+    `round_num`, and only the compliance dispatch itself -- never the
+    `_run_dev_fix()` fix dispatch this same call also makes -- gets
+    `is_final_audit = True`."""
+    seen_labels: list[tuple[str, str | None]] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        seen_labels.append((role, label))
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, _, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+        round_num=3,
+    )
+    assert passed is True
+    assert ("compliance", "final-audit-r3") in seen_labels
+    assert any(role == "backend" and label == "backend-final-r3" for role, label in seen_labels)
+
+    audit_dispatches = [d for d in dispatches if d.is_final_audit]
+    fix_dispatches = [d for d in dispatches if not d.is_final_audit]
+    assert len(audit_dispatches) == 2  # cycle 1 (MUST_FIX) + cycle 2 (clean)
+    assert len(fix_dispatches) == 1
+
+
 def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
     tmp_path, rust_dev_prompts,
 ):
@@ -693,6 +731,43 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     )
     assert decision.passed and changed is True
     assert len(dispatches) == 1 and budget.ship_cycles == 1
+
+
+def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_path, monkeypatch):
+    """Collision this closes: `_run_ship_fix()` used to dispatch under the
+    bare `role="backend"`, no label -- colliding with sync's conflict-fix
+    and `final_audit`'s own fix under the same `backend-c{cycle}.log`
+    whenever their independent `cycle` counters coincided. Also verifies
+    the acceptance-check itself -- otherwise invisible, a plain blocking
+    subprocess call with no dispatch log of its own -- now reports via
+    `console.report()` before each attempt (the real incident: a multi-hour
+    gap in every dispatch log with nothing to show it was `ship_gate`, not
+    a stuck process, blocking that whole time)."""
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    seen_labels: list[str | None] = []
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+        return _ship_fn(passed=len(seen_labels) > 0, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        seen_labels.append(label)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    decision, changed, dispatches = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn, round_num=2,
+    )
+    assert decision.passed and seen_labels == ["ship-fix-r2"]
+    msgs = [m for stage, m in reports if stage == "pr-1"]
+    assert any("evaluating acceptance criteria" in m for m in msgs)
 
 
 def test_run_ship_cycle_stops_before_its_own_fix_dispatch_when_a_stop_is_pending(tmp_path):
@@ -1455,6 +1530,33 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     assert budget.sync_cycles == 1
     assert len(dispatches) == 1
     assert (work / "a.txt").read_text() == "resolved\n"
+
+
+def test_sync_cycle_labels_its_conflict_fix_by_the_callers_own_scope(tmp_path):
+    """Collision this closes: `_run_conflict_fix()` used to dispatch under
+    the bare `role="backend"`, no label -- colliding with `final_audit`'s
+    own fix and `ship_gate`'s own fix under the same `backend-c{cycle}.log`
+    whenever their independent `cycle` counters coincided. The default
+    label (`"sync"`) is unchanged for a caller that omits it; a caller
+    that gives one (e.g. `run_final_phase()`'s round-scoped `"sync-r2"`)
+    gets it as the filename prefix instead."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    seen_labels: list[str | None] = []
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        seen_labels.append(label)
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve, label="sync-r2",
+    )
+    assert seen_labels == ["sync-r2-conflict"]
 
 
 def test_parse_conflict_kind_mechanical():

@@ -6178,3 +6178,65 @@ stuck loop; cross-crate regressions `ci.fast`'s current whole-workspace run woul
 neither has a clearly-right default yet. Observability was the one everyone actually needed first --
 `52-dev`'s own framing: "실제 결함 때문이든 다른 이유든, 사용자 입장에서 '몇 시간 동안 아무 신호 없음'이
 가장 큰 불안 요인이었다."
+
+## 3.70 The 8-hour ship stage's own evidence had been destroyed by a filename collision
+
+**Follow-up to §3.69.** `52-dev`'s forensic read of a real 8-hour ship stage (target-repo
+plan 52 PR 6, the same incident §3.69 responds to) initially concluded `compliance-c2.log`'s own
+dispatch took 7h48m to produce its first byte -- prompt.txt written at 08:46:26 UTC, the log's own
+first `stream-json` event at 16:34:44 UTC, everything after that normal-speed (`duration_ms` 22.3
+minutes). Several hypotheses were checked and rejected in turn (macOS sleep -- ruled out, the operator
+was actively using the machine remotely; `--job` thread contention -- ruled out, no other PR unit had
+any file activity in that window; a container/VM pausing independently of the host -- ruled out, `uname`
+confirmed bare macOS with `launchd` as PID 1) before the operator directed a DIRECT read of the actual
+`~/repository/target-repo` logs rather than continuing to relay hypotheses through a peer
+session.
+
+**What the direct read found.** The real `timestamp` fields INSIDE `compliance-c1.log`/`-c2.log`/
+`-c3.log`'s own JSON events tell a different story than their file mtimes: `c2` ran 16:34-16:56 (normal),
+`c3` ran 17:08-17:12 (normal), and `c1` -- the file everyone assumed was the FIRST cycle -- actually ran
+17:26-17:36, the LATEST of the three. The reason: `pr_cycle.py`'s SCAN-stage compliance dispatch and
+`final_phase.py`'s `final_audit` compliance dispatch both used `role="compliance"` with no distinguishing
+label, so both write `compliance-c{cycle}.log` -- and `run_final_audit()`'s own `cycle` counter resets to
+1 on every ROUND, so a later round's cycle 1 silently overwrites an earlier round's. The genuine cycle-1
+audit that actually triggered `backend-c1`'s fix was never recoverable -- its own log had already been
+overwritten by a subsequent round before anyone looked. `gh pr checks`/`gh run list` against the real PR
+Independently ruled out a slow-CI-wait explanation too: CI ran twice, both times in under 8
+minutes, nothing pending in between.
+
+**The same collision, three more places.** `role="backend"`, also unlabeled, is shared by THREE
+independent fix dispatchers: `_run_conflict_fix()` (sync), `_run_dev_fix()`'s own call inside
+`run_final_audit()`'s fix loop, and `_run_ship_fix()` (`ship_gate`) -- each with its own `cycle` counter
+starting at 1, so any two of them landing on the same cycle number overwrite each other's
+`backend-c{cycle}.log` too. The true dispatch history of an incident like this one is, in general,
+unrecoverable after the fact without a fix -- not just inconvenient to read.
+
+**The fix.** Every one of these four dispatchers now takes a scope-specific label, threaded from the
+caller that actually knows which stage/round it is:
+- `run_final_audit()` takes `round_num`, labels its own compliance dispatch `final-audit-r{round_num}`,
+  and passes `label_suffix=f"final-r{round_num}"` into its `_run_dev_fix()` call
+  (`backend-final-r{round_num}`/`backend-escalated-final-r{round_num}`).
+- `run_sync_cycle()` takes `label` (default `"sync"`, unchanged for a caller that never distinguishes
+  scope), prefixing its own conflict-fix/CI-fix dispatches (`{label}-conflict`/`{label}-ci`).
+  `run_final_stage()`'s pre-ship sync passes `"sync-preship"`; `run_final_phase()`'s round loop passes
+  `f"sync-r{round_}"`.
+- `run_ship_cycle()` takes `round_num`, labels its fix dispatches `ship-fix-r{round_num}`.
+
+`_run_dev_fix()`'s own docstring already explained why `escalated_model is not None` needs a distinct
+label from the plain case (a shared `DispatchTracker` streak key would misattribute an escalated
+model's failure to whichever ran second) -- `label_suffix` is appended to BOTH forms identically, so
+that distinction survives unchanged; only a caller that opts in by passing it gets the extra scoping.
+
+**Why `RoleRunResult.is_final_audit`, not `.role` matching, identifies the audit dispatch.**
+`_round_final_audit_keys()` (the recurring-MUST_FIX-key-across-rounds check, §3.14 onward) and
+`run_final_stage()`'s own `TailResult.final_audit` picker both used to match `dispatch.role ==
+"compliance"` to find `final_audit`'s own dispatch among a round's mixed list. Once that dispatch
+carries a round-scoped LABEL, `RoleRunResult.role` becomes that label (`pr_cycle.run_role()`'s `file_key
+= label or role`) in production -- but several existing unit tests' hand-rolled `run_role_fn` doubles
+build `RoleRunResult(role=role, ...)` directly from the bare `role` KWARG, never replicating that
+`file_key` substitution. Matching on `.role` would therefore have silently broken in every one of those
+tests while continuing to work in production -- exactly the kind of test/production divergence that
+should never be papered over by chasing test failures with more test-specific logic. `run_final_audit()`
+instead sets a new `RoleRunResult.is_final_audit = True` directly on its own dispatch (mirroring how
+`guard_tripped` is already set the same way, in the same place) -- immune to whether a caller's stub
+replicates `file_key` logic, and unambiguous regardless of what `.role`/label happens to say.

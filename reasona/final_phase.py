@@ -259,10 +259,10 @@ def _build_conflict_fix_prompt(base: str, conflicted_files: list[str]) -> str:
 
 def _run_conflict_fix(
     *, workdir: Path, pr_title: str, base: str, conflicted_files: list[str],
-    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn,
+    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
 ) -> RoleRunResult:
     return run_role_fn(
-        workdir=workdir, role="backend",
+        workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- resolve merge conflict c{cycle}",
         prompt=_build_conflict_fix_prompt(base, conflicted_files),
         model=dev_model, rundir=rundir, cycle=cycle, files=conflicted_files,
@@ -286,10 +286,10 @@ def _build_sync_ci_fix_prompt(ci_tail: str) -> str:
 
 def _run_sync_ci_fix(
     *, workdir: Path, pr_title: str, ci_tail: str,
-    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn,
+    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
 ) -> RoleRunResult:
     return run_role_fn(
-        workdir=workdir, role="backend",
+        workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- fix sync CI failure c{cycle}",
         prompt=_build_sync_ci_fix_prompt(ci_tail),
         model=dev_model, rundir=rundir, cycle=cycle,
@@ -308,8 +308,18 @@ def run_sync_cycle(
     run_role_fn=run_role,
     resolve_models_fn=None,
     plan_name: str | None = None,
+    label: str = "sync",
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
+
+    `label`, when the caller gives a scope-specific one (e.g. `"sync-r2"`
+    for `run_final_phase()`'s round 2), prefixes the conflict-fix/CI-fix
+    dispatch filenames (`{label}-conflict-c{cycle}.log`/`{label}-ci-c{cycle}
+    .log`) so two calls to this function -- the pre-ship sync in `run_
+    final_stage()` and each round's own sync inside `run_final_phase()` --
+    never overwrite each other's dispatch logs even when their own `cycle`
+    counters coincide. Defaults to the bare `"sync"` -- unchanged behavior
+    for a caller that never distinguishes scope.
 
     `repo_workdir`, when given, is the top-level target repo -- used only
     for the post-fix `ci: fast:` command lookup below, same reasoning as
@@ -388,6 +398,7 @@ def run_sync_cycle(
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+            label=f"{label}-conflict",
         )
         dispatches.append(fix_result)
         changed = True
@@ -427,6 +438,7 @@ def run_sync_cycle(
             ci_fix_result = _run_sync_ci_fix(
                 workdir=workdir, pr_title=pr_title, ci_tail=ci_tail,
                 dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                label=f"{label}-ci",
             )
             dispatches.append(ci_fix_result)
             ci_ok, ci_tail = ci_gate.run_fast(
@@ -781,8 +793,22 @@ def run_final_audit(
     run_role_fn=run_role,
     resolve_models_fn=None,
     plan_name: str | None = None,
+    round_num: int = 1,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
+
+    `round_num`, from the caller's own `run_final_phase()` round counter,
+    labels this call's dispatches `final-audit-r{round_num}` instead of the
+    bare `role="compliance"`/`"backend"` -- both otherwise collide with the
+    SCAN stage's own `compliance` dispatch (`pr_cycle.py`, `role=
+    "compliance"`, no label) AND, since THIS function's own `cycle` resets
+    to 1 on every call, with an EARLIER round's `run_final_audit()` call.
+    Real incident: a peer session's forensic read of `compliance-c1.log`/
+    `compliance-c2.log`/`compliance-c3.log` after an 8-hour ship stage
+    turned out to be reading whichever round happened to write each
+    filename LAST -- the round-1 cycle-1 audit that actually triggered the
+    first fix was silently overwritten by a later round's own cycle 1, and
+    was unrecoverable. See `docs/ARCHITECTURE.md` for the fuller incident.
 
     Dispatched as the `compliance` role rather than `final_audit`: the audit's
     prompt is what makes it an audit, and the former framework's role whitelist plus its
@@ -926,7 +952,7 @@ def run_final_audit(
         result = None
         try:
             result = run_role_fn(
-                workdir=workdir, role="compliance",
+                workdir=workdir, role="compliance", label=f"final-audit-r{round_num}",
                 title=f"{pr_title} -- final audit c{cycle}",
                 prompt=cycle_prompt, model=audit_model, rundir=rundir, cycle=cycle,
                 session_id=audit_session_id, new_session=is_new_session_this_cycle,
@@ -937,6 +963,7 @@ def run_final_audit(
                 result.review_result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
                 result.error_detail = guard_result.detail
                 result.guard_tripped = True
+        result.is_final_audit = True
         dispatches.append(result)
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1042,6 +1069,7 @@ def run_final_audit(
             ci_doc_command=ci_doc_command, ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base,
             recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
             advisory=result.review_result.advisory,
+            label_suffix=f"final-r{round_num}",
         )
         dispatches.append(fix)
 
@@ -1063,10 +1091,10 @@ def _build_ship_fix_prompt(decision: ShipDecision) -> str:
 
 def _run_ship_fix(
     *, workdir: Path, pr_title: str, decision: ShipDecision,
-    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn,
+    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
 ) -> RoleRunResult:
     return run_role_fn(
-        workdir=workdir, role="backend",
+        workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- ship gate fix c{cycle}",
         prompt=_build_ship_fix_prompt(decision), model=dev_model, rundir=rundir, cycle=cycle,
         )
@@ -1086,6 +1114,7 @@ def run_ship_cycle(
     run_role_fn=run_role,
     resolve_models_fn=None,
     plan_name: str | None = None,
+    round_num: int = 1,
 ) -> tuple[ShipDecision, bool, list[RoleRunResult]]:
     """Runs `ship_gate_fn` and, on a failing acceptance criterion, dispatches
     dev against it and retries -- bounded by the `"ship"` stage of `budget`
@@ -1100,6 +1129,19 @@ def run_ship_cycle(
     to re-verify from sync, not just this check. `decision.passed` tells
     the caller whether this returned because it settled or because the
     `"ship"` budget ran out while still failing.
+
+    `round_num`, from the caller's own round counter, labels this call's
+    fix dispatches `ship-fix-r{round_num}` -- `_run_dev_fix()`'s own
+    docstring covers why an unlabeled `role="backend"` fix collides with
+    sync's and `final_audit`'s.
+
+    `ship_gate_fn` itself -- typically the plan's own executable acceptance
+    criteria (`acceptance.run_all()`, up to `acceptance_timeout_s` per
+    criterion, sequential) -- produces no dispatch log of its own; it is a
+    plain blocking subprocess call this loop makes directly, invisible to
+    everything BUT `console.report()` below. A round stuck retrying a
+    slow-or-hanging criterion many times used to look identical, from the
+    outside, to no activity at all.
     """
     log_workdir = repo_workdir if repo_workdir is not None else workdir
     dispatches: list[RoleRunResult] = []
@@ -1112,6 +1154,7 @@ def run_ship_cycle(
             config_file.load_project(log_workdir), config_file.load_global(),
         )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
+        console.report(stage_name, f"ship gate: evaluating acceptance criteria (attempt {cycle + 1})")
         decision = ship_gate_fn(workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir)
         if decision.passed or not budget.can_spend("ship", limits=dev_limits):
             return decision, changed, dispatches
@@ -1139,6 +1182,7 @@ def run_ship_cycle(
         dispatches.append(_run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+            label=f"ship-fix-r{round_num}",
         ))
         changed = True
 
@@ -1148,18 +1192,18 @@ def run_ship_cycle(
 def _round_final_audit_keys(audit_dispatches: list[RoleRunResult]) -> set[str]:
     """Every MUST_FIX key `final_audit` itself reported anywhere in ONE
     round -- not the dev-fix dispatches the SAME round also carries.
-    `run_final_audit()` dispatches the audit under `role="compliance"`
-    (a role name reused from the seed's own role whitelist, see that
-    function's own docstring) and any fix it triggers under `role="backend"`
-    via `_run_dev_fix()`; only the former carries the finding contract
-    `Finding.key()` is meaningful against. A round can call `final_audit`
-    more than once (its own bounded cycle loop keeps dispatching it, and
-    fixing, until it PASSes), so this unions every one of those cycles'
-    findings, not just the last."""
+    `run_final_audit()` marks its own compliance dispatch (and only that
+    one, never the `_run_dev_fix()` fix dispatch it may also append to the
+    same list) with `RoleRunResult.is_final_audit = True` -- see that
+    field's own docstring for why this no longer matches on `.role ==
+    "compliance"` directly. A round can call `final_audit` more than once
+    (its own bounded cycle loop keeps dispatching it, and fixing, until it
+    PASSes), so this unions every one of those cycles' findings, not just
+    the last."""
     return {
         finding.key()
         for dispatch in audit_dispatches
-        if dispatch.role == "compliance"
+        if dispatch.is_final_audit
         for finding in dispatch.review_result.must_fix
     }
 
@@ -1246,7 +1290,7 @@ def run_final_phase(
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=models, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-            plan_name=plan_name,
+            plan_name=plan_name, label=f"sync-r{round_}",
         )
         dispatches.extend(sync_dispatches)
         if sync_status == "stopped":
@@ -1309,7 +1353,7 @@ def run_final_phase(
                         profile=profile, resolved=models, rundir=rundir, budget=budget,
                         recurrence=recurrence, convergence=round_convergence, base=base,
                         run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-                        plan_name=plan_name,
+                        plan_name=plan_name, round_num=round_,
                     )
                 except FinalPhaseStopped as exc:
                     dispatches.extend(exc.dispatches)
@@ -1350,7 +1394,7 @@ def run_final_phase(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,
                 rundir=rundir, budget=budget, cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn,
                 run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-                plan_name=plan_name,
+                plan_name=plan_name, round_num=round_,
             )
         except FinalPhaseStopped as exc:
             dispatches.extend(exc.dispatches)
@@ -1486,9 +1530,11 @@ def run_final_stage(
         return _blocked(unavailable)
 
     # --- Pre-ship sync: "sync to main FIRST -- before any CI runs" -------
+    console.report(stage_name, "pre-ship sync: fetching and merging base")
     pre_status, pre_reason, dispatches, pre_changed, pre_substantive = run_sync_cycle(
         workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
         budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+        label="sync-preship",
     )
     if pre_status != "ok":
         return _blocked(pre_reason, role_results=dispatches)
@@ -1556,7 +1602,7 @@ def run_final_stage(
             run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn, plan_name=plan_name,
         )
         dispatches = dispatches + phase_dispatches
-        audit = next((d for d in phase_dispatches if d.role == "compliance"), audit)
+        audit = next((d for d in phase_dispatches if d.is_final_audit), audit)
         if status == "needs_review":
             return _needs_review(reason, dispatches, decision, pr_url=url)
         if status == "stopped":

@@ -96,6 +96,20 @@ class RoleRunResult:
     # guard-caused INCONCLUSIVE apart from one the role's own output
     # produced, without inspecting `error_detail` text.
     guard_tripped: bool = False
+    # Set by `final_phase.run_final_audit()` on its own compliance dispatch
+    # only -- never on the `_run_dev_fix()` fix dispatch it may also append
+    # to the same list. `.role` alone stopped being a reliable way to
+    # identify "this specific dispatch is the audit itself, not one of its
+    # fixes" once that dispatch started carrying a round-scoped `label`
+    # (`"final-audit-r{round_num}"`, distinguishing it from the SCAN
+    # stage's own bare `role="compliance"` dispatch and from an earlier
+    # round's identically-numbered cycle -- both of which used to silently
+    # overwrite this dispatch's own log file). A hand-rolled test double
+    # that builds `RoleRunResult(role=role, ...)` from the bare `role`
+    # kwarg (ignoring `label`, unlike the real `pr_cycle.run_role()`)
+    # would otherwise see this flip back to matching "compliance" again --
+    # this field is set directly by the caller instead, immune to that.
+    is_final_audit: bool = False
     # The session id this dispatch resumed or created, when session
     # resolution engaged at all (`run_role()`'s own `plan_name`/`stage_name`
     # gate) -- carried here, not re-derived from `session_store` at logging
@@ -1560,6 +1574,7 @@ def _run_dev_fix(
     prior_must_fix: list[Finding] | None = None,
     recurring_keys: set[str] | None = None,
     advisory: list[Finding] | None = None,
+    label_suffix: str | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1611,18 +1626,33 @@ def _run_dev_fix(
     decided on, so the repo-wide sibling-occurrence sweep (see
     `role_prompt.fix_task()`'s own docstring) rides the exact same signal
     rather than a second, independent one a caller could pass out of sync.
+
+    `label_suffix`, when given, is appended to the label
+    (`"backend-<suffix>"`/`"backend-escalated-<suffix>"`) instead of the
+    bare `"backend"`/`"backend-escalated"`. Every caller of this function
+    restarts ITS OWN `cycle` counter at 1 (review/scan loops, and --
+    `final_phase.py` -- sync's conflict-fix, `final_audit`'s own fix loop,
+    and `ship_gate`'s fix loop, each independently), so two callers'
+    `cycle=1` fixes land on the exact same `backend-c1.log` path and
+    silently overwrite each other without this. Omitted (the review/scan
+    loops, unchanged), this is the bare label exactly as before -- the
+    escalated/non-escalated split it protects (see above) stays intact
+    either way, since the suffix is appended to BOTH forms identically.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
         effort=dev_model.effort, source="cycle_gate:escalated",
     )
+    label = "backend" if escalated_model is None else "backend-escalated"
+    if label_suffix:
+        label = f"{label}-{label_suffix}"
     # The prompt hint shows ci_fast_command (the common "source" case) --
     # which command actually applies depends on this dispatch's own diff,
     # not knowable until after it commits (below), so there is no better
     # hint to give the dev model in advance.
     result = run_role_fn(
         workdir=workdir, role="backend",
-        label="backend" if escalated_model is None else "backend-escalated",
+        label=label,
         title=f"{pr_title} -- fix c{cycle}",
         prompt=_build_fix_prompt(
             pr_title, findings, ci_command=ci_fast_command,

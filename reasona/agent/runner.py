@@ -44,6 +44,20 @@ import time
 DONE_MARKER_PREFIX = "=== REASONA-AGENT DONE"
 _DONE_MARKER = DONE_MARKER_PREFIX + " {rc} ==="
 
+#: Written right before the DONE marker whenever this call's own wall-clock
+#: `timeout` elapsed and the child was killed for it -- gated on each
+#: function's own local `timed_out` flag, set ONLY on that branch, never on
+#: `rc == 124` directly: the child's own exit code can coincidentally BE 124
+#: (`exit(124)`, nothing to do with a timeout), and reading rc alone cannot
+#: tell the two apart. Without this marker, a killed dispatch's log ends
+#: exactly like any other failure: `DONE 124` names the SAME numeric code an
+#: ordinary exit-124 child would produce, and nothing in the log itself says
+#: which happened -- a real incident (a peer session's forensic read of an
+#: 8-hour ship stage) had no way to tell "this dispatch was actually killed
+#: for running long" from "the process just happened to exit 124 quickly"
+#: without cross-referencing `role_dispatch_timeout()`'s own defaults by hand.
+_TIMEOUT_MARKER = "[TIMED OUT after {timeout}s]"
+
 # A read()-boundary-safe grace period: a child that exits without closing a
 # pipe it leaked to a grandchild never produces EOF, so waiting for EOF alone
 # would hang for the rest of the timeout even though the child is long gone.
@@ -187,6 +201,7 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
     os.set_blocking(fd, False)
     exited_at: float | None = None
     rc: int | None = None
+    timed_out = False
 
     with open(outfile, "w") as fout:
         while True:
@@ -195,6 +210,7 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
                 _kill_tree(proc.pid)
                 proc.wait()
                 rc = 124
+                timed_out = True
                 break
 
             if exited_at is None and proc.poll() is not None:
@@ -219,6 +235,8 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
         tail = sink.close()
         if tail:
             fout.write(tail)
+        if timed_out:
+            fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
     return rc
@@ -245,6 +263,7 @@ def _run_pipe_merged(
     os.set_blocking(err_fd, False)
     exited_at: float | None = None
     rc: int | None = None
+    timed_out = False
 
     buffers: dict[int, bytes] = {out_fd: b"", err_fd: b""}
     open_fds = {out_fd, err_fd}
@@ -268,6 +287,7 @@ def _run_pipe_merged(
                 _kill_tree(proc.pid)
                 proc.wait()
                 rc = 124
+                timed_out = True
                 break
 
             if exited_at is None and proc.poll() is not None:
@@ -306,6 +326,8 @@ def _run_pipe_merged(
         if rc is None:
             proc.wait()
             rc = proc.returncode
+        if timed_out:
+            fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
     return rc
@@ -338,6 +360,7 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
     sink = TextSink(strip_ansi=True)
     deadline = time.monotonic() + timeout
     rc: int | None = None
+    timed_out = False
 
     with open(outfile, "w") as fout:
         try:
@@ -347,6 +370,7 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
                     _kill_tree(proc.pid)
                     proc.wait()
                     rc = 124
+                    timed_out = True
                     break
 
                 try:
@@ -373,6 +397,8 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
             except OSError:
                 pass
             fout.write(sink.close())
+            if timed_out:
+                fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
             fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
     return rc

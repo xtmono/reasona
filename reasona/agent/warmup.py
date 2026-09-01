@@ -24,6 +24,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from reasona import console
 from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import strip_done_marker
@@ -255,6 +256,7 @@ def warm(
     tail = raw_output.strip()[-400:] or f"no output at {log_path.name}: warmup produced no log file"
 
     if returncode == 124:
+        console.report(tool, f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s")
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,
             reason=f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s",

@@ -81,6 +81,36 @@ def test_run_role_s_limits_reaches_the_actual_subprocess_timeout(tmp_path):
     assert spy.calls[0]["timeout"] == 9000
 
 
+def test_run_role_reports_a_timeout_via_console_distinct_from_an_ordinary_failure(tmp_path, monkeypatch):
+    """rc=124 read identically to any other nonzero exit before this --
+    `error_detail`'s own `dispatch exit=124` requires knowing 124 is this
+    module's own timeout convention, by hand, to mean anything at all."""
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    spy = _Spy(rc=124)
+    dispatch.run_role(
+        role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        limits={"dev_dispatch_timeout_s": 9000},
+    )
+    assert any(stage == "backend" and "timed out after 9000s" in msg for stage, msg in reports)
+
+
+def test_run_role_does_not_report_a_timeout_for_an_ordinary_nonzero_exit(tmp_path, monkeypatch):
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    spy = _Spy(rc=1)
+    dispatch.run_role(
+        role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    assert not any("timed out" in msg for _, msg in reports)
+
+
 # ---- no turn budget in argv --------------------------------------------------
 
 

@@ -98,12 +98,51 @@ def test_korean_output_crossing_read_boundaries_is_not_corrupted_pty(tmp_path):
 
 
 def test_timeout_is_reported_as_124(tmp_path):
+    """The bug this closes: a killed dispatch's log used to end exactly
+    like an ordinary exit-124 child's would -- `DONE 124` alone does not
+    say WHICH one happened. A real incident (a peer session's forensic
+    read of an 8-hour ship stage) had no way to tell "killed for running
+    long" apart from "happened to exit 124" without knowing this module's
+    own 124-means-timeout convention by hand."""
     outfile = tmp_path / "out.log"
     rc = runner.run(
         _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PIPE
     )
     assert rc == 124
-    assert f"{_DONE_RE_PREFIX} 124 ===" in _read(outfile)
+    text = _read(outfile)
+    assert f"{_DONE_RE_PREFIX} 124 ===" in text
+    assert "[TIMED OUT after 1s]" in text
+
+
+def test_timeout_marker_also_written_under_merge_logs(tmp_path):
+    outfile = tmp_path / "out.log"
+    rc = runner.run(
+        _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile),
+        mode=Mode.PIPE, merge_logs=True,
+    )
+    assert rc == 124
+    assert "[TIMED OUT after 1s]" in _read(outfile)
+
+
+def test_timeout_marker_also_written_under_pty(tmp_path):
+    outfile = tmp_path / "out.log"
+    rc = runner.run(
+        _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PTY,
+    )
+    assert rc == 124
+    assert "[TIMED OUT after 1s]" in _read(outfile)
+
+
+def test_a_normal_nonzero_exit_of_124_gets_no_timeout_marker(tmp_path):
+    """124 the CHILD's own exit code (not this module's timeout kill) must
+    not be mistaken for one -- the marker is only ever written on the
+    branch that actually killed the process for running past `timeout`."""
+    outfile = tmp_path / "out.log"
+    rc = runner.run(
+        _py("import sys; sys.exit(124)"), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PIPE,
+    )
+    assert rc == 124
+    assert "TIMED OUT" not in _read(outfile)
 
 
 def test_timeout_kills_grandchild_processes(tmp_path):

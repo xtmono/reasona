@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
-from reasona import role_preamble, session_store
+from reasona import console, role_preamble, session_store
 from reasona.agent import env as env_mod
 from reasona.agent import warmup
 from reasona.agent.providers import registry
@@ -611,6 +611,14 @@ def run_role(
         merge_logs=provider.exec_spec.merge_logs,
         env=env_mod.filtered_env(),
     )
+    if rc == 124:
+        # Distinct from an ordinary nonzero-exit dispatch, which reads
+        # identically otherwise (`error_detail`'s own `dispatch exit=124`
+        # requires knowing 124 is this module's own timeout convention, by
+        # hand, to actually mean anything). `runner.run()` itself already
+        # writes `[TIMED OUT after {timeout}s]` into the log for the same
+        # reason -- this is the live, console-visible half of that.
+        console.report(role, f"dispatch timed out after {effective_timeout}s")
 
     tracker = tracker if tracker is not None else DispatchTracker()
     key = tracker_key or role

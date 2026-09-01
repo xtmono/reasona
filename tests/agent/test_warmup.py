@@ -274,7 +274,11 @@ def test_warm_never_retries_on_any_failure_path(tmp_path):
     assert len(spy.calls) == 1
 
 
-def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path):
+def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path, monkeypatch):
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
     spy = _Spy(rc=124, outfile_text="\n=== REASONA-AGENT DONE 124 ===\n")
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
@@ -284,6 +288,7 @@ def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path):
     assert "60" in outcome.reason
     assert "timed out" in outcome.reason
     assert len(spy.calls) == 1  # no retry on a timeout either
+    assert any("timed out after 60s" in msg for _, msg in reports)
 
 
 def test_warm_failure_never_retries_on_a_timeout(tmp_path):

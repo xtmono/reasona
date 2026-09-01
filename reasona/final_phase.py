@@ -437,7 +437,21 @@ def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, st
     Re-checked immediately before merging, not only after `sync_main`: base
     can advance between the two, and merging a PR that no longer contains
     its base is how a green PR lands red.
+
+    **Fetches `base`'s remote first.** Without this, "immediately before
+    merging" was immediately before merging against a STALE local `base`
+    ref -- `run_final_phase()`'s own round can spend several minutes in
+    `final_audit`/`ship_gate` between the round's own `sync_main()` fetch
+    and this call, and this comparison used to trust whatever `base`
+    pointed to as of that earlier fetch, silently missing every commit
+    landed on the real remote branch in between. Same fetch-then-compare
+    shape `sync_main()` already uses, `remote` derived the same way.
     """
+    remote = base.split("/", 1)[0] if "/" in base else "origin"
+    code, _, err = _run(["git", "fetch", remote], workdir)
+    if code != 0:
+        return False, f"git fetch {remote} failed: {err.strip()[:200]}"
+
     code, out, err = _run(["git", "merge-base", "--is-ancestor", base, "HEAD"], workdir)
     if code == 0:
         return True, "HEAD contains base"

@@ -1609,16 +1609,55 @@ def test_sync_cycle_gives_up_after_its_budget_is_exhausted(tmp_path):
     assert code != 0
 
 
+def _repo_with_origin(tmp_path):
+    """A `work` repo freshly cloned from a bare `origin` -- the minimal
+    fixture for `is_up_to_date()`'s own fetch behavior, distinct from
+    `_repo_with_conflicting_origin` which pre-diverges the two on purpose."""
+    seed, origin, work = (tmp_path / n for n in ("seed", "origin.git", "work"))
+    seed.mkdir()
+    _git(["init", "-q", "-b", "main"], seed)
+    (seed / "a.txt").write_text("base\n")
+    _git(["add", "-A"], seed)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], seed)
+    _git(["clone", "-q", "--bare", str(seed), str(origin)], tmp_path)
+    _git(["clone", "-q", str(origin), str(work)], tmp_path)
+    _git(["-C", str(work), "config", "user.email", "t@t"], tmp_path)
+    _git(["-C", str(work), "config", "user.name", "t"], tmp_path)
+    return origin, work
+
+
 def test_up_to_date_against_a_real_repo(tmp_path):
-    repo = _repo(tmp_path)
-    ok, reason = is_up_to_date(repo, base="HEAD")
+    _origin, work = _repo_with_origin(tmp_path)
+    ok, reason = is_up_to_date(work, base="origin/main")
     assert ok is True and "contains base" in reason
 
 
 def test_up_to_date_reports_a_missing_base_as_a_comparison_failure(tmp_path):
-    repo = _repo(tmp_path)
-    ok, reason = is_up_to_date(repo, base="origin/nonexistent")
+    _origin, work = _repo_with_origin(tmp_path)
+    ok, reason = is_up_to_date(work, base="origin/nonexistent")
     assert ok is False and "could not compare" in reason
+
+
+def test_up_to_date_fetches_base_before_comparing(tmp_path):
+    """The bug this closes: `is_up_to_date()` used to compare HEAD against
+    whatever the local `origin/main` ref last pointed to, never fetching
+    it itself -- in `run_final_stage()`'s real call site that ref is
+    however stale `final_audit`/`ship_gate`'s own several-minute runtime
+    left it. A commit landed on the real remote during that window used
+    to go undetected and get silently squash-merged over. Pushed from a
+    THIRD clone so `work` can only see it via this call's own fetch."""
+    origin, work = _repo_with_origin(tmp_path)
+
+    other = tmp_path / "other"
+    _git(["clone", "-q", str(origin), str(other)], tmp_path)
+    _git(["-C", str(other), "config", "user.email", "t@t"], tmp_path)
+    _git(["-C", str(other), "config", "user.name", "t"], tmp_path)
+    (other / "a.txt").write_text("from other\n")
+    _git(["-C", str(other), "commit", "-qam", "other change"], tmp_path)
+    _git(["-C", str(other), "push", "-q", "origin", "main"], tmp_path)
+
+    ok, reason = is_up_to_date(work, base="origin/main")
+    assert ok is False and "behind" in reason
 
 
 def test_sync_reports_a_missing_remote_rather_than_pretending(tmp_path):

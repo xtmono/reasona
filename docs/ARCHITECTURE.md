@@ -6095,3 +6095,41 @@ ordinary case: first run, or genuine code movement since the last clean audit) d
 fully independent audit as before, and a PASS re-checkpoints the new `head_sha` afterward. Nothing
 here weakens the recurring-MUST_FIX-key cross-round check, the round cap, or the escalation/
 convergence machinery -- they only ever run when an audit actually dispatched.
+
+## 3.68 `is_up_to_date()` compared against a local ref it never refreshed itself
+
+**Raised by `52-dev`**, investigating a merge-race concern on a repo with no branch protection: does
+`run_final_phase()`'s proactive sync leave a window between drift detection and the actual
+squash-merge for another PR to land unnoticed? `run_final_stage()` already re-checks `is_up_to_date()`
+immediately before `squash_merge()` (not only after the round's own `sync_main()`), and already retries
+the whole final phase at round+1 on a `gh pr merge` failure classified as a race (`_is_merge_race_
+failure()`) -- so the reported design was sound. Verifying it surfaced a narrower, real bug in the
+"immediately before" half of that claim.
+
+**The bug.** `is_up_to_date()` never fetched. It only ran `git merge-base --is-ancestor <base> HEAD`
+against whatever the local `origin/main` ref already pointed to -- and the only thing that ever moved
+that ref was the SAME round's earlier `run_sync_cycle()` call, which runs before `final_audit`/
+`ship_gate`, not after. A commit landing on the real remote during those two steps' own runtime
+(minutes, `final_audit` in particular runs a bounded cycle loop of its own) was invisible to this
+check: the local ref was already stale by the time `is_up_to_date()` ran, and it never asked git to
+refresh it. The check's own docstring ("re-checked immediately before merging... base can advance
+between the two") described exactly the case it did not actually cover.
+
+Without GitHub branch-protection's "require branches to be up to date" (strict status checks), this
+was the ONLY local safety net for that window -- `gh pr merge --squash` itself does not require the
+PR branch to contain the current base absent that setting, so a drifted-but-textually-clean merge goes
+through with no error to classify. Nothing in this repo's own code could catch it.
+
+**The fix.** `is_up_to_date()` now runs `git fetch <remote>` first, same remote-derivation and
+fetch-then-compare shape `sync_main()` already uses, before comparing. A fetch failure returns
+`(False, "git fetch ... failed: ...")` rather than silently comparing against a stale ref. Confirmed
+with a real three-clone fixture (`test_up_to_date_fetches_base_before_comparing`): a commit pushed to
+`origin` from a THIRD clone, invisible to `work`'s local `origin/main` ref until this call's own fetch,
+is now detected (`ok=False`) where it previously read as `ok=True`.
+
+**What this does not fix.** The window between this call's `git fetch` and the actual `gh pr merge`
+API call is still open -- git's local state and GitHub's server-side state are two different systems,
+and only branch-protection strict mode closes that gap atomically at merge time. This narrows the
+window from "however long `final_audit`/`ship_gate` take" to "network round-trip latency," it does not
+close it; enabling strict mode on any repo this pipeline ships to remains the operator's own decision,
+outside this repository's code.

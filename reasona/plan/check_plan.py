@@ -16,8 +16,10 @@ Zero-LLM structural checks against `reference/plan-format.md`:
 Alongside `violations` (which set the verdict) the report carries
 `advisories` and a `dag` block. Advisories NEVER fail a plan — they name
 shapes that are legal but cost the downstream pipeline (reasona)
-parallelism, so `orchestrate`'s consolidate/dev-fix pass gets a
-pre-computed candidate list instead of re-deriving it by judgment.
+parallelism (an implicit-serialization file overlap, an orphan node) or
+ship-stage wall-clock (a single PR unit spanning too many crates), so
+`orchestrate`'s consolidate/dev-fix pass gets a pre-computed candidate
+list instead of re-deriving it by judgment.
 `dag` reports the parallel-wave decomposition and one longest chain —
 `report.py`'s "PR execution order" reads this instead of recomputing it.
 
@@ -47,6 +49,19 @@ _SOURCE_EXT = (
     ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
     ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
 )
+
+# One PR unit's own blast radius: how many distinct Rust crates its `files`
+# touch. Any path not under `crates/` (docs, config, a non-Rust project)
+# contributes nothing, so this advisory only ever fires for the Rust-
+# workspace layout `plan-format.md`'s own `files:` examples use.
+_CRATE_OF = re.compile(r"^(crates/[^/]+)/")
+# Below this, a PR spanning a few crates is still an ordinary coherent
+# change (a shared type plus its call sites). At or above it, `final_audit`
+# re-verifies the WHOLE cross-cutting diff every round it runs -- a unit
+# this wide (target-repo plan 52 PR 6: four crates, several
+# ~1-2h rounds) can run the ship stage for many hours before it converges.
+# 3 is a nudge, not a hard cap -- see the advisory text.
+_BLAST_RADIUS_CRATE_THRESHOLD = 3
 
 # `## Open decisions (human)` -- a NON-PR section (the `## PR <n>:` 1:1
 # check never sees it). Its entries are the substrate of the
@@ -369,6 +384,16 @@ def check(path: str) -> dict:
                 f"PR {a} and PR {b} share non-source {sorted(other)} -- they run "
                 "CONCURRENTLY (the implicit rule covers source paths only); if one "
                 "must land first, declare a depends_on edge"
+            )
+
+    for idx, files in files_of.items():
+        crates = {m.group(1) for p in files if (m := _CRATE_OF.match(p))}
+        if len(crates) >= _BLAST_RADIUS_CRATE_THRESHOLD:
+            adv.append(
+                f"PR {idx} touches {len(crates)} crates ({sorted(crates)}) -- a cross-cutting "
+                "change this wide costs the final-phase audit loop disproportionately (each "
+                "round re-verifies the whole diff); consider whether it can split along crate "
+                "boundaries"
             )
 
     if len(units) > 1:

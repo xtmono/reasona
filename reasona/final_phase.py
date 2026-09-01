@@ -382,6 +382,9 @@ def run_sync_cycle(
 
         budget.spend("sync")
         cycle += 1
+        console.report(
+            pr_title, f"sync: conflict in {len(conflicted)} file(s), dispatching fix cycle {cycle}",
+        )
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -918,6 +921,7 @@ def run_final_audit(
             prompt, cycle=cycle, prev_must=prev_must,
             resumed=bool(audit_session_id) and not is_new_session_this_cycle,
         )
+        console.report(stage_name, f"final audit: dispatching cycle {cycle}")
         guard_before = worktree_guard.capture(workdir)
         result = None
         try:
@@ -987,8 +991,10 @@ def run_final_audit(
             evidence=decision.evidence,
         )
         if decision.action == "pass":
+            console.report(stage_name, f"final audit: clean after cycle {cycle}")
             return True, f"final audit clean after {cycle} cycle(s)", dispatches
         if decision.action in ("fail", "abort"):
+            console.report(stage_name, f"final audit: {decision.action} at cycle {cycle} -- {decision.reason}")
             return False, f"final audit: {decision.reason}", dispatches
         if decision.action == "inconclusive_retry":
             # `evaluate()` already carries a bounded retry budget for this
@@ -1024,6 +1030,10 @@ def run_final_audit(
             "doc", config_file.load_project(log_workdir), config_file.load_global(),
         )
         pre_fix_head = _head_sha(workdir)
+        console.report(
+            stage_name,
+            f"final audit cycle {cycle}: {len(result.review_result.must_fix)} MUST_FIX found, dispatching fix",
+        )
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=models["dev"],
@@ -1122,6 +1132,10 @@ def run_ship_cycle(
             raise FinalPhaseStopped(dispatches)
         budget.spend("ship")
         cycle += 1
+        console.report(
+            stage_name,
+            f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle}",
+        )
         dispatches.append(_run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -1215,6 +1229,7 @@ def run_final_phase(
     final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
     while round_ < final_phase_rounds:
         round_ += 1
+        console.report(stage_name, f"final phase: round {round_} starting (sync)")
         # Re-resolved every round -- `final_phase_rounds` itself is read
         # fresh here too (a `for round_ in range(...)` cannot do that, the
         # range is fixed once at loop entry), so raising the round cap in
@@ -1265,6 +1280,11 @@ def run_final_phase(
                 current_head is not None
                 and current_head == _load_final_audit_clean_sha(log_workdir, plan_name, stage_name)
             )
+            if already_clean:
+                console.report(
+                    stage_name,
+                    f"final phase round {round_}: final_audit skipped (already clean at {current_head[:12]})",
+                )
             if not already_clean:
                 # A fresh tracker every round, not one shared across the whole
                 # phase: a round is only re-entered after the PREVIOUS round's
@@ -1324,6 +1344,7 @@ def run_final_phase(
                     )
                 seen_final_audit_keys |= round_keys
 
+        console.report(stage_name, f"final phase round {round_}: evaluating ship gate")
         try:
             decision, ship_changed, ship_dispatches = run_ship_cycle(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,

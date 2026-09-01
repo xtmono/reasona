@@ -215,6 +215,30 @@ def test_shared_non_source_file_is_a_run_concurrently_advisory(tmp_path):
     assert any("run CONCURRENTLY" in a for a in r["advisories"])
 
 
+def test_a_pr_touching_three_or_more_crates_gets_a_blast_radius_advisory(tmp_path):
+    files = [
+        "crates/target-audit/src/lib.rs",
+        "crates/target-decision/src/lib.rs",
+        "crates/streaming/src/lib.rs",
+        "crates/pipeline/src/lib.rs",
+    ]
+    text = _plan(_pr(1, "Repartition ReasonVolumeAxis", files=files), _section(1, "Repartition ReasonVolumeAxis"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert any("touches 4 crates" in a and "PR 1" in a for a in r["advisories"])
+
+
+def test_a_pr_touching_two_crates_gets_no_blast_radius_advisory(tmp_path):
+    files = ["crates/target-audit/src/lib.rs", "crates/target-decision/src/lib.rs"]
+    text = _plan(_pr(1, "Two crates", files=files), _section(1, "Two crates"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert not any("touches" in a and "crates" in a for a in r["advisories"])
+
+
 def test_a_single_pr_plan_is_not_a_false_orphan(tmp_path):
     text = _plan(_pr(1, "Only one"), _section(1, "Only one"))
     p = tmp_path / "plan.md"

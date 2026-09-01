@@ -259,6 +259,38 @@ def test_audit_findings_spend_the_final_stage_budget(tmp_path, rust_dev_prompts)
     assert budget.final_cycles > 0
 
 
+def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
+    """The blind window this closes: `console.report()` -- the driver's own
+    progress channel -- carried nothing for `final_audit`'s own cycle loop,
+    so an operator watching a live run saw no signal between "PR opened"
+    and the eventual result, however many cycles a large PR's audit took
+    (52-dev, plan 52 PR 6: 5-6 rounds, ~1-2h each, no signal in between)."""
+    from reasona import console
+
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True
+    msgs = [m for stage, m in reports if stage == "pr-1"]
+    assert any("dispatching cycle 1" in m for m in msgs)
+    assert any("MUST_FIX found, dispatching fix" in m for m in msgs)
+    assert any("dispatching cycle 2" in m for m in msgs)
+    assert any("clean after cycle 2" in m for m in msgs)
+
+
 def test_an_audit_naming_a_fresh_finding_every_cycle_exits_on_non_convergence(
     tmp_path, rust_dev_prompts,
 ):

@@ -5921,6 +5921,10 @@ worktrees, and was judged not worth the complexity for now.
 
 ## 3.63 A `not fixed:` line lost its own `-- <why>` across a same-dispatch multi-write (GitHub peer report, plan 52 PR 6)
 
+**Root-caused by §3.66.** The mitigation this section describes (the "write it once" prompt warning)
+stayed useful advice but stopped being the actual fix once §3.66 removed the file-write step this
+incident depended on entirely -- kept below for the incident record.
+
 **The incident.** Reported live by a peer session (`target-repo` plan 52 PR 6): an escalated
 dev-fix dispatch's final `backend-c4.raw.txt` carried `- not fixed: crates/target-audit/src/lib.rs` with
 no `-- <why>` -- a MUST_FIX contract violation (`fix_account.py`'s own `require_reason=True` for
@@ -6004,3 +6008,49 @@ unrelated to logging). The `.prompt.txt` sidecar is now always there to read, wh
 also carried the prompt inline. Still scoped to `reads_paths = True` providers only -- `ocr` never
 calls this function at all (`run_role()`'s own `if provider.reads_paths` branch), so nothing changes
 for it.
+
+## 3.66 Every role's output now comes from the dispatch log, never a role-written handoff file
+
+**Root-caused, not just mitigated.** §3.63 warned dev off rewriting its own output file more than
+once; §3.64/§3.65 kept chasing consequences of the same underlying design (a role's account living
+in a separate, re-writable artifact). Asked directly what the actual fix would look like, tracing
+the file-handoff convention's own history settled it: `2f804b5` (this project's founding commit)
+introduced it explicitly to work around `legacy run`'s own subprocess boundary -- "the agent is
+made to write its result to a file, and that file is read back as the result" -- because the former framework,
+a third-party task runner, gave the caller no other way to retrieve an agent's final answer.
+`docs/plans/01-native-agent-provider.md` (the plan that later replaced the former framework with this project's
+own direct CLI dispatch) inherited the convention as a given premise rather than re-examining it --
+even though native dispatch, unlike the former framework, captures the agent's own log directly and already had
+`provider.extract_result()` implemented for every provider, proven working end-to-end for `ocr`
+(a tool with no write access at all) since the day that path was added. The file-write was never
+reconsidered once its original reason (the former framework) was gone.
+
+**Verified empirically before touching anything.** Two live `claude -p --output-format stream-json`
+dispatches, run directly against the real CLI: a 60-item (~12KB) and a 240-item (~100KB) synthetic
+reply, each asked back byte-for-byte verbatim. Both came back through the `type: "result"` event
+with zero truncation, well past any real review report's realistic size -- the one concrete risk
+worth checking before relying on the mechanism `ocr` already trusted.
+
+**The fix.** `_build_role_description()` (`pr_cycle.py`, the single point every role dispatch's
+prompt passes through) no longer asks a role to write its output to `raw_output_path` as an explicit
+action -- it asks for the complete output directly as the final answer. `run_role()` extracts that
+answer itself, via `provider.extract_result()` on the dispatch's own log, and writes it to
+`raw_output_path` -- the SAME artifact shape (and path) every downstream reader (`cycles_log`,
+`fix_account`, `parse_role_output()`) already expected, so nothing downstream changed at all; only
+who produces the artifact differs. `_collect_extracted_text_result()` generalizes `ocr`'s own
+`_collect_stdout_result()` extraction pattern to the plain MUST_FIX/ADVISORY/VERDICT text contract
+every other role's output already is (`_collect_stdout_result()`'s JSON-parsing tail stays
+`ocr`-specific, untouched). `ship_plan.py`'s `_dispatch_doc_fix()` -- a SEPARATE dispatch path that
+calls `agent_dispatch.run_role()` directly, bypassing `pr_cycle.run_role()` entirely, and whose own
+handoff file `gh_review.py` reads for `DEFERRED:` bullets -- carried an identical, independent
+file-write instruction; fixed the same way, in the same commit.
+
+**This closes the whole incident class at the root, not just the one shape of it §3.63 patched.**
+There is no longer a separate, re-writable artifact for a role's own multiple `Write` calls to
+clobber -- the account is whatever the CLI's own terminal answer event says, captured once, by the
+CLI itself, not assembled by the role across turns. `provider is None` (an adapter nobody registered
+-- a test double, since a real misconfiguration already fails loudly one frame up in
+`agent_dispatch.run_role()`) falls back to the pre-existing file-wait behavior unchanged, the only
+way that path is reachable at all today. Verified end-to-end against the real CLI for both dispatch
+paths (a plain review-shaped prompt through `pr_cycle.run_role()`, and a doc-fix-shaped prompt
+through `ship_plan._dispatch_doc_fix()`) before merging, not only unit-tested against fakes.

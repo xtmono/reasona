@@ -160,14 +160,14 @@ class CycleResult:
     recurrence: RecurrenceTracker | None = None
 
 
-def _build_role_description(prompt: str, raw_output_path: Path, role: str = "reviewer") -> str:
-    """Wraps a role's prompt in the invariants and the file-handoff
-    instruction -- the single point every role dispatch passes through, so
-    every caller (this module's own review/scan prompts, `final_phase`'s
-    conflict/CI-fix prompts, `gh_pr`'s PR-summary prompt, `gh_review`'s fix
-    prompt) gets the wrap exactly once regardless of whether its own prompt
-    text came from `reasona.agent.role_prompt`'s unwrapped task builders
-    or was built by hand.
+def _build_role_description(prompt: str, role: str = "reviewer") -> str:
+    """Wraps a role's prompt in the invariants and the closing instruction --
+    the single point every role dispatch passes through, so every caller
+    (this module's own review/scan prompts, `final_phase`'s conflict/CI-fix
+    prompts, `gh_pr`'s PR-summary prompt, `gh_review`'s fix prompt) gets the
+    wrap exactly once regardless of whether its own prompt text came from
+    `reasona.agent.role_prompt`'s unwrapped task builders or was built
+    by hand.
 
     **The commit-message task-id stamp this used to add is gone.** It
     existed only so the former framework's janitor could attribute a completed task's
@@ -175,6 +175,24 @@ def _build_role_description(prompt: str, raw_output_path: Path, role: str = "rev
     (`docs/ARCHITECTURE.md` §3.21). PR 5 (docs/plans/01-native-agent-
     provider.md) removes the dispatcher that did the merge-back; nothing
     reads this stamp anymore, so it is no longer written.
+
+    **No file-handoff instruction anymore -- give the answer directly.**
+    Every role used to be told to write its ENTIRE output to a dedicated
+    `raw_output_path` file as an explicit final action; `run_role()` now
+    extracts the same text straight from the CLI's own terminal answer
+    (`provider.extract_result()`, the identical mechanism `ocr` -- a tool
+    with no write access at all -- already used) and writes it to that path
+    ITSELF, so every downstream reader keeps working unchanged; only who
+    produces the artifact differs. This closes a whole incident class at
+    the root rather than mitigating it: a role that revises its own account
+    across several `Write` calls to one file can have a LATER write
+    silently drop content only an EARLIER write had (a real incident: a
+    `not fixed:` line's own `-- <why>` survived one write and was gone from
+    the next, with no prompt or content error involved) -- there is no
+    longer a separate, re-writable artifact for that to happen to. Verified
+    empirically before this change: the CLI's own terminal answer event
+    carries a 100KB, 240-item synthetic reply back byte-for-byte with zero
+    truncation, well past any real review report's size.
 
     `role` selects which invariant block opens the prompt
     (`reasona.role_preamble`) -- `backend` gets the commit contract, every
@@ -186,16 +204,10 @@ def _build_role_description(prompt: str, raw_output_path: Path, role: str = "rev
     return role_preamble.prefix(
         f"{prompt}\n\n"
         "---\n"
-        "When you are completely done, write your ENTIRE output above "
-        "(the markdown report AND the RESULT block, verbatim, nothing "
-        f"added or removed) to the file `{raw_output_path}` as your "
-        "final action, then stop. Compose the complete, final text first, "
-        "THEN write it once -- writing this file more than once risks the "
-        "LAST write silently dropping content only an earlier write had "
-        "(a real incident: a `not fixed:` line's own `-- <why>` survived "
-        "one write and was gone from the next, with no prompt or content "
-        "error involved, just a later write that recomposed the account "
-        "from scratch and forgot it).",
+        "When you are completely done, give your ENTIRE output above (the "
+        "markdown report AND the RESULT block, verbatim, nothing added or "
+        "removed) directly as your final answer -- do not write it to a "
+        "file, say it as your response text -- then stop.",
         role_preamble.role_kind(role),
     )
 
@@ -310,6 +322,65 @@ def _collect_stdout_result(
     return RoleRunResult(
         role=file_key, cycle=cycle,
         review_result=parse_ocr_result(payload), raw_output_path=raw_output_path,
+        error_detail=error_detail, session_id=session_id,
+    )
+
+
+def _collect_extracted_text_result(
+    *, provider, dispatch, log_path: Path, raw_output_path: Path,
+    file_key: str, cycle: int, session_id: str,
+) -> RoleRunResult:
+    """Build a `RoleRunResult` from a role's own final answer, extracted
+    straight from its dispatch log (`provider.extract_result()`) instead of
+    waited for as a separate file the role writes itself.
+
+    The general-purpose sibling of `_collect_stdout_result()` above: that
+    one's own `json.loads()` tail is `ocr`-specific (it emits `--input ocr`
+    JSON, never having had a write tool to produce anything else with); every
+    OTHER role's output is the plain MUST_FIX/ADVISORY/VERDICT text contract
+    `parse_role_output()` already reads, whether it used to arrive via a
+    written file or (now) the CLI's own terminal answer. See
+    `_build_role_description()`'s own docstring for why this replaced the
+    file-handoff wait, and the incident it closes.
+    """
+    def _failed(status: RoleStatus, detail: str) -> RoleRunResult:
+        return RoleRunResult(
+            role=file_key, cycle=cycle,
+            review_result=ReviewResult(role_status=status),
+            raw_output_path=raw_output_path, error_detail=detail,
+            session_id=session_id,
+        )
+
+    if not log_path.is_file():
+        return _failed(
+            RoleStatus.ERROR,
+            f"no output at {log_path.name}; dispatch exit={dispatch.returncode}",
+        )
+
+    text = provider.extract_result(log_path.read_text(encoding="utf-8", errors="replace")).strip()
+    raw_output_path.write_text(text, encoding="utf-8")
+
+    if not text:
+        # Same ambiguous-miss reasoning the old file-wait path applied to a
+        # missing `raw_output_path`: a clean exit with no extractable final
+        # answer is not evidence the role/model is down (a real incident
+        # already showed a full, substantive turn can end without the
+        # expected closing text) -- bounded retry, not a hard blocker. A
+        # nonzero exit stays ERROR, same split as every other path here.
+        status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
+        return _failed(
+            status,
+            f"no extractable final answer; dispatch exit={dispatch.returncode} "
+            f"stderr={dispatch.stderr_tail[:200]!r}",
+        )
+
+    error_detail = None if dispatch.ok else (
+        f"dispatch exit={dispatch.returncode} despite producing output; "
+        f"stderr={dispatch.stderr_tail[:200]!r}"
+    )
+    return RoleRunResult(
+        role=file_key, cycle=cycle,
+        review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
     )
 
@@ -679,7 +750,7 @@ def run_role(
     provider = _provider_or_none(model.adapter)
     reads_paths = provider is None or provider.reads_paths
     description = (
-        _build_role_description(prompt, raw_output_path, role) if reads_paths
+        _build_role_description(prompt, role) if reads_paths
         else _build_ocr_background(prompt)
     )
 
@@ -739,6 +810,27 @@ def run_role(
             cycle=cycle, session_id=session_id,
         )
 
+    if provider is not None:
+        # The general case, since `_build_role_description()` stopped
+        # asking a role to write its own handoff file -- see that
+        # function's own docstring for the incident this closes. Same
+        # extraction `_collect_stdout_result()` already used for `ocr`,
+        # generalized to the plain MUST_FIX/ADVISORY/VERDICT text contract
+        # every other role's output is, instead of `ocr`'s own JSON.
+        return _collect_extracted_text_result(
+            provider=provider, dispatch=dispatch, log_path=log_path,
+            raw_output_path=raw_output_path, file_key=file_key,
+            cycle=cycle, session_id=session_id,
+        )
+
+    # `provider is None`: no registered adapter to extract from -- a test
+    # double naming one nobody registered (`_provider_or_none()`'s own
+    # docstring; a real, misconfigured `.reasona/reasona.yaml` already
+    # fails loudly one frame up, in `agent_dispatch.run_role()`, which
+    # looks the same name up for real). Falls back to waiting on
+    # `raw_output_path` as a plain file the double's own `run_process_fn`
+    # is expected to have written, the only way this path is reachable at
+    # all today.
     if not raw_output_path.is_file():
         # A clean exit (dispatch.returncode == 0) with no MODEL_UNAVAILABLE
         # classification above already ruled out is ambiguous, not evidence

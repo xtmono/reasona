@@ -1324,22 +1324,26 @@ def test_role_description_no_longer_instructs_a_task_id_commit_stamp():
     the former framework's janitor could attribute a completed task's work by `git log
     --grep=<task_id>` for its own merge-back step, and merge-back no longer
     exists once this project dispatches through its own agent runner."""
-    description = _build_role_description("do the thing", Path("/tmp/out.txt"))
+    description = _build_role_description("do the thing")
     assert "the former framework-Task" not in description
     assert "task_id" not in description.lower()
 
 
-def test_role_description_warns_against_rewriting_the_output_file_more_than_once():
-    """Real incident (a peer session, target-repo plan 52 PR 6): a
-    dev fix dispatch wrote its output file three times in one dispatch,
-    revising as it went -- the SECOND write carried a `not fixed: <path>
-    -- <why>` line with a correct, specific reason; the THIRD (final) write
-    recomposed the account from scratch and silently dropped that reason,
-    landing `not fixed: <path>` with none. No prompt or content error, just
-    a later full-file write clobbering what an earlier one had."""
-    description = _build_role_description("do the thing", Path("/tmp/out.txt"))
-    assert "write it once" in description
-    assert "more than once" in description
+def test_role_description_no_longer_asks_for_a_file_handoff():
+    """The bug this closes at the root (a peer session, target-repo
+    plan 52 PR 6): a dev fix dispatch wrote its output file three times in
+    one dispatch, revising as it went -- a LATER write silently dropped
+    content only an EARLIER write had (a `not fixed: <path> -- <why>`
+    line's own reason, gone by the final write). `run_role()` now extracts
+    the final answer straight from the dispatch log instead of waiting on
+    a role-written file, so there is no longer a separate, re-writable
+    artifact for that class of bug to happen to -- the prompt asks for the
+    answer directly, never a file write."""
+    description = _build_role_description("do the thing")
+    assert "final answer" in description
+    assert "do not write it to a file" in description
+    assert "raw.txt" not in description
+
 
 def _git_repo(tmp_path, *, mark_base=False):
     import subprocess
@@ -1894,23 +1898,25 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
     assert captured["limits"]["dev_dispatch_timeout_s"] == 9000
 
 
-def test_run_role_missing_output_after_a_clean_exit_is_inconclusive_not_error(tmp_path, monkeypatch):
+def test_run_role_no_extractable_answer_after_a_clean_exit_is_inconclusive_not_error(tmp_path, monkeypatch):
     """Real incident (01-4-review-ship-hardening pr-1, 2026-08-27; the
     identical pattern independently reproduced on project-e's own ocr reviewer,
     2026-08-27): the dispatch completed a full turn -- `dispatch exit=0`,
-    real substantive content in its own log -- but never wrote its
-    `raw_output_path` handoff file. `dispatch.classification.kind is
-    MODEL_UNAVAILABLE` (marker match / repeated-empty-dispatch pattern) is
-    the confident signal for a genuinely unavailable model, checked above
-    this branch and absent here. Without that marker, a clean exit with a
-    missing handoff file is an ambiguous one-off (the agent's own miss on
-    the file-handoff step, not evidence the role/model itself is down),
-    so it must get the SAME bounded retry `INCONCLUSIVE` already gives a
-    verification failure -- never the immediate `role/model unavailable
-    -- hard blocker, never swap` abort `RoleStatus.ERROR` earns via
-    `cycle_gate.evaluate()`'s `gate == "ERROR"` branch."""
+    real substantive content in its own log -- but the log carried no
+    extractable final-answer event (originally: never wrote the
+    role-written handoff file this project has since stopped asking for --
+    see `_build_role_description()`'s own docstring). `dispatch.
+    classification.kind is MODEL_UNAVAILABLE` (marker match / repeated-
+    empty-dispatch pattern) is the confident signal for a genuinely
+    unavailable model, checked above this branch and absent here. Without
+    that marker, a clean exit with nothing extractable is an ambiguous
+    one-off, not evidence the role/model itself is down, so it must get
+    the SAME bounded retry `INCONCLUSIVE` already gives a verification
+    failure -- never the immediate `role/model unavailable -- hard
+    blocker, never swap` abort `RoleStatus.ERROR` earns via `cycle_gate.
+    evaluate()`'s `gate == "ERROR"` branch."""
     def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
-        log_path.write_text("substantive completed output, but no raw_output_path written\n=== REASONA-AGENT DONE 0 ===\n")
+        log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
@@ -1921,7 +1927,8 @@ def test_run_role_missing_output_after_a_clean_exit_is_inconclusive_not_error(tm
         rundir=tmp_path / "run", cycle=4,
     )
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
-    assert "compliance-c4.raw.txt" in result.error_detail
+    assert "no extractable final answer" in result.error_detail
+    assert (tmp_path / "run" / "compliance-c4.raw.txt").read_text() == ""
 
 
 def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, monkeypatch):

@@ -26,6 +26,29 @@ MUST_FIX_TEXT = (
 )
 
 
+def _fake_result_log(log_path: Path, text: str) -> None:
+    """Write a minimal claude-shaped stream-json log whose `type: "result"`
+    event carries `text` -- a fake `agent_dispatch.run_role()` double writes
+    this to `log_path` instead of a role-written `raw_output_path` file, now
+    that `pr_cycle.run_role()` extracts every role's final answer straight
+    from the dispatch log (`provider.extract_result()`) rather than waiting
+    on a file the role itself was told to write.
+
+    Also writes `raw_output_path` directly (`log_path` with `.log` swapped
+    for `.raw.txt`) as a fallback for this file's own `"kilo"` fixture --
+    an adapter deliberately left unregistered (`_RESOLVED["bugbot"]`), which
+    `pr_cycle.run_role()` falls back to the pre-extraction file-wait for
+    (`_provider_or_none()` returns `None`; there is no registered provider
+    to extract from). Harmless for a registered adapter: that path never
+    reads the direct write at all.
+    """
+    import json
+
+    log_path.write_text(json.dumps({"type": "result", "result": text}) + "\n")
+    raw_output_path = log_path.with_suffix("").with_suffix(".raw.txt")
+    raw_output_path.write_text(text)
+
+
 def _recording_role_fn(script):
     calls = []
 
@@ -176,13 +199,15 @@ def test_cycles_log_is_written_for_every_dispatch_and_decision(tmp_path, rust_de
 
 
 def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
-    """The agent runs in a per-task worktree, so a relative path in its
-    instructions resolves against THAT tree -- observed: it wrote into its own
-    worktree, spent its remaining time hunting for the file the driver was
-    asking about, and hit the wall-clock timeout while the driver reported
-    ERROR. (PR 5 only has to thread the role through to the new dispatcher,
-    not re-verify timeout classification, which is `agent.dispatch`'s own
-    concern, covered by that module's own tests.)
+    """The agent runs in a per-task worktree, so a relative `rundir` would
+    resolve against THAT tree -- observed, back when the agent was told to
+    write its output to a path inside it: it wrote into its own worktree,
+    spent its remaining time hunting for the file the driver was asking
+    about, and hit the wall-clock timeout while the driver reported ERROR.
+    The role is no longer told any path at all (`pr_cycle.run_role()` now
+    extracts its answer from the dispatch log instead), but `log_path` --
+    where that log itself lands, and where `raw_output_path` is later
+    written from it -- still has to be absolute for the identical reason.
     """
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
@@ -190,11 +215,8 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
     seen = {}
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
-        seen["prompt"] = prompt
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        seen["path"] = prompt[start:prompt.index("`", start)]
-        Path(seen["path"]).write_text(PASS_TEXT)
+        seen["log_path"] = log_path
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -205,7 +227,7 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
 
-    assert Path(seen["path"]).is_absolute()
+    assert seen["log_path"].is_absolute()
     assert r.review_result.gate() == "PASS"
 
 
@@ -242,15 +264,19 @@ def test_a_missing_output_file_records_why_not_just_that(tmp_path, monkeypatch):
     """`cycle_gate` collapses every ERROR into the same abort string, so an
     agent that died on its turn budget and one whose adapter was
     misconfigured read identically. The run's exit code and stderr tail are
-    the only diagnostic available once the artifact is absent."""
+    the only diagnostic available once no final answer was ever extracted."""
     from reasona.agent import dispatch as agent_dispatch
     from reasona import pr_cycle as pc
 
-    monkeypatch.setattr(
-        agent_dispatch, "run_role",
-        lambda **k: agent_dispatch.DispatchResult(
-            returncode=1, stderr_tail="agent exhausted its turn budget"),
-    )
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
+        # A real dispatch always creates its log (the runner opens `outfile`
+        # before anything else); dying mid-turn leaves it with no
+        # `type: "result"` event to extract, not the log missing outright.
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text('{"type": "system"}\n')
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="agent exhausted its turn budget")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     r = pc.run_role(
         workdir=tmp_path, role="reviewer", title="t", prompt="p",
@@ -361,10 +387,7 @@ def test_run_pr_cycle_shares_one_dispatch_tracker_across_the_units_whole_life(
 
     def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
         seen_trackers.append(tracker)
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = prompt[start:prompt.index("`", start)]
-        Path(out_path).write_text(PASS_TEXT)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -410,11 +433,9 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
     state = {"reviewer_incomplete_count": 0}
 
     def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = Path(prompt[start:prompt.index("`", start)])
-        seen.append((role, out_path.stem, tracker_key))
-        base = out_path.stem.rpartition("-c")[0]
+        out_stem = log_path.stem  # "{file_key}-c{cycle}", same shape raw_output_path's own stem had
+        seen.append((role, out_stem, tracker_key))
+        base = out_stem.rpartition("-c")[0]
         # The FIRST bare "reviewer" dispatch (the FULL review's own, opus)
         # and the SECOND (the BOUNDED recheck's own, sonnet -- `_safe_
         # recheck_route` is mocked to BOUNDED above, so cycle 2 onward
@@ -430,7 +451,7 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
             text = incomplete_must_fix
         else:
             text = PASS_TEXT
-        out_path.write_text(text)
+        _fake_result_log(log_path, text)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -507,10 +528,7 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     from reasona import pr_cycle as pc
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = prompt[start:prompt.index("`", start)]
-        Path(out_path).write_text(PASS_TEXT)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="merge-back to unit branch failed")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -531,9 +549,8 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
     from reasona import pr_cycle as pc
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
-        out_path = tmp_path / "run" / "dev-c1.raw.txt"
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(PASS_TEXT)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -581,10 +598,7 @@ def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
         (workdir / "a.txt").write_text("mutated by a reviewer\n")
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = prompt[start:prompt.index("`", start)]
-        Path(out_path).write_text(PASS_TEXT)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock
@@ -607,10 +621,7 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     _init_git_repo(repo)
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = prompt[start:prompt.index("`", start)]
-        Path(out_path).write_text(PASS_TEXT)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock
@@ -637,10 +648,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
         (workdir / "b.txt").write_text("added by dev\n")
         subprocess.run(["git", "add", "-A"], cwd=str(workdir), check=True)
         subprocess.run(["git", "commit", "-q", "-m", "dev work"], cwd=str(workdir), check=True)
-        marker = "to the file `"
-        start = prompt.index(marker) + len(marker)
-        out_path = prompt[start:prompt.index("`", start)]
-        Path(out_path).write_text(PASS_TEXT)
+        _fake_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock

@@ -519,8 +519,21 @@ def _dispatch_doc_fix(
     own docstring). `prompt` here is already `role_preamble.prefix(...,
     "doc")`-wrapped by the caller, matching how `reasona.plan.roles`
     builds every `"doc"`-kind prompt this project dispatches.
+
+    **`raw_output_path` is populated here, from the dispatch's own log --
+    not written by the role itself.** Same reasoning as `pr_cycle.
+    run_role()`'s own switch away from a role-written file-handoff (see
+    `pr_cycle._build_role_description()`'s own docstring): `gh_review.py`
+    reads this file's content to parse `DEFERRED:` bullets
+    (`_parse_deferred_bullets()`), and a role revising its own account
+    across several `Write` calls to one file can have a LATER write
+    silently drop content only an EARLIER write had. `provider.
+    extract_result()` -- the same mechanism `pr_cycle.run_role()` now uses
+    for every role -- pulls the CLI's own terminal answer instead, so
+    there is no separate, re-writable artifact for that to happen to.
     """
     from reasona.agent import dispatch as agent_dispatch
+    from reasona.pr_cycle import _provider_or_none
 
     rundir.mkdir(parents=True, exist_ok=True)
     raw_output_path.unlink(missing_ok=True)
@@ -546,10 +559,24 @@ def _dispatch_doc_fix(
     # `review_dispatch_timeout_s` bucket by default even though this is a
     # dev-shaped edit dispatch, not a review. Passed explicitly here so a
     # doc fix gets the same budget `"backend"` would.
-    return agent_dispatch.run_role(
+    result = agent_dispatch.run_role(
         role="doc", prompt=prompt, model=model, workdir=workdir, log_path=log_path, limits=dev_limits,
         timeout=dev_limits["dev_dispatch_timeout_s"],
     )
+    # `provider is None`: an adapter nobody registered (a test double) --
+    # nothing here to extract from, so `raw_output_path` is left exactly
+    # as `agent_dispatch.run_role()`/a test's own `run_process_fn` left
+    # it, the same fallback `pr_cycle.run_role()` applies for the identical
+    # reason. An empty extraction also leaves it unwritten -- the caller's
+    # own `raw_output_path.is_file()` check is what decides "produced no
+    # output", and writing an empty file there would make that check pass
+    # on nothing, the same "no output" case read as if it were not one.
+    provider = _provider_or_none(model.adapter)
+    if provider is not None and log_path.is_file():
+        text = provider.extract_result(log_path.read_text(encoding="utf-8", errors="replace")).strip()
+        if text:
+            raw_output_path.write_text(text, encoding="utf-8")
+    return result
 
 
 def _dispatch_failed(dispatch_result) -> bool:
@@ -620,10 +647,10 @@ def _build_fix_role_adapter(
 
         wrapped = role_preamble.prefix(
             f"{prompt}\n\nEdit only `{plan_file}` -- no other file. When you are "
-            "completely done, write your ENTIRE output above (the markdown "
+            "completely done, give your ENTIRE output above (the markdown "
             "report, plus one `FIXED:`/`DEFERRED:` line per item as "
-            f"instructed) to the file `{raw_output_path}` as your final "
-            "action, then stop.\n\n"
+            "instructed) directly as your final answer -- do not write it "
+            "to a file, say it as your response text -- then stop.\n\n"
             "Note on the STAY IN THE WORKTREE rule above: this dispatch has "
             "no per-unit worktree to isolate it -- the path you were given "
             "IS the target repository's own checkout (see this project's "

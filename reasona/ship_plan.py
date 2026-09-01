@@ -1083,6 +1083,7 @@ def run_ship_plan(
             workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
             resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
             budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+            stage_name=STAGE_NAME, plan_name=plan_name,
         )
     except FixHalted as exc:
         return _terminal(_fail(
@@ -1165,6 +1166,7 @@ def run_ship_plan(
                     workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
                     resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
                     budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+                    stage_name=STAGE_NAME, plan_name=plan_name,
                 )
             except FixHalted as exc:
                 base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"

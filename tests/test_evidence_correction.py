@@ -75,6 +75,28 @@ def test_an_incomplete_finding_triggers_one_correction_dispatch(tmp_path, rust_d
     assert "reviewer-evidence-correction-1" in calls
 
 
+def test_the_correction_dispatch_is_recorded_to_cycles_log(tmp_path, rust_dev_prompts):
+    """The pre-existing gap this closes: an evidence-correction dispatch
+    reached `role_results` (the in-memory list feeding the final report)
+    but was never recorded to `cycles_log` -- only the main reviewer/scan
+    dispatches that triggered it were."""
+    from reasona import cycles_log
+
+    fn, calls = _fn({
+        "reviewer": parse_text_contract(INCOMPLETE_MUST_FIX_TEXT),
+        "reviewer-evidence-correction-1": parse_text_contract(CORRECTION_REPLY_TEXT),
+        "bugbot": parse_text_contract(PASS_TEXT),
+        "compliance": parse_text_contract(PASS_TEXT),
+        "backend": parse_text_contract(PASS_TEXT),
+    })
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"], stage_name="pr-1",
+    )
+    rows = cycles_log.read_records(tmp_path)
+    assert any(r.get("role") == "reviewer-evidence-correction-1" for r in rows)
+
+
 def test_a_complete_finding_never_triggers_a_correction_dispatch(tmp_path, rust_dev_prompts):
     fn, calls = _fn({
         "reviewer": parse_text_contract(COMPLETE_MUST_FIX_TEXT),

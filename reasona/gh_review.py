@@ -525,6 +525,7 @@ def _dispatch_fix_and_push(
     *, workdir: Path, pr_title: str, cycle: int, prompt: str,
     resolved: dict[str, ResolvedModel], rundir: Path, budget: FixBudget, run_role_fn,
     limits: dict | None = None,
+    stage_name: str | None = None, plan_name: str | None = None, log_workdir: Path | None = None,
 ) -> tuple[RoleRunResult, list[str], list[str] | None, str, bool, str | None]:
     """One backend fix dispatch + one push, charging the `review`-stage
     budget when (and only when) the push actually landed a NEW commit --
@@ -597,6 +598,24 @@ def _dispatch_fix_and_push(
         workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
         prompt=prompt, model=resolved["dev"], rundir=rundir, cycle=cycle,
     )
+    # Was never recorded to `cycles_log` at all before this -- a real,
+    # pre-existing gap, covering both the ordinary actionable cycle and
+    # the backlog-only cycle (both call sites below pass `stage_name`
+    # through identically). Omitted when `stage_name` is not given (a
+    # caller with no `cycles_log`-scoped identity to record under, e.g. a
+    # test).
+    if stage_name:
+        from reasona import cycles_log
+
+        cycles_log.record_dispatch(
+            workdir=workdir, log_workdir=log_workdir or workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="review", cycle=cycle,
+            role=result.role, model=resolved["dev"].model, adapter=resolved["dev"].adapter,
+            result=result.review_result, error_detail=result.error_detail,
+            session_id=result.session_id or None,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            timed_out=result.timed_out,
+        )
     has_account = not result.error_detail and result.raw_output_path.is_file()
     text = result.raw_output_path.read_text(encoding="utf-8") if has_account else ""
     fixed_bullets = _parse_fixed_bullets(text)
@@ -692,6 +711,8 @@ def run_gh_review(
     run_role_fn=run_role,
     configured_gates: dict | None = None,
     resolve_models_fn=None,
+    stage_name: str | None = None,
+    plan_name: str | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -935,6 +956,7 @@ def run_gh_review(
                     workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
                     resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
                     limits=dev_limits,
+                    stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
                 )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
                 dispatches.append(result)
@@ -1039,6 +1061,7 @@ def run_gh_review(
             prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
             resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
             limits=dev_limits,
+            stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
         )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
         dispatches.append(result)

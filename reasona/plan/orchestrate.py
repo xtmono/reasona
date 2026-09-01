@@ -50,10 +50,15 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, session_store, worktree
+from reasona import config_file, console, cycles_log, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
+# Aliased: `reasona.plan.roles` has its own, unrelated `ReviewResult` (a
+# plan-review verdict shape, imported bare below) -- `cycles_log.record_
+# dispatch()` needs `finding_adapter`'s own, the shape it was actually built
+# around. The two are never interchangeable.
+from reasona.finding_adapter import ReviewResult as _DispatchReviewResult, RoleStatus as _DispatchRoleStatus
 from reasona.plan import check_plan, finding_key, format_gate, model_config, parse_plan, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
@@ -96,6 +101,13 @@ SESSION_HALF = "plan"
 #: this run's `paths.workdir`-relative root instead of under a spurious
 #: extra unit segment; see `session_store._unit_dir()`'s own docstring.
 SESSION_STAGE = ""
+
+#: `cycles_log.record_dispatch()`'s own `stage_name` for every make-plan
+#: dispatch -- mirrors `ship_plan.STAGE_NAME` (`"ship-plan"`): make-plan has
+#: no per-PR-unit sublevel either (see `SESSION_STAGE`'s own docstring
+#: above), so there is no `"pr-1"`-shaped identity to key dispatches under,
+#: only this run as a whole.
+CYCLES_LOG_STAGE_NAME = "make-plan"
 
 #: `session_store`'s own key for the dev role's session -- one conversation
 #: per run, resumed by both `consolidate()` and every `dev_fix()` cycle
@@ -557,6 +569,27 @@ def dispatch_role(
             log_path=log_path, timeout=timeout,
             tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
+        )
+        # Was never recorded to `cycles_log` at all before this -- the
+        # entire make-plan pipeline used its own, unrelated `cycles.jsonl`
+        # (`finding_key.append_cycle()`, PARSED review findings for
+        # convergence tracking) and nothing recorded the raw dispatch's own
+        # outcome anywhere. No parsed verdict is available yet at this
+        # point (that happens below, from `result_path`), so `result`
+        # carries only the dispatch's own COMPLETE/ERROR outcome -- the
+        # same filler shape `orchestrate.dispatch_unit_cycle0()`'s own
+        # `cycles_log` row uses for the identical reason.
+        cycles_log.record_dispatch(
+            workdir=dispatch_cwd, log_workdir=paths.workdir, plan_name=paths.plan_name,
+            stage_name=CYCLES_LOG_STAGE_NAME,
+            stage=role, cycle=cycle,
+            role=label, model=model.model, adapter=model.adapter,
+            result=_DispatchReviewResult(
+                role_status=_DispatchRoleStatus.COMPLETE if dr.returncode == 0 else _DispatchRoleStatus.ERROR,
+            ),
+            error_detail=None if dr.returncode == 0 else f"dispatch exit={dr.returncode}: {dr.stderr_tail[:200]!r}",
+            session_id=session_id or None,
+            returncode=dr.returncode, duration_seconds=dr.duration_seconds, timed_out=dr.timed_out,
         )
         if new_session and session_id and log_path.is_file() and session_id in log_path.read_text(encoding="utf-8", errors="replace"):
             # `claude`'s own contract (docs/plans/01-2-session-reuse.md:119,

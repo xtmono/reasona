@@ -355,6 +355,36 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
     assert summary == {"changes": "did x", "why": "needed for y", "test": "5 tests pass"}
 
 
+def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path):
+    """The pre-existing gap this closes: PR body/title generation was
+    never recorded to `cycles_log` at all -- despite a docstring claiming
+    `label="pr_body"` "keeps this dispatch's ... `cycles_log` entry
+    distinct", no `cycles_log.record_dispatch()` call existed anywhere in
+    this file."""
+    from reasona import cycles_log
+    from reasona.finding_adapter import ReviewResult, RoleStatus
+    from reasona.model_config import ResolvedModel
+    from reasona.pr_cycle import RoleRunResult
+
+    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+        out = rundir / "pr_body-c1.raw.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
+        )
+
+    gh_pr.generate_pr_summary(
+        workdir=tmp_path, unit=UNIT, plan_name="myplan",
+        model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
+        stage_name="pr-1",
+    )
+    rows = cycles_log.read_records(tmp_path)
+    assert any(r["stage"] == "gh-pr" and r.get("role") == "pr_body" for r in rows)
+
+
 # --- validate_pr_meta (P1-P10) -------------------------------------------------
 
 def _valid_body(issue_num=1):

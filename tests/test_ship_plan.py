@@ -226,6 +226,32 @@ def test_backlog_only_prompt_prefix_pinned_to_gh_review_source():
     assert _gh_review_backlog_only_prompt_prefix().startswith(ship_plan._BACKLOG_ONLY_PROMPT_PREFIX)
 
 
+def test_run_ship_plan_threads_stage_name_and_plan_name_into_gh_review(repo, monkeypatch):
+    """The pre-existing gap this closes: `ship_plan.py`'s doc-fix dispatches
+    reach `cycles_log` for free through `gh_review._dispatch_fix_and_push()`
+    once its own `run_gh_review()` call is given a `stage_name`/`plan_name`
+    -- verified here at the call-site level (the dispatch itself is tested
+    in `tests/test_gh_review.py`)."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    captured = {}
+
+    _stub_gh(monkeypatch, calls=calls)
+
+    def _run_gh_review(**k):
+        captured.update(k)
+        return GhReviewResult(passed=True, reason="ci green")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert captured["stage_name"] == ship_plan.STAGE_NAME
+    assert captured["plan_name"]
+
+
 # --- call order ----------------------------------------------------------------
 
 

@@ -1989,6 +1989,35 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
     assert resolution.session_id == captured["session_id"]
 
 
+def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
+    """The pre-existing gap this closes: cycle-0 -- a unit's own FIRST
+    dispatch, before review even starts -- was never recorded to
+    `cycles_log` at all; only its raw `cycle0.log` file existed."""
+    from reasona import cycles_log
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = (
+        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
+        "## PR 1: x\n\n- [ ] do it\n"
+    )
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+        return agent_dispatch.DispatchResult(
+            returncode=0, stderr_tail="", duration_seconds=1.5, timed_out=False,
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+    rows = cycles_log.read_records(repo)
+    assert any(r["stage"] == "cycle0" and r["duration_seconds"] == 1.5 for r in rows)
+
+
 def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_worktree(tmp_path, monkeypatch):
     """The bug this closes: `dispatch_unit_cycle0()` used to resolve the
     dev role's model against `worktree_path` (this unit's own git

@@ -206,6 +206,18 @@ def test_run_gh_review_dispatches_a_fix_on_ci_failure_then_passes(tmp_path, monk
     assert result.dispatches[0].role == "backend"
 
 
+def test_run_gh_review_logs_its_fix_dispatch_to_cycles_log(tmp_path, monkeypatch):
+    """The pre-existing gap this closes: `_dispatch_fix_and_push()`'s
+    dispatch (both the ordinary fix cycle here and the backlog-only cycle)
+    was never recorded to `cycles_log` at all -- only its raw per-dispatch
+    log file existed."""
+    from reasona import cycles_log
+
+    _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()], stage_name="pr-1", plan_name="myplan")
+    rows = cycles_log.read_records(tmp_path)
+    assert any(r["stage"] == "review" and r.get("role") == "backend" for r in rows)
+
+
 def test_run_gh_review_threads_its_own_base_into_the_dispatched_sweep(tmp_path, monkeypatch):
     """`run_gh_review()`'s own `base` parameter must reach the fix prompt's
     sweep instruction, not the `origin/main` default -- a caller running

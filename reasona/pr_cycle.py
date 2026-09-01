@@ -1240,6 +1240,7 @@ def _dispatch_reviewer_set(
     rundir: Path,
     cycle: int,
     run_role_fn,
+    log_fn=None,
 ) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
     """Dispatch every element of `models` CONCURRENTLY against the SAME
     `prompt` -- the one loop both the FULL review fan-out (`review_all`)
@@ -1307,6 +1308,12 @@ def _dispatch_reviewer_set(
     order regardless of completion order; `correction_results` are the
     evidence-correction dispatches, kept separate so the caller decides
     where they land in `role_results`.
+
+    `log_fn`, when given, passes straight through to `_correct_incomplete_
+    evidence()`'s own `log_fn(result, model)` for each correction dispatch
+    -- this function has no `_log()` of its own to call (it is a plain
+    module-level function, not a closure inside `run_pr_cycle()`), so the
+    caller supplies one bound to its own `stage`/`cycle`.
     """
     entries = _number_reviewer_elements(models)
 
@@ -1355,7 +1362,7 @@ def _dispatch_reviewer_set(
                 workdir=workdir, pr_title=pr_title, role="reviewer",
                 findings=r.review_result.must_fix, model=model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                label=label,
+                label=label, log_fn=log_fn,
             ))
     return dispatched, correction_results
 
@@ -1438,6 +1445,7 @@ def _correct_incomplete_evidence(
     cycle: int,
     run_role_fn,
     label: str | None = None,
+    log_fn=None,
 ) -> list[RoleRunResult]:
     """worker.md -> *Incomplete evidence*: once per MUST_FIX finding missing
     contract/scenario/fix, re-query before this cycle's findings ever reach
@@ -1471,6 +1479,15 @@ def _correct_incomplete_evidence(
     `MODEL_UNAVAILABLE` streak. Defaults to `role` for every other caller
     (bugbot/compliance), which dispatch at most once per cycle and have no
     such collision to avoid.
+
+    `log_fn`, when given, is called as `log_fn(result, model)` right after
+    each correction dispatch -- this function has no `stage`/`stage_name`/
+    `log_workdir`/`plan_name` of its own to build a `cycles_log.record_
+    dispatch()` call directly, so the CALLER (which already knows all of
+    that -- `run_pr_cycle()`'s own `_log()` closure) supplies it instead.
+    Omitted (every caller before this), these dispatches are simply never
+    recorded to `cycles_log` -- a real, pre-existing gap: only `role_
+    results` (the in-memory list feeding the final report) ever saw them.
     """
     label_prefix = label or role
     dispatches: list[RoleRunResult] = []
@@ -1486,6 +1503,8 @@ def _correct_incomplete_evidence(
             model=model, rundir=rundir, cycle=cycle,
         )
         dispatches.append(result)
+        if log_fn is not None:
+            log_fn(result, model)
         corrected = next(
             (f for f in result.review_result.findings if f.disposition is Disposition.MUST_FIX),
             None,
@@ -2244,6 +2263,7 @@ def run_pr_cycle(
                         prompt=_build_recheck_prompt(recheck_profile_prompt, pending_confirm),
                         models=rechecks, title_suffix="recheck",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                        log_fn=lambda r, m: _log("review", cycle, r, m),
                     )
                 finally:
                     guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -2296,6 +2316,7 @@ def run_pr_cycle(
                         workdir=workdir, pr_title=pr_title, prompt=review_profile_prompt,
                         models=reviewers, title_suffix="review",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                        log_fn=lambda r, m: _log("review", cycle, r, m),
                     )
                 finally:
                     guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -2551,11 +2572,13 @@ def run_pr_cycle(
                     workdir=workdir, pr_title=pr_title, role="bugbot",
                     findings=bugbot_result.review_result.must_fix, model=models["bugbot"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                    log_fn=lambda r, m: _log("scan", cycle, r, m),
                 )
                 compliance_corrections = _correct_incomplete_evidence(
                     workdir=workdir, pr_title=pr_title, role="compliance",
                     findings=compliance_result.review_result.must_fix, model=models["compliance"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+                    log_fn=lambda r, m: _log("scan", cycle, r, m),
                 )
             finally:
                 guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)

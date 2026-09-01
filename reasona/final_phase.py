@@ -1614,6 +1614,7 @@ def run_final_stage(
         workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
         base=base, resolve_models_fn=resolve_models_fn,
+        stage_name=stage_name, plan_name=plan_name,
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:

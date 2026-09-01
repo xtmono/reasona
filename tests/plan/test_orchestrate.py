@@ -885,6 +885,40 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
     assert "dispatch failed" in text
 
 
+def test_dispatch_role_logs_to_cycles_log(tmp_path, monkeypatch):
+    """The pre-existing gap this closes: the entire make-plan pipeline used
+    its own, unrelated `cycles.jsonl` (`finding_key.append_cycle()`,
+    PARSED review findings for convergence tracking only) and never
+    recorded a dispatch's own raw outcome (returncode/duration/timed_out)
+    to `cycles_log` -- the shared, repo-wide substrate run-plan's own
+    pipeline already writes to."""
+    from reasona import cycles_log
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    def fake_run_role(**kw):
+        return agent_dispatch.DispatchResult(
+            returncode=0, stderr_tail="", duration_seconds=2.5, timed_out=False,
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    result_path = paths.logdir / "never-written.txt"
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model, result_path=result_path, paths=paths, cycle=0,
+    )
+
+    rows = cycles_log.read_records(paths.workdir)
+    assert any(
+        r["stage_name"] == orchestrate.CYCLES_LOG_STAGE_NAME and r["duration_seconds"] == 2.5 for r in rows
+    )
+
+
 def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monkeypatch):
     from reasona.agent import dispatch as agent_dispatch
 

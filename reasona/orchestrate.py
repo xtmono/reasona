@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
+from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
@@ -64,6 +64,7 @@ from reasona.plan_compile import (
 )
 from reasona.cycle_gate import FixBudget, RecurrenceTracker
 from reasona.final_phase import TailResult
+from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.pr_cycle import (
     CycleResult,
     ModelUnavailableAbort,
@@ -697,6 +698,23 @@ def dispatch_unit_cycle0(
         workdir=worktree_path, log_path=log_dir / "cycle0.log",
         limits=dev_limits,
         session_id=resolution.session_id, new_session=resolution.new_session,
+    )
+    # No review verdict to parse -- cycle-0 is a pure implementation
+    # dispatch, not a review -- so `result` carries only the dispatch's own
+    # COMPLETE/ERROR outcome, the same filler shape a dev-fix's own
+    # `cycles_log` row uses elsewhere in this pipeline. Was never recorded
+    # to `cycles_log` at all before this: a real, pre-existing gap -- the
+    # unit's own FIRST dispatch, with only its raw `cycle0.log` file to
+    # show for it.
+    cycles_log.record_dispatch(
+        workdir=worktree_path, log_workdir=workdir, plan_name=plan_name, stage_name=stage_name,
+        stage="cycle0", cycle=0,
+        role="backend", model=resolved_dev.model, adapter=resolved_dev.adapter,
+        result=ReviewResult(role_status=RoleStatus.COMPLETE if dispatch.returncode == 0 else RoleStatus.ERROR),
+        error_detail=None if dispatch.returncode == 0 else f"dispatch exit={dispatch.returncode}: {dispatch.stderr_tail[:200]!r}",
+        session_id=resolution.session_id or None,
+        returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+        timed_out=dispatch.timed_out,
     )
     if dispatch.returncode != 0:
         return False, (

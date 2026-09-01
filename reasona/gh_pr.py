@@ -360,6 +360,7 @@ def _parse_pr_summary(text: str) -> dict[str, str] | None:
 def generate_pr_summary(
     *, workdir: Path, unit: PRUnit, plan_name: str, model: ResolvedModel,
     rundir: str | Path, run_role_fn=None,
+    stage_name: str | None = None, log_workdir: Path | None = None,
 ) -> dict[str, str] | None:
     """Dispatch a role against THIS unit's own worktree to summarize what
     its diff/commits actually did, for the issue/PR bodies about to be
@@ -413,6 +414,22 @@ def generate_pr_summary(
         raise
     except Exception:
         return None
+    # Was never recorded to `cycles_log` at all before this -- a real,
+    # pre-existing gap -- omitted when `stage_name` is not given (a caller
+    # with no `cycles_log`-scoped identity to record under, e.g. a test).
+    if stage_name:
+        from reasona import cycles_log
+        from reasona.finding_adapter import ReviewResult, RoleStatus
+
+        cycles_log.record_dispatch(
+            workdir=workdir, log_workdir=log_workdir or workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="gh-pr", cycle=1,
+            role="pr_body", model=model.model, adapter=model.adapter,
+            result=ReviewResult(role_status=RoleStatus.ERROR if result.error_detail else RoleStatus.COMPLETE),
+            error_detail=result.error_detail,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            timed_out=result.timed_out,
+        )
     if result.error_detail or not result.raw_output_path.is_file():
         return None
     text = result.raw_output_path.read_text(encoding="utf-8")
@@ -1312,6 +1329,7 @@ def run_gh_pr(
         summary = generate_pr_summary(
             workdir=workdir, unit=unit, plan_name=plan_name or "", model=resolved["dev"],
             rundir=rundir, run_role_fn=run_role_fn,
+            stage_name=stage_name, log_workdir=log_workdir,
         )
         llm_title = _title_from_summary(summary)
         if llm_title:

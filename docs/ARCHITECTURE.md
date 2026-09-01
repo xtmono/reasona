@@ -5956,3 +5956,33 @@ independently regardless of what dev's account says, so a missing reason costs n
 quality, and spending a whole fix cycle to recover a lost STRING would burn real budget (§3.53's own
 incident) on a problem the live console warning + the sharper instruction already address at the root,
 for free.
+
+## 3.64 A recurring finding now tells dev to self-verify, not just re-try (GitHub peer follow-up, plan 52 PR 6)
+
+**§3.63 fixed the wrong half.** The peer session that reported §3.63's incident (a lost `-- <why>`)
+followed up pointing out that fix addressed a cosmetic account defect, not what actually killed the
+PR: a HIGH finding (`filter_allow_rows`) survived 5 review cycles and 2 escalations. Dev's own
+account claimed `fixed:` every round -- each time by adding a new negative test -- but the test never
+actually exercised the code path the finding named (the `reason_volume_metrics`-instrumented
+pipeline), so nothing the next reviewer could re-verify ever changed. Cycle budget was never the
+constraint; dev repeatedly believing its own fix worked, with nothing forcing it to check, was.
+
+**The fix: a stronger, targeted instruction, not a gate.** `cycle_gate.GateDecision.evidence[
+"recurring_keys"]` already existed (§3.42/§3.45) -- the set of THIS cycle's MUST_FIX keys that
+survived an earlier fix, computed on every `spawn_fix`/`spawn_fix_escalated` decision regardless of
+whether escalation itself fired this round. It reached nothing before this: `_prior_cycle_lines()`'s
+existing `[Prior cycle at this location]` note is intentionally soft (LOCATION-based, roughly half a
+false positive per §3.42's own measurement) and only ever hints that a repeat MIGHT be the same
+problem. `recurring_keys` is a different, stronger signal -- the identical `Finding.key()`
+(path+symbol+contract), not just location -- so it earns a separate, directive note:
+`_RECURRING_KEY_LINES` in `role_prompt.py`, attached only to the specific finding(s) actually named
+in `recurring_keys`, telling dev to `git diff` the exact location to confirm it really changed, and
+-- if the fix relies on a new or changed test -- to confirm that test actually exercises the
+mechanism the finding names, not just that a test exists.
+
+**Threaded through both `_run_dev_fix()` call sites** (`pr_cycle.py`'s review and scan loops) and
+`final_phase.run_final_audit()`'s own fix dispatch, all three already having `decision.evidence` in
+scope from their own `evaluate()` call. Never gates -- same reasoning as §3.63: this is an
+instruction improving what dev is asked to DO before claiming a fix, not a check the pipeline enforces
+after the fact; the actual gate on whether the finding is really gone stays exactly what it always
+was, the next cycle's independent re-review of the code.

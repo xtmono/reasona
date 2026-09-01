@@ -956,6 +956,7 @@ def run_final_audit(
             escalated_model=decision.escalated_model, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
             ci_doc_command=ci_doc_command, ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base,
+            recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
             advisory=result.review_result.advisory,
         )
         dispatches.append(fix)

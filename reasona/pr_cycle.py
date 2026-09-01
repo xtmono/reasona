@@ -845,7 +845,7 @@ def _render_findings(findings) -> list[str]:
 
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
-    advisory=None, broaden_sweep: bool = False,
+    recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -859,12 +859,12 @@ def _build_fix_prompt(
     the same dispatch as an optional ask -- see `role_prompt.fix_task()`'s
     own docstring.
 
-    `broaden_sweep` passes straight through to `role_prompt.fix_task()` --
-    see its own docstring for when this should be set.
+    `recurring_keys` and `broaden_sweep` pass straight through to
+    `role_prompt.fix_task()` -- see its own docstring for each.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
-        advisory=advisory, broaden_sweep=broaden_sweep,
+        recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
     )
 
 
@@ -1466,6 +1466,7 @@ def _run_dev_fix(
     base_branch: str | None = None,
     files: list[str] | None = None,
     prior_must_fix: list[Finding] | None = None,
+    recurring_keys: set[str] | None = None,
     advisory: list[Finding] | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
@@ -1508,6 +1509,11 @@ def _run_dev_fix(
     should pass -- the note is context the dev may use, never something a
     downstream step depends on being present.
 
+    `recurring_keys` is `cycle_gate.GateDecision.evidence["recurring_keys"]`
+    -- passed straight through to `role_prompt.fix_task()`, see its own
+    docstring (and `_RECURRING_KEY_LINES`) for the stronger self-verification
+    instruction this attaches, and the incident it closes.
+
     `escalated_model is not None` also drives `broaden_sweep`: this is the
     same one-time, logged escalation `cycle_gate.evaluate()` already
     decided on, so the repo-wide sibling-occurrence sweep (see
@@ -1529,6 +1535,7 @@ def _run_dev_fix(
         prompt=_build_fix_prompt(
             pr_title, findings, ci_command=ci_fast_command,
             prior_context=prior_location_context(list(findings), prior_must_fix or []),
+            recurring_keys=recurring_keys,
             advisory=advisory, broaden_sweep=escalated_model is not None,
         ),
         model=model, rundir=rundir, cycle=cycle,
@@ -2229,7 +2236,9 @@ def run_pr_cycle(
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
-                files=files, prior_must_fix=prior_must_fix, advisory=result.review_result.advisory,
+                files=files, prior_must_fix=prior_must_fix,
+                recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
+                advisory=result.review_result.advisory,
             )
             role_results.append(fix_result)
             _log("review", cycle, fix_result, models["dev"])
@@ -2449,7 +2458,9 @@ def run_pr_cycle(
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
-                files=files, prior_must_fix=scan_prior_must_fix, advisory=merged.advisory,
+                files=files, prior_must_fix=scan_prior_must_fix,
+                recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
+                advisory=merged.advisory,
             )
             # Scan's own prior list, never review's: the two stages run
             # independent loops over different reviewer sets, so a review

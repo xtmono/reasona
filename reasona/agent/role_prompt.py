@@ -135,7 +135,35 @@ def _prior_cycle_lines(entry: dict) -> list[str]:
     return lines
 
 
-def _render_findings(findings, prior_context: dict | None = None) -> list[str]:
+#: The `[This exact finding survived your own prior fix]` note -- unlike
+#: `_prior_cycle_lines()`'s location-based match (roughly half a false
+#: positive), this fires only on `cycle_gate.GateDecision.evidence[
+#: "recurring_keys"]`: the SAME `Finding.key()` (path+symbol+contract, not
+#: just location) is back after an earlier cycle already dispatched a fix
+#: for it. Real incident (a peer session, target-repo plan 52 PR
+#: 6): a HIGH finding survived 5 review cycles and 2 escalations -- dev's
+#: own account claimed `fixed:` every time (a new negative test added each
+#: round), but the test never actually exercised the code path the
+#: finding named, so nothing the reviewer could re-verify ever changed.
+#: `git diff`-checking the flagged location and confirming a new test
+#: actually wires up the finding's own mechanism is cheap for dev to do
+#: and costs nothing extra to ask for -- unlike `_prior_cycle_lines()`'s
+#: softer note, this one is a direct instruction, not a hint to weigh.
+_RECURRING_KEY_LINES = [
+    "  || [This exact finding survived your own prior fix] The SAME finding -- not just "
+    "the same location, the identical contract -- is back after an earlier cycle already "
+    "dispatched a fix for it. Before writing \"fixed:\" for this one: run `git diff` "
+    "against this exact location and confirm your commit actually changed it (not just "
+    "nearby code); if your fix relies on a new or changed test, confirm that test actually "
+    "exercises the specific mechanism this finding names (the exact code path, hook, or "
+    "metric it cites) -- a test that passes without ever reaching that mechanism proves "
+    "nothing about whether the finding is resolved.",
+]
+
+
+def _render_findings(
+    findings, prior_context: dict | None = None, recurring_keys: set[str] | None = None,
+) -> list[str]:
     """Same shape as `pr_cycle._render_findings` -- PR 5 retires that copy
     once `pr_cycle` dispatches through this module instead. Duplicated here
     rather than imported so this leaf module never depends on `pr_cycle`
@@ -143,7 +171,10 @@ def _render_findings(findings, prior_context: dict | None = None) -> list[str]:
 
     `prior_context` is `finding_adapter.prior_location_context()`'s output,
     keyed by `Finding.key()` -- absent or empty on cycle 1, and for any
-    finding whose location is new.
+    finding whose location is new. `recurring_keys` is `cycle_gate.
+    GateDecision.evidence["recurring_keys"]` -- see `_RECURRING_KEY_LINES`'s
+    own comment for why it gets a stronger, separate note than
+    `prior_context`'s.
     """
     lines: list[str] = []
     for f in findings:
@@ -169,6 +200,8 @@ def _render_findings(findings, prior_context: dict | None = None) -> list[str]:
         entry = (prior_context or {}).get(f.key())
         if entry:
             lines.extend(_prior_cycle_lines(entry))
+        if f.key() in (recurring_keys or ()):
+            lines.extend(_RECURRING_KEY_LINES)
         lines.append("")
     return lines
 
@@ -179,6 +212,7 @@ def fix_task(
     findings,
     ci_command: str | None = None,
     prior_context: dict | None = None,
+    recurring_keys: set[str] | None = None,
     advisory=None,
     addendum: str = "",
     broaden_sweep: bool = False,
@@ -228,6 +262,11 @@ def fix_task(
     this pipeline can now check rather than assert -- `unaccounted` and
     `counters` (`fix_account.reconcile()`) are what the next run reports it
     against.
+
+    `recurring_keys`, when given, is `cycle_gate.GateDecision.evidence[
+    "recurring_keys"]` -- see `_RECURRING_KEY_LINES`'s own comment for the
+    incident and why it is a stronger, separate instruction from
+    `prior_context`'s softer "may or may not be the same problem" note.
 
     `advisory`, when given, is this cycle's ADVISORY findings -- the ones
     `ReviewResult.gate()` never blocks on and, until §3.48, this pipeline
@@ -297,7 +336,7 @@ def fix_task(
             "untouched, exactly as it would on a narrow-scope cycle.",
         ] if broaden_sweep else []),
         "",
-        *_render_findings(findings, prior_context),
+        *_render_findings(findings, prior_context, recurring_keys),
         "",
         "Before you finish, write ONE line per finding above, in exactly this shape "
         "and nothing else -- not a paragraph, not a summary, not a count:",

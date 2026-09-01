@@ -1,6 +1,6 @@
 [project]
 name = "reasona"
-version = "0.1.29"
+version = "0.1.30"
 description = "Deterministic plan-to-PR pipeline. Self-implemented agent dispatch + the reasona finding contract."
 requires-python = ">=3.12"
 dependencies = [

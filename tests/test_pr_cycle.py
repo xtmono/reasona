@@ -11,6 +11,7 @@ from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contrac
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
     RoleRunResult,
+    _build_fix_prompt,
     _build_role_description,
     _current_unit_manifest,
     _is_docs_only,
@@ -423,6 +424,44 @@ def test_dev_fix_reports_live_when_a_must_fix_not_fixed_line_has_no_reason(tmp_p
     )
 
     assert any("reason_missing" not in msg and "-- <why>" in msg for _, msg in reports)
+
+
+def test_fix_prompt_flags_a_finding_that_survived_devs_own_prior_fix():
+    """Real incident (a peer session, target-repo plan 52 PR 6): a
+    HIGH finding survived 5 review cycles and 2 escalations -- dev's own
+    account claimed `fixed:` every time (a new negative test added each
+    round), but the test never actually exercised the code path the
+    finding named, so nothing the reviewer could re-verify ever changed.
+    `recurring_keys` (`cycle_gate.GateDecision.evidence["recurring_keys"]`)
+    is the SAME finding key surviving an earlier fix -- a stronger signal
+    than `prior_context`'s location match -- and must land a directive
+    self-verification instruction only on the finding it actually names,
+    not on every finding in the cycle."""
+    text = (
+        "MUST_FIX:\n"
+        "- [HIGH] src/a.rs:10 foo\n"
+        "  || contract: c\n"
+        "  || scenario: s\n"
+        "  || fix: f\n"
+        "\n"
+        "- [HIGH] src/b.rs:20 bar\n"
+        "  || contract: c2\n"
+        "  || scenario: s2\n"
+        "  || fix: f2\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+    findings = parse_text_contract(text).must_fix
+    recurring = findings[0]  # src/a.rs:10 foo -- survived dev's own prior fix
+    fresh = findings[1]      # src/b.rs:20 bar -- new this cycle
+
+    prompt = _build_fix_prompt("PR 1", findings, recurring_keys={recurring.key()})
+
+    assert "[This exact finding survived your own prior fix]" in prompt
+    a_block = prompt.split("src/a.rs:10")[1].split("src/b.rs:20")[0]
+    b_block = prompt.split("src/b.rs:20")[1]
+    assert "[This exact finding survived your own prior fix]" in a_block
+    assert "[This exact finding survived your own prior fix]" not in b_block
 
 
 def test_dev_fix_sweep_stays_narrow_when_not_escalated(tmp_path):

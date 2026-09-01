@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, role_preamble
+from reasona import ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, plan_compile, role_preamble
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
 from reasona.agent import warmup
@@ -862,6 +862,52 @@ def _build_fix_prompt(
     )
 
 
+def _current_unit_manifest(
+    *,
+    workdir: Path,
+    log_workdir: Path,
+    plan_path: str | None,
+    pr_index: str | None,
+    fallback_files: list[str] | None,
+    fallback_section: str | None,
+) -> tuple[list[str] | None, str | None]:
+    """Re-derive THIS unit's own `files:`/section straight from the plan
+    document's CURRENT content in `workdir` (this unit's own worktree --
+    where a fix commit that edits the plan document actually lands), so a
+    fix that legitimately widens this unit's own manifest entry reaches
+    the very next cycle's scope-check prompt. See `run_pr_cycle()`'s own
+    docstring for the incident this closes.
+
+    Falls back to `fallback_files`/`fallback_section` (the one-time
+    snapshot every caller already has) whenever a live re-read cannot be
+    trusted: no `plan_path` (a caller with no PR units to re-derive, e.g.
+    a test or `make-plan`'s own driver), no `pr_index` (same reason), the
+    plan file unreadable from `workdir` (never expected for a real git
+    worktree, but a read must never raise into the middle of a review/scan
+    cycle), or a re-parse that no longer finds THIS unit's own entry at
+    all (a fix commit deleted it outright -- reverting to "no files
+    declared" would read as fully out-of-scope and flag the entire diff,
+    strictly worse than keeping the last-known-good snapshot).
+    """
+    if plan_path is None or pr_index is None:
+        return fallback_files, fallback_section
+    try:
+        plan_path_relative = Path(plan_path).resolve().relative_to(Path(log_workdir).resolve())
+    except (OSError, ValueError):
+        return fallback_files, fallback_section
+    try:
+        plan_text = (Path(workdir) / plan_path_relative).read_text(encoding="utf-8")
+    except OSError:
+        return fallback_files, fallback_section
+    units, errors = plan_compile.parse_manifest_units(plan_text)
+    if errors or not units:
+        units = plan_compile.parse_plan_units(plan_text)
+    for u in units:
+        if u.index == pr_index:
+            return list(u.files), u.section
+    return fallback_files, fallback_section
+
+
 def _pr_unit_context_block(
     *, pr_index: str | None, pr_title: str, workdir: Path, section: str | None,
     files: list[str] | None = None,
@@ -1544,6 +1590,7 @@ def run_pr_cycle(
     resume: bool = False,
     pr_index: str | None = None,
     pr_section: str | None = None,
+    plan_path: str | None = None,
     carried_budget: FixBudget | None = None,
     run_role_fn=run_role,
     base_branch: str | None = None,
@@ -1628,6 +1675,29 @@ def run_pr_cycle(
     own failure catalog, rationale.md) exists to prevent structurally
     unenforceable: the review prompt asks a question no dispatched agent
     can answer.
+
+    **`plan_path`, when given, keeps `files`/`pr_section` LIVE across the
+    whole cycle loop instead of frozen at the value this function was
+    called with.** `orchestrate.run_plan()` parses the plan document
+    exactly ONCE, at process start, into every unit's `UnitPlan.files`/
+    `.section` -- the values this function receives as `files`/`pr_section`
+    are that one-time snapshot. `compliance.md`'s own poc-scope check
+    offers a fix a role can actually take when it flags an undeclared
+    file: "add the file to THIS unit's manifest entry" -- but a fix commit
+    that does exactly that, editing the plan document itself, could never
+    reach the NEXT cycle's scope-check prompt, because the snapshot never
+    refreshed. Observed live (a peer session's `target-repo`
+    plan 52 PR 5): a dev fix correctly widened the plan's `files:` list on
+    an escalated cycle, and the very next `compliance` dispatch flagged
+    the identical three files as undeclared anyway, using a prompt
+    trailer byte-identical to the one built before the fix -- burning both
+    of this stage's escalations on a finding its own suggested remedy
+    could never actually close. `_current_unit_manifest()` re-reads the
+    plan document fresh from `workdir` (THIS unit's own worktree -- where
+    a fix commit to it actually lands) at the top of every review/scan
+    cycle below, falling back to `files`/`pr_section` whenever it cannot
+    (no `plan_path`, the file unreadable, or the unit's own manifest entry
+    no longer parses) rather than ever raising into the middle of a cycle.
 
     **`carried_budget`** -- used ONLY when `progress` is `None` (a fresh
     review/scan pass, not a resume). dev-ralf's own `BUDGET_STATE` file
@@ -1775,26 +1845,28 @@ def run_pr_cycle(
     # the files this unit declares (`memory.select`). Empty when the unit
     # declares no files, when nothing has recurred yet, or when nothing
     # intersects -- so a fresh repo and an unrelated PR both get an unchanged
-    # prompt rather than a growing preamble.
+    # prompt rather than a growing preamble. Computed once, from the
+    # ORIGINAL snapshot -- unlike `files`/`pr_context_block` below, memory
+    # retrieval is a prioritization heuristic, not a correctness gate, so it
+    # does not need the same per-cycle refresh.
     memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
-    pr_context_block = _pr_unit_context_block(
-        pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
-    )
 
-    review_profile_prompt = resolve_prompt("review", profile=profile, workdir=log_workdir)
-    if review_profile_prompt is None:
+    # Resolved once -- the profile's own criteria text never changes
+    # mid-run. `pr_context_block` (this unit's `files`/`section`) is
+    # rebuilt and re-appended FRESH at the top of every cycle below instead
+    # of concatenated here once -- see `_current_unit_manifest()`'s own
+    # docstring for why a one-time snapshot cannot be trusted.
+    review_profile_base = resolve_prompt("review", profile=profile, workdir=log_workdir)
+    if review_profile_base is None:
         return CycleResult(
             verdict="ABORT", stage="review",
             reason=_missing_prompt_reason("review", profile, log_workdir),
         )
-    review_profile_prompt += memory_block + pr_context_block
     # Absent `recheck.md` is not fatal -- it only means every cycle stays
     # FULL, which is the pre-existing behaviour. A profile opts into the
     # cheaper path by shipping the file, and never silently gets a bounded
     # review it did not define the contract for.
-    recheck_profile_prompt = resolve_prompt("recheck", profile=profile, workdir=log_workdir)
-    if recheck_profile_prompt is not None:
-        recheck_profile_prompt += pr_context_block
+    recheck_profile_base = resolve_prompt("recheck", profile=profile, workdir=log_workdir)
 
     resuming_into_scan = bool(progress) and progress.get("phase") == "scan"
 
@@ -1889,6 +1961,23 @@ def run_pr_cycle(
             # snapshot (`resolve_models_fn is None`, every pre-existing
             # caller).
             models = resolve_models_fn() if resolve_models_fn is not None else resolved
+            # Re-derived every cycle -- see `_current_unit_manifest()`'s
+            # own docstring: a fix commit that widens THIS unit's manifest
+            # entry (compliance's own suggested remedy for a poc-scope
+            # MUST_FIX) must reach the very next cycle's scope-check
+            # prompt, not stay pinned to the snapshot this function was
+            # called with.
+            files, pr_section = _current_unit_manifest(
+                workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+                fallback_files=files, fallback_section=pr_section,
+            )
+            pr_context_block = _pr_unit_context_block(
+                pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
+            )
+            review_profile_prompt = review_profile_base + memory_block + pr_context_block
+            recheck_profile_prompt = (
+                recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
+            )
             bounded = route == "BOUNDED" and recheck_profile_prompt is not None
             # BOUNDED recheck reviewers only CONFIRM already-identified
             # findings rather than hunting for new ones, so there is no
@@ -2094,20 +2183,18 @@ def run_pr_cycle(
         # --- Bug + compliance scan, parallel, max 8 -- worker.md -> *Pipeline* ---
         # "target-bugbot only when the PR changes code -- no source path in
         # pr_files (docs/config-only) -> skip it, bug_verdict = SKIPPED."
-        # compliance ALWAYS runs regardless.
-        docs_only = _is_docs_only(files)
-        bugbot_prompt = None if docs_only else resolve_prompt("bugbot", profile=profile, workdir=log_workdir)
-        compliance_prompt = resolve_prompt("compliance", profile=profile, workdir=log_workdir)
-        if compliance_prompt is None or (not docs_only and bugbot_prompt is None):
-            missing = "compliance" if compliance_prompt is None else "bugbot"
+        # compliance ALWAYS runs regardless. Both profile texts resolved
+        # once here (they never change mid-run); `docs_only`/the manifest
+        # trailer are re-derived FRESH at the top of every cycle below --
+        # same reasoning as the review loop above.
+        compliance_profile_base = resolve_prompt("compliance", profile=profile, workdir=log_workdir)
+        bugbot_profile_base = resolve_prompt("bugbot", profile=profile, workdir=log_workdir)
+        if compliance_profile_base is None:
             return CycleResult(
                 verdict="ABORT", stage="scan",
-                reason=_missing_prompt_reason(missing, profile, log_workdir),
+                reason=_missing_prompt_reason("compliance", profile, log_workdir),
                 review_cycles=review_cycles_used, role_results=role_results,
             )
-        if bugbot_prompt is not None:
-            bugbot_prompt += memory_block + pr_context_block
-        compliance_prompt += memory_block + pr_context_block
 
         cycle = progress["scan_cycle"] if resuming_into_scan else 0
         scope_suffix = progress["scope_suffix"] if resuming_into_scan else ""
@@ -2143,6 +2230,28 @@ def run_pr_cycle(
                 config_file.load_project(log_workdir), config_file.load_global(),
             )
             models = resolve_models_fn() if resolve_models_fn is not None else resolved
+            # Re-derived every cycle -- same reasoning as the review loop
+            # above (`_current_unit_manifest()`'s own docstring). `docs_only`
+            # is re-classified against the fresh list too: a manifest edit
+            # can change whether this unit's diff still reads as docs-only.
+            files, pr_section = _current_unit_manifest(
+                workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+                fallback_files=files, fallback_section=pr_section,
+            )
+            pr_context_block = _pr_unit_context_block(
+                pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
+            )
+            docs_only = _is_docs_only(files)
+            if not docs_only and bugbot_profile_base is None:
+                return CycleResult(
+                    verdict="ABORT", stage="scan",
+                    reason=_missing_prompt_reason("bugbot", profile, log_workdir),
+                    review_cycles=review_cycles_used, scan_cycles=cycle - 1, role_results=role_results,
+                )
+            bugbot_prompt = (
+                None if docs_only else bugbot_profile_base + memory_block + pr_context_block
+            )
+            compliance_prompt = compliance_profile_base + memory_block + pr_context_block
             # One snapshot/check pair for the WHOLE bugbot+compliance batch
             # -- both scanners plus their own evidence-correction
             # re-queries -- not one per dispatch inside it

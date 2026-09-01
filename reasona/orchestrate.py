@@ -934,6 +934,7 @@ def _process_unit(
             files=up.unit.files,
             pr_index=up.index,
             pr_section=up.unit.section,
+            plan_path=plan_path,
             carried_budget=carried_budget,
             base_branch=base,
             resolve_models_fn=resolve_models_fn,

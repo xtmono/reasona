@@ -1041,6 +1041,86 @@ def test_manifest_files_are_listed_in_the_compliance_prompt(tmp_path, rust_dev_p
     assert "routine merge from origin/main" in seen["compliance"]
 
 
+def test_a_fix_widening_this_units_own_manifest_reaches_the_very_next_compliance_prompt(
+    tmp_path, rust_dev_prompts,
+):
+    """The bug this closes (reported live by a peer session, target-
+    repo plan 52 PR 5): `compliance.md`'s own poc-scope check offers a
+    role a fix it can actually take -- "add the file to THIS unit's
+    manifest entry" -- but without `plan_path`, `files`/`pr_section` stay
+    frozen at whatever `run_pr_cycle()` was called with, so a fix commit
+    that does EXACTLY that (edits the plan document to widen its own
+    unit's `files:`) could never reach the next cycle's scope-check
+    prompt. Same finding recurred identically until the escalation budget
+    was exhausted. `plan_path`, given here, must make the very next
+    compliance dispatch see the widened list."""
+    _init_repo(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    plan_file = tmp_path / "docs" / "plans" / "sample.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(
+        "---\n"
+        "plan: sample\n"
+        "pr_units:\n"
+        '  - index: "1"\n'
+        '    title: "x"\n'
+        "    files: [src/a.rs]\n"
+        "---\n\n"
+        "## PR 1: x\n\n"
+        "- [ ] x\n"
+    )
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs and the plan", cwd=tmp_path)
+
+    compliance_prompts: list[str] = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "backend":
+            # The fix a dev role would actually make: widen THIS unit's
+            # own manifest entry to declare src/b.rs, exactly as
+            # compliance's own finding instructs.
+            (Path(workdir) / "src" / "b.rs").write_text("new\n")
+            text = (Path(workdir) / "docs" / "plans" / "sample.md").read_text()
+            (Path(workdir) / "docs" / "plans" / "sample.md").write_text(
+                text.replace("files: [src/a.rs]", "files: [src/a.rs, src/b.rs]")
+            )
+            _run("git", "add", "-A", cwd=workdir)
+            _run("git", "commit", "-q", "-m", "fix: declare src/b.rs", cwd=workdir)
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=Path("/dev/null"),
+            )
+        if role == "reviewer":
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if role == "bugbot":
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        # compliance
+        compliance_prompts.append(prompt)
+        text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(text), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED,
+        rundir=tmp_path / "run", profile="rust-dev", run_role_fn=fn,
+        files=["src/a.rs"], pr_index="1", pr_section="prose", plan_path=str(plan_file),
+    )
+
+    assert result.verdict == "PASS", result.reason
+    assert len(compliance_prompts) == 2
+    assert "src/b.rs" not in compliance_prompts[0]  # cycle 1: not yet declared
+    assert "src/b.rs" in compliance_prompts[1]      # cycle 2: the fix's own manifest edit is live
+
+
 def test_manifest_files_scope_note_exempts_a_routine_merge_from_origin_main():
     """Real incident (01-4-review-ship-hardening, live run 2026-08-27): a
     file totally unrelated to this plan (`.reasona/reasona.yaml`) was

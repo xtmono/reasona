@@ -5827,3 +5827,47 @@ on `inconclusive_retry`, reset to 0 on any conclusive decision. `evaluate()`'s o
 termination -- once exhausted it returns `"abort"`, handled by the existing `fail`/`abort` branch,
 so a genuinely stuck INCONCLUSIVE still blocks the unit, just after the same configured
 `inconclusive_attempts` budget every other role gets, not on the first transient glitch.
+
+## 3.61 A unit's own manifest `files:` now re-reads live per cycle -- its own fix could never widen it before (GitHub peer report, plan 52 PR 5)
+
+**The incident.** Reported live by a peer session dogfooding `run-plan` (`target-repo`,
+plan 52 PR 5): `compliance` flagged three CRITICAL poc-scope MUST_FIX findings -- files this PR
+unit's own commits touched but never declared in its manifest `files:` -- and offered the standard
+remedy its own prompt states: "add the file to THIS unit's manifest entry ... or revert". A dev fix
+cycle correctly took the FIRST option, editing the plan document itself to widen PR 5's own `files:`
+list, self-reported `MUST_FIX_FIXED: 3/3`, and committed. The very next `compliance` dispatch flagged
+the identical three files as undeclared anyway -- and kept doing so through both of the stage's
+escalations, ending in `stop-the-world`.
+
+**Root cause.** `_pr_unit_context_block()`'s `[Manifest files for this PR unit]` trailer is built
+from `files`/`pr_section`, both of which `run_pr_cycle()` receives as a one-time snapshot --
+`orchestrate.run_plan()` parses the WHOLE plan document exactly ONCE, at process start
+(`resolve_plan_units(plan_text, workdir)`), into every unit's `UnitPlan.files`/`.section`, and that
+snapshot is threaded unchanged through every dispatch for the unit's entire life. Diffing the two
+scan cycles' actual prompt files confirmed it directly: `compliance-c2.prompt.txt` and
+`compliance-c3.prompt.txt`'s trailers were byte-identical, even though the fix commit BETWEEN them
+had genuinely widened the plan document's own `files:` entry. The one documented way to close this
+exact finding was structurally unable to ever take effect within the same run.
+
+**The fix.** `_current_unit_manifest()` (`pr_cycle.py`) re-reads the plan document's CURRENT content
+from `workdir` -- this unit's own worktree, the exact checkout a fix commit to it lands in -- and
+re-parses just this unit's own manifest entry (`plan_compile.parse_manifest_units()`, falling back to
+`parse_plan_units()`), returning fresh `files`/`section`. Falls back to the original snapshot on
+anything that keeps a live re-read from being trusted (no `plan_path` threaded through, e.g. a test
+or `make-plan`'s own driver; the plan file unreadable; a re-parse that no longer finds this unit's
+entry at all) -- never raises into the middle of a cycle. Called at the top of EVERY review and scan
+cycle (same place `dev_limits`/`models` already re-resolve fresh each cycle), rebuilding
+`pr_context_block` and the cycle's own `review_profile_prompt`/`recheck_profile_prompt`/
+`bugbot_prompt`/`compliance_prompt` from it -- not concatenated once before the loop the way it
+used to be. `docs_only` (whether bugbot dispatches at all) is re-classified from the same fresh list
+each scan cycle for the identical reason. `run_pr_cycle()` gained a `plan_path` parameter (the plan
+document's real filesystem path, the same value `orchestrate.py` already threads to
+`dispatch_unit_cycle0()`'s prompt) so it can resolve the live file's location relative to
+`repo_workdir`, then read it from `workdir`; `orchestrate._process_unit()`'s own `_dispatch_cycle()`
+now passes it through.
+
+**A side effect, and why it is correct rather than a scope creep.** `files` is also what
+`_run_dev_fix()` treats as this unit's allowed edit scope for its OWN next fix dispatch -- refreshing
+it live means a widened manifest reaches dev's own scope too, not only compliance's read of it. This
+is the same value by construction: the manifest a fix legitimately widened is exactly the scope a
+LATER fix on the same unit should also be allowed to touch, not a narrower or different one.

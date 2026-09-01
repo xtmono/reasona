@@ -5986,3 +5986,21 @@ scope from their own `evaluate()` call. Never gates -- same reasoning as §3.63:
 instruction improving what dev is asked to DO before claiming a fix, not a check the pipeline enforces
 after the fact; the actual gate on whether the finding is really gone stays exactly what it always
 was, the next cycle's independent re-review of the code.
+
+## 3.65 The dispatch prompt is now always logged to disk, short or long
+
+**The incident.** Debugging `backend-c4`'s own escalated fix cycle (the incident behind §3.63/§3.64),
+the operator went to read exactly what follow-up instruction that dispatch had actually been given --
+and found nothing. `_prompt_for_argv()` only wrote a `.prompt.txt` sidecar when the prompt exceeded
+`PROMPT_ARGV_THRESHOLD` (8,000 chars); a SHORT follow-up prompt (a `--resume` cycle's own "keep fixing
+these MUST_FIX findings" text) went straight into argv and left no trace anywhere once the process
+exited. `log_path` only ever captures the CLI's own system/assistant/user stream events -- never the
+command line it was invoked with -- so that prompt was genuinely unrecoverable after the fact.
+
+**The fix.** `prompt_file.write_text(prompt, ...)` now runs unconditionally in `_prompt_for_argv()`,
+before the threshold check that still decides ONLY what argv itself carries (the prompt inline when
+short, a pointer at the file when long -- that split exists purely to avoid an OS argv-length limit,
+unrelated to logging). The `.prompt.txt` sidecar is now always there to read, whether or not argv
+also carried the prompt inline. Still scoped to `reads_paths = True` providers only -- `ocr` never
+calls this function at all (`run_role()`'s own `if provider.reads_paths` branch), so nothing changes
+for it.

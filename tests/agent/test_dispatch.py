@@ -138,6 +138,24 @@ def test_short_prompt_goes_straight_into_argv(tmp_path):
     assert "a short prompt" in spy.calls[0]["cmd"]
 
 
+def test_short_prompt_is_still_logged_to_the_sibling_file_for_later_debugging(tmp_path):
+    """Real incident: a short `--resume` follow-up prompt (well under
+    `PROMPT_ARGV_THRESHOLD`) reached argv directly and left no trace on
+    disk once its process exited -- `log_path` only ever captures the
+    CLI's own stream events, never the command line it was invoked with.
+    Debugging that dispatch after the fact could not recover what was
+    actually asked. The sibling `.prompt.txt` is now written every time,
+    independent of which branch decides what argv itself carries."""
+    spy = _Spy()
+    dispatch.run_role(
+        role="reviewer", prompt="a short prompt", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+    )
+    prompt_file = tmp_path / "r-c0.prompt.txt"
+    assert prompt_file.is_file()
+    assert prompt_file.read_text() == "a short prompt"
+
+
 def test_long_prompt_is_written_to_a_file_and_argv_carries_a_pointer(tmp_path):
     spy = _Spy()
     long_prompt = "x" * (dispatch.PROMPT_ARGV_THRESHOLD + 1)

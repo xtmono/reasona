@@ -397,9 +397,20 @@ class DispatchResult:
 
 
 def _prompt_for_argv(prompt: str, log_path: Path) -> str:
-    """`prompt` unchanged when short; otherwise written to a sibling file
-    and replaced by a short pointer at it, so a large fix-cycle prompt
+    """`prompt` unchanged in argv when short; otherwise replaced by a short
+    pointer at the sibling `.prompt.txt` file, so a large fix-cycle prompt
     (a long MUST_FIX findings list) never has to fit in one argv entry.
+
+    The sibling file is now written UNCONDITIONALLY, regardless of which
+    branch below fires -- a real incident: a short follow-up prompt (a
+    `--resume` fix-cycle's own "keep fixing these MUST_FIX findings" text,
+    well under the threshold) reached argv directly and left no trace on
+    disk once the dispatch's process exited; `log_path` only ever captures
+    the CLI's own system/assistant/user stream events, never the command
+    line it was invoked with. Debugging that dispatch after the fact had
+    no way to recover what was actually asked. Writing the file every time
+    costs one small write per dispatch and means `.prompt.txt` is always
+    there to read, whether or not argv also carried the prompt inline.
 
     Only ever called for a provider with `reads_paths = True`. The pointer
     is worthless to one without it (`ocr`): a review prompt clears this
@@ -408,10 +419,10 @@ def _prompt_for_argv(prompt: str, log_path: Path) -> str:
     `--background-file` hit in `1b08b61`, reached from a different
     direction.
     """
-    if len(prompt) <= PROMPT_ARGV_THRESHOLD:
-        return prompt
     prompt_file = log_path.with_suffix(".prompt.txt")
     prompt_file.write_text(prompt, encoding="utf-8")
+    if len(prompt) <= PROMPT_ARGV_THRESHOLD:
+        return prompt
     return f"Your full assignment is written to {prompt_file}. Read that file and follow it exactly."
 
 

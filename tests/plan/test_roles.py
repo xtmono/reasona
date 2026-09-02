@@ -345,3 +345,17 @@ def test_a_ref_with_an_internal_space_yields_no_ref_not_a_truncated_one():
 
     spaced = _parse_finding("crates/target-audit/src/lib.rs ReasonVolumeAxis — X — fix", 0)
     assert spaced.ref is None, "a ref the parser cannot read must be dropped, never truncated"
+
+
+#: Every separator a reviewer plausibly writes. The em dash is what the
+#: RESULT templates show, but ASCII `--` is what the dev-side prompts
+#: demand ("separate ... with a plain ASCII `--`") and what a model that
+#: does not emit em dashes produces, so dropping it loses the ref silently
+#: -- the same plan-level collapse this pair of tests exists to prevent.
+@pytest.mark.parametrize("sep", ["—", "--", "-"])
+def test_every_plausible_separator_still_yields_the_ref(sep):
+    from reasona.plan.orchestrate import _parse_finding
+
+    f = _parse_finding(f"crates/target-audit/src/lib.rs:142 {sep} X {sep} fix", 0)
+    assert f.ref == "crates/target-audit/src/lib.rs:142"
+    assert f.desc == f"X {sep} fix"

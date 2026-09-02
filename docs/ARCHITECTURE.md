@@ -6614,3 +6614,26 @@ ambiguous against a path containing a dash.
 **Why 1952 tests passed over it:** nothing bound the prompt templates to the parser that reads their
 output. `tests/plan/test_roles.py` now asserts both halves -- that each RESULT template still asks for
 `file:line`, and that a ref carrying an internal space yields `ref is None` rather than a truncated one.
+
+## 3.80 `_LINE_REF` accepts every separator a reviewer plausibly writes
+
+3.79's tightening of `_LINE_REF` from `\s*[—-]\s*` to `\s+[—-]\s+` closed the fabricated-ref hole and gave
+up one input knowingly (an unspaced separator, ambiguous against a path containing a dash). It gave up a
+second one **unknowingly**: a plain ASCII `--`.
+
+```
+crates/target-audit/src/lib.rs:142 -- X -- fix
+  \s*[—-]\s*   ->  ref='crates/...lib.rs:142'   (rest='- X -- fix', a stray leading hyphen)
+  \s+[—-]\s+   ->  NO MATCH
+```
+
+`[—-]` matches ONE character, so the first `-` of `--` is consumed as the separator and the required
+trailing `\s+` then hits the second `-`. This matters because `--` is this system's convention, not a
+deviation: all ten dev-side prompts say "separate an ADVISORY description with a **plain ASCII `--`**", the
+repository's own prose uses it, and a model that does not emit em dashes writes it by default. The failure
+is the silent one -- `ref=None`, plan-level, no repo/PR bucket -- which is the class 3.79 exists to close.
+
+`(?:—|--?)` takes all three (`—`, `--`, `-`) and still rejects `---`, an unspaced separator, and a ref with
+an internal space. Hyphenated paths stay safe for the same reason the tightening bought: a `-` inside a
+path has no whitespace on either side. The regression test is parametrized over the three separators, so
+narrowing the class again fails a named case rather than passing quietly.

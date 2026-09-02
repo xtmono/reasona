@@ -862,7 +862,12 @@ def dev_fix(
 #: `crates/target-*` then shares one recurrence key, which escalates unrelated
 #: findings as if they had recurred. A ref this cannot read must fall
 #: through to `ref=None` (plan-level), never to a truncated path.
-_LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s+[—-]\s+(?P<rest>.+)$")
+#:
+#: All three separators are accepted. The RESULT templates show an em dash,
+#: but the dev-side prompts demand a plain ASCII `--`, and a model that does
+#: not emit em dashes writes that instead -- matching only `[—-]` drops
+#: those lines to plan-level silently.
+_LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s+(?:—|--?)\s+(?P<rest>.+)$")
 
 
 def _parse_finding(line: str, reviewer_idx: int | None) -> Finding:

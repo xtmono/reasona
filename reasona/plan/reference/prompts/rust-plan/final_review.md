@@ -31,8 +31,11 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
    shared file, a cited file/symbol that doesn't exist in $repo_root, or any plan-format violation
    end-to-end.
 
-3. PR-COUNT & COHERENCE — the decomposition is sound as a whole (no needless split, no unrelated
-   bundling; DAG maximizes safe parallelism); the plan reads as a coherent, buildable sequence.
+3. PR-COUNT & COHERENCE — the decomposition is sound as a whole: no needless split, and no PR landing two
+   independent deliverables (a contract revertible on its own — type/trait/schema, config axis, metric
+   family + dashboard, mapping-table entry set, default-value change; "introduce X" + "retire what X
+   replaces" counts as one). Judge by deliverables, not by file count — a wide single-deliverable PR is
+   sound. The DAG maximizes safe parallelism and the plan reads as a coherent, buildable sequence.
 
 4. OPEN DECISIONS — confirm a `## Open decisions (human)` section exists and captures EVERY unresolved
    external decision / cross-artifact conflict / unknown-fact TBD present anywhere in the plan (none left

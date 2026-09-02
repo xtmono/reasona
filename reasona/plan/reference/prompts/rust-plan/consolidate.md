@@ -9,7 +9,7 @@ RESULT/CHANGES/CONFLICT/ESCALATED — exact shape repeated in full at the end of
 
 $plan_format_block
 
-Two goals, worked together in one pass over the WHOLE plan:
+Three goals, worked together in one pass over the WHOLE plan:
 
 1. MERGE OVERLAPPING PRs. Read every `## PR <index>:` section. Any two (or more) PRs whose Items/Design
    achieve the SAME or substantially overlapping functionality — near-duplicate scope, one PR's Items a
@@ -20,7 +20,18 @@ Two goals, worked together in one pass over the WHOLE plan:
    THIRD PR's edge that pointed at either original now points at the merged index). Re-number per
    `index_family` and keep the manifest ↔ `## PR <n>:` sections 1:1 in both directions after every merge.
 
-2. MAXIMIZE PARALLELISM BETWEEN THE REMAINING PRs. For every `depends_on` edge, confirm it is a REAL
+2. SPLIT MULTI-DELIVERABLE PRs — the same pass in the opposite direction, and the one that pays. For
+   every PR, count the independent DELIVERABLES its Items land: a contract revertible on its own — a
+   type/trait/schema, a config axis, a metric family + its dashboard panels, a mapping-table entry set, a
+   default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays together.
+   At >= 2, SPLIT: give each deliverable its own `## PR <index>:` section, partition Items / Tests /
+   `files` / Rollback between them without dropping any, and add a `depends_on` edge only where the second
+   genuinely needs the first — where it does not, the split buys a parallel wave. Never split by file or
+   by layer: a single deliverable whose call sites break with it stays ONE PR however many files it
+   touches, because its halves do not compile. Renumber per `index_family` and keep manifest ↔ sections
+   1:1, exactly as for a merge.
+
+3. MAXIMIZE PARALLELISM BETWEEN THE REMAINING PRs. For every `depends_on` edge, confirm it is a REAL
    prerequisite (PR B genuinely needs a contract/type/config PR A introduces) — DROP any edge that is
    merely conservative caution, not an actual dependency (an unnecessary edge forces a sequence where
    reasona could otherwise run both PRs concurrently). For every pair of PRs sharing a `files` entry,
@@ -44,8 +55,8 @@ Standing rules (same as any plan revision):
 End with:
 === plan-ralf-dev RESULT ===
 RESULT: PASS|FAIL
-CHANGES: <one line: PR count before -> after; which PRs merged into which; which depends_on/files edges
-  were removed or re-scoped for parallelism>
+CHANGES: <one line: PR count before -> after; which PRs merged into which; which were SPLIT and along
+  which deliverable boundary; which depends_on/files edges were removed or re-scoped for parallelism>
 CONFLICT: none
 ESCALATED: none
 === END ===

@@ -219,7 +219,18 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    rollout runbooks are the ones most often dropped — list them explicitly.)
 3. **Decompose into PRs:**
    - **Atomic & green** — each PR is independently reviewable, mergeable, and leaves CI green.
-   - **Right-sized** — one focused unit; split mega-changes, don't bundle unrelated work.
+   - **One deliverable per PR** — size a PR by the number of independent DELIVERABLES it lands, NEVER by
+     file count or diff size. A deliverable is a contract revertible on its own: a type/trait/schema, a
+     config axis, a metric family + its dashboard panels, a mapping-table entry set, a default-value
+     change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays together; "introduce
+     X" + "introduce Y" is TWO and splits, even when both land in the same file. A wide but
+     single-deliverable PR — a rename, a type migration whose call sites break with it — is right-sized
+     however many files it touches: splitting it leaves a middle state that does not compile.
+   - **Budget, don't split, the expensive single-deliverable shapes** — a foundation schema, a
+     mapping-table authoring pass, and a default-value flip each cost several review cycles at one
+     deliverable, because the reviewer diffs them against an external spec, deployment docs and runbooks.
+     Keep them whole and pin every field/row explicitly in the PR's Items so the first cycle has
+     something exact to check.
    - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under dev-ralf, so maximize disjoint ones.

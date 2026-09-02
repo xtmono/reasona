@@ -559,7 +559,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     result = ship_plan.run_ship_plan(
         plan_file=plan_file, workdir=workdir, base=args.base,
         merge=not args.no_merge, gh_review_max_wait_seconds=args.gh_review_max_wait,
-        resolved=resolved,
+        resolved=resolved, restart=args.restart,
     )
     print(result.render(), file=sys.stderr)
     return 0 if result.passed else 1
@@ -892,6 +892,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Model for the fix-role dispatch gh-review's watch loop uses when it finds something to fix "
              "([key: fix-role]: dispatched as the `doc` kind). Highest priority -- overrides "
              "REASONA_DEV_DEV_MODEL and config file.",
+    )
+    p_ship_plan.add_argument(
+        "--restart", action="store_true",
+        help=(
+            "Drop this document's ship ledger and start over -- a fresh issue, "
+            "branch and PR. Use it when the recorded PR no longer exists or was "
+            "closed. Nothing on GitHub is touched: whatever the ledger pointed at "
+            "stays where it is."
+        ),
     )
     _add_limit_flags(p_ship_plan, SHIP_PLAN)
     p_ship_plan.set_defaults(func=_cmd_ship_plan)

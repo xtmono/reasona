@@ -483,6 +483,18 @@ falls through the same priority chain as every other role -- env var
 `.reasona/reasona.yaml` > global `~/.reasona/reasona.yaml` > hardcoded
 default.
 
+The branch is `issue/<N>-<slug>`, the same shape `run-plan` uses — a repo
+that enforces a branch-name rule in CI accepts both paths identically. It
+is created under a working name and renamed once the issue exists, always
+before the first push, because this command creates nothing on GitHub
+until the local commit has passed its scope guard.
+
+`--restart` drops this document's ship ledger and starts over with a fresh
+issue, branch and PR. Use it when the recorded PR no longer exists or was
+closed — a plain re-run would otherwise find the same dead PR every time.
+Nothing on GitHub is touched: whatever the ledger pointed at stays where it
+is.
+
 Only the ONE plan file named on the command line is ever staged or
 committed -- every other untracked file in the target repository (an
 ordinary state while another plan is mid-draft) is left alone, and the

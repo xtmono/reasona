@@ -68,6 +68,18 @@ def _write_plan(repo: Path, name: str = "09-sample.md") -> Path:
     return p
 
 
+def _shipped_branch(*, state: str = "author", issue_num: int = 101) -> str:
+    """The branch a run lands on once its issue exists, derived through the
+    SAME `gh_pr.branch_name()` the driver calls -- so these assertions pin
+    the two call sites together instead of restating a name that could drift
+    from both. `state` is the document-state suffix `plan_doc` appends to the
+    subject (`PRD author` on a new document, `PRD update` on an existing
+    one), which is why the slug differs between tests."""
+    from reasona import gh_pr
+
+    return gh_pr.branch_name(issue_num, f"Sample plan title PRD {state}")
+
+
 def _skip_lint(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: None)
 
@@ -311,7 +323,10 @@ def test_call_order_ledger_through_merge(repo, monkeypatch):
     assert result.merged is True
     expected_prefix = [
         "load_progress", "known_issue_number", "known_pr_url", "find_duplicate_pr",
-        "create_branch", "save_progress", "stage_and_commit", "create_issue", "create_pr", "run_gh_review",
+        "create_branch", "save_progress", "stage_and_commit", "create_issue",
+        # The branch is renamed onto the issue number here, and the ship-branch
+        # marker re-saved, before anything is pushed -- see `WORKING_BRANCH_PREFIX`.
+        "save_progress", "create_pr", "run_gh_review",
     ]
     assert calls[: len(expected_prefix)] == expected_prefix
     # `save_progress()` -- the ship branch marker -- lands strictly before
@@ -339,7 +354,7 @@ def test_no_merge_stops_before_squash_merge(repo, monkeypatch):
     # Open-PR success is not a merge -- the ship_branch/issue/PR markers
     # this run just saved must survive for a later resume.
     plan_name = plan.stem
-    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": f"docs/{plan_name}"}
+    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": _shipped_branch()}
     assert ledger.known_pr_url(repo, plan_name, ship_plan.STAGE_NAME) == "https://github.com/o/r/pull/5"
 
 
@@ -353,7 +368,7 @@ def test_failed_merge_leaves_the_ledger_markers_in_place(repo, monkeypatch):
 
     assert result.passed is False
     assert result.merged is False
-    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": f"docs/{plan_name}"}
+    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": _shipped_branch()}
     assert result.restored_branch == "main"  # the terminal branch rule on a failure path
 
 
@@ -549,7 +564,7 @@ def test_resume_from_committed_state_does_not_commit_again(repo, monkeypatch):
     assert result.passed is True
     assert result.state == "committed"
     assert "stage_and_commit" not in calls
-    assert result.branch == f"docs/{plan_name}"
+    assert result.branch == _shipped_branch(state="update")  # renamed off the legacy name
     assert result.branch_created is False
 
 
@@ -772,7 +787,7 @@ def test_synced_base_merge_commit_reaches_origin_even_on_a_clean_rewatch(repo, m
         ).stdout.strip()
         origin = Path(workdir).parent / "origin.git"
         captured["remote_head"] = subprocess.run(
-            ["git", "rev-parse", f"refs/heads/docs/{plan_name}"], cwd=origin, check=True, capture_output=True, text=True,
+            ["git", "rev-parse", f"refs/heads/{_shipped_branch()}"], cwd=origin, check=True, capture_output=True, text=True,
         ).stdout.strip()
         return True, "squash-merged"
 
@@ -811,7 +826,7 @@ def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(re
         ).stdout.strip()
         origin = Path(workdir).parent / "origin.git"
         captured["remote_head"] = subprocess.run(
-            ["git", "rev-parse", f"refs/heads/docs/{plan_name}"], cwd=origin, check=True, capture_output=True, text=True,
+            ["git", "rev-parse", f"refs/heads/{_shipped_branch()}"], cwd=origin, check=True, capture_output=True, text=True,
         ).stdout.strip()
         return True, "squash-merged"
 
@@ -1434,7 +1449,7 @@ def test_takeover_from_a_remembered_ledger_pr_uses_no_second_branch(repo, monkey
     assert result.passed is True
     assert result.branch == "docs/remembered-pr"
     assert result.branch_created is False
-    assert f"docs/{plan_name}" not in _local_branches(repo)
+    assert _shipped_branch(state="update") not in _local_branches(repo)
     assert "find_duplicate_pr" not in calls  # the ledger already named the PR
     assert result.restored_branch == "feature/unrelated"
 
@@ -1493,7 +1508,7 @@ def test_a_run_interrupted_after_the_issue_resumes_without_a_second_issue(repo, 
     assert second.state == "committed"
     assert second.issue_num == 101
     assert "create_issue" not in second_calls
-    assert _local_branches(repo) == [f"docs/{plan_name}", "main"]
+    assert _local_branches(repo) == [_shipped_branch(), "main"]
 
 
 def test_a_run_interrupted_after_the_pr_resumes_without_a_second_pr(repo, monkeypatch):
@@ -1511,7 +1526,7 @@ def test_a_run_interrupted_after_the_pr_resumes_without_a_second_pr(repo, monkey
 
     second_calls: list[str] = []
     _stub_gh(monkeypatch, calls=second_calls)
-    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (f"docs/{plan_name}", ""))
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
     second = ship_plan.run_ship_plan(
         plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
     )
@@ -1521,7 +1536,7 @@ def test_a_run_interrupted_after_the_pr_resumes_without_a_second_pr(repo, monkey
     assert second.pr_url == "https://github.com/o/r/pull/5"
     assert "find_duplicate_pr" not in second_calls  # the ledger's own URL, not a second look
     assert "create_issue" not in second_calls
-    assert _local_branches(repo) == [f"docs/{plan_name}", "main"]
+    assert _local_branches(repo) == [_shipped_branch(), "main"]
 
 
 def test_a_recorded_ship_branch_that_no_longer_exists_continues_as_a_fresh_run(repo, monkeypatch, capsys):
@@ -1536,7 +1551,7 @@ def test_a_recorded_ship_branch_that_no_longer_exists_continues_as_a_fresh_run(r
     )
 
     assert result.passed is True
-    assert result.branch == f"docs/{plan_name}"
+    assert result.branch == _shipped_branch()  # the recorded branch was gone: a fresh, legal name
     assert result.branch_created is True
     assert "no longer exists" in capsys.readouterr().err
 
@@ -1724,7 +1739,7 @@ def test_a_merge_whose_cleanup_never_reached_base_reports_the_branch_it_stands_o
 
     assert result.passed is True
     assert result.merged is True
-    assert result.restored_branch == f"docs/{plan_name}"
+    assert result.restored_branch == _shipped_branch()
     assert result.restore_rule == "merged"
     assert "git checkout main failed" in result.cleanup_warning
 
@@ -1865,3 +1880,164 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
     # One round, the lowered bound -- not the 16 the file held when the
     # driver first resolved its limits.
     assert calls.count("sync_main") == 1
+
+
+# --- branch naming, restart, and the halt message -------------------------------
+
+def test_the_branch_a_pr_is_opened_on_matches_the_repo_wide_shape(repo, monkeypatch):
+    """target-repo plan 53: `ship-plan` opened its PR on
+    `docs/<plan-name>`, which the target repo's own `check-branch-name`
+    workflow rejects (`^issue/[0-9]+(-[a-z0-9-]+)?$`). The PR could not be
+    repaired either -- the fix role may only edit the document, never the
+    branch -- so the run halted with nothing to do."""
+    import re
+
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert re.fullmatch(r"issue/[0-9]+(-[a-z0-9-]+)?", result.branch), result.branch
+    assert result.branch == _shipped_branch()
+
+
+def test_ship_plan_and_run_plan_derive_the_branch_from_one_function(repo, monkeypatch):
+    """The defect's root: the name was defined twice, in `gh_pr` and in
+    `ship_plan`, and only one of them was legal. Asserted against the shared
+    helper so a second definition cannot come back unnoticed."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert result.branch == gh_pr.branch_name(101, "Sample plan title PRD author")
+
+
+def test_the_working_branch_never_reaches_the_first_push(repo, monkeypatch):
+    """The issue that supplies the real name is created only after the
+    commit's scope guard passes, so the branch has a working name while the
+    commit lands. That name must be gone before anything is pushed."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert not result.branch.startswith(ship_plan.WORKING_BRANCH_PREFIX)
+    assert f"{ship_plan.WORKING_BRANCH_PREFIX}{plan_name}" not in _local_branches(repo)
+    # And the ledger names what the run actually stands on, not what it left.
+    assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": result.branch}
+
+
+def test_taking_over_an_existing_prs_head_never_renames_it(repo, monkeypatch):
+    """Renaming a PR's head branch CLOSES that PR on GitHub. Whatever the
+    existing head is called, including a legacy `docs/...` name, it is left
+    exactly as it is."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    legacy = f"docs/{plan_name}"
+    # What an older ship-plan run left behind: the document committed on the
+    # legacy name, the checkout still standing on it, a PR already open.
+    _git(repo, "checkout", "-b", legacy)
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+
+    _stub_gh(monkeypatch)
+    ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/5")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": legacy})
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (legacy, ""))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.branch == legacy
+    assert legacy in _local_branches(repo)
+
+
+def test_restart_drops_the_ledger_so_a_dead_pr_is_not_resumed_into(repo, monkeypatch):
+    """A ledger can outlive what it points at -- a PR someone closed, a
+    branch someone renamed. Without `--restart` the only way out was editing
+    the ledger JSON by hand."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    ledger.mark_issue_created(repo, plan_name, ship_plan.STAGE_NAME, 900)
+    ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/1391")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": f"docs/{plan_name}"})
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.issue_num == 101  # a fresh issue, not the recorded 900
+    assert result.pr_url == "https://github.com/o/r/pull/5"
+    assert "create_issue" in calls and "create_pr" in calls
+    assert result.branch == _shipped_branch()
+
+
+def test_without_restart_a_dead_pr_still_fails_but_names_the_way_out(repo, monkeypatch):
+    """The failure a human actually meets. `--restart` must be in the
+    message, not only in `--help`."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch, review=GhReviewResult(passed=False, reason="pr not open: CLOSED"))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is False
+    assert "pr not open: CLOSED" in result.reason
+    assert "--restart" in result.reason
+
+
+def test_a_reason_that_is_not_about_a_dead_pr_gets_no_restart_hint():
+    """A hint on every failure is a hint nobody reads."""
+    assert "--restart" not in ship_plan._with_recovery_hint("ci red: 2 checks failing")
+    assert "--restart" in ship_plan._with_recovery_hint("pr not open: MERGED")
+
+
+def test_the_changed_nothing_halt_says_why_nothing_could_change(repo, monkeypatch):
+    """`fix-role dispatch changed nothing` alone sent a human looking at the
+    document. The cause was a branch-name check the fix role cannot reach."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    ship_set = {str(plan.relative_to(repo))}
+    def _dispatch(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        raw_output_path.write_text("FIXED: nothing, actually\n", encoding="utf-8")
+        return type("R", (), {"returncode": 0})()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(plan.relative_to(repo)), ship_set=ship_set,
+        baseline=ship_plan._baseline_fingerprints(repo), watch_pass=1,
+        dispatch_fn=_dispatch,
+    )
+    rundir = repo / ".reasona" / "run"
+    rundir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        adapter(
+            workdir=repo, role="backend", title="t", prompt="CI is failing on check-branch-name",
+            model=_resolved(monkeypatch)["dev"], rundir=rundir, cycle=1,
+        )
+        assert False, "expected FixHalted"
+    except ship_plan.FixHalted as exc:
+        assert "changed nothing" in exc.reason
+        assert "may only edit" in exc.reason
+        assert "branch-name" in exc.reason

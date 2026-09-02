@@ -1146,10 +1146,23 @@ def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, s
     return int(m.group(1)), "issue created"
 
 
+def branch_name(issue_num: int, subject: str) -> str:
+    """`/gh-pr` SKILL.md §6: `branch_name = issue/<NUM>-<kebab-case-summary>`.
+
+    The one definition. Target repositories enforce this shape in CI (a
+    `check-branch-name` workflow with an `^issue/[0-9]+(-[a-z0-9-]+)?$`
+    allow-list is the case that made it matter), so a second spelling
+    anywhere is a PR that cannot pass and, for a document PR, cannot be
+    repaired either -- the fix role may only edit the document, never the
+    branch it sits on. `ship_plan.run_ship_plan()` calls this too.
+    """
+    return f"issue/{issue_num}-{_kebab(subject)}"
+
+
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
     """`git branch -m issue/<N>-<slug>` -- always the rename path (see
     module docstring on why `checkout -b` never applies here)."""
-    branch = f"issue/{issue_num}-{_kebab(subject)}"
+    branch = branch_name(issue_num, subject)
     code, out, err = _shell.run(["git", "branch", "-m", branch], workdir, timeout=30)
     if code != 0:
         return None, f"git branch -m failed: {(err or out).strip()[:200]}"

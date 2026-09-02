@@ -60,6 +60,13 @@ from reasona.pr_cycle import RoleRunResult
 #: spelling, so it cannot.
 STAGE_NAME = "ship-plan"
 
+#: The branch a fresh run commits onto before its issue exists. Replaced by
+#: `gh_pr.branch_name()` in the rename step, always before the first push,
+#: so this name never reaches the remote and never faces a target repo's
+#: branch-name CI. It survives only on a run interrupted between the commit
+#: and the issue.
+WORKING_BRANCH_PREFIX = "ship-plan/"
+
 #: This driver's own runtime-state root inside the TARGET repo's checkout --
 #: `ledger.run_dir()`/`ledger.unit_dir()` write `ledger.json` and every
 #: `doc-fix-w<watch_pass>-c<cycle>.{log,raw.txt}` under here (see `ledger.py`'s
@@ -218,6 +225,25 @@ class GitStatusError(RuntimeError):
     of relabelling a RuntimeError from anywhere else inside that call --
     while still catching broadly, matching this module's own "always
     return a ShipPlanResult, never raise" contract."""
+
+
+#: `gh_review_watch.take_snapshot()`'s own wording for a PR that is no
+#: longer open, as `run_gh_review()` passes it straight through.
+_PR_NOT_OPEN_PREFIX = "pr not open"
+
+
+def _with_recovery_hint(reason: str) -> str:
+    """A watch that ends because the PR is gone has no next step inside this
+    driver: the ledger still names that PR, so re-running lands on it again
+    and fails identically. Name the way out in the failure itself rather
+    than leaving a human to find `--restart` in `--help`."""
+    if not reason.startswith(_PR_NOT_OPEN_PREFIX):
+        return reason
+    return (
+        f"{reason} -- the ledger still names this PR, so a plain re-run will "
+        f"find it again. Re-run with --restart to start over from a fresh "
+        f"issue, branch and PR (nothing on GitHub is touched)."
+    )
 
 
 def _gh_review_runtime_error_reason(exc: RuntimeError) -> str:
@@ -724,7 +750,13 @@ def _build_fix_role_adapter(
                 # commit"), so this returns straight away rather than
                 # reaching it.
                 return result
-            raise FixHalted("fix-role dispatch changed nothing", result)
+            raise FixHalted(
+                "fix-role dispatch changed nothing -- this role may only edit "
+                f"`{plan_file}`, so a failing check about anything else (a branch-name "
+                "or PR-metadata rule, a workflow unrelated to the document) cannot be "
+                "repaired from here; read the PR's own failing checks",
+                result,
+            )
 
         commit_ok, commit_reason = _stage_and_commit(
             workdir, ship_set_path, f"docs: address review findings (cycle {cycle})",
@@ -780,6 +812,7 @@ def run_ship_plan(
     gh_review_max_wait_seconds: int | None = None,
     resolved: dict[str, ResolvedModel] | None = None,
     dev_flag: str | None = None,
+    restart: bool = False,
 ) -> ShipPlanResult:
     workdir = Path(workdir).resolve()
     base_branch = base.split("/", 1)[1] if "/" in base else base
@@ -891,6 +924,15 @@ def run_ship_plan(
         return _terminal(_fail(f"scope guard: {'; '.join(violations)}", state=doc_state))
 
     # --- remaining reads, before any creation ----------------------------------
+    # `--restart` drops the ledger BEFORE anything reads it, so this run
+    # resolves its issue, branch and PR from scratch. The recorded state can
+    # outlive what it points at -- a PR someone closed, a branch someone
+    # renamed (renaming a PR's head branch closes the PR) -- and without
+    # this the only way out was editing the ledger JSON by hand. Nothing on
+    # GitHub is touched: the old issue and PR stay exactly where they are
+    # for a human to close or reopen.
+    if restart:
+        ledger.clear(workdir, plan_name, [STAGE_NAME])
     known_issue = ledger.known_issue_number(workdir, plan_name, STAGE_NAME)
     known_pr_url = ledger.known_pr_url(workdir, plan_name, STAGE_NAME)
 
@@ -899,6 +941,7 @@ def run_ship_plan(
         _dup_num, dup_url = gh_pr_mod.find_duplicate_pr(workdir, title=body.pr_title, plan_name=plan_name)
         if dup_url:
             pr_url = dup_url
+
 
     # --- branch: take over an existing PR, or create a new one -----------------
     branch_created: bool | None
@@ -916,7 +959,13 @@ def run_ship_plan(
         branch = ship_branch_from_ledger
         branch_created = False
     else:
-        branch = f"docs/{plan_name}"
+        # A WORKING name only. The issue that supplies the real one does not
+        # exist yet (it is created after the commit's scope guard passes, so
+        # a run that aborts locally leaves nothing on GitHub), and the rename
+        # right after that block replaces this before anything is pushed.
+        # Named for the driver rather than the document so an operator who
+        # finds one left behind by an interrupted run knows what made it.
+        branch = f"{WORKING_BRANCH_PREFIX}{plan_name}"
         # Branch creation is not the only possibility here: a same-named
         # local branch can outlive its own ledger entry (a prior run that
         # got as far as `_create_branch()` but never reached
@@ -986,6 +1035,12 @@ def run_ship_plan(
         ))
 
     # --- issue -------------------------------------------------------------------
+    # Deliberately AFTER the commit and its scope guard: this driver creates
+    # nothing on GitHub until the local work is verified clean
+    # (`test_a_commit_carrying_a_second_path_fails_before_the_issue_and_the_pr`
+    # pins that). The branch below therefore cannot be named from the issue
+    # number at creation time, which is what the rename right after this
+    # block is for -- `/gh-pr` SKILL.md §6's own second arm.
     if known_issue is not None:
         issue_num = known_issue
     else:
@@ -995,6 +1050,37 @@ def run_ship_plan(
         ledger.mark_issue_created(workdir, plan_name, STAGE_NAME, issue_num)
 
     body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
+
+    # --- branch rename: the legal name, now that the number exists ---------------
+    # Target repositories enforce the `issue/<N>-<slug>` shape in CI (a
+    # `check-branch-name` workflow), and a PR opened on any other name cannot
+    # be repaired: the fix role `gh-review` dispatches may only edit the plan
+    # document, never the branch it sits on. Nothing has been pushed yet --
+    # the first push is the PR creation below -- so the working name never
+    # reaches the remote and this rename cannot close anything.
+    #
+    # Skipped outright when a PR already exists. Renaming a PR's head branch
+    # CLOSES that PR on GitHub, which is the one way this could destroy work.
+    # Judged on the PREFIX, not on the whole name: `context.subject` carries
+    # a document-state suffix (`PRD author` on a new document, `PRD update`
+    # once one exists), so a run resumed after its issue would otherwise
+    # rename an already-legal branch onto a differently-suffixed legal one
+    # every time. A name that already belongs to THIS issue is left alone.
+    if pr_url is None and not branch.startswith(f"issue/{issue_num}-"):
+        desired = gh_pr_mod.branch_name(issue_num, context.subject)
+        renamed, rename_reason = gh_pr_mod.rename_branch_for_pr(
+            workdir, issue_num=issue_num, subject=context.subject,
+        )
+        if renamed is None:
+            return _terminal(_fail(
+                f"could not rename {branch!r} to {desired!r}: {rename_reason}",
+                state=doc_state, branch=branch, branch_created=branch_created,
+                ship_branch=branch, issue_num=issue_num,
+            ))
+        branch = renamed
+        # Re-checkpointed immediately: an interrupted run must resume onto
+        # the name it actually stands on, not the working one it left.
+        ledger.save_progress(workdir, plan_name, STAGE_NAME, {"ship_branch": branch})
 
     # --- PR ------------------------------------------------------------------------
     if (reason := _identity_violation("the PR-creating push")) is not None:
@@ -1107,7 +1193,8 @@ def run_ship_plan(
         ))
     if not review_result.passed:
         return _terminal(_fail(
-            review_result.reason, state=doc_state, branch=branch, branch_created=branch_created,
+            _with_recovery_hint(review_result.reason), state=doc_state, branch=branch,
+            branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
         ))
 
@@ -1186,7 +1273,8 @@ def run_ship_plan(
                 base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
                 return _terminal(base_outcome)
             if not review_result.passed:
-                base_outcome.passed, base_outcome.reason = False, review_result.reason
+                base_outcome.passed = False
+                base_outcome.reason = _with_recovery_hint(review_result.reason)
                 return _terminal(base_outcome)
     else:
         # Carries the gate's OWN last reason, not the round count alone --

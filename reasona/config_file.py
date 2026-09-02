@@ -364,9 +364,9 @@ SHIP_PLAN = LimitScope("ship-plan", "ship_plan", "REASONA_SHIP_PLAN_", SHIP_PLAN
 #: The sections these three replaced. Present in a loaded config, they are
 #: reported rather than ignored -- see `RETIRED_SECTIONS`'s use in
 #: `check_retired_sections()`.
-RETIRED_SECTIONS: dict[str, str] = {
-    "dev-limits": "run_plan (and make_plan/ship_plan for those commands' own caps)",
-    "plan-limits": "make_plan / ship_plan",
+RETIRED_SECTIONS: dict[str, tuple[str, ...]] = {
+    "dev-limits": ("run_plan", "make_plan", "ship_plan"),
+    "plan-limits": ("make_plan", "ship_plan"),
 }
 
 
@@ -394,13 +394,16 @@ def check_retired_sections(cfg: dict, source: str) -> None:
     split retired. Silence here would be the worst outcome available: every
     cap in the file reverts to its default with nothing said, and the
     operator's tuning is gone from a run that reports success."""
-    for old, new in RETIRED_SECTIONS.items():
-        if old in cfg:
-            raise LimitError(
-                f"{source}: `{old}:` was replaced by one section per command. "
-                f"Move these keys under `{new}:` -- run-plan, make-plan and ship-plan "
-                f"no longer share one set of caps."
-            )
+    for old, sections in RETIRED_SECTIONS.items():
+        if old not in cfg:
+            continue
+        named = ", ".join(f"{s}:" for s in sections)
+        raise LimitError(
+            f"{source}: `{old}:` no longer exists. run-plan, make-plan and ship-plan "
+            f"each keep their own caps now, so move every key under it to whichever "
+            f"of {named} the command it was tuning reads. "
+            f"README.md's \"Caps and timeouts\" lists which keys each one has."
+        )
 
 
 def limit_from_cfg(scope: LimitScope, name: str, cfg: dict, *, source: str) -> int | None:

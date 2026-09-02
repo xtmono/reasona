@@ -1381,7 +1381,7 @@ def run_plan(
     skip_dev: bool = False,
     dev_flag: str | None = None,
     policy_flags: dict[str, str] | None = None,
-    gh_review_max_wait_seconds: int = gh_review_mod.DEFAULT_MAX_WAIT_SECONDS,
+    gh_review_max_wait_seconds: int | None = None,
     ensure_worktree_fn=worktree.ensure_unit_worktree,
     remove_worktree_fn=worktree.remove_unit_worktree,
     dispatch_cycle0_fn=dispatch_unit_cycle0,

@@ -1819,3 +1819,49 @@ def test_merge_commit_sha_is_none_on_every_unreadable_answer(tmp_path, monkeypat
     monkeypatch.setattr(ship_plan._shell, "run", lambda *a, **k: shell_result)
 
     assert ship_plan._merge_commit_sha(tmp_path, "https://github.com/o/r/pull/5") == expected
+
+
+def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(repo, monkeypatch):
+    """`run_gh_review()` can hold this driver for its whole stall budget.
+    A `final_phase_rounds` read before that watch is a value from before
+    the operator was even watching, so the gate below resolves it fresh --
+    the same liveness every other `dev-limits` read in this project has.
+
+    Written as a LOWERED bound: the run's own `reasona.yaml` edit lands
+    while `run_gh_review()` is running, and the gate must honour it."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    cfg_dir = Path(repo) / ".reasona"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "reasona.yaml").write_text("dev-limits:\n  final_phase_rounds: 16\n", encoding="utf-8")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    real_gh_review = ship_plan.gh_review.run_gh_review
+
+    def _gh_review_then_lower(**kw):
+        # The edit an operator makes while the watch is polling.
+        (cfg_dir / "reasona.yaml").write_text(
+            "dev-limits:\n  final_phase_rounds: 1\n", encoding="utf-8"
+        )
+        return real_gh_review(**kw)
+
+    monkeypatch.setattr(ship_plan.gh_review, "run_gh_review", _gh_review_then_lower)
+    # Never fresh -- the gate spends every round it has and then reports it.
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: (False, "branch is behind origin/main"))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        # Distinct content per round -- a repeat of the same text is not a
+        # commit, and the crash would mask the count this asserts on.
+        _commit_on_top(Path(workdir), f"synced from base {len(calls)}\n")
+        return True, "merged origin/main in"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    # One round, the lowered bound -- not the 16 the file held when the
+    # driver first resolved its limits.
+    assert calls.count("sync_main") == 1

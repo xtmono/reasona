@@ -6719,3 +6719,43 @@ path, and "and related docs" is named as costing a cycle per unnamed location.
 This is the same principle `plan-format.md`'s fence states for plans -- "A completeness table ENUMERATES;
 it never groups ... Group notation cannot be diffed against the set it claims to cover" -- applied to a
 reviewer's finding list, where the set it must be diffable against is `finding_files`.
+
+## 3.83 The two halves' caps, live, under one key
+
+`dev-limits:` had held every stage cap and timeout the dev half runs under since it replaced the module
+constants, and `make-plan` had read two of its keys (`dev_dispatch_timeout_s`, `review_dispatch_timeout_s`)
+since those existed. Everything else bounding `make-plan` and `ship-plan` was still unreachable without
+editing the installed package:
+
+| bound | was | now |
+|---|---|---|
+| `make-plan` convergence loop | `--max-cycles`, default 8, read once | `plan_cycles`, re-read every cycle |
+| `make-plan` FORMAT_GATE fixes | `MAX_FORMAT_ONLY_FIXES = 3` | `plan_format_fixes`, re-read at each gate |
+| `make-plan` dispatch/guard retries | `MAX_INCONCLUSIVE_RETRIES = 2` | `inconclusive_attempts`, re-read at each loop entry |
+| `ship-plan` CI/bot-watch stall budget | `--gh-review-max-wait`, default 1200, read once | `gh_review_max_wait_s`, re-read every poll |
+| `ship-plan` up-to-date gate rounds | `final_phase_rounds`, resolved *before* the watch | resolved after it |
+
+**One key, not two.** A parallel `plan-limits:` would mirror the `dev-models:`/`plan-models:` split, but
+that split exists because a role name means different things per half (`dev` resolves to different models),
+whereas a cap means exactly the same thing. `make-plan` already read `dev-limits:`, so a second key would
+have it reading both, and would give `resolve_dev_limit()` a byte-identical twin. The `dev-` prefix names
+the CLI, not the half.
+
+**Live means re-read at the judgment, not at entry.** The reason `resolve_dev_limit()` deliberately has no
+flag or env-var layer is that both are fixed for the life of a process and so cannot participate in the
+liveness that is the whole point. That makes the two pre-existing flags a design question rather than a
+precedence one: `--max-cycles` and `--gh-review-max-wait` now default to `None` and mean *pin this run*.
+Given, they win for the whole run; omitted, the config is tracked. The flag can only ever be the pin,
+never the live value.
+
+Two consequences worth stating. `RunResult.max_cycles` is `None` for an unpinned run, and `report.py`'s
+re-run hint omits `--max-cycles` in that case -- echoing the value the run ended on would hand the operator
+a command that pins the resumed run to it, turning the one INCOMPLETE outcome where raising the cap is the
+obvious next move into the one that silently stops tracking it. And `ship-plan`'s up-to-date gate resolves
+`final_phase_rounds` after `run_gh_review()` rather than before: that watch can hold the driver for its
+whole stall budget, so a value read before it is a value from before the operator was even watching.
+
+Five module constants went with the change -- `DEV_ROLE_TIMEOUT`, `REVIEW_ROLE_TIMEOUT`,
+`MAX_FORMAT_ONLY_FIXES`, `MAX_INCONCLUSIVE_RETRIES`, `MAX_GUARD_RETRIES` in `plan/orchestrate.py`. Each
+restated a `DEFAULT_LIMITS` value, and once every call site resolved the key instead, each was a second
+place to edit when one of them changes with nothing left reading it.

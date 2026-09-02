@@ -1487,7 +1487,7 @@ def run_final_stage(
     base: str = "origin/main",
     merge: bool = False,
     plan_name: str | None = None,
-    gh_review_max_wait_seconds: int = gh_review_mod.DEFAULT_MAX_WAIT_SECONDS,
+    gh_review_max_wait_seconds: int | None = None,
     run_role_fn=run_role,
     resolve_models_fn=None,
 ) -> TailResult:

@@ -276,6 +276,40 @@ Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes 
 doesn't set this. `fast` catches a broken fix locally, in seconds, instead of only via GitHub's
 own CI after the PR is already public; `full` refuses to open a PR at all when it fails.
 
+## Caps and timeouts (`dev-limits:`)
+
+Every stage cap, retry ceiling and timeout the pipeline runs under is a key
+under `dev-limits:`, for both halves — `run-plan`'s review/scan/final
+cycles, `make-plan`'s convergence loop, `ship-plan`'s CI/bot-watch budget:
+
+```yaml
+# <repo>/.reasona/reasona.yaml
+dev-limits:
+  plan_cycles: 8              # make-plan's dev<->review loop
+  plan_format_fixes: 3        # make-plan's FORMAT_GATE fixes per cycle
+  inconclusive_attempts: 3    # attempts at one dispatch before aborting
+  gh_review_max_wait_s: 1200  # gh-review's stall budget (ship-plan, run-plan --ship)
+  dev_dispatch_timeout_s: 3600
+  review_dispatch_timeout_s: 1800
+```
+
+`reasona/config_file.py`'s `DEFAULT_LIMITS` is the full key list and
+each one's default. Any subset may be present; an absent key falls through
+project → global → default.
+
+**These are read live.** Every one of them is re-resolved at the judgment it
+bounds — each cycle, each poll, each dispatch — so editing `reasona.yaml`
+changes the very next decision of a run already in flight, not just the next
+launch. Raising `plan_cycles` on a `make-plan` that is converging but about
+to run out keeps it going; raising `gh_review_max_wait_s` rescues a watch
+already stalled against a slow CI queue.
+
+That liveness is why these keys deliberately have **no** env-var layer, and
+why the two flags that overlap them (`make-plan --max-cycles`,
+`--gh-review-max-wait`) mean *pin*, not *default*: a flag is fixed for the
+life of the process, so passing one opts that run out of live tracking for
+the whole run. Omit the flag to track the config.
+
 ## Open decisions
 
 A plan's `## Open decisions (human)` section (plan-ralf's own output format) must have every entry
@@ -321,9 +355,13 @@ importance.
 reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
   --dev claude:opus:high \
   --review claude:opus:high --review codex:gpt-5.6-sol \
-  --final-audit claude:opus:high \
-  --max-cycles 8
+  --final-audit claude:opus:high
 ```
+
+The convergence loop's cap comes from `dev-limits: plan_cycles` (see "Caps
+and timeouts" above) and is re-read every cycle, so it can be raised on a
+run already going. `--max-cycles N` pins it instead, for operators who want
+one run bounded regardless of what the config says.
 
 **Interrupted partway? Run the exact same command again** -- a progress
 state (`<target-repo>/.reasona/log/plan/<plan-name>/state.json`) resumes at
@@ -397,8 +435,10 @@ reasona ship-plan docs/plans/<plan>.md --workdir <target-repo> --no-merge  # ope
 ```
 
 Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`
-opts out and stops at the open PR. `--gh-review-max-wait` is the same stall
-budget `run-plan --gh-review-max-wait` names. `--dev` selects the model for
+opts out and stops at the open PR. The CI/bot-watch stall budget comes from
+`dev-limits: gh_review_max_wait_s` and is re-read on every poll, so it can
+be raised on a watch already stalled; `--gh-review-max-wait` pins it for the
+run instead, the same meaning `run-plan --gh-review-max-wait` has. `--dev` selects the model for
 the one role `ship-plan` ever dispatches: fixing a CI/bot finding
 `gh-review`'s watch loop picks up, run as the `doc` kind (edit exactly the
 one named document, commit nothing itself outside it). Omitting `--dev`

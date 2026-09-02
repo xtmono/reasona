@@ -775,7 +775,7 @@ def run_ship_plan(
     workdir: str | Path,
     base: str = "origin/main",
     merge: bool = True,
-    gh_review_max_wait_seconds: int = gh_review.DEFAULT_MAX_WAIT_SECONDS,
+    gh_review_max_wait_seconds: int | None = None,
     resolved: dict[str, ResolvedModel] | None = None,
     dev_flag: str | None = None,
 ) -> ShipPlanResult:
@@ -1123,7 +1123,14 @@ def run_ship_plan(
     if not fetch_ok:
         base_outcome.passed, base_outcome.reason = False, fetch_reason
         return _terminal(base_outcome)
-    final_phase_rounds = dev_limits["final_phase_rounds"]
+    # Re-resolved here rather than read off the `dev_limits` dict above:
+    # that one was loaded before `run_gh_review()`, which can watch a slow
+    # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
+    # edits `reasona.yaml` during that watch expects the gate below to see
+    # it, the same as every other live `dev-limits` read in this project.
+    final_phase_rounds = config_file.resolve_dev_limit(
+        "final_phase_rounds", config_file.load_project(workdir), config_file.load_global(),
+    )
     gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
     for _ in range(final_phase_rounds):
         fresh, gate_reason = final_phase_mod.is_up_to_date(workdir, base=base)

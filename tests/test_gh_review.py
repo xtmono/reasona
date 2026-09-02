@@ -1769,3 +1769,119 @@ def test_sync_with_origin_main_defaults_to_origin_main(tmp_path, monkeypatch):
     assert gh_review._sync_with_origin_main(tmp_path) is None
     assert calls[0] == ["git", "fetch", "origin", "--quiet"]
     assert calls[1] == ["git", "rev-list", "--count", "HEAD..origin/main"]
+
+
+def test_stall_budget_comes_from_reasona_yaml_when_no_flag_pinned_one(tmp_path, monkeypatch):
+    """`--gh-review-max-wait` was the only way to reach this budget, and a
+    flag is fixed for the life of the process. Unpinned, every poll reads
+    `dev-limits.gh_review_max_wait_s` instead -- `ship-plan`'s only
+    operator-facing timeout."""
+    (tmp_path / ".reasona").mkdir(parents=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "dev-limits:\n  gh_review_max_wait_s: 100\n", encoding="utf-8"
+    )
+
+    def _snapshots():
+        yield _snap(compliance="fail", comp_body="fix this", head_sha="sha1aaaa")
+        while True:
+            yield _snap(head_sha="sha1aaaa")
+
+    it = _snapshots()
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    clock = {"t": 0.0}
+
+    def _tick():
+        clock["t"] += 200.0
+        return clock["t"]
+
+    monkeypatch.setattr(gh_review.time, "monotonic", _tick)
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert not result.passed
+    # The configured 100s, not the 1200s default -- one 200s tick exhausts it.
+    assert "no progress for 100s" in result.reason
+
+
+def test_raising_the_stall_budget_mid_watch_rescues_the_run(tmp_path, monkeypatch):
+    """The point of reading it per poll rather than once: a watch already
+    stalled against a slow CI queue is exactly when an operator raises
+    this, and a budget read at entry could only help the NEXT run."""
+    (tmp_path / ".reasona").mkdir(parents=True)
+    cfg = tmp_path / ".reasona" / "reasona.yaml"
+    cfg.write_text("dev-limits:\n  gh_review_max_wait_s: 100\n", encoding="utf-8")
+
+    # Advanced only where a real watch would burn time -- inside the poll --
+    # so each poll's stall is exact rather than a function of how many
+    # times the loop happens to read the clock.
+    clock = {"t": 0.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+
+    polls = {"n": 0}
+
+    def _take(owner, name, pr, work_dir):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            # Raised while the watch is running, before its budget binds.
+            cfg.write_text("dev-limits:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8")
+            return _snap(ci="pending", head_sha="sha1aaaa")
+        if polls["n"] == 2:
+            # The SAME signature 2000s later: no progress, so the stall
+            # clock poll 3 opens on has genuinely run 2000s.
+            clock["t"] += 2000.0
+            return _snap(ci="pending", head_sha="sha1aaaa")
+        return _snap(head_sha="sha1aaaa")
+
+    monkeypatch.setattr(watch, "take_snapshot", _take)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    # Poll 3 opens on 2000s of stall. Under the raised budget the watch
+    # reaches its verdict; under any budget read before the raise -- the
+    # configured 100s, or a hardcoded default below 2000 -- it times out.
+    assert result.passed
+    assert polls["n"] == 3
+
+
+def test_an_explicit_max_wait_pins_the_watch_against_the_config(tmp_path, monkeypatch):
+    """The flag still wins where a caller gave one -- an operator who
+    pinned a budget is not overridden by a `reasona.yaml` they did not
+    edit."""
+    (tmp_path / ".reasona").mkdir(parents=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "dev-limits:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8"
+    )
+
+    def _snapshots():
+        yield _snap(compliance="fail", comp_body="fix this", head_sha="sha1aaaa")
+        while True:
+            yield _snap(head_sha="sha1aaaa")
+
+    it = _snapshots()
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    clock = {"t": 0.0}
+
+    def _tick():
+        clock["t"] += 200.0
+        return clock["t"]
+
+    monkeypatch.setattr(gh_review.time, "monotonic", _tick)
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=900, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert not result.passed
+    assert "no progress for 900s" in result.reason

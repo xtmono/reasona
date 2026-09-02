@@ -63,22 +63,14 @@ from reasona.plan import check_plan, finding_key, format_gate, model_config, par
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
-#: plan-ralf's own dispatch timeouts (`reference/dispatch.md`,
-#: `reference/rationale.md`): `dev` raised 1800s -> 3600s to match
-#: dev-ralf's own dev budget (`rationale.md` recorded dev peaking at 1423s,
-#: 79% of the old 1800s bound, with no comparable pressure on review/final)
-#: -- `review`/`final` (both dispatched under role `"plan_reviewer"`, the
-#: only other role `dispatch_role()` is ever called with -- see
-#: `_parsed_ok()`) stay at the pre-existing flat 1800s.
-#:
-#: Fallbacks only, as of `config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]`/
-#: `["review_dispatch_timeout_s"]` -- `dispatch_role()` resolves those fresh
-#: from `reasona.yaml` and passes the result through instead, same reason
-#: `reasona.agent.dispatch.role_dispatch_timeout()` gained the same
-#: `limits` parameter (target-repo plan 52 PR 1).
-DEV_ROLE_TIMEOUT = 3600
-REVIEW_ROLE_TIMEOUT = 1800
-MAX_FORMAT_ONLY_FIXES = 3  # SKILL.md FORMAT_GATE: bound format-only fixes to 3 per cycle
+# Every cap and timeout this module runs under is a `dev-limits:` key
+# resolved through `_limit()`, never a constant here: the per-role dispatch
+# budget (`dev_dispatch_timeout_s` for `dev`, `review_dispatch_timeout_s`
+# for `plan_reviewer` -- plan-ralf's own `reference/dispatch.md` raised the
+# first 1800s -> 3600s on `rationale.md`'s measurement of dev peaking at
+# 1423s), the FORMAT_GATE fix cap (`plan_format_fixes`), the INCONCLUSIVE
+# retry budget (`inconclusive_attempts`) and `run()`'s own loop cap
+# (`plan_cycles`). Their defaults live once, in `config_file.DEFAULT_LIMITS`.
 
 #: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
 #: `HEAD` rather than `origin/main` (its default, and every dev-half unit
@@ -120,19 +112,36 @@ DEV_SESSION_ROLE = "dev"
 #: match `session_store`'s own tests and PR 3's key convention.
 REVIEW_SESSION_ROLE = "review"
 
-#: worker.md:129: "Retry the SAME role on the SAME diff, up to 3 attempts
-#: total, short backoff between." Expressed as a retry COUNT (attempts
-#: beyond the first), matching `agent_dispatch.run_role_with_retry`'s own
-#: `max_retries` kwarg naming, so `dispatch_role()` makes
-#: `MAX_INCONCLUSIVE_RETRIES + 1 == 3` attempts total.
-MAX_INCONCLUSIVE_RETRIES = 2
 
-#: The plan half's own STEP-level guard retry budget, reusing the same
-#: three-attempt shape `MAX_INCONCLUSIVE_RETRIES` already gives a single
-#: dispatch (worker.md's INCONCLUSIVE handling; PR 3's own item list: "the
-#: existing 3-attempt INCONCLUSIVE budget") -- a guard trip is a
-#: verification failure, not a new kind of failure with its own budget.
-MAX_GUARD_RETRIES = MAX_INCONCLUSIVE_RETRIES
+def _limit(paths: "RunPaths", name: str) -> int:
+    """One `dev-limits:` key, resolved fresh against the TARGET repo this
+    run reconciles against (`paths.workdir`, the same root `dispatch_role()`
+    reads its dispatch timeouts from) -- never reasona's own install
+    location, and never cached. Every caller reads it at the judgment it
+    bounds, so editing `reasona.yaml` mid-run changes the very next
+    decision; see `config_file.resolve_dev_limit()` for why that liveness
+    is the point of the key having no flag layer."""
+    return config_file.resolve_dev_limit(
+        name, config_file.load_project(paths.workdir), config_file.load_global(),
+    )
+
+
+def _dispatch_attempts(paths: "RunPaths") -> int:
+    """How many times ONE dispatch (or one guard-checked step) may be tried
+    in total -- `dev-limits.inconclusive_attempts`, worker.md:129's
+    three-attempt rule. Resolved at each loop's ENTRY, not per attempt: a
+    budget the loop is already spending cannot shrink out from under the
+    attempt in flight."""
+    return _limit(paths, "inconclusive_attempts")
+
+
+def _cycle_cap(paths: "RunPaths", pinned: int | None) -> int:
+    """`run()`'s convergence-loop cap: `--max-cycles` when the operator
+    pinned one, otherwise `dev-limits.plan_cycles` as it reads right now.
+    See `run()`'s own docstring for why the flag can only be the pin."""
+    if pinned is not None:
+        return pinned
+    return _limit(paths, "plan_cycles")
 
 
 class AbortRun(Exception):
@@ -186,7 +195,11 @@ class RunResult:
     dev_flag: str | None = None
     review_flags: list[str] | None = None
     final_audit_flag: str | None = None
-    max_cycles: int = 8
+    # `None` when the operator gave no `--max-cycles` -- the run tracked
+    # `dev-limits.plan_cycles` live instead, and `report.py` must not echo
+    # a flag that would PIN the next run to whatever this one happened to
+    # end on.
+    max_cycles: int | None = None
     # set whenever the run worktree is KEPT (INCOMPLETE/ABORT) rather than
     # removed after a copy-back (CONVERGED) -- report.py's own answer to
     # "where is the partially revised document" for an operator to resume.
@@ -510,7 +523,7 @@ def dispatch_role(
     is never swapped on any attempt -- `model` is the same object passed to
     every call.
 
-    Exhausting `MAX_INCONCLUSIVE_RETRIES` returns whatever the LAST attempt
+    Exhausting `_dispatch_attempts()` returns whatever the LAST attempt
     actually produced -- its exit code and stderr tail if it never wrote an
     artifact at all, or the artifact's own unparseable text if it wrote one
     that just never became a readable RESULT block -- so
@@ -553,7 +566,7 @@ def dispatch_role(
     tracker = agent_dispatch.DispatchTracker()
     dr = None
     text = ""
-    for attempt in range(MAX_INCONCLUSIVE_RETRIES + 1):
+    for attempt in range(_dispatch_attempts(paths)):
         if attempt > 0:
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         result_path.unlink(missing_ok=True)
@@ -561,9 +574,7 @@ def dispatch_role(
         # `dev-limits` read in this project -- a `reasona.yaml` edit
         # changes the very next attempt, not just the next process launch.
         limit_key = "dev_dispatch_timeout_s" if role == "dev" else "review_dispatch_timeout_s"
-        timeout = config_file.resolve_dev_limit(
-            limit_key, config_file.load_project(paths.workdir), config_file.load_global(),
-        )
+        timeout = _limit(paths, limit_key)
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
             log_path=log_path, timeout=timeout,
@@ -783,18 +794,22 @@ def _remove_reviewer_worktree(paths: RunPaths, wt: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _require_conclusive_dev(dr: DevResult, *, dev_model: ResolvedModel, what: str, text: str) -> None:
+def _require_conclusive_dev(
+    dr: DevResult, *, dev_model: ResolvedModel, what: str, text: str, attempts: int,
+) -> None:
     """worker.md:129: exhausting `dispatch_role()`'s own retries without a
     readable RESULT block aborts as INCONCLUSIVE, never as a plain RESULT
     FAIL -- the dev never actually answered, so there is no CHANGES text to
     read and no fix cycle worth spending on it (worker.md:113: "do NOT
     dispatch dev; retry the inconclusive role(s)"). Raised BEFORE the
     RESULT-FAIL retry-once branch below, since `dispatch_role()` already
-    spent all `MAX_INCONCLUSIVE_RETRIES + 1` attempts -- retrying again
-    here would silently double that bound.
+    spent all of them -- retrying again here would silently double that
+    bound. `attempts` names how many that was, so the message reports the
+    budget the dispatch ACTUALLY ran under (`_dispatch_attempts()`, resolved
+    from `reasona.yaml`).
     """
     if dr.role_status is roles.RoleStatus.INCONCLUSIVE:
-        raise AbortRun(f"dev INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts at {_spec(dev_model)}: {what} -- {text}")
+        raise AbortRun(f"dev INCONCLUSIVE after {attempts} attempts at {_spec(dev_model)}: {what} -- {text}")
 
 
 def _commit_worktree(paths: RunPaths, message: str) -> None:
@@ -828,12 +843,12 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(result_path), workdir=paths.workdir)
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
-    _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
+    _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     if dr.result != "PASS":
         # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
-        _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text)
+        _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, "make-plan: consolidation pass")
     return dr
 
@@ -850,7 +865,7 @@ def dev_fix(
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
-    _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text)
+    _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
     return dr
 
@@ -955,14 +970,15 @@ def review_all(
     # own comment) and so always dispatches clean. A reviewer that writes
     # to its worktree as a standing habit (not a one-off) will likely trip
     # the guard again on a resumed retry, turning a recoverable trip into a
-    # `MAX_GUARD_RETRIES`-exhaustion abort faster than a fresh session
+    # guard-budget-exhaustion abort faster than a fresh session
     # would. Left as-is because a resumed session is otherwise load-bearing
     # here -- it is what lets a reviewer's retry see its own prior-cycle
     # context (`docs/plans/01-2-session-reuse.md`) -- and a habitual
     # write is exactly the kind of reviewer misbehavior the abort should
     # surface rather than paper over with a fresh session on every retry.
     guard_result = worktree_guard.GuardResult(violated=False)
-    for guard_attempt in range(MAX_GUARD_RETRIES + 1):
+    attempts = _dispatch_attempts(paths)
+    for guard_attempt in range(attempts):
         guard_before = _guard_capture(paths)
         try:
             with ThreadPoolExecutor(max_workers=max(1, max_workers)) as ex:
@@ -974,11 +990,11 @@ def review_all(
         specs = ", ".join(_spec(m) for m in reviewers)
         warnings.append(
             f"plan_reviewer step (cycle {cycle}, {specs}) worktree guard tripped, "
-            f"attempt {guard_attempt + 1}/{MAX_GUARD_RETRIES + 1}: {guard_result.detail}"
+            f"attempt {guard_attempt + 1}/{attempts}: {guard_result.detail}"
         )
     else:
         raise AbortRun(
-            f"plan_reviewer step worktree guard tripped {MAX_GUARD_RETRIES + 1}x at {specs}: "
+            f"plan_reviewer step worktree guard tripped {attempts}x at {specs}: "
             f"{guard_result.detail}"
         )
 
@@ -1003,7 +1019,7 @@ def review_all(
         answered_idx = {i for i, _ in answered}
         missing = [f"reviewer {i} ({_spec(reviewers[i])})" for i in range(len(reviewers)) if i not in answered_idx]
         raise AbortRun(
-            f"plan_reviewer INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts: "
+            f"plan_reviewer INCONCLUSIVE after {attempts} attempts: "
             f"{', '.join(missing)} produced no readable RESULT block"
         )
 
@@ -1071,7 +1087,8 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     # attempt, never a resumed one.
     guard_result = worktree_guard.GuardResult(violated=False)
     text = ""
-    for guard_attempt in range(MAX_GUARD_RETRIES + 1):
+    attempts = _dispatch_attempts(paths)
+    for guard_attempt in range(attempts):
         guard_before = _guard_capture(paths)
         try:
             text = dispatch_role(
@@ -1084,11 +1101,11 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
             break
         warnings.append(
             f"final_audit step (pass {pass_number}, {_spec(final_model)}) worktree guard tripped, "
-            f"attempt {guard_attempt + 1}/{MAX_GUARD_RETRIES + 1}: {guard_result.detail}"
+            f"attempt {guard_attempt + 1}/{attempts}: {guard_result.detail}"
         )
     else:
         raise AbortRun(
-            f"final_audit step worktree guard tripped {MAX_GUARD_RETRIES + 1}x at {_spec(final_model)}: "
+            f"final_audit step worktree guard tripped {attempts}x at {_spec(final_model)}: "
             f"{guard_result.detail}"
         )
 
@@ -1097,7 +1114,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         # No reviewer set to fall back to here (final review is single-
         # dispatch) -- worker.md:129's exhausted-retries case aborts outright.
         raise AbortRun(
-            f"plan_reviewer INCONCLUSIVE after {MAX_INCONCLUSIVE_RETRIES + 1} attempts at "
+            f"plan_reviewer INCONCLUSIVE after {attempts} attempts at "
             f"{_spec(final_model)}: final review produced no readable RESULT block -- {text}"
         )
     # A-1: log with `ref` extracted, the SAME key derivation `_tag_recurrence()`
@@ -1222,8 +1239,9 @@ def _record_non_blocking_closed(paths: RunPaths, sink: list[str], non_blocking_c
 
 
 def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int) -> dict:
-    """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE: 3
-    per cycle) -- and, within EACH attempt, retry a dev RESULT FAIL once
+    """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
+    `dev-limits.plan_format_fixes`) -- and, within EACH attempt, retry a
+    dev RESULT FAIL once
     before giving up (SKILL.md "Errors": "Dev returns RESULT FAIL ->
     re-dispatch once; still FAIL -> ABORT" applies to every dev dispatch,
     format-only fixes included). Raises `AbortRun` directly rather than
@@ -1242,7 +1260,10 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
         report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
         attempts += 1
     if report["verdict"] != "PASS":
-        raise AbortRun("format gate still failing after 3 format-only fixes: " + "; ".join(report.get("violations", [])))
+        raise AbortRun(
+            f"format gate still failing after {max_attempts} format-only fixes: "
+            + "; ".join(report.get("violations", []))
+        )
     return report
 
 
@@ -1255,7 +1276,7 @@ def _dev_fix_and_gate(
         dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
         if dr.result != "PASS":
             raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, cycle, max_attempts=MAX_FORMAT_ONLY_FIXES)
+    _drive_format_gate(paths, dev_model, cycle, max_attempts=_limit(paths, "plan_format_fixes"))
     return dr
 
 
@@ -1276,7 +1297,7 @@ def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: Resolved
     dr = consolidate(paths=paths, dev_model=dev_model)
     if dr.result != "PASS":
         raise AbortRun(f"consolidation pass could not be applied (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, 0, max_attempts=MAX_FORMAT_ONLY_FIXES)
+    _drive_format_gate(paths, dev_model, 0, max_attempts=_limit(paths, "plan_format_fixes"))
     st.consolidated = True
     st.consolidate_changes = dr.changes
     parsed = parse_plan.parse(str(paths.plan_file))
@@ -1354,8 +1375,18 @@ def _finish_converged(paths: RunPaths) -> None:
 def run(
     plan_file: str | Path, *, workdir: str | Path,
     dev_flag: str | None = None, review_flags: list[str] | None = None, final_audit_flag: str | None = None,
-    max_cycles: int = 8, restart: bool = False,
+    max_cycles: int | None = None, restart: bool = False,
 ) -> RunResult:
+    """`max_cycles` PINS the convergence-loop cap for this whole run --
+    `--max-cycles`, given explicitly. Left `None` (the flag omitted, the
+    ordinary case), the cap is `dev-limits.plan_cycles` re-resolved at the
+    top of EVERY cycle, so an operator watching a run that is converging
+    but about to run out raises it in `reasona.yaml` and the run keeps
+    going, instead of the raise reaching only the next launch. That is the
+    same liveness every other `dev-limits` key has, and the reason
+    `config_file.resolve_dev_limit()` deliberately has no flag layer of its
+    own: a flag is fixed for the life of the process, so it can only ever
+    be the pin, never the live value."""
     result_kwargs = dict(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, max_cycles=max_cycles)
 
     plan_path_check = Path(plan_file)
@@ -1385,19 +1416,23 @@ def run(
         )
 
     setup_warnings = setup(paths)
-    _write_run_meta(paths, max_cycles)
+    cap = _cycle_cap(paths, max_cycles)
+    _write_run_meta(paths, cap)
     plan_size = paths.operator_plan_file.stat().st_size if paths.operator_plan_file.is_file() else 0
     console.report(
         paths.plan_name,
         f"{'run worktree ready' if _has_run_worktree(paths) else 'setup complete'} -- "
         f"plan={paths.operator_plan_file} ({plan_size}B), repo_root={paths.repo_root}, "
-        f"worktree={paths.worktree}, pid={os.getpid()}, max_cycles={max_cycles}",
+        f"worktree={paths.worktree}, pid={os.getpid()}, max_cycles={cap}",
     )
 
     st = state_mod.load(paths.state_path) or state_mod.State(
-        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=max_cycles,
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=cap,
     )
-    st.max_cycles = max_cycles  # a resumed run's --max-cycles always wins over whatever was persisted
+    # Whatever a prior invocation persisted is never authoritative: this
+    # call's own `--max-cycles`, or `plan_cycles` as it reads RIGHT NOW,
+    # is. Re-assigned at the top of every cycle below for the same reason.
+    st.max_cycles = cap
     if not st.reviewer_prior:
         st.reviewer_prior = [None] * len(reviewers)
     run_warnings = list(resolved["warnings"]) + clear_warnings + setup_warnings
@@ -1414,7 +1449,14 @@ def run(
         _maybe_consolidate(paths, st, dev_model)
         state_mod.save(st, paths.state_path)
 
-        while st.cycle < st.max_cycles:
+        while True:
+            # Re-resolved per cycle, not once at entry -- see `run()`'s own
+            # docstring. `st.max_cycles` is re-assigned rather than merely
+            # compared so the dashboard and the INCOMPLETE reason below
+            # both report the cap this run is ACTUALLY bounded by.
+            st.max_cycles = _cycle_cap(paths, max_cycles)
+            if st.cycle >= st.max_cycles:
+                break
             if st.phase == "review":
                 # `reviewer_non_blocking` is kept SEPARATE from the demoted
                 # union below -- PR 1 item 1 names the list threaded into

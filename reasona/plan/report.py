@@ -111,6 +111,13 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
     """The `re-run: ...` line `render()` prints, reassembled from the flags
     this run actually resolved.
 
+    `--max-cycles` appears only when the operator PINNED one. A run that
+    tracked `dev-limits.plan_cycles` live has `max_cycles is None`, and
+    echoing the value it happened to end on would hand the operator a
+    command that pins the resumed run to it -- turning the one INCOMPLETE
+    outcome where raising the cap is the obvious next move into the one
+    that silently stops tracking it.
+
     The command name has to track `reasona.cli`'s own subparser, not
     this module's history: it said `reasona-plan run` until the merge into
     reasona (docs/ARCHITECTURE.md Appendix A) made `reasona
@@ -138,7 +145,8 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
         flags.append(f"--review {r}")
     if result.final_audit_flag:
         flags.append(f"--final-audit {result.final_audit_flag}")
-    flags.append(f"--max-cycles {result.max_cycles}")
+    if result.max_cycles is not None:
+        flags.append(f"--max-cycles {result.max_cycles}")
     flag_str = (" " + " ".join(flags)) if flags else ""
     return f"reasona make-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
 

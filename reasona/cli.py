@@ -545,6 +545,7 @@ global ~/.reasona/reasona.yaml > hardcoded default.
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from reasona.config_file import DEFAULT_LIMITS as _limits
     from reasona.gh_review import DEFAULT_MAX_WAIT_SECONDS as _gh_review_default_max_wait
 
     parser = argparse.ArgumentParser(
@@ -607,15 +608,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_run.add_argument(
-        "--gh-review-max-wait", type=int, default=_gh_review_default_max_wait, dest="gh_review_max_wait",
+        "--gh-review-max-wait", type=int, default=None, dest="gh_review_max_wait",
         metavar="SECONDS",
         help=(
             "Stall budget for gh-review's CI/bot-watch loop per unit "
             "(--ship only) -- resets on any progress (a changed signal, a "
-            "pushed fix), never a cumulative total (1200s). This is wait "
+            "pushed fix), never a cumulative total. This is wait "
             "time for GitHub's own workflows to finish, not a dev-fix "
             "attempt count -- see cycle_gate.GH_REVIEW_MAX_CYCLE for that "
-            "bound."
+            "bound. Omitted, every poll reads dev-limits.gh_review_max_wait_s "
+            f"from .reasona/reasona.yaml ({_gh_review_default_max_wait}s by "
+            "default), so raising it rescues a watch already stalled; given, "
+            "this value is pinned for the whole run."
         ),
     )
     p_run.add_argument(
@@ -768,7 +772,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--final-audit", dest="final_audit", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_FINAL_AUDIT_MODEL and config file.",
     )
-    p_make_plan.add_argument("--max-cycles", dest="max_cycles", type=int, default=8)
+    p_make_plan.add_argument(
+        "--max-cycles", dest="max_cycles", type=int, default=None, metavar="N",
+        help=(
+            "Cap on the dev<->review convergence loop. Omitted, every cycle "
+            "reads dev-limits.plan_cycles from .reasona/reasona.yaml "
+            f"({_limits['plan_cycles']} by default), so "
+            "raising it keeps a converging run going instead of only the "
+            "next one; given, this value is pinned for the whole run."
+        ),
+    )
     p_make_plan.add_argument(
         "--restart", action="store_true",
         help="Clear state.json/cycles.jsonl/draft.orig.md and start over.",
@@ -797,8 +810,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Stop at an open PR instead of squash-merging it once it passes the up-to-date gate.",
     )
     p_ship_plan.add_argument(
-        "--gh-review-max-wait", type=int, default=_gh_review_default_max_wait, dest="gh_review_max_wait", metavar="SECONDS",
-        help="Stall budget for gh-review's CI/bot-watch loop, same meaning as run-plan's own flag.",
+        "--gh-review-max-wait", type=int, default=None, dest="gh_review_max_wait", metavar="SECONDS",
+        help="Stall budget for gh-review's CI/bot-watch loop, same meaning as run-plan's own flag -- "
+             "omitted, it tracks dev-limits.gh_review_max_wait_s live.",
     )
     p_ship_plan.add_argument(
         "--dev", default=None, metavar="MODEL",

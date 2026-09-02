@@ -52,6 +52,14 @@ MAX_PR_REPAIR_ATTEMPTS`, `ci_gate.DEFAULT_FAST_TIMEOUT`, ...) -- see
       review_cycles: 8
       convergence_window: 5
       ci_fast_timeout_s: 300
+      plan_cycles: 8            # make-plan's own loop cap
+      gh_review_max_wait_s: 1200
+
+It spans BOTH halves despite its name -- `make-plan` resolves its dispatch
+timeouts, its loop cap (`plan_cycles`) and its FORMAT_GATE fix cap
+(`plan_format_fixes`) from the same key, and `ship-plan` its watch budget
+(`gh_review_max_wait_s`). See `DEFAULT_LIMITS`'s own comment for why there
+is deliberately no parallel `plan-limits:`.
 
 Any subset of keys may be present; an absent key falls through to project
 -> global -> `DEFAULT_LIMITS[key]` (`resolve_dev_limit()`). Unlike
@@ -193,6 +201,13 @@ def resolve_ci_command(kind: str, project_cfg: dict, global_cfg: dict) -> str | 
 # used to define them import their default FROM here instead, so there is
 # exactly one place to look up or change a value. Keyed identically to
 # `dev-limits:` in reasona.yaml.
+#
+# The `dev-` prefix names the reasona CLI, not its dev half: `make-plan`
+# has resolved `dev_dispatch_timeout_s`/`review_dispatch_timeout_s` from
+# here since those keys existed (`plan.orchestrate.dispatch_role()`), and
+# the `plan_`-prefixed keys below are its own. A parallel `plan-limits:`
+# would only split one operator-facing surface -- "every cap and timeout" --
+# across two spellings, and force `make-plan` to read both.
 DEFAULT_LIMITS: dict[str, int] = {
     "review_cycles": 8,
     "scan_cycles": 8,
@@ -225,6 +240,25 @@ DEFAULT_LIMITS: dict[str, int] = {
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,
+    # `make-plan`'s own convergence-loop cap -- `plan.orchestrate.run()`'s
+    # `while st.cycle < st.max_cycles`, the plan half's equivalent of
+    # `review_cycles`. Was reachable only through `--max-cycles`, which is
+    # fixed for the life of the process; the flag still wins when it is
+    # given explicitly, and this key is what an unflagged run resolves at
+    # the top of every cycle.
+    "plan_cycles": 8,
+    # `make-plan`'s FORMAT_GATE fix cap per cycle (SKILL.md FORMAT_GATE) --
+    # `plan.orchestrate._drive_format_gate()`'s `max_attempts`. Resolved at
+    # each gate entry, so an edit takes effect from the next cycle's gate.
+    "plan_format_fixes": 3,
+    # `gh_review.run_gh_review()`'s STALL budget -- how long the CI/bot
+    # watch loop may see NO progress before giving up, reset by any
+    # progress, never a cumulative total. `ship-plan`'s only operator-facing
+    # timeout, and `run-plan --ship`'s too; both expose it as
+    # `--gh-review-max-wait`, which still wins when given explicitly.
+    # Re-read on every poll, so raising it rescues a watch already running
+    # against a slow CI queue instead of only the next one.
+    "gh_review_max_wait_s": 1200,
     "ci_fast_timeout_s": 300,
     "ci_full_timeout_s": 1200,
     "acceptance_timeout_s": 600,

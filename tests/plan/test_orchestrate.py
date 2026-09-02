@@ -2,7 +2,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from reasona import session_store
+from reasona import config_file, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup as warmup_mod
 from reasona.plan import finding_key, orchestrate, roles
@@ -879,7 +879,7 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
     )
 
     assert len(calls) == 3  # up to 3 attempts total, worker.md:129
-    assert calls[0]["timeout"] == orchestrate.DEV_ROLE_TIMEOUT
+    assert calls[0]["timeout"] == config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]
     assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
     assert "dispatch failed" in text
@@ -942,14 +942,13 @@ def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monke
         paths=paths, cycle=0,
     )
 
-    assert calls[0]["timeout"] == orchestrate.REVIEW_ROLE_TIMEOUT
+    assert calls[0]["timeout"] == config_file.DEFAULT_LIMITS["review_dispatch_timeout_s"]
 
 
 def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, monkeypatch):
     """target-repo plan 52 PR 1: the same dispatch-timeout gap
     this project's own `reasona.agent.dispatch.role_dispatch_timeout()`
-    closed with a `limits` parameter -- `DEV_ROLE_TIMEOUT`/
-    `REVIEW_ROLE_TIMEOUT` are now fallbacks only; `dispatch_role()` resolves
+    closed with a `limits` parameter -- `dispatch_role()` resolves
     `dev-limits: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
     from `paths.workdir`'s `reasona.yaml` and passes the result through."""
     from reasona.agent import dispatch as agent_dispatch
@@ -1135,7 +1134,10 @@ SCOPE: substantive
     assert dr.role_status is roles.RoleStatus.INCONCLUSIVE
 
     try:
-        orchestrate._require_conclusive_dev(dr, dev_model=model, what="dev fix produced no readable RESULT block", text=text)
+        orchestrate._require_conclusive_dev(
+            dr, dev_model=model, what="dev fix produced no readable RESULT block", text=text,
+            attempts=orchestrate._dispatch_attempts(paths),
+        )
         assert False, "expected AbortRun"
     except orchestrate.AbortRun as e:
         reason = str(e)
@@ -2538,7 +2540,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
     except orchestrate.AbortRun as e:
         assert "worktree guard tripped" in str(e)
 
-    assert calls["n"] == orchestrate.MAX_GUARD_RETRIES + 1  # the three-attempt budget, then abort
+    assert calls["n"] == config_file.DEFAULT_LIMITS["inconclusive_attempts"]  # the three-attempt budget, then abort
     assert not (paths.worktree / "rogue.txt").exists()
 
 
@@ -2748,3 +2750,130 @@ def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_chec
     assert "<!-- a reviewer's own edit -->" not in plan.read_text()  # the reviewer's own edit IS reverted
     assert operator_owned.read_text() == "committed baseline\nan uncommitted operator edit\n"  # survives untouched
     assert untracked.is_file()  # survives untouched -- never `git clean -fd`ed
+
+
+def _write_limits(root, **limits):
+    """`<root>/.reasona/reasona.yaml` with a `dev-limits:` block -- the file
+    `_limit()` re-reads at every judgment."""
+    (root / ".reasona").mkdir(parents=True, exist_ok=True)
+    body = "dev-limits:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
+    (root / ".reasona" / "reasona.yaml").write_text(body, encoding="utf-8")
+
+
+def test_plan_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
+    """`--max-cycles` was the only way to reach this cap, and a flag is
+    fixed for the life of the process. Unflagged, the loop reads
+    `dev-limits.plan_cycles` instead."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_limits(tmp_path, plan_cycles=2)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+
+    assert result.outcome == "INCOMPLETE"
+    assert result.cycles == 2  # not DEFAULT_LIMITS["plan_cycles"], which is 8
+    assert result.max_cycles is None  # nothing was pinned -- report.py must not echo a flag
+
+
+def test_raising_plan_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
+    """The point of resolving per cycle rather than once: an operator
+    watching a run that is converging but about to run out raises the key
+    and THIS run keeps going. Resolved once at entry, the raise could only
+    ever reach the next launch."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_limits(tmp_path, plan_cycles=2)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            # Cycle 1 is where a run capped at 2 would have been its last.
+            if cycle == 1:
+                _write_limits(tmp_path, plan_cycles=4)
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path)
+
+    assert result.outcome == "INCOMPLETE"
+    assert result.cycles == 4
+
+
+def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkeypatch):
+    """The flag still wins where it is given -- and keeps winning for the
+    whole run, so an operator who pinned a cap is not overridden by a
+    `reasona.yaml` edit they did not make."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_limits(tmp_path, plan_cycles=8)
+
+    def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            _write_limits(tmp_path, plan_cycles=8)
+            return review_fail("missing a negative test", ref=f"{plan}:9")
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=1)
+
+    assert result.cycles == 1
+    assert result.max_cycles == 1
+
+
+def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
+    """SKILL.md FORMAT_GATE's per-cycle bound, reachable without editing
+    the installed package."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _write_limits(tmp_path, plan_format_fixes=1)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    seen = {}
+
+    def fake_gate(paths_, dev_model, cycle, *, max_attempts):
+        seen["max_attempts"] = max_attempts
+
+    monkeypatch.setattr(orchestrate, "_drive_format_gate", fake_gate)
+    monkeypatch.setattr(orchestrate, "dev_fix", lambda **kw: roles.DevResult(result="PASS", changes="c"))
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    orchestrate._dev_fix_and_gate(paths, model, 1, [roles.Finding(ref=None, desc="d")])
+
+    assert seen["max_attempts"] == 1
+
+
+def test_dispatch_attempt_budget_comes_from_reasona_yaml(tmp_path, monkeypatch):
+    """worker.md:129's three-attempt rule, keyed on the dev half's existing
+    `inconclusive_attempts` rather than a second `plan_`-prefixed spelling
+    of the same rule."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _write_limits(tmp_path, inconclusive_attempts=5)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    calls = []
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        return agent_dispatch.DispatchResult(returncode=124, stderr_tail="timed out")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    orchestrate.dispatch_role(
+        role="dev", label="dev", prompt="p", model=model,
+        result_path=paths.logdir / "never-written.txt", paths=paths, cycle=0,
+    )
+
+    assert len(calls) == 5

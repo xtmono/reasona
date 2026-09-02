@@ -188,7 +188,12 @@ POLL_INTERVAL_SECONDS = 30
 #: cover a genuine external wait -- CI provisioning, a slow workflow queue --
 #: never a PR's own total fix-cycle count, which `FixBudget.gh_review_cap()`
 #: already bounds separately.
-DEFAULT_MAX_WAIT_SECONDS = 1200
+#:
+#: The fallback only, as of `config_file.DEFAULT_LIMITS["gh_review_max_wait_s"]`
+#: -- `run_gh_review()` re-resolves that key on every poll unless its caller
+#: pinned `max_wait_seconds` explicitly, so raising it rescues a watch
+#: already stalled against a slow CI queue rather than only the next one.
+DEFAULT_MAX_WAIT_SECONDS = config_file.DEFAULT_LIMITS["gh_review_max_wait_s"]
 
 # Wall-clock GitHub actually needs to create a workflow run for a newly
 # observed head, before a `passing`-but-just-pushed CI verdict is trusted --
@@ -708,6 +713,20 @@ def _progress_signature(snap: dict) -> tuple:
     )
 
 
+def _wait_budget(pinned: int | None, log_workdir: Path) -> int:
+    """The stall budget one poll is bounded by: `--gh-review-max-wait` when
+    the caller pinned it, otherwise `dev-limits.gh_review_max_wait_s`
+    resolved fresh. Only the announcement line above the poll loop calls
+    this -- the loop itself reads the key out of the `dev_limits` dict it
+    already re-resolves every iteration, rather than loading the two config
+    files a second time per poll."""
+    if pinned is not None:
+        return pinned
+    return config_file.resolve_dev_limit(
+        "gh_review_max_wait_s", config_file.load_project(log_workdir), config_file.load_global(),
+    )
+
+
 def run_gh_review(
     *,
     workdir: str | Path,
@@ -718,7 +737,7 @@ def run_gh_review(
     resolved: dict[str, ResolvedModel],
     rundir: str | Path,
     budget: FixBudget,
-    max_wait_seconds: int = DEFAULT_MAX_WAIT_SECONDS,
+    max_wait_seconds: int | None = None,
     poll_interval_seconds: int = POLL_INTERVAL_SECONDS,
     base: str = "origin/main",
     run_role_fn=run_role,
@@ -753,8 +772,9 @@ def run_gh_review(
     # fixtures for every scenario.
     configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
 
-    # `dev_limits`/`max_cycles` are resolved fresh on every poll iteration
-    # below, not here, from `log_workdir` -- see its own definition above.
+    # `dev_limits`/`max_cycles`/`wait_budget` are resolved fresh on every
+    # poll iteration below, not here, from `log_workdir` -- see its own
+    # definition above.
     start = time.monotonic()
     last_progress = start
     last_signature = None
@@ -807,17 +827,25 @@ def run_gh_review(
     # settle window.
     dispatch_and_push_elapsed = 0.0
 
-    console.report(pr_title, f"gh-review: polling CI/bot checks (max_wait {max_wait_seconds}s)")
+    console.report(
+        pr_title,
+        f"gh-review: polling CI/bot checks (max_wait "
+        f"{_wait_budget(max_wait_seconds, log_workdir)}s)",
+    )
     while True:
         # Re-resolved every poll -- the top-of-function read above only
         # covers `max_cycles` as it stood when this call started.
         dev_limits = config_file.resolve_dev_limits(config_file.load_project(log_workdir), config_file.load_global())
         max_cycles = budget.gh_review_cap(limits=dev_limits)
+        # Same freshness, for the same reason: a watch stalled against a
+        # slow CI queue is exactly when an operator raises this, and a
+        # budget read once at entry could only ever help the NEXT run.
+        wait_budget = max_wait_seconds if max_wait_seconds is not None else dev_limits["gh_review_max_wait_s"]
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         now = time.monotonic()
         elapsed = now - start
         stalled = now - last_progress
-        if stalled >= max_wait_seconds:
+        if stalled >= wait_budget:
             if reached_terminal:
                 return GhReviewResult(
                     passed=True,
@@ -828,7 +856,7 @@ def run_gh_review(
                     deferred_notes=deferred_notes,
                 )
             return GhReviewResult(
-                passed=False, reason=f"timeout: no progress for {max_wait_seconds}s (pending state)",
+                passed=False, reason=f"timeout: no progress for {wait_budget}s (pending state)",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
                 dispatches=dispatches, deferred_notes=deferred_notes,
             )
@@ -950,7 +978,7 @@ def run_gh_review(
             # zero. Gating entry on `elapsed` would starve exactly the
             # well-converging PRs this stall clock exists to stop
             # penalizing, for a purely optional cleanup cycle.
-            remaining = max_wait_seconds - stalled
+            remaining = wait_budget - stalled
             floor = max(
                 _backlog_cycle_floor(settle_elapsed, dispatch_and_push_elapsed), poll_interval_seconds
             )

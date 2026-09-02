@@ -47,7 +47,10 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, plan_compile, role_preamble
+from reasona import (
+    ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, plan_compile,
+    role_preamble, run_artifacts,
+)
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
 from reasona.agent import warmup
@@ -733,8 +736,14 @@ def run_role(
     raw_output_path = rundir / f"{file_key}-c{cycle}.raw.txt"
     log_path = rundir / f"{file_key}-c{cycle}.log"
     rundir.mkdir(parents=True, exist_ok=True)
-    if raw_output_path.exists():
-        raw_output_path.unlink()
+    # Frees all three names this dispatch is about to write, keeping
+    # whatever held them as `.prev<N>`. Only ever occupied by a `--restart`
+    # or by a resume re-running an interrupted cycle -- see
+    # `run_artifacts`'s own docstring for why those two cases are the ones
+    # that must not lose their evidence.
+    run_artifacts.rotate(
+        raw_output_path, log_path, agent_dispatch.prompt_path_for(log_path),
+    )
 
     # Session resolution (`docs/plans/01-2-session-reuse.md` PR 5) only
     # engages with a `(plan_name, stage_name)` to key the store by --

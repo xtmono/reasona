@@ -231,6 +231,41 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
     assert r.review_result.gate() == "PASS"
 
 
+def test_re_dispatching_one_cycle_keeps_the_previous_attempt_instead_of_deleting_it(tmp_path, monkeypatch):
+    """A `--restart`, or a resume re-running a cycle that was interrupted
+    before its checkpoint, dispatches a name that is already on disk. That
+    used to `unlink()` the previous occupant -- discarding the evidence at
+    the two moments it is worth most. The name is still freed before the
+    dispatch writes; the file that held it moves to `.prev1`.
+    """
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona import pr_cycle as pc
+
+    answers = iter(["first answer\n\nRESULT\nVERDICT: PASS\n", PASS_TEXT])
+
+    def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False):
+        agent_dispatch.prompt_path_for(log_path).write_text(prompt, encoding="utf-8")
+        _fake_result_log(log_path, next(answers))
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
+    rundir = tmp_path / "run"
+
+    for prompt in ("first prompt", "second prompt"):
+        pc.run_role(
+            workdir=tmp_path, role="reviewer", title="t", prompt=prompt,
+            model=_RESOLVED["review"], rundir=rundir, cycle=1,
+        )
+
+    assert "first answer" not in (rundir / "reviewer-c1.raw.txt").read_text()
+    assert (rundir / "reviewer-c1.raw.prev1.txt").read_text().startswith("first answer")
+    # The whole group moved together, so `.prev1` is one readable dispatch:
+    # the prompt that was sent, and the log it produced.
+    assert "first prompt" in (rundir / "reviewer-c1.prompt.prev1.txt").read_text()
+    assert "second prompt" in (rundir / "reviewer-c1.prompt.txt").read_text()
+    assert "first answer" in (rundir / "reviewer-c1.prev1.log").read_text()
+
+
 def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch):
     """`run_role()` no longer picks a timeout itself -- it forwards `role` to
     `reasona.agent.dispatch.run_role`, which resolves dev-vs-review

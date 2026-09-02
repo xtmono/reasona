@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, cycles_log, session_store, worktree
+from reasona import config_file, console, cycles_log, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -539,11 +539,14 @@ def dispatch_role(
     answered any more than one that wrote nothing, and must get its
     remaining attempts the same way.
 
-    Each attempt starts by deleting any artifact left at `result_path` --
-    a STALE file from a PRIOR attempt (or a prior `dispatch_role()` call
-    reusing the same path, e.g. `consolidate()`'s RESULT-FAIL retry) must
-    never be misread as this attempt's own answer just because the role
-    crashed before writing anything new.
+    Each attempt starts by rotating any artifact left at `result_path`
+    (and its log and prompt) aside -- a STALE file from a PRIOR attempt (or
+    a prior `dispatch_role()` call reusing the same path, e.g.
+    `consolidate()`'s RESULT-FAIL retry) must never be misread as this
+    attempt's own answer just because the role crashed before writing
+    anything new. Moved rather than deleted (`run_artifacts.rotate()`): a
+    retry means the previous attempt went wrong, which is exactly when its
+    prompt and log are worth reading.
     """
     dispatch_cwd = cwd or paths.worktree
     log_path = paths.logdir / f"{label}-c{cycle}.log"
@@ -572,7 +575,9 @@ def dispatch_role(
     for attempt in range(_dispatch_attempts(paths)):
         if attempt > 0:
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
-        result_path.unlink(missing_ok=True)
+        run_artifacts.rotate(
+            result_path, log_path, agent_dispatch.prompt_path_for(log_path),
+        )
         # Re-resolved every attempt, same reasoning as every other live
         # `make_plan` read in this module -- a `reasona.yaml` edit
         # changes the very next attempt, not just the next process launch.

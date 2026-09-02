@@ -7013,3 +7013,34 @@ and `warmed_at` stay put: the conversation was re-pointed, not re-created.
 The tool check is untouched in both directions, and `tests/agent/test_dispatch.py` now pins that
 explicitly — `claude` -> `omp` still warms fresh even though `claude` is swappable, because the flag relaxes
 the model half of the match and nothing else.
+
+## 3.91 A superseded dispatch moves aside instead of being deleted
+
+Three sites deleted the artifact standing where a dispatch was about to write: `pr_cycle.run_role()`
+(`raw_output_path.unlink()`), `ship_plan._run_doc_fix()`, and `plan.orchestrate.dispatch_role()`'s retry
+loop. The reason was real — `run_role()`'s no-provider fallback reads `raw_output_path` if it is there, so a
+leftover file would be reported as THIS dispatch's answer — but the price landed in the wrong place.
+
+**When a name is actually reused.** Never on a run going forward: `cycle += 1` sits at the top of each
+loop, so even an `INCONCLUSIVE` retry (`continue`) takes a fresh number. Only two things reuse one.
+`--restart` clears `ledger.json` and the session store but not the run directory, so cycle numbering begins
+at 1 again on top of the previous run's files. And a run interrupted mid-cycle resumes from the last
+CHECKPOINTED cycle — `_snapshot()` runs after the dispatch — so the interrupted cycle is dispatched again.
+A restart and a crash: the two moments the previous attempt's prompt and log are worth most, and the two
+the delete was throwing away.
+
+`run_artifacts.rotate()` frees the name by renaming rather than unlinking. The invariant is unchanged —
+after it returns, nothing occupies the name about to be written — and the evidence survives.
+
+**Generations ascend, and a group shares one number.** `.prev1` is the first superseded run and the highest
+number is the most recent; numbering the newest `.prev1` would mean renaming every older generation on
+every rotation to no benefit, since nothing reads a generation by number. All three files of a dispatch
+rotate under ONE number, computed across the whole group: the prompt, the log it produced, and the answer
+extracted from it are read together, and per-file numbering would drift them out of step the first time the
+group is incomplete — `ocr` writes no prompt file — leaving `.prev2` of one file belonging to a different
+dispatch than `.prev2` of another. The number goes in front of the LAST suffix (`x.log` -> `x.prev1.log`,
+`x.raw.txt` -> `x.raw.prev1.txt`) so editors, `less` syntax modes and `*.log` globs keep working.
+
+`agent.dispatch.prompt_path_for()` is new for the same reason: the prompt path was derived inside
+`_prompt_for_argv()`, and each rotation site needs it too. One definition, three callers, rather than the
+same `with_suffix(".prompt.txt")` spelled out in four places waiting to drift.

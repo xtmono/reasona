@@ -43,7 +43,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from reasona import _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble
+from reasona import (
+    _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble, run_artifacts,
+)
 from reasona import final_phase as final_phase_mod
 from reasona import gh_pr as gh_pr_mod
 from reasona.cycle_gate import FixBudget
@@ -562,7 +564,6 @@ def _dispatch_doc_fix(
     from reasona.pr_cycle import _provider_or_none
 
     rundir.mkdir(parents=True, exist_ok=True)
-    raw_output_path.unlink(missing_ok=True)
     # Derived from `raw_output_path`'s own name, not re-built from `cycle`
     # alone: the caller (`_build_fix_role_adapter()`) already namespaces
     # that name by watch pass as well as cycle so a post-base-sync re-watch
@@ -570,14 +571,17 @@ def _dispatch_doc_fix(
     # the name here from `cycle` alone would silently drop that namespacing
     # for this sibling file. Asserted rather than blindly `.replace()`d: a
     # name not ending in `.raw.txt` would leave `.replace()` a no-op,
-    # collapsing `log_path` onto `raw_output_path` itself -- and this
-    # function unlinks `raw_output_path` immediately above, right before
-    # the dispatch below would write its log to that same collapsed path.
+    # collapsing `log_path` onto `raw_output_path` itself -- so the rotation
+    # below would free one name believing it had freed two, and the dispatch
+    # would write its log over the answer file.
     # Raised explicitly rather than a bare `assert`: `python -O` strips
     # `assert` statements, which would silently turn this invariant off.
     if not raw_output_path.name.endswith(".raw.txt"):
         raise ValueError(f"raw_output_path must end in .raw.txt, got {raw_output_path.name!r}")
     log_path = rundir / (raw_output_path.name[: -len(".raw.txt")] + ".log")
+    run_artifacts.rotate(
+        raw_output_path, log_path, agent_dispatch.prompt_path_for(log_path),
+    )
     dev_limits = config_file.resolve_limits(
         config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
     )

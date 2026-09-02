@@ -157,6 +157,7 @@ reasona/
   squash.py                        squash message builder + guard
   ledger.py                         per-plan, per-unit resume state
   session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
+  run_artifacts.py                frees a dispatch's file names by rotating the previous occupant to .prev<N>
   plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py

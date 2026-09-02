@@ -409,6 +409,17 @@ class DispatchResult:
         return self.returncode == 0
 
 
+def prompt_path_for(log_path: Path) -> Path:
+    """Where a dispatch's prompt is written, given where its log goes.
+
+    The ONE definition. `_prompt_for_argv()` writes it; the callers that
+    rotate a dispatch's artifacts aside (`run_artifacts.rotate()`) need
+    the same path to free it, and deriving it a second time at each of
+    those call sites is how the two spellings drift apart.
+    """
+    return log_path.with_suffix(".prompt.txt")
+
+
 def _prompt_for_argv(prompt: str, log_path: Path) -> str:
     """`prompt` unchanged in argv when short; otherwise replaced by a short
     pointer at the sibling `.prompt.txt` file, so a large fix-cycle prompt
@@ -432,7 +443,7 @@ def _prompt_for_argv(prompt: str, log_path: Path) -> str:
     `--background-file` hit in `1b08b61`, reached from a different
     direction.
     """
-    prompt_file = log_path.with_suffix(".prompt.txt")
+    prompt_file = prompt_path_for(log_path)
     prompt_file.write_text(prompt, encoding="utf-8")
     if len(prompt) <= PROMPT_ARGV_THRESHOLD:
         return prompt

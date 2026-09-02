@@ -443,7 +443,8 @@ def _parsed_ok(role: str, text: str) -> bool:
 
 
 def dispatch_role(
-    *, role: str, label: str, prompt: str, model: ResolvedModel, result_path: Path, paths: RunPaths, cycle: int,
+    *, role: str, label: str, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
+    paths: RunPaths, cycle: int,
     cwd: Path | None = None, session_role: str = "", session_index: int = 1,
 ) -> str:
     """Real dispatch via `reasona.agent.dispatch` (PR 7,
@@ -547,14 +548,24 @@ def dispatch_role(
     anything new. Moved rather than deleted (`run_artifacts.rotate()`): a
     retry means the previous attempt went wrong, which is exactly when its
     prompt and log are worth reading.
+
+    `group` is the caller's own `run_artifacts.build_group()` result -- each
+    of the four callers below builds it ahead of its own prompt (the prompt
+    has to reference `group.out` before this function is ever called) and
+    hands the WHOLE group here, rather than `result_path` alone, so this
+    function never rebuilds `log_path`/`prompt_path` from `label`/`cycle` a
+    second time. A second, independent rebuild is exactly the drift this
+    project's naming scheme (`reasona.run_artifacts.build_group()`)
+    exists to remove -- see `docs/ARCHITECTURE.md` §3.92.
     """
     dispatch_cwd = cwd or paths.worktree
-    log_path = paths.logdir / f"{label}-c{cycle}.log"
+    result_path = group.out
+    log_path = group.log
 
     session_id = ""
     new_session = False
     if session_role:
-        warmup_log = paths.logdir / f"warmup-{session_role}-{session_index}.log"
+        warmup_log = run_artifacts.warmup_log_path(paths.logdir, role=session_role, index=session_index)
         resolution = agent_dispatch.resolve_session(
             model=model, role=session_role, workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
@@ -575,9 +586,7 @@ def dispatch_role(
     for attempt in range(_dispatch_attempts(paths)):
         if attempt > 0:
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
-        run_artifacts.rotate(
-            result_path, log_path, agent_dispatch.prompt_path_for(log_path),
-        )
+        run_artifacts.rotate(*group.paths())
         # Re-resolved every attempt, same reasoning as every other live
         # `make_plan` read in this module -- a `reasona.yaml` edit
         # changes the very next attempt, not just the next process launch.
@@ -585,7 +594,7 @@ def dispatch_role(
         timeout = _limit(paths, limit_key)
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
-            log_path=log_path, timeout=timeout,
+            log_path=log_path, prompt_path=group.prompt, timeout=timeout,
             tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
         )
@@ -847,14 +856,22 @@ def _commit_worktree(paths: RunPaths, message: str) -> None:
 
 
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
-    result_path = paths.logdir / "consolidate.result.txt"
-    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(result_path), workdir=paths.workdir)
-    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
+    # `out_stem="consolidate"`: this dispatch's own result path has never
+    # carried the cycle number its log/prompt do -- `consolidate()` always
+    # dispatches at cycle 0, and its own RESULT-FAIL retry below
+    # deliberately reuses ONE result path across both attempts.
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(
+            rundir=paths.logdir, stem="consolidate-c0", out_stem="consolidate", out_suffix=".result.txt",
+        ),
+    )
+    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir)
+    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     if dr.result != "PASS":
         # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
-        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
+        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, "make-plan: consolidation pass")
@@ -865,13 +882,15 @@ def dev_fix(
     *, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding],
     from_final_review: bool = False, non_blocking: list[str] | None = None,
 ) -> DevResult:
-    result_path = paths.logdir / f"dev-c{cycle}.result.txt"
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(rundir=paths.logdir, stem=f"dev-c{cycle}", out_suffix=".result.txt"),
+    )
     prompt = roles.dev_fix_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
-        blocking=blocking, result_path=str(result_path), workdir=paths.workdir, from_final_review=from_final_review,
+        blocking=blocking, result_path=str(group.out), workdir=paths.workdir, from_final_review=from_final_review,
         non_blocking=non_blocking,
     )
-    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, result_path=result_path, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
+    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
@@ -942,15 +961,17 @@ def review_all(
     def _one(i: int, model: ResolvedModel) -> ReviewResult:
         p = prior[i] if i < len(prior) else None
         prior_result = ReviewResult(verdict=p["verdict"], blocking=p["blocking"]) if p else None
-        result_path = paths.logdir / f"review-{i}-c{cycle}.result.txt"
+        group = run_artifacts.build_group(
+            run_artifacts.DispatchDescriptor(rundir=paths.logdir, stem=f"review-{i}-c{cycle}", out_suffix=".result.txt"),
+        )
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
-            result_path=str(result_path), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
+            result_path=str(group.out), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
         try:
             text = dispatch_role(
-                role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, result_path=result_path,
+                role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, group=group,
                 paths=paths, cycle=cycle, cwd=wt, session_role=REVIEW_SESSION_ROLE, session_index=i + 1,
             )
         finally:
@@ -1080,10 +1101,21 @@ def review_all(
 
 
 def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
-    result_path = paths.logdir / f"final-p{pass_number}.result.txt"
+    # `out_stem`: the log/prompt stem built right here is `final-c<n>`,
+    # the bare cycle number -- this dispatch's result path has always
+    # counted by PASS number (`final-p<n>`) instead, so the two diverge in
+    # this one descriptor the same way `consolidate()`'s own result path
+    # diverges from its log/prompt. `dispatch_role()` below receives the
+    # finished group and names nothing itself.
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(
+            rundir=paths.logdir, stem=f"final-c{pass_number}",
+            out_stem=f"final-p{pass_number}", out_suffix=".result.txt",
+        ),
+    )
     prompt = roles.final_review_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
-        result_path=str(result_path), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
+        result_path=str(group.out), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
     )
     warnings: list[str] = []
     # STEP-scoped guard, same shape as `review_all()`'s -- a single-role
@@ -1100,7 +1132,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         guard_before = _guard_capture(paths)
         try:
             text = dispatch_role(
-                role="plan_reviewer", label="final", prompt=prompt, model=final_model, result_path=result_path,
+                role="plan_reviewer", label="final", prompt=prompt, model=final_model, group=group,
                 paths=paths, cycle=pass_number, session_role=agent_dispatch.FINAL_AUDIT_ROLE,
             )
         finally:

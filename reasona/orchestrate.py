@@ -46,7 +46,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
+from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, run_artifacts, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
@@ -675,7 +675,10 @@ def dispatch_unit_cycle0(
 
     log_dir = ledger.unit_dir(workdir, plan_name, stage_name)
     log_dir.mkdir(parents=True, exist_ok=True)
-    (log_dir / "cycle0.prompt.txt").write_text(prompt, encoding="utf-8")
+    cycle0_group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(rundir=log_dir, stem="cycle0"),
+    )
+    cycle0_group.prompt.write_text(prompt, encoding="utf-8")
 
     resolution = resolve_unit_session(
         model=resolved_dev, index=1, workdir=worktree_path, repo_workdir=workdir,
@@ -695,7 +698,7 @@ def dispatch_unit_cycle0(
     )
     dispatch = agent_dispatch.run_role(
         role="backend", prompt=prompt, model=resolved_dev,
-        workdir=worktree_path, log_path=log_dir / "cycle0.log",
+        workdir=worktree_path, log_path=cycle0_group.log, prompt_path=cycle0_group.prompt,
         limits=dev_limits,
         session_id=resolution.session_id, new_session=resolution.new_session,
     )

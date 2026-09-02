@@ -7043,4 +7043,49 @@ dispatch than `.prev2` of another. The number goes in front of the LAST suffix (
 
 `agent.dispatch.prompt_path_for()` is new for the same reason: the prompt path was derived inside
 `_prompt_for_argv()`, and each rotation site needs it too. One definition, three callers, rather than the
-same `with_suffix(".prompt.txt")` spelled out in four places waiting to drift.
+same `with_suffix(".prompt.txt")` spelled out in four places waiting to drift. **Superseded by §3.92:
+`prompt_path_for()` itself is gone, replaced by `run_artifacts.build_group()`.**
+
+## 3.92 `run_artifacts` becomes the authority on dispatch file names
+
+§3.91's `agent.dispatch.prompt_path_for()` was itself one derivation too many: `run_role()` built
+`raw_output_path`/`log_path` from `file_key = label or role`, and the rotation call re-derived the prompt
+path from `log_path` a second time. `ship_plan._dispatch_doc_fix()` went further — it derived `log_path` by
+string surgery on `raw_output_path`'s own name, guarded by a hand-written `ValueError` in case the name
+didn't end in `.raw.txt`. Three independent spellings of "what does one dispatch's own files look like",
+each free to drift from the others the moment a naming scheme changes (docs/plans/03-run-log-naming.md
+PR 2 is exactly such a change).
+
+`run_artifacts.DispatchDescriptor` now carries what identifies one dispatch — the directory it writes
+under and the stem its three artifacts share — and `run_artifacts.build_group()` is the one function that
+turns a descriptor into the real `(prompt, out, log)` paths. `_dispatch_doc_fix()`'s surgery and its guard
+are both gone: the builder returns three distinct paths up front, and `tests/test_run_artifacts.py` pins
+that it never returns two equal ones (an `out_suffix` colliding with `.log`) or a name with an empty
+segment (an empty `stem`) — the exact invariant the retired guard checked by hand, now enforced once for
+every caller instead of one. The group is also all `_dispatch_doc_fix()` takes to place its files now: its
+`rundir` and `cycle` parameters are gone, the run directory being `group.log.parent` by construction and
+the cycle number already spelled in the stem the caller built the group from.
+
+Two callers need `out_stem`, an override for the answer file alone: `plan.orchestrate.consolidate()`,
+whose result path has never carried the cycle number its log/prompt do (it always dispatches at cycle 0,
+and its own RESULT-FAIL retry deliberately reuses one result path across both attempts), and
+`final_review()`, whose result path counts by pass number (`final-p<n>`) while its log/prompt carry the
+bare cycle number in the same stem (`final-c<n>`) — `final_review()` builds both from one descriptor and
+hands `dispatch_role()` the finished group. Both asymmetries
+predate this PR; the builder reproduces them rather than resolving them, since PR 2 — not this one — is
+where the naming scheme itself changes.
+
+A warmup is a dispatch too, just one that only ever writes a log — `run_artifacts.warmup_log_path()`
+wraps `build_group()` for that one-artifact case, used by `pr_cycle.resolve_unit_session()`,
+`final_phase._warm_audit_session()`, and `plan.orchestrate.dispatch_role()` alike, so the literal string
+`"warmup-"` now lives in exactly one module.
+
+`agent.dispatch.prompt_path_for()` itself is gone: `run_role()` takes a required `prompt_path` keyword
+now (no fallback), sourced from the same `build_group()` call that already named `log_path`, rather than
+re-deriving it from `log_path` a second time inside `_prompt_for_argv()`. `file_key` keeps its job as the identity
+`DispatchTracker`, `cycles_log`'s `role`, and `RoleRunResult.role` key against — it feeds a descriptor's
+`stem` now, but no call site spells an extension (`.raw.txt`/`.log`/`.prompt.txt`) by hand anymore.
+
+The names this PR produces are byte-identical to before it: it separates "which string identifies this
+dispatch" from "what its files are called" without changing either answer, so PR 2 changes only the
+second and a failing test there is unambiguous — a rename, never an identity regression.

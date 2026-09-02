@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, ship_plan
+from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, run_artifacts, ship_plan
 from reasona.gh_review import GhReviewResult
 from reasona.squash import SquashMessage
 
@@ -1098,10 +1098,10 @@ def test_dispatch_doc_fix_uses_the_dev_shaped_timeout(repo, monkeypatch, tmp_pat
 
     model = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
     rundir = tmp_path / "rundir"
-    ship_plan._dispatch_doc_fix(
-        workdir=repo, prompt="do it", model=model, rundir=rundir, cycle=1,
-        raw_output_path=rundir / "doc-fix-c1.raw.txt",
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(rundir=rundir, stem="doc-fix-c1"),
     )
+    ship_plan._dispatch_doc_fix(workdir=repo, prompt="do it", model=model, group=group)
 
     assert seen["role"] == "doc"
     assert seen["timeout"] == seen["limits"]["dev_dispatch_timeout_s"]
@@ -1123,7 +1123,8 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
         sibling.write_text("rewritten by the dispatch\n", encoding="utf-8")  # writes outside the ship-set
@@ -1155,7 +1156,8 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_del
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
         sibling.unlink()  # deletes a sibling draft outside the ship-set
@@ -1189,7 +1191,8 @@ def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: closed a review finding\n", encoding="utf-8")
         (repo / plan_rel).write_text(_plan_text() + "\nAn extra sentence.\n", encoding="utf-8")
@@ -1230,7 +1233,8 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
     rundir = repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan"
 
     def _make_dispatch_fn(marker: str):
-        def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+        def _dispatch_fn(*, workdir, prompt, model, group):
+            raw_output_path = group.out
             raw_output_path.parent.mkdir(parents=True, exist_ok=True)
             raw_output_path.write_text(marker, encoding="utf-8")
             (repo / plan_rel).write_text(_plan_text() + f"\n{marker}\n", encoding="utf-8")
@@ -1271,7 +1275,8 @@ def test_fix_role_adapter_halts_when_nothing_changed(repo, monkeypatch):
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("DEFERRED: nothing fit at this risk\n", encoding="utf-8")
         return object()
@@ -1300,7 +1305,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_produced_no_output(repo, monke
     class _Dispatch:
         returncode = 1
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
         return _Dispatch()
 
     adapter = ship_plan._build_fix_role_adapter(
@@ -1335,7 +1340,8 @@ def test_fix_role_adapter_halts_when_the_dispatch_failed_despite_leaving_output(
         def ok(self):
             return False
 
-    def _dispatch_fn(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch_fn(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("stale output from an earlier cycle\n", encoding="utf-8")
         (repo / plan_rel).write_text(_plan_text() + "\nAn extra sentence.\n", encoding="utf-8")
@@ -2028,7 +2034,8 @@ def test_the_changed_nothing_halt_says_why_nothing_could_change(repo, monkeypatc
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     ship_set = {str(plan.relative_to(repo))}
-    def _dispatch(*, workdir, prompt, model, rundir, cycle, raw_output_path):
+    def _dispatch(*, workdir, prompt, model, group):
+        raw_output_path = group.out
         raw_output_path.write_text("FIXED: nothing, actually\n", encoding="utf-8")
         return type("R", (), {"returncode": 0})()
 

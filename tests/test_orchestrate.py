@@ -1961,7 +1961,7 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
         captured["session_id"] = session_id
         captured["new_session"] = new_session
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -2002,7 +2002,7 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
         "## PR 1: x\n\n- [ ] do it\n"
     )
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
         return agent_dispatch.DispatchResult(
             returncode=0, stderr_tail="", duration_seconds=1.5, timed_out=False,
         )
@@ -2053,7 +2053,7 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
         captured["model"] = model
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -2089,7 +2089,7 @@ def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path,
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
         captured["limits"] = limits
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -2119,7 +2119,7 @@ def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_
         "## PR 1: x\n\n- [ ] do it\n"
     )
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)

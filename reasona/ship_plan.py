@@ -537,7 +537,7 @@ def _cleanup_after_merge(workdir: Path, *, base_branch: str, ship_branch: str) -
 # --- fix-role adapter ---------------------------------------------------------
 
 def _dispatch_doc_fix(
-    *, workdir: Path, prompt: str, model: ResolvedModel, rundir: Path, cycle: int, raw_output_path: Path,
+    *, workdir: Path, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
 ):
     """The real dispatch this adapter uses by default -- a `"doc"`-kind
     dispatch through `reasona.agent.dispatch` directly, NOT through
@@ -548,8 +548,21 @@ def _dispatch_doc_fix(
     "doc")`-wrapped by the caller, matching how `reasona.plan.roles`
     builds every `"doc"`-kind prompt this project dispatches.
 
-    **`raw_output_path` is populated here, from the dispatch's own log --
-    not written by the role itself.** Same reasoning as `pr_cycle.
+    `group` is the caller's own `run_artifacts.build_group()` result
+    (`_build_fix_role_adapter()`'s own adapter closure), taken as ONE
+    object rather than three separate paths -- deriving `log_path` from
+    `group.out`'s own name used to risk silently collapsing the two onto
+    one path the moment a caller passed a name that did not end in
+    `.raw.txt`; taking the whole group removes that risk instead of
+    guarding against it here. It is also the only thing that names a
+    directory now: `build_group()` always places the three artifacts in
+    one `rundir`, so `group.log.parent` is that directory by convention,
+    with no separate `rundir` to disagree with it, and no `cycle` either --
+    the number is already spelled in the stem the caller built the group
+    from.
+
+    **`group.out` is populated here, from the dispatch's own log -- not
+    written by the role itself.** Same reasoning as `pr_cycle.
     run_role()`'s own switch away from a role-written file-handoff (see
     `pr_cycle._build_role_description()`'s own docstring): `gh_review.py`
     reads this file's content to parse `DEFERRED:` bullets
@@ -563,25 +576,9 @@ def _dispatch_doc_fix(
     from reasona.agent import dispatch as agent_dispatch
     from reasona.pr_cycle import _provider_or_none
 
-    rundir.mkdir(parents=True, exist_ok=True)
-    # Derived from `raw_output_path`'s own name, not re-built from `cycle`
-    # alone: the caller (`_build_fix_role_adapter()`) already namespaces
-    # that name by watch pass as well as cycle so a post-base-sync re-watch
-    # never overwrites the first watch's own cycle-1 output -- rebuilding
-    # the name here from `cycle` alone would silently drop that namespacing
-    # for this sibling file. Asserted rather than blindly `.replace()`d: a
-    # name not ending in `.raw.txt` would leave `.replace()` a no-op,
-    # collapsing `log_path` onto `raw_output_path` itself -- so the rotation
-    # below would free one name believing it had freed two, and the dispatch
-    # would write its log over the answer file.
-    # Raised explicitly rather than a bare `assert`: `python -O` strips
-    # `assert` statements, which would silently turn this invariant off.
-    if not raw_output_path.name.endswith(".raw.txt"):
-        raise ValueError(f"raw_output_path must end in .raw.txt, got {raw_output_path.name!r}")
-    log_path = rundir / (raw_output_path.name[: -len(".raw.txt")] + ".log")
-    run_artifacts.rotate(
-        raw_output_path, log_path, agent_dispatch.prompt_path_for(log_path),
-    )
+    raw_output_path, log_path, prompt_path = group.out, group.log, group.prompt
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    run_artifacts.rotate(*group.paths())
     dev_limits = config_file.resolve_limits(
         config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
     )
@@ -592,7 +589,8 @@ def _dispatch_doc_fix(
     # dev-shaped edit dispatch, not a review. Passed explicitly here so a
     # doc fix gets the same budget `"backend"` would.
     result = agent_dispatch.run_role(
-        role="doc", prompt=prompt, model=model, workdir=workdir, log_path=log_path, limits=dev_limits,
+        role="doc", prompt=prompt, model=model, workdir=workdir, log_path=log_path,
+        prompt_path=prompt_path, limits=dev_limits,
         timeout=dev_limits["dev_dispatch_timeout_s"],
     )
     # `provider is None`: an adapter nobody registered (a test double) --
@@ -673,7 +671,10 @@ def _build_fix_role_adapter(
         del role, title  # gh_review always passes "backend" -- the fix-role kind is fixed to "doc"
         workdir = Path(workdir)
         rundir = Path(rundir).resolve()
-        raw_output_path = rundir / f"doc-fix-w{watch_pass}-c{cycle}.raw.txt"
+        group = run_artifacts.build_group(
+            run_artifacts.DispatchDescriptor(rundir=rundir, stem=f"doc-fix-w{watch_pass}-c{cycle}"),
+        )
+        raw_output_path = group.out
         pre_plan_hash = _hash_paths(workdir, [ship_set_path])[ship_set_path]
         is_backlog_only_cycle = prompt.startswith(_BACKLOG_ONLY_PROMPT_PREFIX)
 
@@ -691,10 +692,7 @@ def _build_fix_role_adapter(
             "that rule.",
             "doc",
         )
-        dispatch_result = dispatch_fn(
-            workdir=workdir, prompt=wrapped, model=model, rundir=rundir, cycle=cycle,
-            raw_output_path=raw_output_path,
-        )
+        dispatch_result = dispatch_fn(workdir=workdir, prompt=wrapped, model=model, group=group)
 
         if not raw_output_path.is_file():
             failed = RoleRunResult(

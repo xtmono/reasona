@@ -23,7 +23,10 @@ pr_units:
       - tests/test_multi_reviewer.py
       - tests/agent/test_dispatch.py
       - tests/plan/test_orchestrate.py
+      - tests/plan/test_report.py
+      - tests/test_cli.py
       - docs/ARCHITECTURE.md
+      - docs/plans/03-run-log-naming.md
     acceptance:
       - id: AC-1-1
         cmd: "uv run pytest -q"

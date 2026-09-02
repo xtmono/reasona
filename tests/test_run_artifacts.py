@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from reasona import run_artifacts
 
 
@@ -90,3 +92,118 @@ def test_a_different_dispatch_in_the_same_directory_keeps_its_own_count(tmp_path
         run_artifacts.rotate(_write(tmp_path / "backend-c1.raw.txt", "x"))
     run_artifacts.rotate(_write(tmp_path / "backend-c2.raw.txt", "y"))
     assert (tmp_path / "backend-c2.raw.prev1.txt").read_text() == "y"
+
+
+# --- DispatchDescriptor / build_group() --------------------------------------
+
+#: The full inventory of name shapes this repository produces today, one
+#: row per call site `build_group()` now names for -- `pr_cycle.run_role()`,
+#: `ship_plan`'s doc-fix adapter, `orchestrate.dispatch_unit_cycle0()`, each
+#: of `plan.orchestrate.dispatch_role()`'s four callers, and the two warmup
+#: shapes (`pr_cycle`/`plan.orchestrate`'s indexed one, `final_phase`'s
+#: bare one). This PR's own point is that every one of these is
+#: BYTE-IDENTICAL to what the repository wrote before the builder existed
+#: -- PR 2 (docs/plans/03-run-log-naming.md) is what changes the shapes
+#: themselves.
+#:
+#: Each row's `expected` covers only the artifacts that call site actually
+#: PRODUCES -- `dispatch_unit_cycle0()` writes just `.prompt`/`.log` today
+#: (PR 3 is what gives cycle 0 an answer file), so its row checks those two
+#: only rather than asserting a `.raw.txt` nothing writes.
+_INVENTORY = [
+    pytest.param(
+        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="backend-c1"),
+        {"prompt": "run/backend-c1.prompt.txt", "out": "run/backend-c1.raw.txt", "log": "run/backend-c1.log"},
+        id="pr_cycle.run_role",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="doc-fix-w1-c1"),
+        {"prompt": "run/doc-fix-w1-c1.prompt.txt", "out": "run/doc-fix-w1-c1.raw.txt", "log": "run/doc-fix-w1-c1.log"},
+        id="ship_plan._dispatch_doc_fix",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="cycle0"),
+        {"prompt": "run/cycle0.prompt.txt", "log": "run/cycle0.log"},
+        id="orchestrate.dispatch_unit_cycle0",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(
+            rundir=Path("run"), stem="consolidate-c0", out_stem="consolidate", out_suffix=".result.txt",
+        ),
+        {"prompt": "run/consolidate-c0.prompt.txt", "out": "run/consolidate.result.txt", "log": "run/consolidate-c0.log"},
+        id="plan.orchestrate.consolidate",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="dev-c1", out_suffix=".result.txt"),
+        {"prompt": "run/dev-c1.prompt.txt", "out": "run/dev-c1.result.txt", "log": "run/dev-c1.log"},
+        id="plan.orchestrate.dev_fix",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="review-0-c1", out_suffix=".result.txt"),
+        {"prompt": "run/review-0-c1.prompt.txt", "out": "run/review-0-c1.result.txt", "log": "run/review-0-c1.log"},
+        id="plan.orchestrate.review_all",
+    ),
+    pytest.param(
+        run_artifacts.DispatchDescriptor(
+            rundir=Path("run"), stem="final-c1", out_stem="final-p1", out_suffix=".result.txt",
+        ),
+        {"prompt": "run/final-c1.prompt.txt", "out": "run/final-p1.result.txt", "log": "run/final-c1.log"},
+        id="plan.orchestrate.final_review",
+    ),
+]
+
+
+@pytest.mark.parametrize("descriptor, expected", _INVENTORY)
+def test_build_group_reproduces_every_name_shape_the_repository_produces(descriptor, expected):
+    group = run_artifacts.build_group(descriptor)
+    actual = {"prompt": str(group.prompt), "out": str(group.out), "log": str(group.log)}
+    for key, path in expected.items():
+        assert actual[key] == path
+
+
+@pytest.mark.parametrize("role, index, expected", [
+    ("dev", 1, "run/warmup-dev-1.log"),
+    ("reviewer", 2, "run/warmup-reviewer-2.log"),
+    ("final_audit", None, "run/warmup-final_audit.log"),
+])
+def test_warmup_log_path_reproduces_both_warmup_shapes(role, index, expected):
+    assert str(run_artifacts.warmup_log_path(Path("run"), role=role, index=index)) == expected
+
+
+@pytest.mark.parametrize("index", [None, 1])
+def test_warmup_log_path_rejects_an_empty_role(index):
+    """An empty `role` interpolates straight into `stem`
+    (`warmup-.log`/`warmup--1.log`), a name with an empty segment that
+    `build_group()`'s own stem check cannot see, since the assembled stem
+    itself is never empty."""
+    with pytest.raises(ValueError):
+        run_artifacts.warmup_log_path(Path("run"), role="", index=index)
+
+
+def test_build_group_rejects_an_empty_stem():
+    """A missing identity field must raise rather than produce a name with
+    an empty segment (`.prompt.txt` instead of `<stem>.prompt.txt`)."""
+    with pytest.raises(ValueError):
+        run_artifacts.build_group(run_artifacts.DispatchDescriptor(rundir=Path("run"), stem=""))
+
+
+def test_build_group_rejects_two_artifacts_sharing_one_path():
+    """The invariant `ship_plan._dispatch_doc_fix()`'s own retired guard
+    checked by hand -- a collapsed `out_suffix` must never let the log
+    dispatch write over the answer file."""
+    with pytest.raises(ValueError):
+        run_artifacts.build_group(
+            run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="backend-c1", out_suffix=".log"),
+        )
+
+
+def test_dispatch_group_itself_rejects_two_fields_sharing_one_path():
+    """The distinctness invariant lives on `DispatchGroup` itself, not only
+    on `build_group()` -- a `DispatchGroup` constructed directly (bypassing
+    the builder) must not be able to skip it either."""
+    with pytest.raises(ValueError):
+        run_artifacts.DispatchGroup(
+            prompt=Path("run/backend-c1.prompt.txt"),
+            out=Path("run/backend-c1.log"),
+            log=Path("run/backend-c1.log"),
+        )

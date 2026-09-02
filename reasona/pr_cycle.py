@@ -489,7 +489,7 @@ def resolve_unit_session(
     return resolve_session_fn(
         model=model, role=model.role, workdir=Path(repo_workdir),
         plan_name=plan_name, stage_name=stage_name,
-        log_path=Path(rundir) / f"warmup-{model.role}-{index}.log",
+        log_path=run_artifacts.warmup_log_path(rundir, role=model.role, index=index),
         index=index, warm_fn=_warm_in_unit_worktree,
     )
 
@@ -733,17 +733,18 @@ def run_role(
     # `error_max_turns` while the driver reported ERROR.
     rundir = rundir.resolve()
     file_key = label or role
-    raw_output_path = rundir / f"{file_key}-c{cycle}.raw.txt"
-    log_path = rundir / f"{file_key}-c{cycle}.log"
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(rundir=rundir, stem=f"{file_key}-c{cycle}"),
+    )
+    raw_output_path = group.out
+    log_path = group.log
     rundir.mkdir(parents=True, exist_ok=True)
     # Frees all three names this dispatch is about to write, keeping
     # whatever held them as `.prev<N>`. Only ever occupied by a `--restart`
     # or by a resume re-running an interrupted cycle -- see
     # `run_artifacts`'s own docstring for why those two cases are the ones
     # that must not lose their evidence.
-    run_artifacts.rotate(
-        raw_output_path, log_path, agent_dispatch.prompt_path_for(log_path),
-    )
+    run_artifacts.rotate(*group.paths())
 
     # Session resolution (`docs/plans/01-2-session-reuse.md` PR 5) only
     # engages with a `(plan_name, stage_name)` to key the store by --
@@ -808,7 +809,7 @@ def run_role(
     dispatch = agent_dispatch.run_role(
         role=role,
         prompt=description,
-        model=model, workdir=workdir, log_path=log_path,
+        model=model, workdir=workdir, log_path=log_path, prompt_path=group.prompt,
         limits=dev_limits,
         tracker=tracker, tracker_key=(tracker_key or file_key),
         session_id=session_id, new_session=new_session,

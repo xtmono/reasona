@@ -76,6 +76,7 @@ def test_run_role_s_limits_reaches_the_actual_subprocess_timeout(tmp_path):
     dispatch.run_role(
         role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         limits={"dev_dispatch_timeout_s": 9000},
     )
     assert spy.calls[0]["timeout"] == 9000
@@ -93,6 +94,7 @@ def test_run_role_reports_a_timeout_via_console_distinct_from_an_ordinary_failur
     dispatch.run_role(
         role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         limits={"dev_dispatch_timeout_s": 9000},
     )
     assert any(stage == "backend" and "timed out after 9000s" in msg for stage, msg in reports)
@@ -107,6 +109,7 @@ def test_run_role_does_not_report_a_timeout_for_an_ordinary_nonzero_exit(tmp_pat
     dispatch.run_role(
         role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert not any("timed out" in msg for _, msg in reports)
 
@@ -119,6 +122,7 @@ def test_no_turn_budget_is_placed_in_argv_for_a_provider_that_once_carried_one(t
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert "--max-turns" not in cmd
@@ -135,6 +139,7 @@ def test_an_effort_value_outside_the_old_five_key_table_still_carries_no_turn_ca
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="omp", effort=effort),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert "--max-turns" not in cmd
@@ -164,6 +169,7 @@ def test_short_prompt_goes_straight_into_argv(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="a short prompt", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert "a short prompt" in spy.calls[0]["cmd"]
 
@@ -180,6 +186,7 @@ def test_short_prompt_is_still_logged_to_the_sibling_file_for_later_debugging(tm
     dispatch.run_role(
         role="reviewer", prompt="a short prompt", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     prompt_file = tmp_path / "r-c0.prompt.txt"
     assert prompt_file.is_file()
@@ -192,6 +199,7 @@ def test_long_prompt_is_written_to_a_file_and_argv_carries_a_pointer(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt=long_prompt, model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert long_prompt not in cmd
@@ -212,6 +220,7 @@ def test_a_long_prompt_still_goes_whole_into_argv_for_a_tool_that_reads_no_paths
     dispatch.run_role(
         role="ocr_reviewer", prompt=long_prompt, model=_model(adapter="ocr", model=""),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert long_prompt in spy.calls[0]["cmd"]
     assert not (tmp_path / "r-c0.prompt.txt").exists()
@@ -227,6 +236,7 @@ def test_run_role_passes_a_filtered_env_to_the_runner(tmp_path, monkeypatch):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     passed_env = spy.calls[0]["env"]
     assert "CLAUDE_CODE_SESSION_ID" not in passed_env
@@ -255,6 +265,7 @@ def test_run_role_passes_the_providers_exec_spec_to_the_runner(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="opencode"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     call = spy.calls[0]
     assert call["mode"] is Mode.PIPE
@@ -269,6 +280,7 @@ def test_missing_output_file_is_reported_as_an_error_not_a_silent_success(tmp_pa
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert not result.ok
     assert "no output" in result.stderr_tail
@@ -281,6 +293,7 @@ def test_nonzero_exit_still_returns_a_normal_result_with_the_log_tail(tmp_path):
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert result.returncode == 1
     assert not result.ok
@@ -295,6 +308,7 @@ def test_a_process_that_cannot_be_found_is_a_result_object_not_an_exception(tmp_
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert result.returncode == 127
     assert not result.ok
@@ -319,6 +333,7 @@ def test_an_unopted_in_caller_runs_exactly_once_on_failure(tmp_path):
     dispatch.run_role_with_retry(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert calls["n"] == 1
 
@@ -338,6 +353,7 @@ def test_retry_never_changes_the_model_across_attempts(tmp_path):
         max_retries=2, sleep_fn=lambda seconds: None,
         role="reviewer", prompt="hi", model=model,
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert not result.ok
     assert len(seen_models) == 3  # initial attempt + 2 retries
@@ -358,6 +374,7 @@ def test_retry_stops_as_soon_as_a_dispatch_succeeds(tmp_path):
         max_retries=5, sleep_fn=lambda seconds: None,
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_EventuallyOk(),
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert result.ok
     assert calls["n"] == 2
@@ -379,6 +396,7 @@ def test_backoff_runs_between_attempts_not_before_or_after(tmp_path):
         max_retries=2, sleep_fn=lambda seconds: events.append(("sleep", seconds)),
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert events == [
         "dispatch", ("sleep", dispatch.RETRY_BACKOFF_SECONDS),
@@ -394,6 +412,7 @@ def test_no_retry_means_no_backoff(tmp_path):
         max_retries=0, sleep_fn=lambda seconds: slept.append(seconds),
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert slept == []
 
@@ -601,10 +620,12 @@ def test_run_role_tracker_key_defaults_to_the_bare_role(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysEmpty(), tracker=tracker,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     second = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c1.log", run_process_fn=_AlwaysEmpty(), tracker=tracker,
+        prompt_path=tmp_path / "r-c1.prompt.txt",
     )
     assert second.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
     assert second.classification.consecutive_empty == 2
@@ -902,6 +923,7 @@ def test_run_role_attaches_classification_and_nonzero_exit_with_content_is_still
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert not result.ok
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
@@ -925,6 +947,7 @@ def test_run_role_with_retry_does_not_consult_classification_to_decide_dispositi
         max_retries=2, sleep_fn=lambda seconds: None, tracker=dispatch.DispatchTracker(),
         role="reviewer", prompt="hi", model=_model(),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysEmpty(),
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert calls["n"] == 3
     assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
@@ -939,6 +962,7 @@ def test_run_role_with_no_session_id_emits_no_session_flag(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="codex"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert "resume" not in cmd
@@ -949,6 +973,7 @@ def test_run_role_forwards_a_continuing_session_id_to_the_provider(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="codex"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         session_id="sess-abc", new_session=False,
     )
     cmd = spy.calls[0]["cmd"]
@@ -961,6 +986,7 @@ def test_run_role_claude_new_session_emits_session_id_flag_not_resume(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="claude"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         session_id="claude-sess-1", new_session=True,
     )
     cmd = spy.calls[0]["cmd"]
@@ -974,6 +1000,7 @@ def test_run_role_claude_continuing_emits_resume_flag_not_session_id(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="claude"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         session_id="claude-sess-1", new_session=False,
     )
     cmd = spy.calls[0]["cmd"]
@@ -988,6 +1015,7 @@ def test_run_role_never_emits_both_claude_session_flags_together(tmp_path, new_s
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="claude"),
         workdir=tmp_path, log_path=tmp_path / f"r-{new_session}.log", run_process_fn=spy,
+        prompt_path=tmp_path / f"r-{new_session}.prompt.txt",
         session_id="claude-sess-1", new_session=new_session,
     )
     cmd = spy.calls[0]["cmd"]
@@ -999,6 +1027,7 @@ def test_run_role_still_forwards_model_effort_and_timeout_unchanged_alongside_se
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(adapter="omp", model="m1", effort="xhigh"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
         session_id="sess-x", new_session=False,
     )
     cmd = spy.calls[0]["cmd"]
@@ -1022,6 +1051,7 @@ def test_run_role_passes_the_review_prompt_as_ocrs_background_text(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="Review this diff for correctness.", model=_model(adapter="ocr"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert "--background" in cmd
@@ -1034,6 +1064,7 @@ def test_run_role_omits_ocrs_background_flag_when_prompt_is_empty(tmp_path):
     dispatch.run_role(
         role="reviewer", prompt="", model=_model(adapter="ocr"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     cmd = spy.calls[0]["cmd"]
     assert "--background" not in cmd

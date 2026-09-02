@@ -85,7 +85,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, squash
+from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, run_artifacts, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -702,7 +702,7 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path) ->
     try:
         outcome = warmup.warm(
             model=model, workdir=Path(workdir),
-            log_path=Path(rundir) / "warmup-final_audit.log",
+            log_path=run_artifacts.warmup_log_path(rundir, role="final_audit"),
         )
     except (warmup.WarmupNotSupportedError, OSError):
         return ""

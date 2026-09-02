@@ -6759,3 +6759,49 @@ Five module constants went with the change -- `DEV_ROLE_TIMEOUT`, `REVIEW_ROLE_T
 `MAX_FORMAT_ONLY_FIXES`, `MAX_INCONCLUSIVE_RETRIES`, `MAX_GUARD_RETRIES` in `plan/orchestrate.py`. Each
 restated a `DEFAULT_LIMITS` value, and once every call site resolved the key instead, each was a second
 place to edit when one of them changes with nothing left reading it.
+
+## 3.84 One section per command, five layers each
+
+§3.83 put `make-plan`'s and `ship-plan`'s caps under `dev-limits:` and argued that a cap means the same
+thing in both halves. That was wrong on the facts. Three keys ended up shared across two pipelines:
+
+| key | `run-plan` | `make-plan` / `ship-plan` |
+|---|---|---|
+| `dev_dispatch_timeout_s` | a code dev on a 46-file type migration | a dev editing one markdown document |
+| `review_dispatch_timeout_s` | review/recheck/bugbot/compliance/final_audit | one `plan_reviewer` |
+| `inconclusive_attempts` | an Inconclusive budget checked before it increments -- up to 4 dispatched cycles | a 3-attempt retry loop inside one dispatch |
+
+The third is the clearest: `docs/INSTALL.md` already documented the two as *different retry shapes*, and
+they were nonetheless tied to one number. The `plan_`-prefixed keys §3.83 introduced were themselves the
+admission -- if a cap meant the same thing in both halves, `plan_cycles` would have been `review_cycles`.
+
+**The namespace is now the COMMAND.** `run_plan:`, `make_plan:`, `ship_plan:`, each with its own key set,
+its own env prefix and its own defaults (`RUN_PLAN_DEFAULTS`/`MAKE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS`).
+`ship-plan` is executed almost entirely by `run-plan`'s own shipping modules, so `run_gh_review()` takes an
+explicit `scope` rather than reading one section by assumption -- a document PR's CI is not a code PR's CI,
+and the module that watches both must be told which it is watching.
+
+Naming by command rather than by half is what makes the env layer line up: `make_plan: cycles` is
+`REASONA_MAKE_PLAN_CYCLES`, with no third vocabulary in between. Under the previous split
+(`dev-limits:` + per-command env prefixes) `REASONA_RUN_PLAN_REVIEW_CYCLES` would have overridden
+`dev-limits: review_cycles`, two names an operator reading either one could not guess the other from.
+
+**Five layers, for these as for every model slot**: `--flag > REASONA_<COMMAND>_<KEY> > project
+reasona.yaml > global reasona.yaml > default`. The two file layers are what carry liveness -- re-read at
+every cycle, poll and dispatch -- and the two above them are what cannot: a flag and an env var are both
+fixed the moment the process starts. That is not a defect in them, it is their role here. `--max-cycles`
+and `--gh-review-max-wait` pin ONE run against a file the other runs keep tracking.
+
+An unusable value is now an error naming the layer it came from, not a silent skip to the next one. Same
+reasoning as `model_specs_for()` raising on a bad list: a value read as "not configured" is a setting the
+operator believes is in force and is not. `check_retired_sections()` applies that to the whole file at
+`_load_yaml()`, the one place every layer of every setting passes through -- a config still carrying
+`dev-limits:` would otherwise revert every cap in it to a default and report success.
+
+**Two keys were inert.** The audit that produced this split found `acceptance_timeout_s` and `gh_timeout_s`
+in `DEFAULT_LIMITS`, in this repository's own `.reasona/reasona.yaml`, and in no resolution path at all --
+`acceptance.DEFAULT_TIMEOUT_S` and `gh_review_watch.GH_TIMEOUT` were read as module constants and nothing
+ever passed a resolved value. Setting either in `reasona.yaml` did nothing. Both are timeouts an operator
+has reason to tune, so they are wired rather than deleted: `load_criteria_file()` takes the resolved
+default (applied at ship-gate time, not compile time, so the current file decides), and `take_snapshot()`
+threads `gh_timeout` into every `gh` call it makes.

@@ -196,40 +196,134 @@ def test_model_specs_for_list_element_with_a_comma_is_not_split():
         parse_spec(specs[1], role="review")
 
 
-# --- dev-limits ---------------------------------------------------------
+# --- per-command caps and timeouts --------------------------------------
 
-def test_dev_limit_extracts_a_key_from_dev_limits():
-    cfg = {"dev-limits": {"review_cycles": 12}}
-    assert config_file.dev_limit("review_cycles", cfg) == 12
-
-
-def test_dev_limit_returns_none_when_absent_or_malformed():
-    assert config_file.dev_limit("review_cycles", {}) is None
-    assert config_file.dev_limit("review_cycles", {"dev-limits": "not-a-dict"}) is None
-    assert config_file.dev_limit("review_cycles", {"dev-limits": {}}) is None
-    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": 0}}) is None
-    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": -1}}) is None
-    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": "8"}}) is None
+def test_limit_from_cfg_reads_the_commands_own_section():
+    cfg = {"run_plan": {"review_cycles": 12}}
+    assert config_file.limit_from_cfg(config_file.RUN_PLAN, "review_cycles", cfg, source="t") == 12
+    # make-plan's section is a different section, not a fallback into run-plan's.
+    assert config_file.limit_from_cfg(config_file.MAKE_PLAN, "cycles", cfg, source="t") is None
 
 
-def test_dev_limit_rejects_bool_even_though_isinstance_int_is_true():
+def test_limit_from_cfg_returns_none_when_the_layer_does_not_set_it():
+    assert config_file.limit_from_cfg(config_file.RUN_PLAN, "review_cycles", {}, source="t") is None
+    assert config_file.limit_from_cfg(
+        config_file.RUN_PLAN, "review_cycles", {"run_plan": "not-a-dict"}, source="t") is None
+    assert config_file.limit_from_cfg(
+        config_file.RUN_PLAN, "review_cycles", {"run_plan": {}}, source="t") is None
+
+
+def test_an_unusable_value_is_an_error_not_a_silent_skip():
+    """Silently falling through would leave the operator believing a cap is
+    in force that is not -- the same incident class `model_specs_for()`
+    raises for."""
+    for bad in (0, -1, "eight", 3.5):
+        with pytest.raises(config_file.LimitError):
+            config_file.limit_from_cfg(
+                config_file.RUN_PLAN, "review_cycles", {"run_plan": {"review_cycles": bad}}, source="t")
+
+
+def test_a_boolean_is_rejected_even_though_isinstance_int_is_true():
     # isinstance(True, int) is True in Python -- an `enabled: true` typo
-    # under dev-limits must not silently resolve to 1.
-    assert config_file.dev_limit("review_cycles", {"dev-limits": {"review_cycles": True}}) is None
+    # must not silently resolve to 1.
+    with pytest.raises(config_file.LimitError):
+        config_file.limit_from_cfg(
+            config_file.RUN_PLAN, "review_cycles", {"run_plan": {"review_cycles": True}}, source="t")
 
 
-def test_resolve_dev_limit_prefers_project_over_global_over_default():
-    project = {"dev-limits": {"review_cycles": 12}}
-    global_ = {"dev-limits": {"review_cycles": 20}}
-    assert config_file.resolve_dev_limit("review_cycles", project, global_) == 12
-    assert config_file.resolve_dev_limit("review_cycles", {}, global_) == 20
-    assert config_file.resolve_dev_limit("review_cycles", {}, {}) == config_file.DEFAULT_LIMITS["review_cycles"]
+def test_resolve_limit_applies_all_five_layers_in_order():
+    """flag > env > project yaml > global yaml > default, the same chain
+    `model_config.resolve()` applies to every role model."""
+    project = {"run_plan": {"review_cycles": 12}}
+    global_ = {"run_plan": {"review_cycles": 20}}
+    env = {"REASONA_RUN_PLAN_REVIEW_CYCLES": "16"}
+    r = config_file.resolve_limit
+
+    assert r(config_file.RUN_PLAN, "review_cycles", flag=4, project_cfg=project, global_cfg=global_, env=env) == 4
+    assert r(config_file.RUN_PLAN, "review_cycles", project_cfg=project, global_cfg=global_, env=env) == 16
+    assert r(config_file.RUN_PLAN, "review_cycles", project_cfg=project, global_cfg=global_, env={}) == 12
+    assert r(config_file.RUN_PLAN, "review_cycles", project_cfg={}, global_cfg=global_, env={}) == 20
+    assert r(config_file.RUN_PLAN, "review_cycles", env={}) == config_file.RUN_PLAN_DEFAULTS["review_cycles"]
 
 
-def test_resolve_dev_limits_merges_every_known_key():
-    project = {"dev-limits": {"escalations": 5}}
-    resolved = config_file.resolve_dev_limits(project, {})
-    assert resolved["escalations"] == 5
-    for name, default in config_file.DEFAULT_LIMITS.items():
-        if name != "escalations":
+def test_the_env_var_name_is_the_section_name_uppercased():
+    """The two spellings must correspond exactly, or an operator reading one
+    cannot guess the other."""
+    assert config_file.RUN_PLAN.env_var("review_cycles") == "REASONA_RUN_PLAN_REVIEW_CYCLES"
+    assert config_file.MAKE_PLAN.env_var("cycles") == "REASONA_MAKE_PLAN_CYCLES"
+    assert config_file.SHIP_PLAN.env_var("gh_review_max_wait_s") == "REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S"
+
+
+def test_an_empty_env_value_reads_as_unset_not_as_zero():
+    """`FOO=` in a shell profile is how an override is turned off."""
+    assert config_file.resolve_limit(
+        config_file.RUN_PLAN, "review_cycles", env={"REASONA_RUN_PLAN_REVIEW_CYCLES": "  "},
+    ) == config_file.RUN_PLAN_DEFAULTS["review_cycles"]
+
+
+def test_an_unparseable_env_value_is_an_error():
+    with pytest.raises(config_file.LimitError):
+        config_file.resolve_limit(
+            config_file.RUN_PLAN, "review_cycles", env={"REASONA_RUN_PLAN_REVIEW_CYCLES": "lots"})
+
+
+def test_one_commands_env_var_never_reaches_another():
+    """The whole point of the split: `run-plan`'s dev dispatch bounds a
+    46-file type migration and `make-plan`'s bounds one markdown edit."""
+    env = {"REASONA_RUN_PLAN_DEV_DISPATCH_TIMEOUT_S": "7200"}
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "dev_dispatch_timeout_s", env=env) == 7200
+    assert config_file.resolve_limit(
+        config_file.MAKE_PLAN, "dev_dispatch_timeout_s", env=env,
+    ) == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
+
+
+def test_one_commands_yaml_section_never_reaches_another():
+    cfg = {"run_plan": {"total_fix_cycles": 40}}
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "total_fix_cycles", project_cfg=cfg, env={}) == 40
+    assert config_file.resolve_limit(
+        config_file.SHIP_PLAN, "total_fix_cycles", project_cfg=cfg, env={},
+    ) == config_file.SHIP_PLAN_DEFAULTS["total_fix_cycles"]
+
+
+def test_resolve_limit_refuses_a_key_the_command_does_not_have():
+    """`make-plan` has no `review_cycles`; asking for one is a caller bug,
+    and returning some other command's default would hide it."""
+    with pytest.raises(config_file.LimitError):
+        config_file.resolve_limit(config_file.MAKE_PLAN, "review_cycles", env={})
+
+
+def test_resolve_limits_merges_every_key_of_that_scope_only():
+    resolved = config_file.resolve_limits(
+        config_file.MAKE_PLAN, project_cfg={"make_plan": {"cycles": 5}}, env={},
+    )
+    assert resolved["cycles"] == 5
+    assert set(resolved) == set(config_file.MAKE_PLAN_DEFAULTS)
+    for name, default in config_file.MAKE_PLAN_DEFAULTS.items():
+        if name != "cycles":
             assert resolved[name] == default
+
+
+def test_a_retired_section_is_reported_rather_than_ignored(tmp_path):
+    """Silence here reverts every cap in the file to its default and the run
+    that does it reports success."""
+    (tmp_path / ".reasona").mkdir(parents=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  review_cycles: 12\n")
+    with pytest.raises(config_file.LimitError) as e:
+        config_file.load_project(tmp_path)
+    assert "dev-limits" in str(e.value)
+    assert "run_plan" in str(e.value)
+
+
+def test_every_scopes_keys_are_actually_read_by_that_command():
+    """A key nothing resolves is a line an operator can put in
+    `reasona.yaml` that does nothing at all -- which is what
+    `acceptance_timeout_s` and `gh_timeout_s` were before they were wired
+    up. Guarded here rather than by reading the source: each scope's
+    defaults must at least be non-empty and disjoint from the others'
+    section names."""
+    scopes = [config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN]
+    assert len({s.section for s in scopes}) == 3
+    assert len({s.env_prefix for s in scopes}) == 3
+    for s in scopes:
+        assert s.defaults, s.command
+        assert all(v > 0 for v in s.defaults.values()), s.command

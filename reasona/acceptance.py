@@ -90,14 +90,18 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona.config_file import DEFAULT_LIMITS
+from reasona.config_file import RUN_PLAN_DEFAULTS
 
 EXPECT_EXIT0 = "exit0"
 EXPECT_EXIT_NONZERO = "exit_nonzero"
 EXPECT_STDOUT_MATCHES = "stdout_matches"
 _VALID_EXPECTATIONS = frozenset({EXPECT_EXIT0, EXPECT_EXIT_NONZERO, EXPECT_STDOUT_MATCHES})
 
-DEFAULT_TIMEOUT_S = DEFAULT_LIMITS["acceptance_timeout_s"]
+#: The fallback only. `parse_criteria()` takes the resolved
+#: `run_plan.acceptance_timeout_s` instead, so a criterion that declares no
+#: `timeout_s:` of its own still tracks the operator's setting -- this key
+#: named a value nothing ever read out of `reasona.yaml` until then.
+DEFAULT_TIMEOUT_S = RUN_PLAN_DEFAULTS["acceptance_timeout_s"]
 
 
 @dataclass(frozen=True)
@@ -158,7 +162,7 @@ class AcceptanceReport:
         return [r for r in self.results if not r.passed]
 
 
-def parse_criteria(raw) -> tuple[list[AcceptanceCriterion], list[str]]:
+def parse_criteria(raw, *, default_timeout_s: int = DEFAULT_TIMEOUT_S) -> tuple[list[AcceptanceCriterion], list[str]]:
     """Build criteria from a manifest's `acceptance:` list.
 
     Returns `(criteria, errors)`. Errors are collected rather than raised so
@@ -178,7 +182,7 @@ def parse_criteria(raw) -> tuple[list[AcceptanceCriterion], list[str]]:
         if not isinstance(item, dict):
             errors.append(f"acceptance[{i}] is not a mapping")
             continue
-        timeout = item.get("timeout_s", DEFAULT_TIMEOUT_S)
+        timeout = item.get("timeout_s", default_timeout_s)
         # `or ""` rather than a `.get` default: YAML turns a bare `id:` into
         # an explicit None, which `.get("id", "")` happily returns and
         # `str()` then renders as the literal "None" -- a non-empty string
@@ -189,7 +193,7 @@ def parse_criteria(raw) -> tuple[list[AcceptanceCriterion], list[str]]:
             cmd=str(item.get("cmd") or ""),
             expect=str(item.get("expect") or EXPECT_EXIT0),
             pattern=item.get("pattern"),
-            timeout_s=timeout if isinstance(timeout, int) and timeout > 0 else DEFAULT_TIMEOUT_S,
+            timeout_s=timeout if isinstance(timeout, int) and timeout > 0 else default_timeout_s,
         )
         err = c.validation_error()
         if err:
@@ -286,12 +290,20 @@ def render(report: AcceptanceReport) -> str:
     return f"acceptance {verdict} ({len(report.results)} criteria)\n" + "\n".join(lines)
 
 
-def load_criteria_file(path: str | Path) -> tuple[list[AcceptanceCriterion], bool]:
+def load_criteria_file(
+    path: str | Path, *, default_timeout_s: int = DEFAULT_TIMEOUT_S,
+) -> tuple[list[AcceptanceCriterion], bool]:
     """Read the `.reasona/acceptance-<stage>.json` `plan_compile` wrote.
 
     Returns `(criteria, declared)`. `declared=False` means the file is
     absent -- a unit whose plan named no criteria, which is currently a
     warning rather than a refusal (see `main`).
+
+    `default_timeout_s` bounds every criterion that declares no `timeout_s:`
+    of its own. Applied HERE rather than in `plan_compile` because this runs
+    at ship-gate time, when the operator's current `reasona.yaml` is what
+    should decide -- baking it at compile time would pin the value to
+    whenever the plan was last compiled.
     """
     path = Path(path)
     if not path.is_file():
@@ -300,7 +312,7 @@ def load_criteria_file(path: str | Path) -> tuple[list[AcceptanceCriterion], boo
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return [], False
-    criteria, _ = parse_criteria(raw.get("criteria"))
+    criteria, _ = parse_criteria(raw.get("criteria"), default_timeout_s=default_timeout_s)
     return criteria, True
 
 

@@ -879,7 +879,7 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
     )
 
     assert len(calls) == 3  # up to 3 attempts total, worker.md:129
-    assert calls[0]["timeout"] == config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]
+    assert calls[0]["timeout"] == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
     assert all(c["model"] is model for c in calls)  # the model string is never swapped, any attempt
     assert "exit=124" in text
     assert "dispatch failed" in text
@@ -942,20 +942,20 @@ def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monke
         paths=paths, cycle=0,
     )
 
-    assert calls[0]["timeout"] == config_file.DEFAULT_LIMITS["review_dispatch_timeout_s"]
+    assert calls[0]["timeout"] == config_file.MAKE_PLAN_DEFAULTS["review_dispatch_timeout_s"]
 
 
 def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, monkeypatch):
     """target-repo plan 52 PR 1: the same dispatch-timeout gap
     this project's own `reasona.agent.dispatch.role_dispatch_timeout()`
     closed with a `limits` parameter -- `dispatch_role()` resolves
-    `dev-limits: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
+    `make_plan: dev_dispatch_timeout_s`/`review_dispatch_timeout_s` fresh
     from `paths.workdir`'s `reasona.yaml` and passes the result through."""
     from reasona.agent import dispatch as agent_dispatch
 
     (tmp_path / ".reasona").mkdir(parents=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
-        "dev-limits:\n  dev_dispatch_timeout_s: 9000\n"
+        "make_plan:\n  dev_dispatch_timeout_s: 9000\n"
     )
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
@@ -2540,7 +2540,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
     except orchestrate.AbortRun as e:
         assert "worktree guard tripped" in str(e)
 
-    assert calls["n"] == config_file.DEFAULT_LIMITS["inconclusive_attempts"]  # the three-attempt budget, then abort
+    assert calls["n"] == config_file.MAKE_PLAN_DEFAULTS["inconclusive_attempts"]  # the three-attempt budget, then abort
     assert not (paths.worktree / "rogue.txt").exists()
 
 
@@ -2753,21 +2753,21 @@ def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_chec
 
 
 def _write_limits(root, **limits):
-    """`<root>/.reasona/reasona.yaml` with a `dev-limits:` block -- the file
+    """`<root>/.reasona/reasona.yaml` with a `make_plan:` block -- the file
     `_limit()` re-reads at every judgment."""
     (root / ".reasona").mkdir(parents=True, exist_ok=True)
-    body = "dev-limits:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
+    body = "make_plan:\n" + "".join(f"  {k}: {v}\n" for k, v in limits.items())
     (root / ".reasona" / "reasona.yaml").write_text(body, encoding="utf-8")
 
 
-def test_plan_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
+def test_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
     """`--max-cycles` was the only way to reach this cap, and a flag is
     fixed for the life of the process. Unflagged, the loop reads
-    `dev-limits.plan_cycles` instead."""
+    `make_plan.cycles` instead."""
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
-    _write_limits(tmp_path, plan_cycles=2)
+    _write_limits(tmp_path, cycles=2)
 
     def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
@@ -2778,11 +2778,11 @@ def test_plan_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
     result = orchestrate.run(str(plan), workdir=tmp_path)
 
     assert result.outcome == "INCOMPLETE"
-    assert result.cycles == 2  # not DEFAULT_LIMITS["plan_cycles"], which is 8
+    assert result.cycles == 2  # not MAKE_PLAN_DEFAULTS["cycles"], which is 8
     assert result.max_cycles is None  # nothing was pinned -- report.py must not echo a flag
 
 
-def test_raising_plan_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
+def test_raising_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
     """The point of resolving per cycle rather than once: an operator
     watching a run that is converging but about to run out raises the key
     and THIS run keeps going. Resolved once at entry, the raise could only
@@ -2790,13 +2790,13 @@ def test_raising_plan_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch)
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
-    _write_limits(tmp_path, plan_cycles=2)
+    _write_limits(tmp_path, cycles=2)
 
     def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             # Cycle 1 is where a run capped at 2 would have been its last.
             if cycle == 1:
-                _write_limits(tmp_path, plan_cycles=4)
+                _write_limits(tmp_path, cycles=4)
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return DEV_PASS
 
@@ -2814,11 +2814,11 @@ def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkey
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
-    _write_limits(tmp_path, plan_cycles=8)
+    _write_limits(tmp_path, cycles=8)
 
     def fake(*, role, label, prompt, model, result_path, paths, cycle, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
-            _write_limits(tmp_path, plan_cycles=8)
+            _write_limits(tmp_path, cycles=8)
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return DEV_PASS
 
@@ -2835,7 +2835,7 @@ def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
-    _write_limits(tmp_path, plan_format_fixes=1)
+    _write_limits(tmp_path, format_fixes=1)
     paths = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths)
 

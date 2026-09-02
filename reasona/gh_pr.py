@@ -72,7 +72,7 @@ from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import ModelUnavailableAbort
 
-MAX_PR_REPAIR_ATTEMPTS = config_file.DEFAULT_LIMITS["pr_repair_attempts"]
+MAX_PR_REPAIR_ATTEMPTS = config_file.RUN_PLAN_DEFAULTS["pr_repair_attempts"]
 
 # The type set lives in `reasona.squash` -- `guard()` is what actually
 # rejects a title, so the builder must not carry a second, wider list. It did:
@@ -1295,8 +1295,8 @@ def run_gh_pr(
     # unit, not in a cycle loop) -- both the issue-repair and PR-repair/CI
     # call sites below reuse it, same shape as `pr_cycle.py`'s own
     # `ci_fast_command`/`ci_doc_command` resolution.
-    dev_limits = config_file.resolve_dev_limits(
-        config_file.load_project(log_workdir), config_file.load_global(),
+    dev_limits = config_file.resolve_limits(
+        config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
     )
     unit_type, subject = resolve_type_subject(unit)
     base_branch = base.split("/", 1)[1] if "/" in base else base

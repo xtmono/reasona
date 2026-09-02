@@ -1825,7 +1825,7 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
     """`run_gh_review()` can hold this driver for its whole stall budget.
     A `final_phase_rounds` read before that watch is a value from before
     the operator was even watching, so the gate below resolves it fresh --
-    the same liveness every other `dev-limits` read in this project has.
+    the same liveness every other `ship_plan` read in this project has.
 
     Written as a LOWERED bound: the run's own `reasona.yaml` edit lands
     while `run_gh_review()` is running, and the gate must honour it."""
@@ -1833,7 +1833,7 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
     plan = _write_plan(repo)
     cfg_dir = Path(repo) / ".reasona"
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "reasona.yaml").write_text("dev-limits:\n  final_phase_rounds: 16\n", encoding="utf-8")
+    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 16\n", encoding="utf-8")
 
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
@@ -1842,7 +1842,7 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
     def _gh_review_then_lower(**kw):
         # The edit an operator makes while the watch is polling.
         (cfg_dir / "reasona.yaml").write_text(
-            "dev-limits:\n  final_phase_rounds: 1\n", encoding="utf-8"
+            "ship_plan:\n  final_phase_rounds: 1\n", encoding="utf-8"
         )
         return real_gh_review(**kw)
 

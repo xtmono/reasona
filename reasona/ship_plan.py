@@ -552,7 +552,9 @@ def _dispatch_doc_fix(
     if not raw_output_path.name.endswith(".raw.txt"):
         raise ValueError(f"raw_output_path must end in .raw.txt, got {raw_output_path.name!r}")
     log_path = rundir / (raw_output_path.name[: -len(".raw.txt")] + ".log")
-    dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+    dev_limits = config_file.resolve_limits(
+        config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+    )
     # `agent_dispatch.role_dispatch_timeout()` only grants the longer
     # `dev_dispatch_timeout_s` budget to `role_preamble.DEV_ROLES` (just
     # `{"backend"}`) -- `"doc"` falls through to the shorter
@@ -1035,7 +1037,9 @@ def run_ship_plan(
         ))
     pr_num = int(pr_num_match.group(1))
 
-    dev_limits = config_file.resolve_dev_limits(config_file.load_project(workdir), config_file.load_global())
+    dev_limits = config_file.resolve_limits(
+        config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+    )
     actual_title, actual_body, view_reason = gh_pr_mod._view_meta(workdir, kind="pr", ref=pr_url)
     if view_reason:
         actual_title, actual_body = body.pr_title, body.pr_body
@@ -1083,7 +1087,7 @@ def run_ship_plan(
             workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
             resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
             budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
-            stage_name=STAGE_NAME, plan_name=plan_name,
+            scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
         )
     except FixHalted as exc:
         return _terminal(_fail(
@@ -1128,8 +1132,8 @@ def run_ship_plan(
     # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
     # edits `reasona.yaml` during that watch expects the gate below to see
     # it, the same as every other live `dev-limits` read in this project.
-    final_phase_rounds = config_file.resolve_dev_limit(
-        "final_phase_rounds", config_file.load_project(workdir), config_file.load_global(),
+    final_phase_rounds = config_file.resolve_limit(
+        config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
     )
     gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
     for _ in range(final_phase_rounds):
@@ -1173,7 +1177,7 @@ def run_ship_plan(
                     workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
                     resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
                     budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
-                    stage_name=STAGE_NAME, plan_name=plan_name,
+                    scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
                 )
             except FixHalted as exc:
                 base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"

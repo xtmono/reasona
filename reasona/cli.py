@@ -276,7 +276,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # a `dev-models:` edit lands in. Called fresh at every review/scan/
         # final-audit/ship/gh-review cycle (`orchestrate.run_plan(...,
         # resolve_models_fn=_resolve_models_fn)`), the same live-tuning
-        # property `dev-limits:` already has (ARCHITECTURE.md §3.46/§3.47).
+        # property the per-command limit sections already have
+        # (ARCHITECTURE.md §3.46/§3.47).
         return resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
 
     plan_name = Path(args.plan_file).stem
@@ -525,7 +526,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
 #: shape every one of these values, the flags, and the config file entries
 #: share).
 _ENV_VAR_EPILOG = """\
-Environment variables (model override, by half):
+Environment variables (model override, by command):
 
   run-plan / compile-plan (REASONA_DEV_*_MODEL):
     REASONA_DEV_DEV_MODEL             REASONA_DEV_COMPLIANCE_MODEL
@@ -539,14 +540,28 @@ Environment variables (model override, by half):
     REASONA_PLAN_FINAL_AUDIT_MODEL
 
 Each value is `agent[:model[:effort]]` (see README.md's "Model spec
-grammar"). Priority: --flag > env var > project .reasona/reasona.yaml >
-global ~/.reasona/reasona.yaml > hardcoded default.
+grammar").
+
+Environment variables (caps and timeouts, by command):
+
+  REASONA_RUN_PLAN_<KEY>            e.g. REASONA_RUN_PLAN_REVIEW_CYCLES
+  REASONA_MAKE_PLAN_<KEY>           e.g. REASONA_MAKE_PLAN_CYCLES
+  REASONA_SHIP_PLAN_<KEY>           e.g. REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S
+
+<KEY> is one of that command's own reasona.yaml keys, uppercased -- the two
+spellings always correspond. `run_plan:`/`make_plan:`/`ship_plan:` in
+reasona.yaml hold the same keys; see README.md's "Caps and timeouts" for
+the full list.
+
+Priority, for every setting above: --flag > env var >
+project .reasona/reasona.yaml > global ~/.reasona/reasona.yaml > default.
+The two file layers are re-read live, at every cycle/poll/dispatch; a flag
+or env var is fixed for the life of the process and so pins that one run.
 """
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from reasona.config_file import DEFAULT_LIMITS as _limits
-    from reasona.gh_review import DEFAULT_MAX_WAIT_SECONDS as _gh_review_default_max_wait
+    from reasona.config_file import MAKE_PLAN_DEFAULTS, RUN_PLAN_DEFAULTS
 
     parser = argparse.ArgumentParser(
         prog="reasona", epilog=_ENV_VAR_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -616,8 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
             "pushed fix), never a cumulative total. This is wait "
             "time for GitHub's own workflows to finish, not a dev-fix "
             "attempt count -- see cycle_gate.GH_REVIEW_MAX_CYCLE for that "
-            "bound. Omitted, every poll reads dev-limits.gh_review_max_wait_s "
-            f"from .reasona/reasona.yaml ({_gh_review_default_max_wait}s by "
+            "bound. Omitted, every poll reads run_plan.gh_review_max_wait_s "
+            f"from .reasona/reasona.yaml ({RUN_PLAN_DEFAULTS['gh_review_max_wait_s']}s by "
             "default), so raising it rescues a watch already stalled; given, "
             "this value is pinned for the whole run."
         ),
@@ -776,8 +791,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-cycles", dest="max_cycles", type=int, default=None, metavar="N",
         help=(
             "Cap on the dev<->review convergence loop. Omitted, every cycle "
-            "reads dev-limits.plan_cycles from .reasona/reasona.yaml "
-            f"({_limits['plan_cycles']} by default), so "
+            "reads make_plan.cycles from .reasona/reasona.yaml "
+            f"({MAKE_PLAN_DEFAULTS['cycles']} by default), so "
             "raising it keeps a converging run going instead of only the "
             "next one; given, this value is pinned for the whole run."
         ),
@@ -812,7 +827,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ship_plan.add_argument(
         "--gh-review-max-wait", type=int, default=None, dest="gh_review_max_wait", metavar="SECONDS",
         help="Stall budget for gh-review's CI/bot-watch loop, same meaning as run-plan's own flag -- "
-             "omitted, it tracks dev-limits.gh_review_max_wait_s live.",
+             "omitted, it tracks ship_plan.gh_review_max_wait_s live.",
     )
     p_ship_plan.add_argument(
         "--dev", default=None, metavar="MODEL",

@@ -68,7 +68,7 @@ FINAL_AUDIT_ROLE = "final_audit"
 # divergence -- dev-ralf then raised it again, 1200s -> 1800s (`fc8b4f1`),
 # ported here unchanged for the same reason.
 #
-# Now also `config_file.DEFAULT_LIMITS["dev_dispatch_timeout_s"]`/
+# Now also `config_file.RUN_PLAN_DEFAULTS["dev_dispatch_timeout_s"]`/
 # `["review_dispatch_timeout_s"]` -- these two module constants are only
 # the fallback `role_dispatch_timeout()` uses when no caller-resolved
 # `limits` dict is given (every test, and any caller that genuinely has no

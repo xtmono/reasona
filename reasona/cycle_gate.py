@@ -15,7 +15,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 
-from reasona.config_file import DEFAULT_LIMITS
+from reasona.config_file import RUN_PLAN_DEFAULTS
 from reasona.finding_adapter import Finding, ReviewResult
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
@@ -50,11 +50,11 @@ from reasona.finding_adapter import Finding, ReviewResult
 # as the hardcoded fallback and as every function's own default argument,
 # so nothing that already calls this module with no `limits=` argument
 # changes behavior.
-MAX_REVIEW_CYCLES = DEFAULT_LIMITS["review_cycles"]
-MAX_SCAN_CYCLES = DEFAULT_LIMITS["scan_cycles"]
-MAX_FINAL_CYCLES = DEFAULT_LIMITS["final_cycles"]
-MAX_SYNC_CYCLES = DEFAULT_LIMITS["sync_cycles"]
-MAX_TOTAL_FIX_CYCLES = DEFAULT_LIMITS["total_fix_cycles"]
+MAX_REVIEW_CYCLES = RUN_PLAN_DEFAULTS["review_cycles"]
+MAX_SCAN_CYCLES = RUN_PLAN_DEFAULTS["scan_cycles"]
+MAX_FINAL_CYCLES = RUN_PLAN_DEFAULTS["final_cycles"]
+MAX_SYNC_CYCLES = RUN_PLAN_DEFAULTS["sync_cycles"]
+MAX_TOTAL_FIX_CYCLES = RUN_PLAN_DEFAULTS["total_fix_cycles"]
 
 # Widened from worker.md's original "ONE escalation per PR" and
 # `ConvergenceTracker`'s original 3-cycle window after a real run
@@ -84,8 +84,8 @@ MAX_TOTAL_FIX_CYCLES = DEFAULT_LIMITS["total_fix_cycles"]
 # outside -- no longer well under `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES`
 # (8), but exactly at it, same worst case as a PR that never escalates
 # at all.
-MAX_ESCALATIONS = DEFAULT_LIMITS["escalations"]
-CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
+MAX_ESCALATIONS = RUN_PLAN_DEFAULTS["escalations"]
+CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["convergence_window"]
 
 # The final audit's own window, narrower because its stage cap is narrower.
 # `CONVERGENCE_WINDOW` (5) was sized against a stage cap of 8; against
@@ -105,7 +105,7 @@ CONVERGENCE_WINDOW = DEFAULT_LIMITS["convergence_window"]
 # cycles still remain after `observed_recurrence` can first fire, same
 # margin the original "two of five" carried before `MAX_FINAL_CYCLES` was
 # widened alongside `MAX_ESCALATIONS`.
-FINAL_CONVERGENCE_WINDOW = DEFAULT_LIMITS["final_convergence_window"]
+FINAL_CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["final_convergence_window"]
 
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first
 # failure terminated the unit immediately, unlike every other check in this
@@ -120,7 +120,7 @@ FINAL_CONVERGENCE_WINDOW = DEFAULT_LIMITS["final_convergence_window"]
 # dev-fix attempts run out, since by that point three independent roles
 # have already vetted the code and a stall this late is an anomaly to
 # investigate, not an ordinary review-found defect.
-MAX_SHIP_CYCLES = DEFAULT_LIMITS["ship_cycles"]
+MAX_SHIP_CYCLES = RUN_PLAN_DEFAULTS["ship_cycles"]
 
 # How many times the sync -> final_audit -> ship_gate tail re-verifies
 # itself. A conflict resolved by `sync_cycle` or a fix made by
@@ -130,7 +130,7 @@ MAX_SHIP_CYCLES = DEFAULT_LIMITS["ship_cycles"]
 # unconditional: base moving again during our own tail processing is rare,
 # and a plan whose target keeps moving faster than this pipeline can settle
 # is not something retrying indefinitely would fix.
-MAX_FINAL_PHASE_ROUNDS = DEFAULT_LIMITS["final_phase_rounds"]
+MAX_FINAL_PHASE_ROUNDS = RUN_PLAN_DEFAULTS["final_phase_rounds"]
 
 # `/gh-review`'s own default `--max-cycle`. NOT a budget stage of its own --
 # a ceiling on how many fix cycles ONE `/gh-review` invocation may run, the
@@ -143,7 +143,7 @@ MAX_FINAL_PHASE_ROUNDS = DEFAULT_LIMITS["final_phase_rounds"]
 # handed gh-review 3 cycles ON TOP of review's 8 instead of out of them.
 # Exhausting it is `blocked`, not `failed` -- same reasoning as
 # `MAX_SHIP_CYCLES` above.
-GH_REVIEW_MAX_CYCLE = DEFAULT_LIMITS["gh_review_max_cycle"]
+GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
 
 # A sync conflict `run_sync_cycle()` classifies as SUBSTANTIVE (the dev
 # role's own self-report -- see `final_phase.parse_conflict_kind()`) means
@@ -189,7 +189,7 @@ GH_REVIEW_MAX_CYCLE = DEFAULT_LIMITS["gh_review_max_cycle"]
 # renewal §6) -- re-running it is the right first response, but only a bounded
 # number of times: the condition is usually environmental (a tool missing, a
 # service down) and does not improve by asking again.
-MAX_INCONCLUSIVE_ATTEMPTS = DEFAULT_LIMITS["inconclusive_attempts"]
+MAX_INCONCLUSIVE_ATTEMPTS = RUN_PLAN_DEFAULTS["inconclusive_attempts"]
 
 
 # NOTE: review-reuse fingerprinting (`three_dot_diff_hash` / `base_scope_hash`

@@ -63,14 +63,14 @@ from reasona.plan import check_plan, finding_key, format_gate, model_config, par
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
-# Every cap and timeout this module runs under is a `dev-limits:` key
+# Every cap and timeout this module runs under is a `make_plan:` key
 # resolved through `_limit()`, never a constant here: the per-role dispatch
 # budget (`dev_dispatch_timeout_s` for `dev`, `review_dispatch_timeout_s`
 # for `plan_reviewer` -- plan-ralf's own `reference/dispatch.md` raised the
 # first 1800s -> 3600s on `rationale.md`'s measurement of dev peaking at
-# 1423s), the FORMAT_GATE fix cap (`plan_format_fixes`), the INCONCLUSIVE
+# 1423s), the FORMAT_GATE fix cap (`format_fixes`), the INCONCLUSIVE
 # retry budget (`inconclusive_attempts`) and `run()`'s own loop cap
-# (`plan_cycles`). Their defaults live once, in `config_file.DEFAULT_LIMITS`.
+# (`cycles`). Their defaults live once, in `config_file.MAKE_PLAN_DEFAULTS`.
 
 #: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
 #: `HEAD` rather than `origin/main` (its default, and every dev-half unit
@@ -114,21 +114,24 @@ REVIEW_SESSION_ROLE = "review"
 
 
 def _limit(paths: "RunPaths", name: str) -> int:
-    """One `dev-limits:` key, resolved fresh against the TARGET repo this
-    run reconciles against (`paths.workdir`, the same root `dispatch_role()`
-    reads its dispatch timeouts from) -- never reasona's own install
-    location, and never cached. Every caller reads it at the judgment it
-    bounds, so editing `reasona.yaml` mid-run changes the very next
-    decision; see `config_file.resolve_dev_limit()` for why that liveness
-    is the point of the key having no flag layer."""
-    return config_file.resolve_dev_limit(
-        name, config_file.load_project(paths.workdir), config_file.load_global(),
+    """One `make_plan:` key, resolved fresh against the TARGET repo this run
+    reconciles against (`paths.workdir`, the same root every other config
+    read anchors to) -- never reasona's own install location, and never
+    cached. Every caller reads it at the judgment it bounds, so editing
+    `reasona.yaml` mid-run changes the very next decision.
+
+    `make-plan` reads its OWN section, not `run-plan`'s: the two share key
+    names (`inconclusive_attempts`, both dispatch timeouts) for rules that
+    are genuinely different -- see `config_file.MAKE_PLAN_DEFAULTS`."""
+    return config_file.resolve_limit(
+        config_file.MAKE_PLAN, name,
+        project_cfg=config_file.load_project(paths.workdir), global_cfg=config_file.load_global(),
     )
 
 
 def _dispatch_attempts(paths: "RunPaths") -> int:
     """How many times ONE dispatch (or one guard-checked step) may be tried
-    in total -- `dev-limits.inconclusive_attempts`, worker.md:129's
+    in total -- `make_plan.inconclusive_attempts`, worker.md:129's
     three-attempt rule. Resolved at each loop's ENTRY, not per attempt: a
     budget the loop is already spending cannot shrink out from under the
     attempt in flight."""
@@ -137,11 +140,11 @@ def _dispatch_attempts(paths: "RunPaths") -> int:
 
 def _cycle_cap(paths: "RunPaths", pinned: int | None) -> int:
     """`run()`'s convergence-loop cap: `--max-cycles` when the operator
-    pinned one, otherwise `dev-limits.plan_cycles` as it reads right now.
+    pinned one, otherwise `make_plan.cycles` as it reads right now.
     See `run()`'s own docstring for why the flag can only be the pin."""
     if pinned is not None:
         return pinned
-    return _limit(paths, "plan_cycles")
+    return _limit(paths, "cycles")
 
 
 class AbortRun(Exception):
@@ -196,7 +199,7 @@ class RunResult:
     review_flags: list[str] | None = None
     final_audit_flag: str | None = None
     # `None` when the operator gave no `--max-cycles` -- the run tracked
-    # `dev-limits.plan_cycles` live instead, and `report.py` must not echo
+    # `make_plan.cycles` live instead, and `report.py` must not echo
     # a flag that would PIN the next run to whatever this one happened to
     # end on.
     max_cycles: int | None = None
@@ -492,7 +495,7 @@ def dispatch_role(
 
     `timeout` is passed explicitly (`dev_dispatch_timeout_s` resolved fresh
     for `role == "dev"`, `review_dispatch_timeout_s` otherwise, both via
-    `config_file.resolve_dev_limit()` against `paths.workdir`) rather than
+    `config_file.resolve_limit()` against `paths.workdir`) rather than
     left to `reasona.agent.dispatch`'s own dev-vs-review default: that
     default keys off `reasona.role_preamble.DEV_ROLES` (`{"backend"}`),
     a vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
@@ -571,7 +574,7 @@ def dispatch_role(
             time.sleep(agent_dispatch.RETRY_BACKOFF_SECONDS)
         result_path.unlink(missing_ok=True)
         # Re-resolved every attempt, same reasoning as every other live
-        # `dev-limits` read in this project -- a `reasona.yaml` edit
+        # `make_plan` read in this module -- a `reasona.yaml` edit
         # changes the very next attempt, not just the next process launch.
         limit_key = "dev_dispatch_timeout_s" if role == "dev" else "review_dispatch_timeout_s"
         timeout = _limit(paths, limit_key)
@@ -1240,7 +1243,7 @@ def _record_non_blocking_closed(paths: RunPaths, sink: list[str], non_blocking_c
 
 def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int) -> dict:
     """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
-    `dev-limits.plan_format_fixes`) -- and, within EACH attempt, retry a
+    `make_plan.format_fixes`) -- and, within EACH attempt, retry a
     dev RESULT FAIL once
     before giving up (SKILL.md "Errors": "Dev returns RESULT FAIL ->
     re-dispatch once; still FAIL -> ABORT" applies to every dev dispatch,
@@ -1276,7 +1279,7 @@ def _dev_fix_and_gate(
         dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
         if dr.result != "PASS":
             raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, cycle, max_attempts=_limit(paths, "plan_format_fixes"))
+    _drive_format_gate(paths, dev_model, cycle, max_attempts=_limit(paths, "format_fixes"))
     return dr
 
 
@@ -1297,7 +1300,7 @@ def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: Resolved
     dr = consolidate(paths=paths, dev_model=dev_model)
     if dr.result != "PASS":
         raise AbortRun(f"consolidation pass could not be applied (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, 0, max_attempts=_limit(paths, "plan_format_fixes"))
+    _drive_format_gate(paths, dev_model, 0, max_attempts=_limit(paths, "format_fixes"))
     st.consolidated = True
     st.consolidate_changes = dr.changes
     parsed = parse_plan.parse(str(paths.plan_file))
@@ -1379,14 +1382,13 @@ def run(
 ) -> RunResult:
     """`max_cycles` PINS the convergence-loop cap for this whole run --
     `--max-cycles`, given explicitly. Left `None` (the flag omitted, the
-    ordinary case), the cap is `dev-limits.plan_cycles` re-resolved at the
+    ordinary case), the cap is `make_plan.cycles` re-resolved at the
     top of EVERY cycle, so an operator watching a run that is converging
     but about to run out raises it in `reasona.yaml` and the run keeps
     going, instead of the raise reaching only the next launch. That is the
-    same liveness every other `dev-limits` key has, and the reason
-    `config_file.resolve_dev_limit()` deliberately has no flag layer of its
-    own: a flag is fixed for the life of the process, so it can only ever
-    be the pin, never the live value."""
+    same liveness every other `make_plan` key has. A flag is fixed for the
+    life of the process, so it can only ever be the pin, never the live
+    value -- see `config_file.resolve_limit()`."""
     result_kwargs = dict(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, max_cycles=max_cycles)
 
     plan_path_check = Path(plan_file)
@@ -1430,7 +1432,7 @@ def run(
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=cap,
     )
     # Whatever a prior invocation persisted is never authoritative: this
-    # call's own `--max-cycles`, or `plan_cycles` as it reads RIGHT NOW,
+    # call's own `--max-cycles`, or `make_plan.cycles` as it reads RIGHT NOW,
     # is. Re-assigned at the top of every cycle below for the same reason.
     st.max_cycles = cap
     if not st.reviewer_prior:

@@ -59,7 +59,7 @@ def _run(tmp_path, monkeypatch, snapshots, *, push_ok=True, budget=None, **kw):
     poll sees, so the loop's own control flow is what's under test."""
     it = iter(snapshots)
 
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         try:
             return next(it)
         except StopIteration:
@@ -232,7 +232,7 @@ def test_run_gh_review_threads_its_own_base_into_the_dispatched_sweep(tmp_path, 
                              raw_output_path=Path("/dev/null"))
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -288,7 +288,7 @@ def test_run_gh_review_posts_the_llm_written_fixed_bullets_in_the_bot_reply(tmp_
         return 0, "", ""
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -320,7 +320,7 @@ def test_run_gh_review_reads_dev_limits_from_repo_workdir_not_the_unit_worktree(
     unit_worktree.mkdir()
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  gh_review_max_cycle: 1\n")
+    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  gh_review_max_cycle: 1\n")
 
     snapshots = [_snap(ci="failing") for _ in range(GH_REVIEW_MAX_CYCLE + 1)]
     result = _run(unit_worktree, monkeypatch, snapshots, repo_workdir=repo)
@@ -329,7 +329,7 @@ def test_run_gh_review_reads_dev_limits_from_repo_workdir_not_the_unit_worktree(
 
 
 def test_run_gh_review_pr_not_open_blocks_immediately(tmp_path, monkeypatch):
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         raise watch.FetchError("pr not open: MERGED")
 
     monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
@@ -343,7 +343,7 @@ def test_run_gh_review_pr_not_open_blocks_immediately(tmp_path, monkeypatch):
 def test_run_gh_review_a_transient_fetch_error_is_retried_not_terminal(tmp_path, monkeypatch):
     calls = {"n": 0}
 
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise watch.FetchError("gh api graphql failed: rc=1")
@@ -365,7 +365,7 @@ def test_run_gh_review_a_transient_fetch_error_is_retried_not_terminal(tmp_path,
 
 
 def test_run_gh_review_timeout_reports_blocked(tmp_path, monkeypatch):
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         return _snap(ci="pending")
 
     monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
@@ -400,7 +400,7 @@ def test_run_gh_review_resets_the_wall_clock_on_progress_instead_of_accumulating
         _snap(ci="passing", compliance="pass", bugbot="clean"),  # terminal after the fix
     ])
 
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         return next(snapshots)
 
     monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
@@ -452,7 +452,7 @@ def test_run_gh_review_carries_deferred_notes_into_the_next_actionable_prompt(tm
                              raw_output_path=out1 if cycle == 1 else out2)
 
     it = iter([_snap(ci="failing"), _snap(ci="failing"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -488,7 +488,7 @@ def test_run_gh_review_terminal_with_backlog_dispatches_a_backlog_only_cycle(tmp
     # poll 2: terminal, backlog still open -> a backlog-only cycle
     # poll 3: terminal, backlog now empty -> returns
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap(), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -531,7 +531,7 @@ def test_run_gh_review_terminal_with_backlog_and_budget_exhausted_passes_with_de
                              raw_output_path=out1)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     budget = FixBudget(total_used=15)  # gh_review_cap() == 1 -- exhausted after cycle 1
@@ -559,7 +559,7 @@ def test_run_gh_review_backlog_only_cycle_spends_the_review_budget_same_as_any_o
                              raw_output_path=out1 if cycle == 1 else out2)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap(), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     budget = FixBudget()
@@ -588,7 +588,7 @@ def test_run_gh_review_terminal_with_backlog_skips_the_extra_cycle_when_wall_clo
                              raw_output_path=out1)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     # `max_wait_seconds` far smaller than `poll_interval_seconds` guarantees
@@ -622,7 +622,7 @@ def test_run_gh_review_a_no_op_dispatch_does_not_spend_budget_or_record_a_phanto
         return 0, "", ""
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     budget = FixBudget()
@@ -822,7 +822,7 @@ def test_run_gh_review_does_not_accept_a_green_snapshot_that_predates_the_fix_pu
         _snap(head_sha="sha2bbbb"),   # settle window exhausted -- accepted
     ]
     it = iter(snapshots)
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -847,7 +847,7 @@ def test_run_gh_review_times_out_rather_than_passing_on_a_forever_stale_snapshot
             yield _snap(head_sha="sha1aaaa")
 
     it = _snapshots()
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     # Deterministic clock -- every `monotonic()` call advances 200s, so the
@@ -888,7 +888,7 @@ def test_run_gh_review_does_not_pass_on_vacuous_green_before_the_new_heads_ci_st
         _snap(head_sha="sha2bbbb"),
     ]
     it = iter(snapshots)
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -916,7 +916,7 @@ def test_run_gh_review_does_not_hang_forever_on_a_permanently_passing_head(tmp_p
             yield _snap(head_sha="sha2bbbb")  # passing forever, on the right head
 
     it = _snapshots()
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -943,7 +943,7 @@ def test_run_gh_review_backlog_floor_is_the_branchs_cost_not_one_poll(tmp_path, 
                              raw_output_path=out1)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     # 100s left: comfortably above `poll_interval_seconds` (30) -- which the
@@ -974,7 +974,7 @@ def test_run_gh_review_backlog_cycle_leaves_a_cycle_to_repair_what_it_breaks(tmp
                              raw_output_path=out1)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     budget = FixBudget(total_used=14)  # gh_review_cap() == 2 -- one cycle left after cycle 1
@@ -1006,7 +1006,7 @@ def test_run_gh_review_backlog_cycle_runs_after_an_ordinary_actionable_cycle(tmp
                              raw_output_path=out1 if cycle == 1 else out2)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap(), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     # Deterministic clock: 75s per read puts the `terminal` poll at 300s
@@ -1054,7 +1054,7 @@ def test_run_gh_review_backlog_push_site_resets_the_stall_clock(tmp_path, monkey
                              raw_output_path=out1 if cycle == 1 else out2)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap(), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -1092,7 +1092,7 @@ def test_run_gh_review_backlog_floor_uses_the_actionable_cycles_own_measured_dis
                              raw_output_path=out1 if cycle == 1 else out2)
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap(), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     result = gh_review.run_gh_review(
@@ -1125,7 +1125,7 @@ def test_run_gh_review_posts_no_bot_reply_when_the_dispatch_landed_nothing(tmp_p
         _snap(compliance="fail", comp_body="fix this", bugbot="found", bug_body="and this"),
         _snap(),
     ])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1171,7 +1171,7 @@ def test_run_gh_review_backlog_overrun_still_passes_when_the_dispatch_landed_not
         return 0, "", ""
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1229,7 +1229,7 @@ def test_run_gh_review_repins_last_pushed_sha_when_a_synced_merge_rides_a_noop_d
         _snap(head_sha="m1" + "z" * 12),                       # poll 3: fresh "m1" head, `passing` -- settle window opens
         _snap(head_sha="m1" + "z" * 12),                       # poll 4: same head again -- settle window closes, accepted
     ])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1269,7 +1269,7 @@ def test_run_gh_review_backlog_overrun_after_a_landed_push_times_out_not_a_stale
             yield _snap(ci="pending")  # genuine stall afterward -- never resolves
 
     it = _snapshots()
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())  # every push lands a new commit
 
     # 50s per `monotonic()` read -- real wall-clock passing on every poll,
@@ -1339,7 +1339,7 @@ def test_run_gh_review_a_reverified_non_terminal_poll_clears_the_stale_latch(tmp
         _snap(compliance="fail", comp_body="regressed"),      # poll 3: SAME head, re-verified -- now actionable
     ]
     it = iter(snapshots)
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1390,7 +1390,7 @@ def test_run_gh_review_a_still_pending_same_head_poll_does_not_clear_the_latch(t
     ]
     calls = {"n": 0}
 
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         calls["n"] += 1
         # Poll 3's `ci="pending"` necessarily differs from poll 2's signature
         # (that difference is what makes `classify()` return `continue`
@@ -1447,7 +1447,7 @@ def test_run_gh_review_backlog_push_failure_does_not_fail_an_already_green_run(t
         return 0, "", ""
 
     it = iter([_snap(compliance="fail", comp_body="fix this"), _snap()])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1528,7 +1528,7 @@ def test_run_gh_review_preserves_deferred_notes_when_a_dispatch_produces_no_acco
         _snap(compliance="fail", comp_body="still failing"),   # poll 2: actionable -- cycle 2 dispatches (errors)
         _snap(compliance="fail", comp_body="still failing"),   # poll 3: actionable -- budget exhausted here
     ])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     budget = FixBudget(total_used=14)  # gh_review_cap() == 2 -- exhausted right after cycle 2
@@ -1548,7 +1548,7 @@ def _run_recording_shell(tmp_path, monkeypatch, snapshots, *, rev_list_count="0"
     ignores everything but push/rev-parse."""
     it = iter(snapshots)
 
-    def _fake_snapshot(owner, name, pr, work_dir):
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
         return next(it)
 
     monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
@@ -1656,7 +1656,7 @@ def test_run_gh_review_a_sync_conflict_preserves_an_earlier_cycles_deferred_note
         _snap(compliance="fail", comp_body="fix this"),   # poll 1: actionable -- cycle 1 dispatches, lands
         _snap(compliance="fail", comp_body="regressed"),  # poll 2: actionable again -- sync conflict here
     ])
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _fake_shell_run)
 
     result = gh_review.run_gh_review(
@@ -1774,11 +1774,11 @@ def test_sync_with_origin_main_defaults_to_origin_main(tmp_path, monkeypatch):
 def test_stall_budget_comes_from_reasona_yaml_when_no_flag_pinned_one(tmp_path, monkeypatch):
     """`--gh-review-max-wait` was the only way to reach this budget, and a
     flag is fixed for the life of the process. Unpinned, every poll reads
-    `dev-limits.gh_review_max_wait_s` instead -- `ship-plan`'s only
+    `run_plan.gh_review_max_wait_s` instead -- `ship-plan`'s only
     operator-facing timeout."""
     (tmp_path / ".reasona").mkdir(parents=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
-        "dev-limits:\n  gh_review_max_wait_s: 100\n", encoding="utf-8"
+        "run_plan:\n  gh_review_max_wait_s: 100\n", encoding="utf-8"
     )
 
     def _snapshots():
@@ -1787,7 +1787,7 @@ def test_stall_budget_comes_from_reasona_yaml_when_no_flag_pinned_one(tmp_path, 
             yield _snap(head_sha="sha1aaaa")
 
     it = _snapshots()
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     clock = {"t": 0.0}
@@ -1814,7 +1814,7 @@ def test_raising_the_stall_budget_mid_watch_rescues_the_run(tmp_path, monkeypatc
     this, and a budget read at entry could only help the NEXT run."""
     (tmp_path / ".reasona").mkdir(parents=True)
     cfg = tmp_path / ".reasona" / "reasona.yaml"
-    cfg.write_text("dev-limits:\n  gh_review_max_wait_s: 100\n", encoding="utf-8")
+    cfg.write_text("run_plan:\n  gh_review_max_wait_s: 100\n", encoding="utf-8")
 
     # Advanced only where a real watch would burn time -- inside the poll --
     # so each poll's stall is exact rather than a function of how many
@@ -1824,11 +1824,11 @@ def test_raising_the_stall_budget_mid_watch_rescues_the_run(tmp_path, monkeypatc
 
     polls = {"n": 0}
 
-    def _take(owner, name, pr, work_dir):
+    def _take(owner, name, pr, work_dir, gh_timeout=None):
         polls["n"] += 1
         if polls["n"] == 1:
             # Raised while the watch is running, before its budget binds.
-            cfg.write_text("dev-limits:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8")
+            cfg.write_text("run_plan:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8")
             return _snap(ci="pending", head_sha="sha1aaaa")
         if polls["n"] == 2:
             # The SAME signature 2000s later: no progress, so the stall
@@ -1858,7 +1858,7 @@ def test_an_explicit_max_wait_pins_the_watch_against_the_config(tmp_path, monkey
     edit."""
     (tmp_path / ".reasona").mkdir(parents=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
-        "dev-limits:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8"
+        "run_plan:\n  gh_review_max_wait_s: 100000\n", encoding="utf-8"
     )
 
     def _snapshots():
@@ -1867,7 +1867,7 @@ def test_an_explicit_max_wait_pins_the_watch_against_the_config(tmp_path, monkey
             yield _snap(head_sha="sha1aaaa")
 
     it = _snapshots()
-    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir: next(it))
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
     clock = {"t": 0.0}

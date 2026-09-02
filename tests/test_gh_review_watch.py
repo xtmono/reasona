@@ -293,7 +293,7 @@ def test_detect_configured_gates_only_one_present(tmp_path):
 # --- take_snapshot / fetch_snapshot_raw (mocked gh) -------------------------------
 
 def test_take_snapshot_raises_on_a_closed_pr(tmp_path, monkeypatch):
-    def _fake_run(args, work_dir):
+    def _fake_run(args, work_dir, timeout=None):
         payload = {"data": {"repository": {"pullRequest": {
             "state": "MERGED", "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
             "reviews": {"nodes": [], "pageInfo": {"hasNextPage": False}},
@@ -310,7 +310,7 @@ def test_take_snapshot_raises_on_a_closed_pr(tmp_path, monkeypatch):
 
 
 def test_take_snapshot_terminal_end_to_end(tmp_path, monkeypatch):
-    def _fake_run(args, work_dir):
+    def _fake_run(args, work_dir, timeout=None):
         payload = {"data": {"repository": {"pullRequest": {
             "state": "OPEN",
             "comments": {"nodes": [_comment("project-e PR Compliance Review\nVERDICT: PASS")], "pageInfo": {"hasNextPage": False}},

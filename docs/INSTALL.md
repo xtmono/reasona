@@ -69,8 +69,8 @@ rule with exceptions:
 the eventual abort message, name the identical `agent:model:effort` spec
 the run started with. `reasona/plan/orchestrate.py`'s `dispatch_role()`
 retries Inconclusive within one dispatch: its own loop runs
-`MAX_INCONCLUSIVE_RETRIES + 1 == 3` attempts total, with the literal
-2-second `time.sleep` between them, and it is what names the last
+`make_plan: inconclusive_attempts` attempts total (3 by default), with the
+literal 2-second `time.sleep` between them, and it is what names the last
 attempt's own failure in the abort message. `reasona/pr_cycle.py`
 (via `cycle_gate.py`) carries a DIFFERENT retry shape in code — an
 Inconclusive budget checked before it increments, so it spends up to 4
@@ -480,8 +480,8 @@ does **not** produce a Finding: unlike the dev half's
 `_mark_guard_tripped()`, which overwrites every role result with a bare
 `RoleStatus.INCONCLUSIVE`, the plan half assigns no `RoleStatus` to a trip
 at all -- it simply discards whatever the whole step's roles reported and
-retries the step within the same three-attempt budget an ordinary
-INCONCLUSIVE dispatch already gets (`MAX_GUARD_RETRIES`), untrusting every
+retries the step within the same budget an ordinary INCONCLUSIVE dispatch
+already gets (`make_plan: inconclusive_attempts`), untrusting every
 role the step ran, not just one -- with N reviewers concurrent in one
 worktree there is no way to attribute a mid-batch write to a single one of
 them. Exhausting that budget aborts the run, naming the guard's own

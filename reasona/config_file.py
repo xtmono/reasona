@@ -42,39 +42,45 @@ chain (`reasona.model_config.resolve()` for `dev-models`,
 takes `models_key` explicitly rather than hardcoding `dev-models` -- see
 its own docstring.
 
-A third top-level key, `dev-limits:`, holds every stage cap, convergence
-window, retry ceiling and default CI/acceptance timeout that used to be a
-bare hardcoded module constant (`cycle_gate.MAX_REVIEW_CYCLES`, `gh_pr.
-MAX_PR_REPAIR_ATTEMPTS`, `ci_gate.DEFAULT_FAST_TIMEOUT`, ...) -- see
-`DEFAULT_LIMITS` for the full key list and each one's default:
+Three more top-level keys -- `run_plan:`, `make_plan:`, `ship_plan:` --
+hold every stage cap, convergence window, retry ceiling and timeout the
+three pipeline commands run under. One section per COMMAND, not per half:
+the three are different pipelines that share code, and a key name they
+share does not mean the same thing in each. See `LimitScope` and
+`RUN_PLAN_DEFAULTS`/`MAKE_PLAN_DEFAULTS`/`SHIP_PLAN_DEFAULTS` for the full
+key list and each one's default:
 
-    dev-limits:
+    run_plan:
       review_cycles: 8
-      convergence_window: 5
       ci_fast_timeout_s: 300
-      plan_cycles: 8            # make-plan's own loop cap
+    make_plan:
+      cycles: 8
+    ship_plan:
       gh_review_max_wait_s: 1200
 
-It spans BOTH halves despite its name -- `make-plan` resolves its dispatch
-timeouts, its loop cap (`plan_cycles`) and its FORMAT_GATE fix cap
-(`plan_format_fixes`) from the same key, and `ship-plan` its watch budget
-(`gh_review_max_wait_s`). See `DEFAULT_LIMITS`'s own comment for why there
-is deliberately no parallel `plan-limits:`.
+Any subset of keys may be present; an absent key falls through the same
+five layers every model slot uses -- flag > env var > project -> global ->
+default (`resolve_limit()`). The env layer is named after the command too,
+so the two spellings correspond exactly: `make_plan: cycles` is
+`REASONA_MAKE_PLAN_CYCLES`.
 
-Any subset of keys may be present; an absent key falls through to project
--> global -> `DEFAULT_LIMITS[key]` (`resolve_dev_limit()`). Unlike
-`dev-models:`/`plan-models:`, this key has NO CLI-flag or env-var layer --
-see `resolve_dev_limit()`'s own docstring for why one is deliberately not
-provided. The caller-side contract that makes this genuinely live-tunable
-during an in-progress run (not just on the next process launch) is that
-every judgment point resolves it FRESH via `load_project()`/`load_global()`
-(already uncached) at every cycle, never once and reused -- see
-`reasona.pr_cycle.run_pr_cycle()`'s review/scan loops for the
-canonical example.
+The two file layers are what make a cap live-tunable during an in-progress
+run rather than only on the next launch: every judgment point resolves
+FRESH via `load_project()`/`load_global()` (already uncached) at every
+cycle, never once and reused -- see `reasona.pr_cycle.run_pr_cycle()`'s
+review/scan loops for the canonical example. A flag or env var is fixed the
+moment the process starts and so cannot track a file edit; that is what
+those two layers are for, pinning ONE run against a file the others follow.
+
+These three replaced a single `dev-limits:` section (and the `plan-limits:`
+that briefly followed it). A config still carrying either is reported, not
+ignored -- `check_retired_sections()`.
 """
 
 from __future__ import annotations
 
+import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -91,7 +97,15 @@ def _load_yaml(path: Path) -> dict:
         data = yaml.safe_load(path.read_text()) or {}
     except yaml.YAMLError:
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    # Checked HERE, at the one place every layer of every setting comes
+    # through, rather than at each limit read: a retired section is a whole
+    # file's worth of tuning silently reverting to defaults, and the run
+    # that does it reports success. Loud once, at the first read, is the
+    # only outcome that reaches the operator.
+    check_retired_sections(data, str(path))
+    return data
 
 
 def load_global() -> dict:
@@ -192,23 +206,35 @@ def resolve_ci_command(kind: str, project_cfg: dict, global_cfg: dict) -> str | 
     return ci_command(kind, project_cfg) or ci_command(kind, global_cfg)
 
 
-# Every stage cap, convergence window, retry ceiling and default timeout
-# that used to be a bare module constant (`cycle_gate.MAX_REVIEW_CYCLES`,
-# `gh_pr.MAX_PR_REPAIR_ATTEMPTS`, `ci_gate.DEFAULT_FAST_TIMEOUT`,
-# `acceptance.DEFAULT_TIMEOUT_S`, `gh_review_watch.GH_TIMEOUT`, ...),
-# unreachable by an operator without editing the installed package. This
-# dict is the one place all of their defaults now live; the modules that
-# used to define them import their default FROM here instead, so there is
-# exactly one place to look up or change a value. Keyed identically to
-# `dev-limits:` in reasona.yaml.
+# --- caps and timeouts, per command -------------------------------------------
 #
-# The `dev-` prefix names the reasona CLI, not its dev half: `make-plan`
-# has resolved `dev_dispatch_timeout_s`/`review_dispatch_timeout_s` from
-# here since those keys existed (`plan.orchestrate.dispatch_role()`), and
-# the `plan_`-prefixed keys below are its own. A parallel `plan-limits:`
-# would only split one operator-facing surface -- "every cap and timeout" --
-# across two spellings, and force `make-plan` to read both.
-DEFAULT_LIMITS: dict[str, int] = {
+# Every stage cap, convergence window, retry ceiling and timeout the three
+# pipeline commands run under. Each was a bare module constant once
+# (`cycle_gate.MAX_REVIEW_CYCLES`, `gh_pr.MAX_PR_REPAIR_ATTEMPTS`,
+# `ci_gate.DEFAULT_FAST_TIMEOUT`, ...), unreachable without editing the
+# installed package; the modules that defined them import their default
+# FROM here now, so each value has exactly one home.
+#
+# The namespace is the COMMAND, not the half. `run-plan`, `make-plan` and
+# `ship-plan` are three different pipelines that happen to share code, and a
+# name they share does not mean the same thing in each: `run-plan`'s
+# `dev_dispatch_timeout_s` bounds a code dev on a 46-file type migration,
+# `make-plan`'s bounds a dev editing one markdown document, and
+# `inconclusive_attempts` is a 4-dispatched-cycle budget in `cycle_gate` but
+# a 3-attempt retry loop in `plan.orchestrate`. One number for two of those
+# is a number that fits neither.
+#
+# So each command gets its own `reasona.yaml` section, its own env-var
+# prefix and its own default set, and the three line up exactly:
+#
+#     run_plan:  { review_cycles: 8 }   REASONA_RUN_PLAN_REVIEW_CYCLES=8
+#     make_plan: { cycles: 8 }          REASONA_MAKE_PLAN_CYCLES=8
+#     ship_plan: { gh_review_max_wait_s: 1200 }
+#                                       REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S=1200
+
+#: `run-plan`: plan compile -> per-unit dev/review/recheck cycles -> final
+#: phase -> gh-pr -> gh-review -> squash-merge.
+RUN_PLAN_DEFAULTS: dict[str, int] = {
     "review_cycles": 8,
     "scan_cycles": 8,
     # Was 5, matched to `final_convergence_window`(3) + `escalations`(then
@@ -240,41 +266,27 @@ DEFAULT_LIMITS: dict[str, int] = {
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,
-    # `make-plan`'s own convergence-loop cap -- `plan.orchestrate.run()`'s
-    # `while st.cycle < st.max_cycles`, the plan half's equivalent of
-    # `review_cycles`. Was reachable only through `--max-cycles`, which is
-    # fixed for the life of the process; the flag still wins when it is
-    # given explicitly, and this key is what an unflagged run resolves at
-    # the top of every cycle.
-    "plan_cycles": 8,
-    # `make-plan`'s FORMAT_GATE fix cap per cycle (SKILL.md FORMAT_GATE) --
-    # `plan.orchestrate._drive_format_gate()`'s `max_attempts`. Resolved at
-    # each gate entry, so an edit takes effect from the next cycle's gate.
-    "plan_format_fixes": 3,
     # `gh_review.run_gh_review()`'s STALL budget -- how long the CI/bot
     # watch loop may see NO progress before giving up, reset by any
-    # progress, never a cumulative total. `ship-plan`'s only operator-facing
-    # timeout, and `run-plan --ship`'s too; both expose it as
-    # `--gh-review-max-wait`, which still wins when given explicitly.
-    # Re-read on every poll, so raising it rescues a watch already running
-    # against a slow CI queue instead of only the next one.
+    # progress, never a cumulative total. Re-read on every poll, so raising
+    # it rescues a watch already running against a slow CI queue instead of
+    # only the next one.
     "gh_review_max_wait_s": 1200,
     "ci_fast_timeout_s": 300,
     "ci_full_timeout_s": 1200,
     "acceptance_timeout_s": 600,
     "gh_timeout_s": 30,
     # How long ONE agent role dispatch may run before its own process is
-    # killed -- `agent.dispatch.role_dispatch_timeout()`'s two module
-    # constants, ported to a `dev-limits:` key so a project whose PRs are
-    # large enough to need more than the stock 60/30 minutes can raise it
-    # without editing installed source (target-repo plan 52 PR 1:
-    # an atomic type-migration PR -- 46 files, 3291 net lines, five crates
-    # -- ran the dev role out its full 3600s with the compile clean and
-    # every test green, purely for lack of time, not a stuck loop).
-    # `dev_dispatch_timeout_s` covers the `dev`-shaped roles
-    # (`role_preamble.DEV_ROLES`); every other role (review/recheck/bugbot/
-    # compliance/final_audit) uses `review_dispatch_timeout_s`. Deliberately
-    # NOT extended to `WARMUP_TIMEOUT_SECONDS`/`POLL_INTERVAL_SECONDS`/
+    # killed, so a project whose PRs are large enough to need more than the
+    # stock 60/30 minutes does not have to edit installed source
+    # (target-repo plan 52 PR 1: an atomic type-migration PR -- 46
+    # files, 3291 net lines, five crates -- ran the dev role out its full
+    # 3600s with the compile clean and every test green, purely for lack of
+    # time, not a stuck loop). `dev_dispatch_timeout_s` covers the
+    # `dev`-shaped roles (`role_preamble.DEV_ROLES`); every other role
+    # (review/recheck/bugbot/compliance/final_audit) uses
+    # `review_dispatch_timeout_s`. Deliberately NOT extended to
+    # `WARMUP_TIMEOUT_SECONDS`/`POLL_INTERVAL_SECONDS`/
     # `POST_PUSH_SETTLE_SECONDS` -- those bound a trivial session-mint
     # dispatch or GitHub's own infrastructure latency, neither of which
     # scales with a project's PR size the way real dev/review work does.
@@ -282,40 +294,190 @@ DEFAULT_LIMITS: dict[str, int] = {
     "review_dispatch_timeout_s": 1800,
 }
 
+#: `make-plan`: the dev <-> reviewer(s) <-> final-audit convergence loop
+#: over one plan DOCUMENT. No `plan_` prefix on any key -- the section name
+#: already says which command these belong to.
+MAKE_PLAN_DEFAULTS: dict[str, int] = {
+    # The convergence loop itself (`plan.orchestrate.run()`), re-resolved at
+    # the top of every cycle. `run-plan`'s nearest equivalent is
+    # `review_cycles`, and the two are deliberately separate numbers: one
+    # bounds review rounds on a code unit, the other on a document.
+    "cycles": 8,
+    # FORMAT_GATE fixes per cycle (SKILL.md FORMAT_GATE) --
+    # `plan.orchestrate._drive_format_gate()`'s `max_attempts`.
+    "format_fixes": 3,
+    # worker.md:129's "up to 3 attempts total" for ONE dispatch, and the
+    # same budget a tripped step-level worktree guard retries within.
+    # `run-plan` spells its own version of this rule differently (an
+    # Inconclusive budget checked before it increments, so up to 4
+    # dispatched cycles) -- different shapes, therefore different keys.
+    "inconclusive_attempts": 3,
+    "dev_dispatch_timeout_s": 3600,
+    "review_dispatch_timeout_s": 1800,
+}
 
-def dev_limit(name: str, cfg: dict) -> int | None:
-    """Extract `dev-limits.<name>` from a loaded config dict, or None if
-    absent/invalid -- same shape as `ci_command()`. `bool` is excluded
-    explicitly because `isinstance(True, int)` is `True` in Python; a
-    `enabled: true` typo under `dev-limits:` must not silently resolve to
-    `1`."""
-    limits = cfg.get("dev-limits")
-    if not isinstance(limits, dict):
+#: `ship-plan`: a converged plan document -> issue -> PR -> gh-review ->
+#: squash-merge. Executed by `run-plan`'s own shipping modules
+#: (`gh_review`, `final_phase`, `gh_pr`), which is exactly why it needs its
+#: own numbers: a document PR's CI is not a code PR's CI.
+SHIP_PLAN_DEFAULTS: dict[str, int] = {
+    "total_fix_cycles": 16,
+    "gh_review_max_cycle": 3,
+    "gh_review_max_wait_s": 1200,
+    "final_phase_rounds": 16,
+    "pr_repair_attempts": 3,
+    "gh_timeout_s": 30,
+    # The fix-role dispatch `gh-review`'s watch loop makes -- dispatched as
+    # the `doc` kind, edit-shaped, so it takes the dev-side budget.
+    "dev_dispatch_timeout_s": 3600,
+    "review_dispatch_timeout_s": 1800,
+}
+
+
+class LimitError(ValueError):
+    """A limit an operator set to something unusable. Raised rather than
+    ignored, for the same reason `model_spec.ModelSpecError` is: a value
+    silently read as "not configured" is a setting the operator believes is
+    in force and is not."""
+
+
+@dataclass(frozen=True)
+class LimitScope:
+    """One command's caps: which `reasona.yaml` section holds them, which
+    env-var prefix overrides them, and what each defaults to. The three
+    constants below are the only instances -- a `LimitScope` is an identity,
+    not a configuration."""
+
+    command: str  # the subcommand's own name, for error messages
+    section: str  # the `reasona.yaml` top-level key
+    env_prefix: str
+    defaults: dict[str, int]
+
+    def env_var(self, name: str) -> str:
+        return f"{self.env_prefix}{name.upper()}"
+
+
+RUN_PLAN = LimitScope("run-plan", "run_plan", "REASONA_RUN_PLAN_", RUN_PLAN_DEFAULTS)
+MAKE_PLAN = LimitScope("make-plan", "make_plan", "REASONA_MAKE_PLAN_", MAKE_PLAN_DEFAULTS)
+SHIP_PLAN = LimitScope("ship-plan", "ship_plan", "REASONA_SHIP_PLAN_", SHIP_PLAN_DEFAULTS)
+
+#: The sections these three replaced. Present in a loaded config, they are
+#: reported rather than ignored -- see `RETIRED_SECTIONS`'s use in
+#: `check_retired_sections()`.
+RETIRED_SECTIONS: dict[str, str] = {
+    "dev-limits": "run_plan (and make_plan/ship_plan for those commands' own caps)",
+    "plan-limits": "make_plan / ship_plan",
+}
+
+
+def _coerce(value, *, where: str, key: str) -> int:
+    """One yaml value or env string as a positive int, or raise naming the
+    layer it came from. `bool` is excluded explicitly because
+    `isinstance(True, int)` is `True` in Python: an `enabled: true` typo
+    under a limits section must not resolve to `1`."""
+    if isinstance(value, bool):
+        raise LimitError(f"{where}: {key} must be a positive integer, got a boolean")
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError:
+            raise LimitError(f"{where}: {key} must be a positive integer, got {value!r}") from None
+    if not isinstance(value, int):
+        raise LimitError(f"{where}: {key} must be a positive integer, got {type(value).__name__}")
+    if value <= 0:
+        raise LimitError(f"{where}: {key} must be a positive integer, got {value}")
+    return value
+
+
+def check_retired_sections(cfg: dict, source: str) -> None:
+    """Raise if a loaded config still carries a section the per-command
+    split retired. Silence here would be the worst outcome available: every
+    cap in the file reverts to its default with nothing said, and the
+    operator's tuning is gone from a run that reports success."""
+    for old, new in RETIRED_SECTIONS.items():
+        if old in cfg:
+            raise LimitError(
+                f"{source}: `{old}:` was replaced by one section per command. "
+                f"Move these keys under `{new}:` -- run-plan, make-plan and ship-plan "
+                f"no longer share one set of caps."
+            )
+
+
+def limit_from_cfg(scope: LimitScope, name: str, cfg: dict, *, source: str) -> int | None:
+    """One key out of one loaded config dict, or None when that layer does
+    not set it."""
+    section = cfg.get(scope.section)
+    if not isinstance(section, dict) or name not in section:
         return None
-    val = limits.get(name)
-    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+    return _coerce(section[name], where=f"{source}: {scope.section}", key=name)
+
+
+def limit_from_env(scope: LimitScope, name: str, env: dict) -> int | None:
+    """One key out of the environment. An empty or whitespace value reads
+    as unset -- `FOO=` in a shell profile is how an operator turns an
+    override off, not a request for zero."""
+    raw = env.get(scope.env_var(name))
+    if raw is None or not str(raw).strip():
         return None
-    return val
+    return _coerce(raw, where=f"${scope.env_var(name)}", key=name)
 
 
-def resolve_dev_limit(name: str, project_cfg: dict, global_cfg: dict) -> int:
-    """Project yaml > global yaml > `DEFAULT_LIMITS[name]`. Deliberately no
-    CLI-flag or env-var layer, unlike `model_config.resolve()` -- these
-    values never had one, and the entire point of this function is that a
-    caller re-loads `project_cfg`/`global_cfg` fresh (`load_project()`/
-    `load_global()` are already uncached) at every judgment, so editing
-    `reasona.yaml` changes the very next decision, not just the next
-    process launch. A CLI flag or env var is fixed for the life of the
-    process and cannot participate in that -- adding one here would only
-    add a layer that live-editing can never reach.
+def resolve_limit(
+    scope: LimitScope, name: str, *,
+    flag: int | None = None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+    env: dict | None = None,
+) -> int:
+    """One cap, through the whole chain:
+
+        flag > env var > project reasona.yaml > global reasona.yaml > default
+
+    the same five layers `model_config.resolve()` applies to every role
+    model. Each layer is skipped when it does not set the key; an
+    unusable value is an error rather than a skip (`_coerce`).
+
+    The two file layers are re-read by every caller at the judgment the cap
+    bounds -- `load_project()`/`load_global()` are uncached -- so editing
+    `reasona.yaml` changes the very next decision of a run already in
+    flight, not just the next launch. `flag` and `env` cannot participate in
+    that: both are fixed the moment the process starts. That is what they
+    are FOR here -- pinning one run against a file other runs are tracking.
     """
-    return dev_limit(name, project_cfg) or dev_limit(name, global_cfg) or DEFAULT_LIMITS[name]
+    if name not in scope.defaults:
+        raise LimitError(f"{scope.command}: unknown limit {name!r}")
+    if flag is not None:
+        return _coerce(flag, where=f"{scope.command} flag", key=name)
+
+    env = env if env is not None else dict(os.environ)
+    from_env = limit_from_env(scope, name, env)
+    if from_env is not None:
+        return from_env
+
+    for cfg, source in ((project_cfg or {}, "project reasona.yaml"), (global_cfg or {}, "global reasona.yaml")):
+        found = limit_from_cfg(scope, name, cfg, source=source)
+        if found is not None:
+            return found
+
+    return scope.defaults[name]
 
 
-def resolve_dev_limits(project_cfg: dict, global_cfg: dict) -> dict[str, int]:
-    """Every known `dev-limits` key, resolved at once -- the shape
+def resolve_limits(
+    scope: LimitScope, *,
+    flags: dict[str, int] | None = None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+    env: dict | None = None,
+) -> dict[str, int]:
+    """Every key in `scope`, resolved at once -- the shape
     `cycle_gate.evaluate()` and friends take as their `limits=` argument.
-    Callers are expected to call this (and the two config loads that feed
-    it) fresh at every decision point, not once and reused -- see
-    `resolve_dev_limit()`."""
-    return {name: resolve_dev_limit(name, project_cfg, global_cfg) for name in DEFAULT_LIMITS}
+    Callers resolve this (and the two config loads that feed it) fresh at
+    every decision point, never once and reused; see `resolve_limit()`."""
+    flags = flags or {}
+    env = env if env is not None else dict(os.environ)
+    return {
+        name: resolve_limit(
+            scope, name, flag=flags.get(name), project_cfg=project_cfg, global_cfg=global_cfg, env=env,
+        )
+        for name in scope.defaults
+    }

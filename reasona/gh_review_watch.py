@@ -33,9 +33,13 @@ import re
 from pathlib import Path
 
 from reasona import _shell
-from reasona.config_file import DEFAULT_LIMITS
+from reasona.config_file import RUN_PLAN_DEFAULTS
 
-GH_TIMEOUT = DEFAULT_LIMITS["gh_timeout_s"]
+#: The fallback only. `take_snapshot()` takes the resolved
+#: `<command>.gh_timeout_s` instead and threads it into every `gh` call it
+#: makes -- this key named a value nothing ever read out of `reasona.yaml`
+#: until then.
+GH_TIMEOUT = RUN_PLAN_DEFAULTS["gh_timeout_s"]
 
 # --- Compliance signal pattern (project-e PR Rule Compliance Review) -------------
 COMPLIANCE_BOT_LOGINS = frozenset({"claude", "claude-code", "claude-ai", "claude-review"})
@@ -111,8 +115,8 @@ class FetchError(Exception):
     pass
 
 
-def run_gh(args: list[str], work_dir: str | Path) -> tuple[int, str, str]:
-    return _shell.run(["gh", *args], Path(work_dir), timeout=GH_TIMEOUT)
+def run_gh(args: list[str], work_dir: str | Path, *, timeout: int = GH_TIMEOUT) -> tuple[int, str, str]:
+    return _shell.run(["gh", *args], Path(work_dir), timeout=timeout)
 
 
 def normalize_bot(login: str) -> str:
@@ -227,7 +231,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
 """
 
 
-def _paginate(owner, name, pr, work_dir, query, initial_page, kind):
+def _paginate(owner, name, pr, work_dir, query, initial_page, kind, *, timeout: int = GH_TIMEOUT):
     """Walk a connection's pageInfo until exhausted (capped at 50 pages)."""
     nodes = list(initial_page.get("nodes") or [])
     page = initial_page.get("pageInfo") or {}
@@ -243,7 +247,7 @@ def _paginate(owner, name, pr, work_dir, query, initial_page, kind):
             "-f", f"name={name}",
             "-F", f"number={pr}",
             "-f", f"after={cursor}",
-        ], work_dir)
+        ], work_dir, timeout=timeout)
         if rc != 0:
             raise FetchError(
                 f"gh api graphql ({kind} page) failed: rc={rc} err={err.strip()[:200]}"
@@ -267,7 +271,7 @@ def _paginate(owner, name, pr, work_dir, query, initial_page, kind):
     return nodes, page
 
 
-def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path) -> dict:
+def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path, *, timeout: int = GH_TIMEOUT) -> dict:
     """Single snapshot fetch + comments/reviews pagination. Returns the
     pullRequest dict with `comments.nodes`, `reviews.nodes` containing all
     pages concatenated."""
@@ -277,7 +281,7 @@ def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path) -> 
         "-F", f"owner={owner}",
         "-f", f"name={name}",
         "-F", f"number={pr}",
-    ], work_dir)
+    ], work_dir, timeout=timeout)
     if rc != 0:
         raise FetchError(f"gh api graphql failed: rc={rc} err={err.strip()[:200]}")
     try:
@@ -293,13 +297,13 @@ def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path) -> 
 
     comments_nodes, _ = _paginate(
         owner, name, pr, work_dir,
-        MORE_COMMENTS_QUERY, pr_data.get("comments") or {}, "comments",
+        MORE_COMMENTS_QUERY, pr_data.get("comments") or {}, "comments", timeout=timeout,
     )
     pr_data["comments"] = {"nodes": comments_nodes}
 
     reviews_nodes, _ = _paginate(
         owner, name, pr, work_dir,
-        MORE_REVIEWS_QUERY, pr_data.get("reviews") or {}, "reviews",
+        MORE_REVIEWS_QUERY, pr_data.get("reviews") or {}, "reviews", timeout=timeout,
     )
     pr_data["reviews"] = {"nodes": reviews_nodes}
 
@@ -542,8 +546,11 @@ def parse_bugbot_analysis(reviews: list[dict], issue_comments: list[dict]) -> di
 
 # --- decision + snapshot wiring -----------------------------------------
 
-def take_snapshot(owner: str, name: str, pr: int, work_dir: str | Path) -> dict:
-    pr_data = fetch_snapshot_raw(owner, name, pr, work_dir)
+def take_snapshot(owner: str, name: str, pr: int, work_dir: str | Path, *, gh_timeout: int = GH_TIMEOUT) -> dict:
+    """`gh_timeout` bounds every `gh` subprocess this makes -- the caller's
+    resolved `<command>.gh_timeout_s`, so a repo behind a slow proxy can
+    raise it in `reasona.yaml` instead of editing installed source."""
+    pr_data = fetch_snapshot_raw(owner, name, pr, work_dir, timeout=gh_timeout)
     if pr_data.get("state") != "OPEN":
         raise FetchError(f"pr not open: {pr_data.get('state')}")
     ci = parse_ci(pr_data)

@@ -56,7 +56,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from reasona.config_file import DEFAULT_LIMITS
+from reasona.config_file import RUN_PLAN_DEFAULTS
 
 # worker.md's markdown-only CI substitution: "*.md only -> ci.doc, not
 # ci.fast/ci.full". `.markdown` included alongside `.md` -- both are the
@@ -171,8 +171,8 @@ def classify_change(workdir: Path, base_branch: str | None) -> str:
 # build`) -> explicit longer per-call Bash timeout"), agreed on and raised
 # to 300s/1200s across both projects during a timeout-parity survey
 # (`docs/ARCHITECTURE.md` §3.22).
-DEFAULT_FAST_TIMEOUT = DEFAULT_LIMITS["ci_fast_timeout_s"]
-DEFAULT_FULL_TIMEOUT = DEFAULT_LIMITS["ci_full_timeout_s"]
+DEFAULT_FAST_TIMEOUT = RUN_PLAN_DEFAULTS["ci_fast_timeout_s"]
+DEFAULT_FULL_TIMEOUT = RUN_PLAN_DEFAULTS["ci_full_timeout_s"]
 
 
 def _run(command: str, workdir: Path, timeout: int) -> tuple[bool, str]:

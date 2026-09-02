@@ -189,11 +189,11 @@ POLL_INTERVAL_SECONDS = 30
 #: never a PR's own total fix-cycle count, which `FixBudget.gh_review_cap()`
 #: already bounds separately.
 #:
-#: The fallback only, as of `config_file.DEFAULT_LIMITS["gh_review_max_wait_s"]`
+#: The fallback only, as of `config_file.RUN_PLAN_DEFAULTS["gh_review_max_wait_s"]`
 #: -- `run_gh_review()` re-resolves that key on every poll unless its caller
 #: pinned `max_wait_seconds` explicitly, so raising it rescues a watch
 #: already stalled against a slow CI queue rather than only the next one.
-DEFAULT_MAX_WAIT_SECONDS = config_file.DEFAULT_LIMITS["gh_review_max_wait_s"]
+DEFAULT_MAX_WAIT_SECONDS = config_file.RUN_PLAN_DEFAULTS["gh_review_max_wait_s"]
 
 # Wall-clock GitHub actually needs to create a workflow run for a newly
 # observed head, before a `passing`-but-just-pushed CI verdict is trusted --
@@ -713,17 +713,18 @@ def _progress_signature(snap: dict) -> tuple:
     )
 
 
-def _wait_budget(pinned: int | None, log_workdir: Path) -> int:
+def _wait_budget(pinned: int | None, log_workdir: Path, scope: config_file.LimitScope) -> int:
     """The stall budget one poll is bounded by: `--gh-review-max-wait` when
-    the caller pinned it, otherwise `dev-limits.gh_review_max_wait_s`
-    resolved fresh. Only the announcement line above the poll loop calls
-    this -- the loop itself reads the key out of the `dev_limits` dict it
-    already re-resolves every iteration, rather than loading the two config
-    files a second time per poll."""
+    the caller pinned it, otherwise `<scope>.gh_review_max_wait_s` resolved
+    fresh. Only the announcement line above the poll loop calls this -- the
+    loop itself reads the key out of the `limits` dict it already
+    re-resolves every iteration, rather than loading the two config files a
+    second time per poll."""
     if pinned is not None:
         return pinned
-    return config_file.resolve_dev_limit(
-        "gh_review_max_wait_s", config_file.load_project(log_workdir), config_file.load_global(),
+    return config_file.resolve_limit(
+        scope, "gh_review_max_wait_s",
+        project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
     )
 
 
@@ -738,6 +739,12 @@ def run_gh_review(
     rundir: str | Path,
     budget: FixBudget,
     max_wait_seconds: int | None = None,
+    #: Which command's caps this watch runs under. `run-plan` drives this
+    #: loop for a CODE PR and `ship-plan` for a plan DOCUMENT's PR -- same
+    #: code, different CI, therefore different numbers. Defaults to
+    #: `RUN_PLAN` because that is the caller this loop was written for; the
+    #: document driver passes `SHIP_PLAN` explicitly.
+    scope: config_file.LimitScope = config_file.RUN_PLAN,
     poll_interval_seconds: int = POLL_INTERVAL_SECONDS,
     base: str = "origin/main",
     run_role_fn=run_role,
@@ -772,7 +779,7 @@ def run_gh_review(
     # fixtures for every scenario.
     configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
 
-    # `dev_limits`/`max_cycles`/`wait_budget` are resolved fresh on every
+    # `limits`/`max_cycles`/`wait_budget` are resolved fresh on every
     # poll iteration below, not here, from `log_workdir` -- see its own
     # definition above.
     start = time.monotonic()
@@ -830,17 +837,19 @@ def run_gh_review(
     console.report(
         pr_title,
         f"gh-review: polling CI/bot checks (max_wait "
-        f"{_wait_budget(max_wait_seconds, log_workdir)}s)",
+        f"{_wait_budget(max_wait_seconds, log_workdir, scope)}s)",
     )
     while True:
         # Re-resolved every poll -- the top-of-function read above only
         # covers `max_cycles` as it stood when this call started.
-        dev_limits = config_file.resolve_dev_limits(config_file.load_project(log_workdir), config_file.load_global())
-        max_cycles = budget.gh_review_cap(limits=dev_limits)
+        limits = config_file.resolve_limits(
+            scope, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+        )
+        max_cycles = budget.gh_review_cap(limits=limits)
         # Same freshness, for the same reason: a watch stalled against a
         # slow CI queue is exactly when an operator raises this, and a
         # budget read once at entry could only ever help the NEXT run.
-        wait_budget = max_wait_seconds if max_wait_seconds is not None else dev_limits["gh_review_max_wait_s"]
+        wait_budget = max_wait_seconds if max_wait_seconds is not None else limits["gh_review_max_wait_s"]
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         now = time.monotonic()
         elapsed = now - start
@@ -863,7 +872,9 @@ def run_gh_review(
 
         watcher_calls += 1
         try:
-            snap = watch.take_snapshot(owner_repo[0], owner_repo[1], pr_num, workdir)
+            snap = watch.take_snapshot(
+                owner_repo[0], owner_repo[1], pr_num, workdir, gh_timeout=limits["gh_timeout_s"],
+            )
         except watch.FetchError as exc:
             msg = str(exc)
             if msg.startswith("pr not open"):
@@ -1005,7 +1016,7 @@ def run_gh_review(
                 result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
                     workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
                     resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
-                    limits=dev_limits,
+                    limits=limits,
                     stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
                 )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
@@ -1110,7 +1121,7 @@ def run_gh_review(
             workdir=workdir, pr_title=pr_title, cycle=cycle,
             prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
             resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
-            limits=dev_limits,
+            limits=limits,
             stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
         )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at

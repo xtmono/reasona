@@ -79,11 +79,11 @@ def test_max_cycles_defaults_to_unpinned_not_to_a_number():
     """The flag defaults to `None`, not to 8: a number here would be
     indistinguishable from an operator typing `--max-cycles 8`, and
     `orchestrate.run()` reads that as "pin this run", switching off the
-    per-cycle `dev-limits.plan_cycles` read. The 8 lives in
+    per-cycle `make_plan.plan_cycles` read. The 8 lives in
     `config_file.DEFAULT_LIMITS` instead."""
     parser = cli.build_parser()
     args = parser.parse_args(["make-plan", "plan.md"])
     assert args.max_cycles is None
-    assert config_file.DEFAULT_LIMITS["plan_cycles"] == 8
+    assert config_file.MAKE_PLAN_DEFAULTS["cycles"] == 8
 
     assert parser.parse_args(["make-plan", "plan.md", "--max-cycles", "12"]).max_cycles == 12

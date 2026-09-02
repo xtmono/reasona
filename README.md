@@ -276,39 +276,63 @@ Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes 
 doesn't set this. `fast` catches a broken fix locally, in seconds, instead of only via GitHub's
 own CI after the PR is already public; `full` refuses to open a PR at all when it fails.
 
-## Caps and timeouts (`dev-limits:`)
+## Caps and timeouts
 
 Every stage cap, retry ceiling and timeout the pipeline runs under is a key
-under `dev-limits:`, for both halves — `run-plan`'s review/scan/final
-cycles, `make-plan`'s convergence loop, `ship-plan`'s CI/bot-watch budget:
+under a section named after the command it belongs to:
 
 ```yaml
 # <repo>/.reasona/reasona.yaml
-dev-limits:
-  plan_cycles: 8              # make-plan's dev<->review loop
-  plan_format_fixes: 3        # make-plan's FORMAT_GATE fixes per cycle
-  inconclusive_attempts: 3    # attempts at one dispatch before aborting
-  gh_review_max_wait_s: 1200  # gh-review's stall budget (ship-plan, run-plan --ship)
-  dev_dispatch_timeout_s: 3600
-  review_dispatch_timeout_s: 1800
+run_plan:
+  review_cycles: 8
+  ci_full_timeout_s: 1200
+  dev_dispatch_timeout_s: 3600   # a 46-file type migration needs the hour
+make_plan:
+  cycles: 8                      # the dev <-> review convergence loop
+  format_fixes: 3
+  dev_dispatch_timeout_s: 3600   # one markdown document, its own number
+ship_plan:
+  gh_review_max_wait_s: 1200     # the CI/bot watch's stall budget
+  final_phase_rounds: 16
 ```
 
-`reasona/config_file.py`'s `DEFAULT_LIMITS` is the full key list and
-each one's default. Any subset may be present; an absent key falls through
-project → global → default.
+**One section per command, not per half.** The three are different
+pipelines that share code, and a key name they share does not mean the same
+thing in each: `run_plan.dev_dispatch_timeout_s` bounds a code dev on a
+46-file migration, `make_plan`'s bounds a dev editing one markdown file,
+and `inconclusive_attempts` is a 4-dispatched-cycle budget in `run-plan`
+against a 3-attempt retry loop in `make-plan`. One number for two of those
+fits neither.
 
-**These are read live.** Every one of them is re-resolved at the judgment it
-bounds — each cycle, each poll, each dispatch — so editing `reasona.yaml`
-changes the very next decision of a run already in flight, not just the next
-launch. Raising `plan_cycles` on a `make-plan` that is converging but about
-to run out keeps it going; raising `gh_review_max_wait_s` rescues a watch
-already stalled against a slow CI queue.
+`reasona/config_file.py`'s `RUN_PLAN_DEFAULTS` / `MAKE_PLAN_DEFAULTS` /
+`SHIP_PLAN_DEFAULTS` are the full key lists and each one's default.
 
-That liveness is why these keys deliberately have **no** env-var layer, and
-why the two flags that overlap them (`make-plan --max-cycles`,
-`--gh-review-max-wait`) mean *pin*, not *default*: a flag is fixed for the
-life of the process, so passing one opts that run out of live tracking for
-the whole run. Omit the flag to track the config.
+Each key resolves through the same five layers every role model uses:
+
+```text
+--flag > REASONA_<COMMAND>_<KEY> > project .reasona/reasona.yaml
+       > global ~/.reasona/reasona.yaml > hardcoded default
+```
+
+The env layer is named after the command too, so the two spellings
+correspond exactly — `make_plan: cycles` is `REASONA_MAKE_PLAN_CYCLES`,
+`run_plan: review_cycles` is `REASONA_RUN_PLAN_REVIEW_CYCLES`. A value that
+is not a positive integer is an error naming the layer it came from, never
+a silent fall-through to the next one.
+
+**The two file layers are read live.** Every key is re-resolved at the
+judgment it bounds — each cycle, each poll, each dispatch — so editing
+`reasona.yaml` changes the very next decision of a run already in flight,
+not just the next launch. Raising `make_plan: cycles` on a run that is
+converging but about to run out keeps it going; raising
+`ship_plan: gh_review_max_wait_s` rescues a watch already stalled against a
+slow CI queue.
+
+A flag or env var cannot do that: both are fixed the moment the process
+starts. That is what they are for — pinning ONE run against a file the
+other runs are tracking. So `make-plan --max-cycles` and
+`--gh-review-max-wait` mean *pin*, not *default*; omit them to track the
+config.
 
 ## Open decisions
 
@@ -358,8 +382,8 @@ reasona make-plan docs/plans/<plan>.md --workdir <target-repo> \
   --final-audit claude:opus:high
 ```
 
-The convergence loop's cap comes from `dev-limits: plan_cycles` (see "Caps
-and timeouts" above) and is re-read every cycle, so it can be raised on a
+The convergence loop's cap comes from `make_plan: cycles` (see "Caps and
+timeouts" above) and is re-read every cycle, so it can be raised on a
 run already going. `--max-cycles N` pins it instead, for operators who want
 one run bounded regardless of what the config says.
 
@@ -436,7 +460,7 @@ reasona ship-plan docs/plans/<plan>.md --workdir <target-repo> --no-merge  # ope
 
 Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`
 opts out and stops at the open PR. The CI/bot-watch stall budget comes from
-`dev-limits: gh_review_max_wait_s` and is re-read on every poll, so it can
+`ship_plan: gh_review_max_wait_s` and is re-read on every poll, so it can
 be raised on a watch already stalled; `--gh-review-max-wait` pins it for the
 run instead, the same meaning `run-plan --gh-review-max-wait` has. `--dev` selects the model for
 the one role `ship-plan` ever dispatches: fixing a CI/bot finding

@@ -793,8 +793,8 @@ def run_role(
     # COPY of the top-level repo's (`worktree._sync_reasona_config()`),
     # same split every other live `dev-limits` read in this project makes.
     log_workdir = repo_workdir if repo_workdir is not None else workdir
-    dev_limits = config_file.resolve_dev_limits(
-        config_file.load_project(log_workdir), config_file.load_global(),
+    dev_limits = config_file.resolve_limits(
+        config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
     )
     dispatch = agent_dispatch.run_role(
         role=role,
@@ -2189,8 +2189,8 @@ def run_pr_cycle(
             # `dev-limits:` mid-run (raising a stage cap on a PR about to
             # hit it, say) must take effect on the very next cycle, not
             # only on a fresh process launch.
-            dev_limits = config_file.resolve_dev_limits(
-                config_file.load_project(log_workdir), config_file.load_global(),
+            dev_limits = config_file.resolve_limits(
+                config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
             )
             # Same reasoning, same place, for `dev-models:` -- `resolved`
             # stays the caller's one-time snapshot; `models` is this
@@ -2487,8 +2487,8 @@ def run_pr_cycle(
                 )
             # Re-resolved every cycle -- same reasoning as the review loop
             # above.
-            dev_limits = config_file.resolve_dev_limits(
-                config_file.load_project(log_workdir), config_file.load_global(),
+            dev_limits = config_file.resolve_limits(
+                config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
             )
             models = resolve_models_fn() if resolve_models_fn is not None else resolved
             # Re-derived every cycle -- same reasoning as the review loop

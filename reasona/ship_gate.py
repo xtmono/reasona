@@ -53,7 +53,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import acceptance, cycles_log
+from reasona import acceptance, config_file, cycles_log
 from reasona.plan_compile import acceptance_path
 
 
@@ -113,7 +113,13 @@ def _review_outcome(cycle_verdict: str | None) -> GateOutcome:
 def _acceptance_outcome(
     workdir: Path, stage_name: str, record: bool, log_workdir: Path, plan_name: str | None,
 ) -> GateOutcome:
-    criteria, declared = acceptance.load_criteria_file(acceptance_path(workdir, stage_name))
+    criteria, declared = acceptance.load_criteria_file(
+        acceptance_path(workdir, stage_name),
+        default_timeout_s=config_file.resolve_limit(
+            config_file.RUN_PLAN, "acceptance_timeout_s",
+            project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+        ),
+    )
     if not declared or not criteria:
         if record:
             cycles_log.record_acceptance(

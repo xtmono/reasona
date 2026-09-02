@@ -329,7 +329,7 @@ def _must_fix_text(n: int) -> str:
 def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, rust_dev_prompts):
     """The whole point of `config_file.resolve_dev_limits()` being called
     fresh at the top of every review cycle (`pr_cycle.py`'s loop), rather
-    than resolved once and cached: an operator editing `dev-limits:` in
+    than resolved once and cached: an operator editing `run_plan:` in
     `.reasona/reasona.yaml` partway through an in-progress run must change
     the very next cycle's decision, not require a process restart. Proven
     here by writing the config file DURING cycle 1's own review dispatch
@@ -347,7 +347,7 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
             # dispatch -- `pr_cycle.py` already captured cycle 1's own
             # `dev_limits` before this call started, so this can only be
             # observed starting cycle 2.
-            (reasona_dir / "reasona.yaml").write_text("dev-limits:\n  review_cycles: 2\n")
+            (reasona_dir / "reasona.yaml").write_text("run_plan:\n  review_cycles: 2\n")
             result = parse_text_contract(_must_fix_text(0))
         elif role == "backend":
             result = parse_text_contract(PASS_TEXT)  # dev-fix dispatches -- content unused
@@ -367,7 +367,7 @@ def test_dev_limits_edited_mid_run_take_effect_on_the_very_next_cycle(tmp_path, 
 
 def test_resolve_models_fn_edited_mid_run_takes_effect_on_the_very_next_cycle(tmp_path, rust_dev_prompts):
     """Mirrors `test_dev_limits_edited_mid_run_take_effect_...` above, for
-    `dev-models:` instead of `dev-limits:`. `resolve_models_fn`, when
+    `dev-models:` instead of `run_plan:`. `resolve_models_fn`, when
     given, is called fresh at the top of every review cycle -- captured
     BEFORE the dispatches that cycle makes, so a change made from inside
     cycle 1's own review dispatch can only be observed starting cycle 2.
@@ -1942,11 +1942,11 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
 
 
 def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):
-    """`pr_cycle.run_role()` resolves `dev-limits:` fresh every dispatch and
+    """`pr_cycle.run_role()` resolves `run_plan:` fresh every dispatch and
     passes it through to `agent_dispatch.run_role()` as `limits` -- read
     from `repo_workdir` (the top-level repo), never `workdir` (this unit's
     own worktree, whose `.reasona/reasona.yaml` is only a synced copy),
-    same split every other live `dev-limits` read in this project makes."""
+    same split every other live `run_plan` read in this project makes."""
     captured = {}
 
     def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False):
@@ -1963,7 +1963,7 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
     top_level_repo = tmp_path / "repo"
     (top_level_repo / ".reasona").mkdir(parents=True)
     (top_level_repo / ".reasona" / "reasona.yaml").write_text(
-        "dev-limits:\n  dev_dispatch_timeout_s: 9000\n"
+        "run_plan:\n  dev_dispatch_timeout_s: 9000\n"
     )
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")

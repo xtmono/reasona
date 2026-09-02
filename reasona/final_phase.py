@@ -365,8 +365,8 @@ def run_sync_cycle(
     while True:
         # Re-resolved every iteration -- same reasoning as `pr_cycle.py`'s
         # review/scan loops.
-        dev_limits = config_file.resolve_dev_limits(
-            config_file.load_project(log_workdir), config_file.load_global(),
+        dev_limits = config_file.resolve_limits(
+            config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         # Idempotent cleanup: aborts a merge left over from a prior
@@ -957,8 +957,8 @@ def run_final_audit(
         # review/scan loops -- also covers the `ci_fast_command` resolution
         # further below, which used to be the only fresh-per-cycle read
         # here.
-        dev_limits = config_file.resolve_dev_limits(
-            config_file.load_project(log_workdir), config_file.load_global(),
+        dev_limits = config_file.resolve_limits(
+            config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         # `final_audit` DOES refresh here, unlike every other role in this
@@ -1196,8 +1196,8 @@ def run_ship_cycle(
     while True:
         # Re-resolved every iteration -- same reasoning as the sync/audit
         # loops above.
-        dev_limits = config_file.resolve_dev_limits(
-            config_file.load_project(log_workdir), config_file.load_global(),
+        dev_limits = config_file.resolve_limits(
+            config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         console.report(stage_name, f"ship gate: evaluating acceptance criteria (attempt {cycle + 1})")
@@ -1334,8 +1334,8 @@ def run_final_phase(
         # fresh here too (a `for round_ in range(...)` cannot do that, the
         # range is fixed once at loop entry), so raising the round cap in
         # `reasona.yaml` mid-phase takes effect on the very next round.
-        final_phase_rounds = config_file.resolve_dev_limit(
-            "final_phase_rounds", config_file.load_project(log_workdir), config_file.load_global(),
+        final_phase_rounds = config_file.resolve_limit(
+            config_file.RUN_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
         # Refreshed once per ROUND (not deeper) -- `run_final_audit()`'s own
         # docstring covers why `final_audit` itself must stay pinned for
@@ -1644,8 +1644,8 @@ def run_final_stage(
         outer_round += 1
         # Re-resolved every round, same reasoning as `run_final_phase()`'s
         # own loop.
-        outer_rounds_cap = config_file.resolve_dev_limit(
-            "final_phase_rounds", config_file.load_project(log_workdir), config_file.load_global(),
+        outer_rounds_cap = config_file.resolve_limit(
+            config_file.RUN_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
         # Runs HERE -- after gh-pr/gh-review, not before -- so it
         # re-verifies whatever fix commits gh-review just made

@@ -690,8 +690,8 @@ def dispatch_unit_cycle0(
     # `workdir` here is already the top-level repo (see `repo_workdir=workdir`
     # just above) -- `.reasona/reasona.yaml` inside `worktree_path` is only a
     # synced COPY of it, not the source of truth.
-    dev_limits = config_file.resolve_dev_limits(
-        config_file.load_project(workdir), config_file.load_global(),
+    dev_limits = config_file.resolve_limits(
+        config_file.RUN_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
     )
     dispatch = agent_dispatch.run_role(
         role="backend", prompt=prompt, model=resolved_dev,
@@ -917,8 +917,8 @@ def _process_unit(
         cycle0_ci_command = {
             "source": ci_fast_command, "doc": ci_doc_command, "neither": None,
         }[cycle0_change_kind]
-        cycle0_ci_timeout = config_file.resolve_dev_limit(
-            "ci_fast_timeout_s", config_file.load_project(workdir), config_file.load_global(),
+        cycle0_ci_timeout = config_file.resolve_limit(
+            config_file.RUN_PLAN, "ci_fast_timeout_s", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
         )
         ci_ok, ci_tail = ci_gate.run_fast(
             unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,

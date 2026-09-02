@@ -2070,7 +2070,7 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
 def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path, monkeypatch):
     """target-repo plan 52 PR 1: this exact dispatch -- cycle-0's
     dev role -- ran the hardcoded 3600s out with the compile clean and
-    every test green, purely for lack of time. `dev-limits:
+    every test green, purely for lack of time. `run_plan:
     dev_dispatch_timeout_s` in the TOP-LEVEL repo's `reasona.yaml` (never
     the worktree's, same split the model-resolution test above pins) must
     reach the actual dispatch as `limits`."""
@@ -2078,7 +2078,7 @@ def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path,
 
     repo = tmp_path / "repo"
     (repo / ".reasona").mkdir(parents=True)
-    (repo / ".reasona" / "reasona.yaml").write_text("dev-limits:\n  dev_dispatch_timeout_s: 9000\n")
+    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  dev_dispatch_timeout_s: 9000\n")
     worktree = tmp_path / "worktree-with-no-reasona-dir"
     worktree.mkdir()
 

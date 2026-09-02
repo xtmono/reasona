@@ -442,10 +442,54 @@ def _session_index_for(label: str | None, role: str) -> int:
     return int(match.group(1))
 
 
+#: Where a `warm_unit_sessions()` target's warmup log lands, keyed by the
+#: session-store role (`ResolvedModel.role`) -- `(phase, kind, suffix)`.
+#: `bugbot`/`compliance` warm under their OWN phase, matching the real
+#: dispatch they warm ahead of (`run_pr_cycle()`'s scan stage); `recheck`
+#: shares `review`'s phase/kind and adds the `recheck` suffix that
+#: distinguishes it from a full review warmup -- the one place this
+#: repository's own naming makes a bounded recheck visibly different from
+#: a full review before either has dispatched anything.
+_WARMUP_NAMING: dict[str, tuple[str, str, tuple[str, ...]]] = {
+    "dev": ("main", "dev", ()),
+    "review": ("main", "review", ()),
+    "recheck": ("main", "review", ("recheck",)),
+    "bugbot": ("bugbot", "review", ()),
+    "compliance": ("compliance", "review", ()),
+    # Never reached by `warm_unit_sessions()` in production (`_warmup_
+    # targets()`'s own docstring: "`resolve_unit_session()` is never called
+    # for it anywhere in this project") -- `agent_dispatch.resolve_session()`
+    # exempts this role before `warm_fn`/this path's `log_path` are ever
+    # used. Present anyway so `resolve_unit_session()` stays computable for
+    # any caller that passes it, matching `plan.orchestrate`'s own mapping.
+    # This entry carries NO scope, so it can only ever produce
+    # `final-warmup-review1-log_<model>.log` -- never the `final-r<n>-
+    # warmup-...` the plan's field table gives a final-audit warmup. The
+    # real producer of that name is `final_phase._warm_audit_session()`,
+    # which passes `scope=f"r{round_num}"` itself; a future caller reaching
+    # THIS entry would get a name outside the table, so route it there
+    # instead of extending this map with a round it cannot know.
+    agent_dispatch.FINAL_AUDIT_ROLE: ("final", "review", ()),
+}
+
+
+def _warmup_log_path_for(rundir: Path, *, model: ResolvedModel, naming_index: int) -> Path:
+    """Where one warmup dispatch's log lands. `naming_index` is the FILE
+    NAME's index field -- the target's position in its fan-out, from 1 --
+    never the session index the store is keyed by; see
+    `resolve_unit_session()`'s own docstring for why the two differ."""
+    phase, kind, suffix = _WARMUP_NAMING[model.role]
+    return run_artifacts.warmup_log_path(
+        rundir, phase=phase, kind=kind, index=(naming_index if kind == "review" else None),
+        suffix=suffix, model=f"{model.adapter}:{model.model}:{model.effort}",
+    )
+
+
 def resolve_unit_session(
     *,
     model: ResolvedModel,
     index: int,
+    naming_index: int,
     workdir: Path,
     repo_workdir: Path,
     plan_name: str,
@@ -479,6 +523,21 @@ def resolve_unit_session(
     labels; a plain vs. escalated dev fix both resolve `role="dev"` (only
     the model STRING changes on escalation, never `ResolvedModel.role`), so
     an escalated fix correctly resumes the very session cycle-0 created.
+
+    `index` and `naming_index` are two DIFFERENT numbers for one fan-out
+    element and neither substitutes for the other. `index` is the SESSION
+    index -- `_session_index_for()`'s reading of the `reviewer`/
+    `reviewer_2`/`ocr_reviewer` identity label, where `ocr` counts against
+    its own separate counter -- and it is what the session store is keyed
+    by. `naming_index` is the FILE NAME's index field: the element's
+    position in the whole fan-out, from 1, counting `ocr` too, the same
+    number `_dispatch_reviewer_set()` names its real dispatches under
+    (docs/plans/03-run-log-naming.md's own PR 2 item). Feeding one number
+    to both jobs put a warmup log and a cycle log for two DIFFERENT models
+    under the same `review1` in one run directory; feeding the naming
+    number to the store instead is the older incident
+    `_number_reviewer_elements()`'s own docstring records. Roles that never
+    fan out (`dev`, `bugbot`, `compliance`) pass 1 for both.
     """
     dispatch_workdir = Path(workdir)
 
@@ -489,14 +548,14 @@ def resolve_unit_session(
     return resolve_session_fn(
         model=model, role=model.role, workdir=Path(repo_workdir),
         plan_name=plan_name, stage_name=stage_name,
-        log_path=run_artifacts.warmup_log_path(rundir, role=model.role, index=index),
+        log_path=_warmup_log_path_for(rundir, model=model, naming_index=naming_index),
         index=index, warm_fn=_warm_in_unit_worktree,
     )
 
 
 def _warmup_targets(
     resolved: dict[str, ResolvedModel], files: list[str] | None,
-) -> list[tuple[int, ResolvedModel]]:
+) -> list[tuple[int, int, ResolvedModel]]:
     """Every external role/index this unit should warm before cycle 0 --
     `dev`, each `review_all`/`recheck_all` element by its own index,
     `bugbot` (unless the unit is docs-only, matching `_is_docs_only()`'s own
@@ -520,29 +579,39 @@ def _warmup_targets(
     everything else) is the one and only call that ever resolves their
     session, so `new_session` lands on the dispatch that actually needs it.
 
-    Each `review_all`/`recheck_all` element's INDEX comes from
-    `_number_reviewer_elements()` -- the SAME numbering
-    `_dispatch_reviewer_set()` dispatches under -- via
-    `_session_index_for()`, never a bare positional `enumerate()`. A
-    positional count is wrong the moment `ocr` is mixed into the list: `ocr`
-    counts against its own separate counter at dispatch time
+    Each entry is `(naming_index, session_index, model)` -- two different
+    numbers for one fan-out element, both taken from the same
+    `_number_reviewer_elements()` pass so neither can drift from what
+    `_dispatch_reviewer_set()` does with it later.
+
+    The SESSION index comes from `_session_index_for()` reading the element's
+    identity label, never a bare positional `enumerate()`. A positional count
+    is wrong there the moment `ocr` is mixed into the list: `ocr` counts
+    against its own separate counter at dispatch time
     (`_dispatch_reviewer_set()`'s `ocr_idx`), so a list like
-    `[ocr, codex, opencode]` dispatches `codex` as index 1 and `opencode` as
-    index 2, not 2 and 3.
+    `[ocr, codex, opencode]` resolves `codex`'s session as index 1 and
+    `opencode`'s as index 2, not 2 and 3.
+
+    The NAMING index is that positional count -- `enumerate(..., start=1)`
+    over the whole fan-out, `ocr` included -- because that is what
+    `_dispatch_reviewer_set()` puts in a real dispatch's file name. `ocr`
+    itself is then dropped by the `warmup_required` filter below, so this
+    list holds positions 2 and 3 for the example above: the same `review2`
+    and `review3` those two models' own cycle logs will carry.
     """
-    targets: list[tuple[int, ResolvedModel]] = [(1, resolved["dev"])]
-    for role, label, m, _is_ocr in _number_reviewer_elements(
+    targets: list[tuple[int, int, ResolvedModel]] = [(1, 1, resolved["dev"])]
+    for position, (role, label, m, _is_ocr) in enumerate(_number_reviewer_elements(
         resolved.get("review_all") or [resolved["review"]],
-    ):
-        targets.append((_session_index_for(label, role), m))
-    for role, label, m, _is_ocr in _number_reviewer_elements(
+    ), start=1):
+        targets.append((position, _session_index_for(label, role), m))
+    for position, (role, label, m, _is_ocr) in enumerate(_number_reviewer_elements(
         resolved.get("recheck_all") or [resolved["recheck"]],
-    ):
-        targets.append((_session_index_for(label, role), m))
+    ), start=1):
+        targets.append((position, _session_index_for(label, role), m))
     if not _is_docs_only(files):
-        targets.append((1, resolved["bugbot"]))
-    targets.append((1, resolved["compliance"]))
-    return [(i, m) for i, m in targets if registry.get(m.adapter).warmup_required]
+        targets.append((1, 1, resolved["bugbot"]))
+    targets.append((1, 1, resolved["compliance"]))
+    return [t for t in targets if registry.get(t[2].adapter).warmup_required]
 
 
 def warm_unit_sessions(
@@ -581,10 +650,11 @@ def warm_unit_sessions(
     if not targets:
         return True, "ok"
 
-    def _warm_one(entry: tuple[int, ResolvedModel]):
-        index, model = entry
+    def _warm_one(entry: tuple[int, int, ResolvedModel]):
+        naming_index, index, model = entry
         return resolve_unit_session(
-            model=model, index=index, workdir=workdir, repo_workdir=repo_workdir,
+            model=model, index=index, naming_index=naming_index,
+            workdir=workdir, repo_workdir=repo_workdir,
             plan_name=plan_name, stage_name=stage_name, rundir=rundir,
             resolve_session_fn=resolve_session_fn,
         )
@@ -593,7 +663,7 @@ def warm_unit_sessions(
         entries = [(target, executor.submit(_warm_one, target)) for target in targets]
         wait_futures([fut for _, fut in entries])
 
-    for (index, model), fut in entries:
+    for (_naming_index, index, model), fut in entries:
         try:
             result = fut.result()
         except Exception as exc:  # noqa: BLE001 -- a warmup thread's own bug
@@ -622,6 +692,10 @@ def run_role(
     model: ResolvedModel,
     rundir: Path,
     cycle: int,
+    phase: str = "main",
+    name_scope: str | None = None,
+    index: int | None = None,
+    suffix: tuple[str, ...] = (),
     scope: str = "large",
     label: str | None = None,
     files: list[str] | None = None,
@@ -723,6 +797,18 @@ def run_role(
     exactly this reason (see that function's own docstring); omitting it
     here (the default) falls back to `file_key`, unchanged for every other
     caller.
+
+    `phase`/`name_scope`/`index`/`suffix` are the phase-first naming
+    scheme's own fields (docs/plans/03-run-log-naming.md), NAMING inputs
+    only -- `file_key` (`label or role`) stays the identity `cycles_log`,
+    `RoleRunResult.role` and the `DispatchTracker` streak key all use,
+    unaffected by any of them. `kind` is not one of these parameters: it
+    is derived from `role` via `role_preamble.role_kind()`, the same
+    dev-vs-review split the timeout/preamble selection already makes, so a
+    call site never has to spell it redundantly. `index` is required by
+    `DispatchDescriptor` whenever `kind == "review"` (every reviewer/
+    recheck/bugbot/compliance dispatch) and forbidden when `kind ==
+    "dev"` -- the field table's own rule.
     """
     del scope, title, files
     # ABSOLUTE, always. The agent runs inside a per-task git worktree, so a
@@ -734,7 +820,11 @@ def run_role(
     rundir = rundir.resolve()
     file_key = label or role
     group = run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(rundir=rundir, stem=f"{file_key}-c{cycle}"),
+        run_artifacts.DispatchDescriptor(
+            rundir=rundir, phase=phase, scope=name_scope, cycle=f"c{cycle}",
+            kind=role_preamble.role_kind(role), index=index, suffix=suffix,
+            model=f"{model.adapter}:{model.model}:{model.effort}",
+        ),
     )
     raw_output_path = group.out
     log_path = group.log
@@ -766,7 +856,14 @@ def run_role(
         pass
     elif plan_name and stage_name:
         resolution = resolve_unit_session(
-            model=model, index=session_index, workdir=workdir,
+            model=model, index=session_index,
+            # This dispatch's own naming index, the one its `(prompt, out,
+            # log)` group above already carries -- so a warmup this call
+            # does have to run lands beside them, not under some other
+            # element's number. `None` only on a `dev` kind, which never
+            # fans out and whose warmup name has no index field at all.
+            naming_index=index if index is not None else 1,
+            workdir=workdir,
             repo_workdir=repo_workdir if repo_workdir is not None else workdir,
             plan_name=plan_name, stage_name=stage_name, rundir=rundir,
             resolve_session_fn=resolve_session_fn,
@@ -1212,16 +1309,20 @@ def _number_reviewer_elements(
 
     The ONE place both `_dispatch_reviewer_set()` (real dispatch time) and
     `warm_unit_sessions()`'s own `_warmup_targets()` (the pre-cycle-0 warmup
-    batch) number a `review_all`/`recheck_all` fan-out -- extracted after an
-    `ocr`-mixed list (e.g. `[ocr, codex, opencode]`) was found to number
-    DIFFERENTLY under the two independent copies this used to be: a
-    positional `enumerate(..., start=1)` counts `ocr` too, so `codex` (the
-    second element) warmed under index 2 while dispatch time -- which skips
-    `ocr` in `review_idx`'s own count -- resolved it as index 1, handing
-    `opencode` (dispatched as index 2) the session `codex`'s warmup had
-    actually minted. One shared numbering makes that divergence structurally
-    unreachable rather than a fact both call sites have to keep in sync by
-    hand.
+    batch) assign a `review_all`/`recheck_all` fan-out its IDENTITY -- the
+    label, and through `_session_index_for()` the session index keyed off
+    it. That is all this numbering owns: a dispatch's FILE NAME index is a
+    separate positional count both call sites take by `enumerate()`ing this
+    function's own output (docs/plans/03-run-log-naming.md's PR 2 item).
+    Extracted after an `ocr`-mixed list (e.g. `[ocr, codex, opencode]`)
+    was found to number DIFFERENTLY under the two independent copies this
+    used to be: a positional `enumerate(..., start=1)` counts `ocr` too, so
+    `codex` (the second element) warmed under the SESSION index 2 while
+    dispatch time -- which skips `ocr` in `review_idx`'s own count --
+    resolved it as index 1, handing `opencode` (dispatched as index 2) the
+    session `codex`'s warmup had actually minted. One shared numbering makes
+    that divergence structurally unreachable rather than a fact both call
+    sites have to keep in sync by hand.
     """
     entries: list[tuple[str, str, ResolvedModel, bool]] = []
     review_idx = 0
@@ -1299,7 +1400,9 @@ def _dispatch_reviewer_set(
     this keeps that exactly unchanged rather than extending it. It still
     runs sequentially, after the whole fan-out has returned, in
     declaration order. Passes this element's own per-reviewer `label`
-    through as that call's `label` too -- two independently-resolved
+    through as that call's `label`, and this fan-out's own `name_suffix`
+    as its `parent_suffix`, so a recheck's correction names as a
+    recheck's -- two independently-resolved
     reviewers both dispatch under the bare `role="reviewer"`, so without
     the distinct label their correction dispatches would collide on both
     the raw-output/log file path (this function's own two reviewers, same
@@ -1326,12 +1429,26 @@ def _dispatch_reviewer_set(
     caller supplies one bound to its own `stage`/`cycle`.
     """
     entries = _number_reviewer_elements(models)
+    # The NAMING index -- this element's 1-based position in the whole
+    # fan-out, replacing `reviewer`/`reviewer_2`/`ocr_reviewer` as a naming
+    # input (docs/plans/03-run-log-naming.md's own PR 2 item). A DIFFERENT
+    # number from the per-role-type `label` above: `ocr_reviewer` counts
+    # against its own counter for IDENTITY (`_number_reviewer_elements()`'s
+    # own docstring), but for naming every element of one fan-out is just
+    # numbered in order.
+    positions = list(enumerate(entries, start=1))
+    # `recheck` is otherwise indistinguishable from a full review by name
+    # alone -- both dispatch under the same bare `role="reviewer"` at
+    # whatever cycle number they land on. See the plan's own cross-cutting
+    # note on why this suffix exists.
+    name_suffix = ("recheck",) if title_suffix == "recheck" else ()
 
-    def _dispatch_one(entry: tuple[str, str, ResolvedModel, bool]) -> RoleRunResult:
+    def _dispatch_one(position: int, entry: tuple[str, str, ResolvedModel, bool]) -> RoleRunResult:
         role, label, model, _is_ocr = entry
         return run_role_fn(
             workdir=workdir, role=role, label=label,
             title=f"{pr_title} -- {title_suffix} c{cycle}" + (f" [{label}]" if label != "reviewer" else ""),
+            phase="main", index=position, suffix=name_suffix,
             prompt=prompt, model=model, rundir=rundir, cycle=cycle,
         )
 
@@ -1341,10 +1458,10 @@ def _dispatch_reviewer_set(
         # only adds thread-creation overhead on the common single-reviewer
         # path.
         if entries:
-            dispatched.append((_dispatch_one(entries[0]), entries[0][2]))
+            dispatched.append((_dispatch_one(1, entries[0]), entries[0][2]))
     else:
         with ThreadPoolExecutor(max_workers=len(entries)) as executor:
-            futures = [executor.submit(_dispatch_one, entry) for entry in entries]
+            futures = [executor.submit(_dispatch_one, position, entry) for position, entry in positions]
             wait_futures(futures)  # the barrier -- nobody reads a result yet
         first_exc: BaseException | None = None
         for (_role, _label, model, _is_ocr), future in zip(entries, futures):
@@ -1366,13 +1483,16 @@ def _dispatch_reviewer_set(
     # `dispatched` has exactly one result per `entries`, in the same
     # declaration order -- safe to zip.
     correction_results: list[RoleRunResult] = []
-    for (_role, label, _entry_model, _is_ocr), (r, model) in zip(entries, dispatched):
+    for position, ((_role, label, _entry_model, _is_ocr), (r, model)) in enumerate(
+        zip(entries, dispatched), start=1,
+    ):
         if model.adapter != "ocr":
             correction_results.extend(_correct_incomplete_evidence(
                 workdir=workdir, pr_title=pr_title, role="reviewer",
                 findings=r.review_result.must_fix, model=model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                label=label, log_fn=log_fn,
+                label=label, log_fn=log_fn, phase="main", index=position,
+                parent_suffix=name_suffix,
             ))
     return dispatched, correction_results
 
@@ -1454,8 +1574,12 @@ def _correct_incomplete_evidence(
     rundir: Path,
     cycle: int,
     run_role_fn,
+    index: int,
     label: str | None = None,
     log_fn=None,
+    phase: str = "main",
+    name_scope: str | None = None,
+    parent_suffix: tuple[str, ...] = (),
 ) -> list[RoleRunResult]:
     """worker.md -> *Incomplete evidence*: once per MUST_FIX finding missing
     contract/scenario/fix, re-query before this cycle's findings ever reach
@@ -1498,6 +1622,25 @@ def _correct_incomplete_evidence(
     Omitted (every caller before this), these dispatches are simply never
     recorded to `cycles_log` -- a real, pre-existing gap: only `role_
     results` (the in-memory list feeding the final report) ever saw them.
+
+    `index` is the parent reviewer's own NAMING index (its 1-based
+    position in the fan-out, `_dispatch_reviewer_set()`'s own numbering) --
+    always 1 for `bugbot`/`compliance`, which never fan out. `idx`, this
+    loop's own per-finding counter below, is a DIFFERENT number: it feeds
+    the `evidence_correction<n>` suffix, so two corrections for the SAME
+    reviewer in the SAME cycle land on two distinct prompt/out/log groups
+    rather than overwriting each other.
+
+    `parent_suffix` carries whatever naming suffix the reviewer being
+    corrected dispatched under, so a correction raised during a BOUNDED
+    recheck reads as `main-c3-review1-recheck-evidence_correction1-...`
+    beside its own `main-c3-review1-recheck-out_...` instead of dropping
+    the `recheck` and looking like a full review's correction. Nothing
+    collided without it -- a bounded cycle's number is always strictly
+    greater than the full cycle it followed -- so this is legibility.
+    `build_group()` concatenates the pair in `SUFFIX_ORDER` (`recheck`
+    ahead of `evidence_correction<n>`), so no call site spells a compound
+    suffix by hand. Empty for `bugbot`/`compliance`, which carry none.
     """
     label_prefix = label or role
     dispatches: list[RoleRunResult] = []
@@ -1509,6 +1652,8 @@ def _correct_incomplete_evidence(
         result = run_role_fn(
             workdir=workdir, role=role, label=f"{label_prefix}-evidence-correction-{idx}",
             title=f"{pr_title} -- evidence correction c{cycle} [{idx}]",
+            phase=phase, name_scope=name_scope, index=index,
+            suffix=(*parent_suffix, f"evidence_correction{idx}"),
             prompt=_build_evidence_correction_prompt(finding),
             model=model, rundir=rundir, cycle=cycle,
         )
@@ -1630,6 +1775,8 @@ def _run_dev_fix(
     recurring_keys: set[str] | None = None,
     advisory: list[Finding] | None = None,
     label_suffix: str | None = None,
+    phase: str = "main",
+    name_scope: str | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1687,12 +1834,18 @@ def _run_dev_fix(
     bare `"backend"`/`"backend-escalated"`. Every caller of this function
     restarts ITS OWN `cycle` counter at 1 (review/scan loops, and --
     `final_phase.py` -- sync's conflict-fix, `final_audit`'s own fix loop,
-    and `ship_gate`'s fix loop, each independently), so two callers'
-    `cycle=1` fixes land on the exact same `backend-c1.log` path and
-    silently overwrite each other without this. Omitted (the review/scan
-    loops, unchanged), this is the bare label exactly as before -- the
-    escalated/non-escalated split it protects (see above) stays intact
-    either way, since the suffix is appended to BOTH forms identically.
+    and `ship_gate`'s fix loop, each independently), so without a distinct
+    label two callers' `cycle=1` fixes would share one `cycles_log` role
+    and one `DispatchTracker` streak key -- an empty dispatch from one
+    caller's model and an empty dispatch from a completely different
+    caller's model could then add up to a false `MODEL_UNAVAILABLE`,
+    misattributed to whichever ran second. `phase`/`name_scope` (below)
+    are the SEPARATE naming fields that keep each caller's own file names
+    apart; `label_suffix` is what keeps their IDENTITY apart. Omitted (the
+    review/scan loops, unchanged), this is the bare label exactly as
+    before -- the escalated/non-escalated split it protects (see above)
+    stays intact either way, since the suffix is appended to BOTH forms
+    identically.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
@@ -1701,6 +1854,11 @@ def _run_dev_fix(
     label = "backend" if escalated_model is None else "backend-escalated"
     if label_suffix:
         label = f"{label}-{label_suffix}"
+    # `suffix` is the NAMING escalation marker -- the identity label above
+    # already carries "escalated" for `cycles_log`/the tracker streak; this
+    # is what makes it visible in the file name too (`escalate-suffix-
+    # position`, decided (i): the suffix slot, same as `sync`/`conflict`).
+    name_suffix = ("escalate",) if escalated_model is not None else ()
     # The prompt hint shows ci_fast_command (the common "source" case) --
     # which command actually applies depends on this dispatch's own diff,
     # not knowable until after it commits (below), so there is no better
@@ -1709,6 +1867,7 @@ def _run_dev_fix(
         workdir=workdir, role="backend",
         label=label,
         title=f"{pr_title} -- fix c{cycle}",
+        phase=phase, name_scope=name_scope, suffix=name_suffix,
         prompt=_build_fix_prompt(
             pr_title, findings, ci_command=ci_fast_command,
             prior_context=prior_location_context(list(findings), prior_must_fix or []),
@@ -2008,12 +2167,14 @@ def run_pr_cycle(
 
         def run_role_fn(
             *, workdir, role, title, prompt, model, rundir, cycle,
+            phase="main", name_scope=None, index=None, suffix=(),
             scope="large", label=None, files=None,
         ):
             key = label or role
             return run_role(
                 workdir=workdir, role=role, title=title, prompt=prompt, model=model,
                 rundir=rundir, cycle=cycle, scope=scope, label=label, files=files,
+                phase=phase, name_scope=name_scope, index=index, suffix=suffix,
                 tracker=_tracker,
                 tracker_key=f"{key}:{model.adapter}:{model.model}:{model.effort}",
                 plan_name=plan_name, stage_name=stage_name, repo_workdir=log_workdir,
@@ -2560,10 +2721,12 @@ def run_pr_cycle(
                 else:
                     bugbot_result = run_role_fn(
                         workdir=workdir, role="bugbot", title=f"{pr_title} -- bugbot c{cycle}",
+                        phase="bugbot", index=1,
                         prompt=bugbot_prompt + scope_suffix, model=models["bugbot"], rundir=rundir, cycle=cycle,
                         )
                 compliance_result = run_role_fn(
                     workdir=workdir, role="compliance", title=f"{pr_title} -- compliance c{cycle}",
+                    phase="compliance", index=1,
                     prompt=compliance_prompt + scope_suffix, model=models["compliance"], rundir=rundir, cycle=cycle,
                     )
                 # worker.md scopes the *Incomplete evidence* re-query to
@@ -2583,12 +2746,14 @@ def run_pr_cycle(
                     findings=bugbot_result.review_result.must_fix, model=models["bugbot"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                     log_fn=lambda r, m: _log("scan", cycle, r, m),
+                    phase="bugbot", index=1,
                 )
                 compliance_corrections = _correct_incomplete_evidence(
                     workdir=workdir, pr_title=pr_title, role="compliance",
                     findings=compliance_result.review_result.must_fix, model=models["compliance"],
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                     log_fn=lambda r, m: _log("scan", cycle, r, m),
+                    phase="compliance", index=1,
                 )
             finally:
                 guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -2668,6 +2833,17 @@ def run_pr_cycle(
                 files=files, prior_must_fix=scan_prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
+                # One phase for the whole scan stage's fix, both cases. The
+                # findings driving it are already merged across bugbot and
+                # compliance, and the `phase` vocabulary
+                # (`run_artifacts.PHASES`) has no scan-wide value to name that
+                # union -- so the fix files under `bugbot` even in a docs-only
+                # unit, where bugbot never dispatched and compliance alone
+                # produced every finding. Names stay distinct either way
+                # (`compliance-c1-review1-*` beside `bugbot-c1-dev-*`); what is
+                # lost is only the hint of which scanner found what, which the
+                # findings themselves carry.
+                phase="bugbot",
             )
             # Scan's own prior list, never review's: the two stages run
             # independent loops over different reviewer sets, so a review

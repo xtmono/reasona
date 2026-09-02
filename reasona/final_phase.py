@@ -263,10 +263,12 @@ def _build_conflict_fix_prompt(base: str, conflicted_files: list[str]) -> str:
 def _run_conflict_fix(
     *, workdir: Path, pr_title: str, base: str, conflicted_files: list[str],
     dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
+    phase: str, name_scope: str | None,
 ) -> RoleRunResult:
     return run_role_fn(
         workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- resolve merge conflict c{cycle}",
+        phase=phase, name_scope=name_scope, suffix=("sync", "conflict"),
         prompt=_build_conflict_fix_prompt(base, conflicted_files),
         model=dev_model, rundir=rundir, cycle=cycle, files=conflicted_files,
     )
@@ -290,10 +292,12 @@ def _build_sync_ci_fix_prompt(ci_tail: str) -> str:
 def _run_sync_ci_fix(
     *, workdir: Path, pr_title: str, ci_tail: str,
     dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
+    phase: str, name_scope: str | None,
 ) -> RoleRunResult:
     return run_role_fn(
         workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- fix sync CI failure c{cycle}",
+        phase=phase, name_scope=name_scope, suffix=("sync", "ci"),
         prompt=_build_sync_ci_fix_prompt(ci_tail),
         model=dev_model, rundir=rundir, cycle=cycle,
     )
@@ -313,8 +317,17 @@ def run_sync_cycle(
     plan_name: str | None = None,
     label: str = "sync",
     stage_name: str | None = None,
+    round_num: int | None = None,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
+
+    `round_num`, when given, is this call's own round in `run_final_phase()`'s
+    round loop -- its conflict-fix/CI-fix dispatches then name under
+    `phase="final"`, `name_scope=f"r{round_num}"`. Omitted (`None`, the
+    pre-ship sync in `run_final_stage()`), they name under
+    `phase="final-preship"` instead, which has no round of its own (the
+    plan's own field table: `final-preship` runs after the last round has
+    finished).
 
     `stage_name`, when given, is threaded into `cycles_log.record_dispatch()`
     for this call's own conflict-fix/CI-fix dispatches -- omitted (`None`),
@@ -358,6 +371,9 @@ def run_sync_cycle(
     `docs/ARCHITECTURE.md` §3.14.4).
     """
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
+    naming_phase, naming_scope = (
+        ("final", f"r{round_num}") if round_num is not None else ("final-preship", None)
+    )
     dispatches: list[RoleRunResult] = []
     changed = False
     substantive = False
@@ -411,7 +427,7 @@ def run_sync_cycle(
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-            label=f"{label}-conflict",
+            label=f"{label}-conflict", phase=naming_phase, name_scope=naming_scope,
         )
         dispatches.append(fix_result)
         if stage_name:
@@ -462,7 +478,7 @@ def run_sync_cycle(
             ci_fix_result = _run_sync_ci_fix(
                 workdir=workdir, pr_title=pr_title, ci_tail=ci_tail,
                 dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                label=f"{label}-ci",
+                label=f"{label}-ci", phase=naming_phase, name_scope=naming_scope,
             )
             dispatches.append(ci_fix_result)
             if stage_name:
@@ -668,7 +684,7 @@ def _is_merge_race_failure(reason: str) -> bool:
 
 # --- final audit ------------------------------------------------------------
 
-def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path) -> str:
+def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, round_num: int) -> str:
     """One session id for the whole audit, or `""` to run session-less.
 
     The audit's independence is a per-UNIT property, not a per-CYCLE one:
@@ -702,7 +718,10 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path) ->
     try:
         outcome = warmup.warm(
             model=model, workdir=Path(workdir),
-            log_path=run_artifacts.warmup_log_path(rundir, role="final_audit"),
+            log_path=run_artifacts.warmup_log_path(
+                rundir, phase="final", scope=f"r{round_num}", kind="review", index=1,
+                model=f"{model.adapter}:{model.model}:{model.effort}",
+            ),
         )
     except (warmup.WarmupNotSupportedError, OSError):
         return ""
@@ -927,7 +946,7 @@ def run_final_audit(
     # otherwise reopen.
     audit_model = resolved["final_audit"]
     audit_session_id = _warm_audit_session(
-        model=audit_model, workdir=workdir, rundir=rundir,
+        model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num,
     )
 
     dispatches: list[RoleRunResult] = []
@@ -976,7 +995,9 @@ def run_final_audit(
         is_new_session_this_cycle = cycle == 1
         if new_model != audit_model:
             audit_model = new_model
-            audit_session_id = _warm_audit_session(model=audit_model, workdir=workdir, rundir=rundir)
+            audit_session_id = _warm_audit_session(
+                model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num,
+            )
             is_new_session_this_cycle = True
         cycle_prompt = _audit_cycle_prompt(
             prompt, cycle=cycle, prev_must=prev_must,
@@ -989,6 +1010,7 @@ def run_final_audit(
             result = run_role_fn(
                 workdir=workdir, role="compliance", label=f"final-audit-r{round_num}",
                 title=f"{pr_title} -- final audit c{cycle}",
+                phase="final", name_scope=f"r{round_num}", index=1,
                 prompt=cycle_prompt, model=audit_model, rundir=rundir, cycle=cycle,
                 session_id=audit_session_id, new_session=is_new_session_this_cycle,
                 )
@@ -1107,6 +1129,7 @@ def run_final_audit(
             recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
             advisory=result.review_result.advisory,
             label_suffix=f"final-r{round_num}",
+            phase="final", name_scope=f"r{round_num}",
         )
         dispatches.append(fix)
         cycles_log.record_dispatch(
@@ -1137,11 +1160,12 @@ def _build_ship_fix_prompt(decision: ShipDecision) -> str:
 
 def _run_ship_fix(
     *, workdir: Path, pr_title: str, decision: ShipDecision,
-    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
+    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str, round_num: int,
 ) -> RoleRunResult:
     return run_role_fn(
         workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- ship gate fix c{cycle}",
+        phase="final", name_scope=f"r{round_num}", suffix=("ship_fix",),
         prompt=_build_ship_fix_prompt(decision), model=dev_model, rundir=rundir, cycle=cycle,
         )
 
@@ -1228,7 +1252,7 @@ def run_ship_cycle(
         ship_fix_result = _run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-            label=f"ship-fix-r{round_num}",
+            label=f"ship-fix-r{round_num}", round_num=round_num,
         )
         dispatches.append(ship_fix_result)
         cycles_log.record_dispatch(
@@ -1346,7 +1370,7 @@ def run_final_phase(
         sync_status, sync_reason, sync_dispatches, sync_changed, sync_substantive = run_sync_cycle(
             workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=models, rundir=rundir,
             budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-            plan_name=plan_name, label=f"sync-r{round_}", stage_name=stage_name,
+            plan_name=plan_name, label=f"sync-r{round_}", stage_name=stage_name, round_num=round_,
         )
         dispatches.extend(sync_dispatches)
         if sync_status == "stopped":

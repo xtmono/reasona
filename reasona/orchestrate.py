@@ -676,12 +676,16 @@ def dispatch_unit_cycle0(
     log_dir = ledger.unit_dir(workdir, plan_name, stage_name)
     log_dir.mkdir(parents=True, exist_ok=True)
     cycle0_group = run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(rundir=log_dir, stem="cycle0"),
+        run_artifacts.DispatchDescriptor(
+            rundir=log_dir, phase="main", cycle="c0", kind="dev",
+            model=f"{resolved_dev.adapter}:{resolved_dev.model}:{resolved_dev.effort}",
+        ),
     )
     cycle0_group.prompt.write_text(prompt, encoding="utf-8")
 
     resolution = resolve_unit_session(
-        model=resolved_dev, index=1, workdir=worktree_path, repo_workdir=workdir,
+        model=resolved_dev, index=1, naming_index=1,
+        workdir=worktree_path, repo_workdir=workdir,
         plan_name=plan_name, stage_name=stage_name, rundir=log_dir,
     )
     if isinstance(resolution, warmup.WarmupOutcome):
@@ -707,8 +711,8 @@ def dispatch_unit_cycle0(
     # COMPLETE/ERROR outcome, the same filler shape a dev-fix's own
     # `cycles_log` row uses elsewhere in this pipeline. Was never recorded
     # to `cycles_log` at all before this: a real, pre-existing gap -- the
-    # unit's own FIRST dispatch, with only its raw `cycle0.log` file to
-    # show for it.
+    # unit's own FIRST dispatch, with only its raw `main-c0-dev-log_<model>.log`
+    # file to show for it.
     cycles_log.record_dispatch(
         workdir=worktree_path, log_workdir=workdir, plan_name=plan_name, stage_name=stage_name,
         stage="cycle0", cycle=0,

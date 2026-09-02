@@ -157,7 +157,7 @@ reasona/
   squash.py                        squash message builder + guard
   ledger.py                         per-plan, per-unit resume state
   session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
-  run_artifacts.py                frees a dispatch's file names by rotating the previous occupant to .prev<N>
+  run_artifacts.py                names a dispatch's (prompt, out, log) files (see "Run-log naming" below) and frees them by rotating the previous occupant to .prev<N>
   plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
@@ -165,6 +165,37 @@ reasona/
     reference/                        packaged plan-format.md + prompts/rust-plan/*.md
 tests/                      pytest, ~800 cases (tests/plan/ mirrors reasona/plan/)
 ```
+
+## Run-log naming
+
+Every dispatch under `<repo>/.reasona/log/dev/<plan>/<stage>/` (`run-plan`) or
+`<repo>/.reasona/log/plan/<plan>/logs/` (`make-plan`) names its prompt, its answer, and its raw
+process log the same way:
+
+```
+<phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-<artifact>_<model><ext>
+```
+
+| field | values |
+| --- | --- |
+| `phase` | `main` · `bugbot` · `compliance` · `pr` · `gh` · `final` · `final-preship` · `ship` |
+| `scope` | `r<round>` in `final` · `w<pass>` in `ship` · absent in every other phase |
+| `cycle` | `c<N>`, this dispatch's own cycle number (`c0` is real) — or the literal `warmup` |
+| `kind` | `dev` · `review` |
+| `index` | the reviewer's position in the fan-out, from 1 — present on `review`, absent on `dev` |
+| `suffix` | zero or more of, in this order: `consolidate` · `escalate` · `sync` · `conflict` · `ci` · `ship_fix` · `recheck` · `evidence_correction<n>` |
+| `artifact` | `prompt` · `out` · `log` |
+| `model` | the resolved `agent:model:effort`, with `/` and `:` replaced by `_` |
+| `ext` | `.log` for `log`; `.txt` for `prompt` and `out` |
+
+Examples: a plain review-cycle fix is `main-c1-dev-out_claude_sonnet_high.txt`; the second reviewer in a
+cycle is `main-c1-review2-out_claude_opus_high.txt`; a final-phase round 1 sync's CI fix is
+`final-r1-c1-dev-sync-ci-log_claude_sonnet_high.log`; a ship-plan doc fix on watch pass 2 is
+`ship-w2-c1-dev-out_claude_sonnet_high.txt`.
+
+`reasona/run_artifacts.py`'s `DispatchDescriptor`/`build_group()` is the one place this grammar is
+implemented — every call site supplies the fields above and never spells a file name by hand. See
+`docs/ARCHITECTURE.md` §3.93 for the full design rationale.
 
 ## Model spec grammar
 

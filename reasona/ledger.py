@@ -23,22 +23,26 @@ the same value `cli.py` already uses for `plan_name=` when compiling)
 makes every path plan-scoped, and namespacing by `stage_name` under that
 keeps every PR unit's own ledger/runs separate within a plan -- both
 levels double as a natural place to go look at what actually happened
-later (`.reasona/log/dev/<plan>/<pr-N>/*.raw.txt` is a real, browsable
+later (`.reasona/log/dev/<plan>/<pr-N>/*-out_*.txt` is a real, browsable
 per-unit history sitting right next to that unit's own ledger, not a
 shared bucket a second plan can stomp on).
 
 **Two kinds of state, both under the same directory:**
 
-    <stage>/ledger.json               whether THIS unit's cycle-0 has been
-                                       dispatched, review/scan cycle-level
-                                       checkpoint, the PR unit's terminal
-                                       outcome, and a PR-url/issue-number hint
-                                       (see below)
-    <stage>/<role>-c<cycle>.raw.txt   raw per-role output (same file shape
-                                       `pr_cycle.run_role()` always wrote,
-                                       just under the new path, alongside
-                                       ledger.json rather than a separate
-                                       runs/ subdirectory)
+    <stage>/ledger.json                     whether THIS unit's cycle-0 has
+                                             been dispatched, review/scan
+                                             cycle-level checkpoint, the PR
+                                             unit's terminal outcome, and a
+                                             PR-url/issue-number hint (below)
+    <stage>/<phase>...-out_<model>.txt      raw per-role output (same file
+                                             `pr_cycle.run_role()` always
+                                             wrote, named under the
+                                             phase-first scheme --
+                                             `run_artifacts.build_group()`,
+                                             docs/ARCHITECTURE.md §3.93 --
+                                             alongside ledger.json rather
+                                             than a separate runs/
+                                             subdirectory)
 
 **Cycle-0 is dispatched per unit, not once for the whole plan.** Each PR
 unit gets its own git worktree (`reasona.worktree`) and its cycle-0
@@ -96,10 +100,11 @@ def run_dir(workdir: str | Path, plan_name: str) -> Path:
 
 def unit_dir(workdir: str | Path, plan_name: str, stage_name: str) -> Path:
     """`<workdir>/.reasona/log/dev/<plan_name>/<stage_name>/` -- also where
-    `pr_cycle.run_role()` writes each cycle's raw per-role output
-    (`<role>-c<cycle>.raw.txt`) directly, alongside this unit's `ledger.json`;
-    no further nesting, so `ls` on one PR unit's directory already shows
-    everything that happened in it."""
+    `pr_cycle.run_role()` writes each cycle's raw per-role output, named
+    under the phase-first scheme (`run_artifacts.build_group()`,
+    docs/ARCHITECTURE.md §3.93), directly alongside this unit's
+    `ledger.json`; no further nesting, so `ls` on one PR unit's directory
+    already shows everything that happened in it."""
     return run_dir(workdir, plan_name) / stage_name
 
 

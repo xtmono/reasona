@@ -112,6 +112,17 @@ DEV_SESSION_ROLE = "dev"
 #: match `session_store`'s own tests and PR 3's key convention.
 REVIEW_SESSION_ROLE = "review"
 
+#: Where a `dispatch_role()` warmup's log lands, keyed by `session_role` --
+#: `(phase, kind, scope)`. `make-plan`'s `final` phase has no round
+#: coordinate of its own (docs/plans/03-run-log-naming.md's own note: "one
+#: audit per pass, and one fix after it -- so its pass number IS its
+#: cycle"), so its warmup carries no `scope` either.
+_WARMUP_NAMING: dict[str, tuple[str, str, str | None]] = {
+    DEV_SESSION_ROLE: ("main", "dev", None),
+    REVIEW_SESSION_ROLE: ("main", "review", None),
+    agent_dispatch.FINAL_AUDIT_ROLE: ("final", "review", None),
+}
+
 
 def _limit(paths: "RunPaths", name: str) -> int:
     """One `make_plan:` key, resolved fresh against the TARGET repo this run
@@ -565,7 +576,12 @@ def dispatch_role(
     session_id = ""
     new_session = False
     if session_role:
-        warmup_log = run_artifacts.warmup_log_path(paths.logdir, role=session_role, index=session_index)
+        phase, kind, name_scope = _WARMUP_NAMING[session_role]
+        warmup_log = run_artifacts.warmup_log_path(
+            paths.logdir, phase=phase, scope=name_scope, kind=kind,
+            index=(session_index if kind == "review" else None),
+            model=f"{model.adapter}:{model.model}:{model.effort}",
+        )
         resolution = agent_dispatch.resolve_session(
             model=model, role=session_role, workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
@@ -856,13 +872,12 @@ def _commit_worktree(paths: RunPaths, message: str) -> None:
 
 
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
-    # `out_stem="consolidate"`: this dispatch's own result path has never
-    # carried the cycle number its log/prompt do -- `consolidate()` always
-    # dispatches at cycle 0, and its own RESULT-FAIL retry below
-    # deliberately reuses ONE result path across both attempts.
+    # `consolidate()` always dispatches at cycle 0, and its own RESULT-FAIL
+    # retry below deliberately reuses this ONE group across both attempts.
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
-            rundir=paths.logdir, stem="consolidate-c0", out_stem="consolidate", out_suffix=".result.txt",
+            rundir=paths.logdir, phase="main", cycle="c0", kind="dev", suffix=("consolidate",),
+            model=f"{dev_model.adapter}:{dev_model.model}:{dev_model.effort}",
         ),
     )
     prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir)
@@ -881,9 +896,27 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
 def dev_fix(
     *, paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding],
     from_final_review: bool = False, non_blocking: list[str] | None = None,
+    pass_number: int | None = None,
 ) -> DevResult:
+    # A fix `from_final_review` carries its OWN pass's number, not the
+    # run-wide `cycle` this function is called with -- docs/plans/
+    # 03-run-log-naming.md's own cross-cutting note: "the fix a pass
+    # dispatches carries that pass number ... so an audit and the fix it
+    # drove sit adjacent in a listing." `final_review()` writes
+    # `final-c{pass_number}-review1-...`; this makes its own fix
+    # `final-c{pass_number}-dev-...` right beside it.
+    if from_final_review and pass_number is None:
+        # Without this, a caller that forgets `pass_number` would silently
+        # reach `DispatchDescriptor(cycle="cNone", ...)` -- a syntactically
+        # valid, non-empty `cycle` the descriptor's own empty-cycle guard
+        # cannot see, since it never inspects `cycle`'s CONTENT.
+        raise ValueError("dev_fix(from_final_review=True) requires pass_number")
+    phase, naming_cycle = ("final", pass_number) if from_final_review else ("main", cycle)
     group = run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(rundir=paths.logdir, stem=f"dev-c{cycle}", out_suffix=".result.txt"),
+        run_artifacts.DispatchDescriptor(
+            rundir=paths.logdir, phase=phase, cycle=f"c{naming_cycle}", kind="dev",
+            model=f"{dev_model.adapter}:{dev_model.model}:{dev_model.effort}",
+        ),
     )
     prompt = roles.dev_fix_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
@@ -962,7 +995,10 @@ def review_all(
         p = prior[i] if i < len(prior) else None
         prior_result = ReviewResult(verdict=p["verdict"], blocking=p["blocking"]) if p else None
         group = run_artifacts.build_group(
-            run_artifacts.DispatchDescriptor(rundir=paths.logdir, stem=f"review-{i}-c{cycle}", out_suffix=".result.txt"),
+            run_artifacts.DispatchDescriptor(
+                rundir=paths.logdir, phase="main", cycle=f"c{cycle}", kind="review", index=i + 1,
+                model=f"{model.adapter}:{model.model}:{model.effort}",
+            ),
         )
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
@@ -1101,16 +1137,16 @@ def review_all(
 
 
 def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: int, prior: ReviewResult | None, dev_changes: str | None) -> tuple[ReviewResult, list[str]]:
-    # `out_stem`: the log/prompt stem built right here is `final-c<n>`,
-    # the bare cycle number -- this dispatch's result path has always
-    # counted by PASS number (`final-p<n>`) instead, so the two diverge in
-    # this one descriptor the same way `consolidate()`'s own result path
-    # diverges from its log/prompt. `dispatch_role()` below receives the
+    # make-plan's `final` phase has no round coordinate of its own -- one
+    # audit per pass, and one fix after it -- so the pass number IS this
+    # dispatch's cycle (docs/plans/03-run-log-naming.md's own note). No
+    # more `out_stem` divergence: the answer, the log and the prompt all
+    # share this ONE cycle number now. `dispatch_role()` below receives the
     # finished group and names nothing itself.
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
-            rundir=paths.logdir, stem=f"final-c{pass_number}",
-            out_stem=f"final-p{pass_number}", out_suffix=".result.txt",
+            rundir=paths.logdir, phase="final", cycle=f"c{pass_number}", kind="review", index=1,
+            model=f"{final_model.adapter}:{final_model.model}:{final_model.effort}",
         ),
     )
     prompt = roles.final_review_prompt(
@@ -1278,7 +1314,10 @@ def _record_non_blocking_closed(paths: RunPaths, sink: list[str], non_blocking_c
     _save_nb_closed_log(paths, sink)
 
 
-def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int) -> dict:
+def _drive_format_gate(
+    paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int,
+    from_final_review: bool = False, pass_number: int | None = None,
+) -> dict:
     """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
     `make_plan.format_fixes`) -- and, within EACH attempt, retry a
     dev RESULT FAIL once
@@ -1287,14 +1326,26 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
     format-only fixes included). Raises `AbortRun` directly rather than
     returning a boolean -- both failure modes (dev can't apply a fix; the
     gate still fails after `max_attempts`) are hard blockers with no
-    further recovery inside this function."""
+    further recovery inside this function.
+
+    `from_final_review`/`pass_number` pass straight through to `dev_fix()`
+    so a format fix dispatched from the final pass names under that pass's
+    own `final-c{pass_number}-dev-...`, right beside the audit that drove
+    it -- the same rule `_dev_fix_and_gate()`'s own primary fix already
+    follows, rather than falling back to `dev_fix()`'s `"main"` default."""
     report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
     attempts = 0
     while report["verdict"] != "PASS" and attempts < max_attempts:
         blocking = [Finding(ref=None, desc=v) for v in report.get("violations", [])]
-        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking)
+        dr = dev_fix(
+            paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking,
+            from_final_review=from_final_review, pass_number=pass_number,
+        )
         if dr.result != "PASS":
-            dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking)
+            dr = dev_fix(
+                paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking,
+                from_final_review=from_final_review, pass_number=pass_number,
+            )
             if dr.result != "PASS":
                 raise AbortRun(f"dev could not apply the format-only fix (CHANGES: {dr.changes})")
         report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
@@ -1310,13 +1361,17 @@ def _drive_format_gate(paths: RunPaths, dev_model: ResolvedModel, cycle: int, *,
 def _dev_fix_and_gate(
     paths: RunPaths, dev_model: ResolvedModel, cycle: int, blocking: list[Finding], *,
     from_final_review: bool = False, non_blocking: list[str] | None = None,
+    pass_number: int | None = None,
 ) -> DevResult:
-    dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
+    dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking, pass_number=pass_number)
     if dr.result != "PASS":
-        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking)
+        dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking, pass_number=pass_number)
         if dr.result != "PASS":
             raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, cycle, max_attempts=_limit(paths, "format_fixes"))
+    _drive_format_gate(
+        paths, dev_model, cycle, max_attempts=_limit(paths, "format_fixes"),
+        from_final_review=from_final_review, pass_number=pass_number,
+    )
     return dr
 
 
@@ -1629,7 +1684,10 @@ def run(
 
                 blocking_with_advisories = blocking + _advisory_findings(paths)
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (final-audit pass {st.final_pass})...")
-                dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, from_final_review=True)
+                dr = _dev_fix_and_gate(
+                    paths, dev_model, st.cycle, blocking_with_advisories,
+                    from_final_review=True, pass_number=st.final_pass,
+                )
                 _record_escalations(st, dr.escalated)
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes

@@ -20,12 +20,14 @@ from reasona.pr_cycle import (
     _recurrence_from_progress,
     _run_dev_fix,
     _session_index_for,
+    _warmup_log_path_for,
     _warmup_targets,
     resolve_unit_session,
     run_pr_cycle,
     run_role,
     warm_unit_sessions,
 )
+from tests.conftest import write_result_log
 
 _RESOLVED = {
     "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
@@ -224,6 +226,49 @@ def test_review_and_scan_cycles_report_progress_via_console(tmp_path, rust_dev_p
     assert any("scan: dispatching cycle 1" in m for m in msgs)
     assert any("scan cycle 1:" in m and "MUST_FIX found, dispatching fix" in m for m in msgs)
     assert any("scan: clean after cycle 2" in m for m in msgs)
+
+
+def test_a_review_fix_and_a_scan_fix_at_the_same_cycle_never_collide(tmp_path, rust_dev_prompts):
+    """Call-site regression for the `_run_dev_fix()` call the scan loop
+    makes (reasona/pr_cycle.py, the `merged.must_fix` dispatch): before
+    this fix it left `phase` at the function's own `"main"` default, the
+    same phase the review loop's fix dispatch (reasona/pr_cycle.py,
+    the `pending_confirm` dispatch) already carries -- so cycle 1 of a
+    review fix and cycle 1 of a scan fix named identically and
+    `run_artifacts.rotate()` read the review fix as an earlier generation
+    of the scan fix. `tests/test_run_artifacts.py`'s own collision tests
+    build `DispatchDescriptor` by hand and so cannot see a call site that
+    simply omits the field -- this drives the real `run_pr_cycle()` loops
+    instead and reads the `phase` each dev-fix dispatch actually received.
+    """
+    seen_phases: list[str] = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
+            phase="main", **_):
+        if role == "backend":
+            seen_phases.append(phase)
+            return RoleRunResult(role=role, cycle=cycle,
+                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                  raw_output_path=Path("/dev/null"))
+        text = {
+            0: MUST_FIX_TEXT,  # review c1: FIX_REQUIRED
+            1: PASS_TEXT,  # review c2: PASS
+            2: MUST_FIX_TEXT,  # bugbot c1: FIX_REQUIRED
+            3: PASS_TEXT,  # compliance c1: PASS
+            4: PASS_TEXT,  # bugbot c2: PASS
+            5: PASS_TEXT,  # compliance c2: PASS
+        }[fn.calls]
+        fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                              raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    assert seen_phases == ["main", "bugbot"]  # review's fix, then scan's -- never the same phase
 
 
 def test_stop_requested_mid_review_stops_before_the_next_cycle(tmp_path, rust_dev_prompts):
@@ -819,7 +864,7 @@ def test_review_step_guard_trip_untrusts_every_role_in_the_step(tmp_path, rust_d
     ]
     calls = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         calls["n"] += 1
         if role != "reviewer":
             # bugbot/compliance -- never touch the worktree, always clean.
@@ -862,7 +907,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
     aborted in -- rather than retrying forever."""
     _init_repo(tmp_path)
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         (Path(workdir) / "rogue.txt").write_text("written by a read-only role\n")
         return RoleRunResult(
             role=label or role, cycle=cycle,
@@ -913,7 +958,7 @@ def test_recheck_step_guard_trip_untrusts_every_role_in_the_batch(tmp_path, rust
 
     recheck_dispatches = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         if role == "backend":
             # the fix touches EXACTLY the finding's own file -> BOUNDED
             (Path(workdir) / "src" / "a.rs").write_text("fixed\n")
@@ -969,7 +1014,7 @@ def test_scan_step_guard_trip_marks_bugbot_and_compliance_individually(tmp_path,
     _init_repo(tmp_path)
     tripped_once = {"n": 0}
 
-    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         if role == "reviewer":
             return RoleRunResult(
                 role=label or role, cycle=cycle,
@@ -1710,7 +1755,7 @@ def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_workt
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
 
     resolution = resolve_unit_session(
-        model=model, index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        model=model, index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id
@@ -1722,7 +1767,7 @@ def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_workt
     assert not (unit_workdir / ".reasona").exists()
 
     second = resolve_unit_session(
-        model=model, index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        model=model, index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert second.session_id == resolution.session_id
@@ -1732,7 +1777,7 @@ def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_workt
 def test_resolve_unit_session_final_audit_never_touches_the_store(tmp_path):
     model = ResolvedModel("final_audit", "opus", "claude", "high", "default")
     resolution = resolve_unit_session(
-        model=model, index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        model=model, index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id == ""
@@ -1742,7 +1787,7 @@ def test_resolve_unit_session_final_audit_never_touches_the_store(tmp_path):
 def test_resolve_unit_session_ocr_never_touches_the_store(tmp_path):
     model = ResolvedModel("review", "n/a", "ocr", "high", "default")
     resolution = resolve_unit_session(
-        model=model, index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        model=model, index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id == ""
@@ -1774,7 +1819,7 @@ def test_warmup_targets_excludes_dev_claude_and_ocr_reviewers():
         ],
     )
     targets = _warmup_targets(resolved, files=None)
-    adapters = [m.adapter for _, m in targets]
+    adapters = [m.adapter for _, _, m in targets]
     assert "claude" not in adapters  # dev
     assert "ocr" not in adapters
     assert adapters.count("codex") == 4  # 1 review_all element + recheck + bugbot + compliance
@@ -1800,7 +1845,7 @@ def test_warmup_targets_numbers_review_all_the_same_way_dispatch_does_when_ocr_l
     resolved = _resolved_for_warmup(review_all=review_all)
 
     targets = _warmup_targets(resolved, files=None)
-    warmed_index_by_adapter = {m.adapter: i for i, m in targets if m.role == "review"}
+    warmed_index_by_adapter = {m.adapter: i for _, i, m in targets if m.role == "review"}
 
     dispatch_index_by_adapter = {
         model.adapter: _session_index_for(label, role)
@@ -1812,12 +1857,54 @@ def test_warmup_targets_numbers_review_all_the_same_way_dispatch_does_when_ocr_l
     assert warmed_index_by_adapter == {"codex": 1, "opencode": 2}
 
 
+def test_warmup_targets_names_by_fan_out_position_not_by_session_index():
+    """The naming index and the session index are two different numbers for
+    one element, and a warmup has to carry BOTH. `[ocr, codex, opencode]`
+    dispatches as review1/review2/review3 by POSITION
+    (`_dispatch_reviewer_set()`'s own `enumerate(entries, start=1)`), while
+    `codex`/`opencode` resolve their SESSIONS as index 1 and 2 (`ocr` counts
+    against its own `ocr_idx`). Feeding the session number to the file name
+    put `codex`'s warmup log on `main-warmup-review1-...` next to `ocr`'s own
+    `main-c1-review1-...` cycle log -- one `index` field meaning two things in
+    one run directory."""
+    review_all = [
+        ResolvedModel("review", "m", "ocr", "high", "default"),
+        ResolvedModel("review", "m", "codex", "high", "default"),
+        ResolvedModel("review", "m", "opencode", "high", "default"),
+    ]
+    resolved = _resolved_for_warmup(review_all=review_all)
+
+    targets = [(n, i, m) for n, i, m in _warmup_targets(resolved, files=None) if m.role == "review"]
+    assert [(n, i, m.adapter) for n, i, m in targets] == [
+        (2, 1, "codex"),
+        (3, 2, "opencode"),
+    ]
+
+    # The positions `_dispatch_reviewer_set()` really names its dispatches
+    # under -- the warmup log has to land on the same ones.
+    dispatch_positions = {
+        model.adapter: position
+        for position, (_role, _label, model, _is_ocr) in enumerate(
+            _number_reviewer_elements(review_all), start=1,
+        )
+    }
+    assert {m.adapter: n for n, _i, m in targets} == {
+        "codex": dispatch_positions["codex"], "opencode": dispatch_positions["opencode"],
+    }
+
+    names = [_warmup_log_path_for(Path("/run"), model=m, naming_index=n).name for n, _i, m in targets]
+    assert names == [
+        "main-warmup-review2-log_codex_m_high.log",
+        "main-warmup-review3-log_opencode_m_high.log",
+    ]
+
+
 def test_warmup_targets_skips_bugbot_for_a_docs_only_unit():
     resolved = _resolved_for_warmup()
     targets = _warmup_targets(resolved, files=["README.md"])
-    assert all(m.role != "bugbot" for _, m in targets)
+    assert all(m.role != "bugbot" for _, _, m in targets)
     targets_with_code = _warmup_targets(resolved, files=["src/a.rs"])
-    assert any(m.role == "bugbot" for _, m in targets_with_code)
+    assert any(m.role == "bugbot" for _, _, m in targets_with_code)
 
 
 def test_warmup_targets_numbers_review_all_and_recheck_all_independently_by_index():
@@ -1829,8 +1916,8 @@ def test_warmup_targets_numbers_review_all_and_recheck_all_independently_by_inde
         recheck_all=[ResolvedModel("recheck", "m3", "codex", "high", "default")],
     )
     targets = _warmup_targets(resolved, files=None)
-    review_targets = [(i, m) for i, m in targets if m.role == "review"]
-    recheck_targets = [(i, m) for i, m in targets if m.role == "recheck"]
+    review_targets = [(i, m) for _, i, m in targets if m.role == "review"]
+    recheck_targets = [(i, m) for _, i, m in targets if m.role == "recheck"]
     assert [i for i, _ in review_targets] == [1, 2]
     assert [i for i, _ in recheck_targets] == [1]
 
@@ -1919,9 +2006,7 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
 
     def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         captured.append((session_id, new_session))
-        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
-        raw_output_path.write_text(PASS_TEXT)
-        log_path.write_text("done")
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
@@ -1951,9 +2036,7 @@ def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktr
 
     def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         captured["limits"] = limits
-        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
-        raw_output_path.write_text(PASS_TEXT)
-        log_path.write_text("done")
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
@@ -2000,12 +2083,12 @@ def test_run_role_no_extractable_answer_after_a_clean_exit_is_inconclusive_not_e
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="compliance", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="compliance", index=1, title="t", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=4,
     )
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
     assert "no extractable final answer" in result.error_detail
-    assert (tmp_path / "run" / "compliance-c4.raw.txt").read_text() == ""
+    assert (tmp_path / "run" / "main-c4-review1-out_claude_sonnet_high.txt").read_text() == ""
 
 
 def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, monkeypatch):
@@ -2021,7 +2104,7 @@ def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, m
 
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="compliance", title="t", prompt="p", model=model,
+        workdir=tmp_path / "unit", role="compliance", index=1, title="t", prompt="p", model=model,
         rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.ERROR
@@ -2047,7 +2130,7 @@ def test_ocr_findings_come_from_its_stdout_not_a_handoff_file(tmp_path, monkeypa
 
     model = ResolvedModel("review", "", "ocr", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="ocr_reviewer", label="ocr_reviewer",
+        workdir=tmp_path / "unit", role="ocr_reviewer", label="ocr_reviewer", index=1,
         title="t", prompt="p", model=model, rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.COMPLETE
@@ -2065,7 +2148,7 @@ def test_ocr_unparseable_stdout_is_inconclusive_never_a_silent_pass(tmp_path, mo
 
     model = ResolvedModel("review", "", "ocr", "high", "default")
     result = run_role(
-        workdir=tmp_path / "unit", role="ocr_reviewer", title="t", prompt="p",
+        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, title="t", prompt="p",
         model=model, rundir=tmp_path / "run", cycle=1,
     )
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
@@ -2093,7 +2176,7 @@ def test_ocr_background_names_no_worktree_path(tmp_path, monkeypatch):
     )
     model = ResolvedModel("review", "", "ocr", "high", "default")
     run_role(
-        workdir=unit, role="ocr_reviewer", title="t", prompt=prompt, model=model,
+        workdir=unit, role="ocr_reviewer", index=1, title="t", prompt=prompt, model=model,
         rundir=tmp_path / "run", cycle=1,
     )
     assert str(unit) not in seen["prompt"]
@@ -2107,9 +2190,7 @@ def test_cycles_log_carries_the_session_id_next_to_the_resolved_model(tmp_path, 
     from reasona import cycles_log
 
     def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        raw_output_path = log_path.parent / f"{log_path.stem}.raw.txt"
-        raw_output_path.write_text(PASS_TEXT)
-        log_path.write_text("done")
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)

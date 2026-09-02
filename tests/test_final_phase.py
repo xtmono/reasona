@@ -328,9 +328,12 @@ def test_final_audit_labels_its_own_dispatch_by_round_and_marks_it(tmp_path, rus
     `_run_dev_fix()` fix dispatch this same call also makes -- gets
     `is_final_audit = True`."""
     seen_labels: list[tuple[str, str | None]] = []
+    seen_naming: list[tuple[str, str | None, str | None, str | None, int | None]] = []
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
+             phase="main", name_scope=None, index=None, **_):
         seen_labels.append((role, label))
+        seen_naming.append((role, label, phase, name_scope, index))
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
@@ -347,6 +350,10 @@ def test_final_audit_labels_its_own_dispatch_by_round_and_marks_it(tmp_path, rus
     assert passed is True
     assert ("compliance", "final-audit-r3") in seen_labels
     assert any(role == "backend" and label == "backend-final-r3" for role, label in seen_labels)
+    # docs/plans/03-run-log-naming.md's own naming fields, threaded through
+    # `run_final_audit(round_num=3)`'s audit dispatch -- `final-r3-c<n>-
+    # review1-...`, distinct from round 1's own `final-r1-c<n>-review1-...`.
+    assert ("compliance", "final-audit-r3", "final", "r3", 1) in seen_naming
 
     audit_dispatches = [d for d in dispatches if d.is_final_audit]
     fix_dispatches = [d for d in dispatches if not d.is_final_audit]
@@ -773,14 +780,17 @@ def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_pat
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
     seen_labels: list[str | None] = []
+    seen_naming: list[tuple[str | None, str | None]] = []
 
     def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
         return _ship_fn(passed=len(seen_labels) > 0, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
+             phase="main", name_scope=None, **_):
         seen_labels.append(label)
+        seen_naming.append((phase, name_scope))
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -791,6 +801,9 @@ def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_pat
         ship_gate_fn=flaky_ship_gate, run_role_fn=_fn, round_num=2,
     )
     assert decision.passed and seen_labels == ["ship-fix-r2"]
+    # docs/plans/03-run-log-naming.md's own naming fields: `run_ship_cycle
+    # (round_num=2)`'s ship fix carries `phase="final", name_scope="r2"`.
+    assert seen_naming == [("final", "r2")]
     msgs = [m for stage, m in reports if stage == "pr-1"]
     assert any("evaluating acceptance criteria" in m for m in msgs)
 
@@ -1647,6 +1660,59 @@ def test_sync_cycle_labels_its_conflict_fix_by_the_callers_own_scope(tmp_path):
         budget=FixBudget(), run_role_fn=_resolve, label="sync-r2",
     )
     assert seen_labels == ["sync-r2-conflict"]
+
+
+def test_sync_cycle_names_its_conflict_fix_by_round_num_not_by_label(tmp_path):
+    """docs/plans/03-run-log-naming.md's own naming fields, distinct from
+    the `label` identity `test_sync_cycle_labels_its_conflict_fix_by_the_
+    callers_own_scope` already pins: `run_sync_cycle(round_num=2)`'s
+    conflict-fix dispatch carries `phase="final", name_scope="r2"` --
+    `run_final_phase()`'s own round loop always passes both `label`
+    (identity) and `round_num` (naming) together, but the two are
+    independent parameters and only `round_num` drives the file name."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    seen_naming: list[tuple[str | None, str | None]] = []
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
+                 phase="main", name_scope=None, **_):
+        seen_naming.append((phase, name_scope))
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve, label="sync-r2", round_num=2,
+    )
+    assert seen_naming == [("final", "r2")]
+
+
+def test_pre_ship_sync_names_its_conflict_fix_final_preship_with_no_scope(tmp_path):
+    """The pre-ship sync (`run_final_stage()`'s own call, `round_num`
+    omitted) has no round of its own -- `phase="final-preship"`, never a
+    `final` scope, per the plan's own note: "it runs after the last round
+    has finished and has no round of its own"."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    seen_naming: list[tuple[str | None, str | None]] = []
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None,
+                 phase="main", name_scope=None, **_):
+        seen_naming.append((phase, name_scope))
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve, label="sync-preship",
+    )
+    assert seen_naming == [("final-preship", None)]
 
 
 def test_parse_conflict_kind_mechanical():

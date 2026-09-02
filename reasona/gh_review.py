@@ -614,6 +614,7 @@ def _dispatch_fix_and_push(
 
     result = run_role_fn(
         workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
+        phase="gh",
         prompt=prompt, model=resolved["dev"], rundir=rundir, cycle=cycle,
     )
     # Was never recorded to `cycles_log` at all before this -- a real,

@@ -57,6 +57,7 @@ pr_units:
       - reasona/ledger.py
       - reasona/session_store.py
       - tests/test_run_artifacts.py
+      - tests/conftest.py
       - tests/test_pr_cycle.py
       - tests/test_bounded_recheck.py
       - tests/test_final_phase.py
@@ -70,6 +71,7 @@ pr_units:
       - README.md
       - docs/ARCHITECTURE.md
       - docs/INSTALL.md
+      - docs/plans/03-run-log-naming.md
     acceptance:
       - id: AC-2-1
         cmd: "uv run pytest -q"

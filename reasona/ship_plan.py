@@ -71,8 +71,10 @@ WORKING_BRANCH_PREFIX = "ship-plan/"
 
 #: This driver's own runtime-state root inside the TARGET repo's checkout --
 #: `ledger.run_dir()`/`ledger.unit_dir()` write `ledger.json` and every
-#: `doc-fix-w<watch_pass>-c<cycle>.{log,raw.txt}` under here (see `ledger.py`'s
-#: own docstring). A repo with no `.gitignore` entry for it leaves these files
+#: `ship-w<watch_pass>-c<cycle>-dev-{out,log}_<model>.{txt,log}` under here
+#: (the phase-first scheme, `run_artifacts.build_group()`, docs/ARCHITECTURE.md
+#: §3.93; see `ledger.py`'s own docstring). A repo with no `.gitignore`
+#: entry for it leaves these files
 #: `??` in `git status`, and `_untracked_paths()`'s baseline is taken BEFORE
 #: `ledger.save_progress()` ever runs -- so every one of this driver's own
 #: writes would otherwise show up as a brand-new untracked path in `_delta()`,
@@ -672,7 +674,10 @@ def _build_fix_role_adapter(
         workdir = Path(workdir)
         rundir = Path(rundir).resolve()
         group = run_artifacts.build_group(
-            run_artifacts.DispatchDescriptor(rundir=rundir, stem=f"doc-fix-w{watch_pass}-c{cycle}"),
+            run_artifacts.DispatchDescriptor(
+                rundir=rundir, phase="ship", scope=f"w{watch_pass}", cycle=f"c{cycle}", kind="dev",
+                model=f"{model.adapter}:{model.model}:{model.effort}",
+            ),
         )
         raw_output_path = group.out
         pre_plan_hash = _hash_paths(workdir, [ship_set_path])[ship_set_path]

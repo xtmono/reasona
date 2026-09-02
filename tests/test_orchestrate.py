@@ -1982,7 +1982,7 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
         "dev", project_cfg=config_file.load_project(repo), global_cfg=config_file.load_global(),
     )
     resolution = orchestrate.resolve_unit_session(
-        model=resolved_dev, index=1, workdir=repo, repo_workdir=repo,
+        model=resolved_dev, index=1, naming_index=1, workdir=repo, repo_workdir=repo,
         plan_name="testplan", stage_name="pr-1", rundir=tmp_path / "later-run",
     )
     assert resolution.new_session is False
@@ -1992,7 +1992,8 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
 def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
     """The pre-existing gap this closes: cycle-0 -- a unit's own FIRST
     dispatch, before review even starts -- was never recorded to
-    `cycles_log` at all; only its raw `cycle0.log` file existed."""
+    `cycles_log` at all; only its raw `main-c0-dev-log_<model>.log` file
+    existed."""
     from reasona import cycles_log
     from reasona.agent import dispatch as agent_dispatch
 
@@ -2131,7 +2132,7 @@ def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_
     assert ok, reason
 
     stage_dir = ledger.unit_dir(repo, "testplan", "pr-1")
-    assert (stage_dir / "cycle0.prompt.txt").exists()
+    assert (stage_dir / "main-c0-dev-prompt_claude_sonnet_high.txt").exists()
 
     bare_index_dir = ledger.run_dir(repo, "testplan") / "1"
     assert not bare_index_dir.exists()

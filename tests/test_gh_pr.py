@@ -349,7 +349,11 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
     from reasona.model_config import ResolvedModel
     from reasona.pr_cycle import RoleRunResult
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    seen_phases = []
+
+    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None,
+                          phase="main", **_):
+        seen_phases.append(phase)
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
@@ -364,6 +368,9 @@ def test_generate_pr_summary_parses_the_dispatched_roles_output(tmp_path):
         rundir=tmp_path / "run", run_role_fn=fake_run_role_fn,
     )
     assert summary == {"changes": "did x", "why": "needed for y", "test": "5 tests pass"}
+    # docs/plans/03-run-log-naming.md's own naming field: `generate_pr_
+    # summary()` dispatches under `phase="pr"`.
+    assert seen_phases == ["pr"]
 
 
 def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path):
@@ -377,7 +384,7 @@ def test_generate_pr_summary_logs_to_cycles_log_when_given_a_stage_name(tmp_path
     from reasona.model_config import ResolvedModel
     from reasona.pr_cycle import RoleRunResult
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("CHANGES: did x\nWHY: needed for y\nTEST: 5 tests pass", encoding="utf-8")
@@ -1429,7 +1436,7 @@ def test_run_gh_pr_uses_the_llm_title_for_issue_pr_and_the_result(tmp_path, monk
 
     monkeypatch.setattr(gh_pr._shell, "run", _shell_with_issue_capture)
 
-    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None):
+    def fake_run_role_fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
         out = rundir / "pr_body-c1.raw.txt"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(

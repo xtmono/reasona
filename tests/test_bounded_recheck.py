@@ -5,6 +5,7 @@ from reasona import pr_cycle
 from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_pr_cycle
+from tests.conftest import write_result_log
 
 _RESOLVED = {
     "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
@@ -24,29 +25,6 @@ MUST_FIX_TEXT = (
     "  || fix: f\n"
     "\nVERDICT: FAIL\n"
 )
-
-
-def _fake_result_log(log_path: Path, text: str) -> None:
-    """Write a minimal claude-shaped stream-json log whose `type: "result"`
-    event carries `text` -- a fake `agent_dispatch.run_role()` double writes
-    this to `log_path` instead of a role-written `raw_output_path` file, now
-    that `pr_cycle.run_role()` extracts every role's final answer straight
-    from the dispatch log (`provider.extract_result()`) rather than waiting
-    on a file the role itself was told to write.
-
-    Also writes `raw_output_path` directly (`log_path` with `.log` swapped
-    for `.raw.txt`) as a fallback for this file's own `"kilo"` fixture --
-    an adapter deliberately left unregistered (`_RESOLVED["bugbot"]`), which
-    `pr_cycle.run_role()` falls back to the pre-extraction file-wait for
-    (`_provider_or_none()` returns `None`; there is no registered provider
-    to extract from). Harmless for a registered adapter: that path never
-    reads the direct write at all.
-    """
-    import json
-
-    log_path.write_text(json.dumps({"type": "result", "result": text}) + "\n")
-    raw_output_path = log_path.with_suffix("").with_suffix(".raw.txt")
-    raw_output_path.write_text(text)
 
 
 def _recording_role_fn(script):
@@ -216,14 +194,14 @@ def test_the_path_given_to_the_agent_is_absolute(tmp_path, monkeypatch):
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         seen["log_path"] = log_path
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="reviewer", title="t", prompt="p",
+        workdir=Path("."), role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
 
@@ -245,7 +223,7 @@ def test_re_dispatching_one_cycle_keeps_the_previous_attempt_instead_of_deleting
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         prompt_path.write_text(prompt, encoding="utf-8")
-        _fake_result_log(log_path, next(answers))
+        write_result_log(log_path, next(answers))
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -253,17 +231,19 @@ def test_re_dispatching_one_cycle_keeps_the_previous_attempt_instead_of_deleting
 
     for prompt in ("first prompt", "second prompt"):
         pc.run_role(
-            workdir=tmp_path, role="reviewer", title="t", prompt=prompt,
+            workdir=tmp_path, role="reviewer", index=1, title="t", prompt=prompt,
             model=_RESOLVED["review"], rundir=rundir, cycle=1,
         )
 
-    assert "first answer" not in (rundir / "reviewer-c1.raw.txt").read_text()
-    assert (rundir / "reviewer-c1.raw.prev1.txt").read_text().startswith("first answer")
+    stem = "main-c1-review1"
+    model = "claude_opus_high"
+    assert "first answer" not in (rundir / f"{stem}-out_{model}.txt").read_text()
+    assert (rundir / f"{stem}-out_{model}.prev1.txt").read_text().startswith("first answer")
     # The whole group moved together, so `.prev1` is one readable dispatch:
     # the prompt that was sent, and the log it produced.
-    assert "first prompt" in (rundir / "reviewer-c1.prompt.prev1.txt").read_text()
-    assert "second prompt" in (rundir / "reviewer-c1.prompt.txt").read_text()
-    assert "first answer" in (rundir / "reviewer-c1.prev1.log").read_text()
+    assert "first prompt" in (rundir / f"{stem}-prompt_{model}.prev1.txt").read_text()
+    assert "second prompt" in (rundir / f"{stem}-prompt_{model}.txt").read_text()
+    assert "first answer" in (rundir / f"{stem}-log_{model}.prev1.log").read_text()
 
 
 def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch):
@@ -289,7 +269,7 @@ def test_run_role_forwards_the_role_name_to_the_dispatcher(tmp_path, monkeypatch
     assert seen["role"] == "backend"
 
     pc.run_role(
-        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
     assert seen["role"] == "reviewer"
@@ -314,7 +294,7 @@ def test_a_missing_output_file_records_why_not_just_that(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -348,7 +328,7 @@ def test_model_unavailable_classification_raises_with_role_model_and_marker(tmp_
 
     with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
         pc.run_role(
-            workdir=tmp_path, role="reviewer", title="t", prompt="p",
+            workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -385,14 +365,14 @@ def test_model_unavailable_from_a_second_consecutive_empty_dispatch_names_the_co
     tracker = agent_dispatch.DispatchTracker()
 
     first = pc.run_role(
-        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1, tracker=tracker,
     )
     assert first.review_result.role_status.value == "INCONCLUSIVE"  # 1st empty -- TRANSIENT, not the hard blocker
 
     with pytest.raises(pc.ModelUnavailableAbort) as exc_info:
         pc.run_role(
-            workdir=tmp_path, role="reviewer", title="t", prompt="p",
+            workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=2, tracker=tracker,
         )
 
@@ -422,7 +402,7 @@ def test_run_pr_cycle_shares_one_dispatch_tracker_across_the_units_whole_life(
 
     def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         seen_trackers.append(tracker)
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -468,9 +448,14 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
     state = {"reviewer_incomplete_count": 0}
 
     def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        out_stem = log_path.stem  # "{file_key}-c{cycle}", same shape raw_output_path's own stem had
-        seen.append((role, out_stem, tracker_key))
-        base = out_stem.rpartition("-c")[0]
+        seen.append((role, log_path.stem, tracker_key))
+        # `tracker_key` is `f"{label or role}:{adapter}:{model}:{effort}"`
+        # (`run_pr_cycle()`'s own default `run_role_fn` wiring) -- the bare
+        # "reviewer" dispatch's key STARTS WITH "reviewer:", while its own
+        # correction dispatch's label is "reviewer-evidence-correction-<n>",
+        # never a plain "reviewer:" prefix. Naming-independent, unlike
+        # parsing `log_path`'s own stem.
+        is_bare_reviewer = (tracker_key or "").split(":", 1)[0] == "reviewer"
         # The FIRST bare "reviewer" dispatch (the FULL review's own, opus)
         # and the SECOND (the BOUNDED recheck's own, sonnet -- `_safe_
         # recheck_route` is mocked to BOUNDED above, so cycle 2 onward
@@ -478,15 +463,15 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
         # triggering exactly one correction dispatch apiece; every bare
         # "reviewer" dispatch after that answers clean so the run converges
         # instead of escalating/failing indefinitely. Only the bare
-        # "reviewer" dispatch's OWN report drives this -- the correction
-        # dispatch's own reply (base == "reviewer-evidence-correction-1")
-        # always answers PASS, its content is irrelevant to this test.
-        if base == "reviewer" and state["reviewer_incomplete_count"] < 2:
+        # "reviewer" dispatch's OWN report drives this -- its own
+        # correction dispatch always answers PASS, its content irrelevant
+        # to this test.
+        if is_bare_reviewer and state["reviewer_incomplete_count"] < 2:
             state["reviewer_incomplete_count"] += 1
             text = incomplete_must_fix
         else:
             text = PASS_TEXT
-        _fake_result_log(log_path, text)
+        write_result_log(log_path, text)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -500,6 +485,57 @@ def test_evidence_correction_tracker_key_differs_across_review_and_recheck_stage
     correction_keys = [k for _role, _stem, k in seen if k and "evidence-correction" in k]
     assert len(correction_keys) == 2  # one from the FULL review, one from the BOUNDED recheck
     assert len(set(correction_keys)) == 2  # opus's and sonnet's correction dispatches, distinct
+
+
+def test_a_bounded_recheck_correction_carries_the_recheck_suffix(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """A recheck's reviewers dispatch under `suffix=("recheck",)`, so the
+    evidence corrections they trigger have to carry it too -- otherwise the
+    correction sits next to `main-c<n>-review1-recheck-out_...` under a name
+    that reads as a FULL review's correction. Nothing collides either way (a
+    bounded cycle's number is always strictly greater than the full cycle it
+    followed), so this pins legibility. `build_group()` concatenates the
+    pair in `SUFFIX_ORDER`, `recheck` ahead of `evidence_correction<n>`.
+    """
+    from reasona.agent import dispatch as agent_dispatch
+
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "BOUNDED")
+
+    incomplete_must_fix = "MUST_FIX:\n- [HIGH] src/a.rs:10 foo\n\nVERDICT: FAIL\n"
+    seen: list[str] = []
+    state = {"reviewer_incomplete_count": 0}
+
+    def fake_run(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        seen.append(log_path.stem)
+        is_bare_reviewer = (tracker_key or "").split(":", 1)[0] == "reviewer"
+        # Same two-incomplete script the tracker-key test above uses: the
+        # FULL review's own reviewer and the BOUNDED recheck's own each
+        # report one incomplete MUST_FIX, so this run produces exactly one
+        # correction of each kind and then converges.
+        if is_bare_reviewer and state["reviewer_incomplete_count"] < 2:
+            state["reviewer_incomplete_count"] += 1
+            text = incomplete_must_fix
+        else:
+            text = PASS_TEXT
+        write_result_log(log_path, text)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev",
+    )
+
+    corrections = [stem for stem in seen if "evidence_correction1" in stem]
+    assert len(corrections) == 2
+    recheck_corrections = [s for s in corrections if "-recheck-evidence_correction1-" in s]
+    plain_corrections = [s for s in corrections if "recheck" not in s]
+    # positive: the recheck's own correction says so
+    assert len(recheck_corrections) == 1
+    # negative: the full review's correction gains no suffix it never had
+    assert len(plain_corrections) == 1
 
 
 def test_transient_classification_keeps_the_existing_error_route(tmp_path, monkeypatch):
@@ -522,7 +558,7 @@ def test_transient_classification_keeps_the_existing_error_route(tmp_path, monke
     )
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -543,7 +579,7 @@ def test_a_marker_inside_the_dispatched_prompt_is_ignored_before_output_exists(t
     )
 
     r = pc.run_role(
-        workdir=tmp_path, role="reviewer", title="t", prompt="p",
+        workdir=tmp_path, role="reviewer", index=1, title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -563,14 +599,14 @@ def test_a_nonzero_exit_with_real_output_is_recorded_but_not_reclassified(tmp_pa
     from reasona import pr_cycle as pc
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=1, stderr_tail="merge-back to unit branch failed")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="dev", title="t", prompt="p",
+        workdir=Path("."), role="backend", title="t", prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
 
@@ -585,13 +621,13 @@ def test_a_zero_exit_with_output_has_no_error_detail(tmp_path, monkeypatch):
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
 
     r = pc.run_role(
-        workdir=tmp_path, role="dev", title="t", prompt="p",
+        workdir=tmp_path, role="backend", title="t", prompt="p",
         model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
     )
 
@@ -608,7 +644,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     from reasona import pr_cycle as pc
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(
             returncode=124, stderr_tail="", duration_seconds=3600.0, timed_out=True,
         )
@@ -617,7 +653,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     monkeypatch.chdir(tmp_path)
 
     r = pc.run_role(
-        workdir=Path("."), role="dev", title="t", prompt="p",
+        workdir=Path("."), role="backend", title="t", prompt="p",
         model=_RESOLVED["review"], rundir=Path("./run"), cycle=1,
     )
     assert r.returncode == 124
@@ -660,13 +696,13 @@ def test_run_role_no_longer_guards_the_worktree_itself(tmp_path):
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         (workdir / "a.txt").write_text("mutated by a reviewer\n")
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock
     with mock.patch.object(agent_dispatch, "run_role", fake_run):
         r = pc.run_role(
-            workdir=repo, role="reviewer", title="t", prompt="p",
+            workdir=repo, role="reviewer", index=1, title="t", prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -683,13 +719,13 @@ def test_a_read_only_role_that_leaves_the_worktree_untouched_is_not_flagged(tmp_
     _init_git_repo(repo)
 
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock
     with mock.patch.object(agent_dispatch, "run_role", fake_run):
         r = pc.run_role(
-            workdir=repo, role="reviewer", title="t", prompt="p",
+            workdir=repo, role="reviewer", index=1, title="t", prompt="p",
             model=_RESOLVED["review"], rundir=tmp_path / "run", cycle=1,
         )
 
@@ -710,7 +746,7 @@ def test_a_dev_role_commit_is_never_reverted_by_the_guard(tmp_path):
         (workdir / "b.txt").write_text("added by dev\n")
         subprocess.run(["git", "add", "-A"], cwd=str(workdir), check=True)
         subprocess.run(["git", "commit", "-q", "-m", "dev work"], cwd=str(workdir), check=True)
-        _fake_result_log(log_path, PASS_TEXT)
+        write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     import unittest.mock as mock

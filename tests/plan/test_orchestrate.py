@@ -2,31 +2,33 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from reasona import config_file, run_artifacts, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup as warmup_mod
 from reasona.plan import finding_key, orchestrate, roles
 from reasona.plan.model_config import ResolvedModel
+from tests.conftest import out_for_log
 
 
 def _group(rundir: Path, stem: str) -> run_artifacts.DispatchGroup:
     """The `DispatchGroup` for a direct `dispatch_role()` test call, built
     FORWARD through the one builder every real call site goes through
-    (docs/ARCHITECTURE.md 3.92). These tests exercise `dispatch_role()`'s
-    retry/session/timeout logic rather than the builder's own naming, but a
-    group hand-constructed here would be a second spelling of the
-    `(prompt, out, log)` shape and would keep asserting the old one after
-    PR 2 renames it -- turning a rename into an ambiguous failure across
-    every test below.
-
-    `out_suffix=".result.txt"` matches `plan.orchestrate`'s own four
-    dispatch sites, so the round-trip several of these tests'
-    `_fake_run_role()`s rely on -- deriving their own result path back from
-    `log_path.stem + ".result.txt"` -- lands on `.out` under whatever shape
-    the builder produces."""
+    (docs/ARCHITECTURE.md §3.92/§3.93). These tests exercise
+    `dispatch_role()`'s retry/session/timeout logic rather than the
+    builder's own naming, so `stem` is folded into `model` purely to keep
+    two calls from this file distinct -- the actual phase/cycle/kind below
+    are arbitrary, valid placeholders. `out_for_log()` is how a fake that
+    only sees `log_path` (a real `agent_dispatch.run_role()` fake's own
+    kwarg) finds the matching `.out` path under whatever shape the builder
+    produces."""
     return run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(rundir=rundir, stem=stem, out_suffix=".result.txt"),
+        run_artifacts.DispatchDescriptor(
+            rundir=rundir, phase="main", cycle="c0", kind="dev", model=f"test:{stem}:high",
+        ),
     )
+
 
 VALID_PLAN = """---
 plan: sample
@@ -1476,7 +1478,7 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
     def _fake_run_role(**kw):
         run_role_calls.append(kw)
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         result_path.write_text(DEV_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1541,7 +1543,7 @@ SCOPE: n/a
     def _fake_run_role(**kw):
         run_role_calls.append(kw)
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         # A REAL dispatch every attempt -- `claude`'s own leading
         # `{"type":"system","subtype":"init",...}` event echoes the session
         # id verbatim into the log, the positive evidence the fix keys off.
@@ -1603,7 +1605,7 @@ def test_dispatch_role_does_not_flip_to_resume_when_the_first_attempt_shows_no_e
             # leading init event.
             log_path.write_text("spawn failed: auth token refresh in flight\n", encoding="utf-8")
             return agent_dispatch.DispatchResult(returncode=1, stderr_tail="spawn failed")
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         log_path.write_text(f'{{"type":"system","subtype":"init","session_id":"{SESSION_ID}"}}\n', encoding="utf-8")
         result_path.write_text(DEV_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
@@ -1649,7 +1651,7 @@ def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_
     def _fake_run_role(**kw):
         run_role_calls.append(kw)
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         result_path.write_text(REVIEW_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -1712,7 +1714,7 @@ def test_final_review_dispatches_with_no_session_and_never_touches_the_store(tmp
     )
 
     run_role_calls = []
-    result_path = paths.logdir / "final-p1.result.txt"  # matches final_review()'s own naming exactly
+    result_path = paths.logdir / "final-c1-review1-out_claude_opus_high.txt"  # matches final_review()'s own naming
 
     def _fake_run_role(**kw):
         run_role_calls.append(kw)
@@ -1747,7 +1749,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
 
     def _fake_run_role(**kw):
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         result_path.write_text(DEV_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -2088,7 +2090,7 @@ def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_p
     def fake_run_role(**kw):
         seen_workdirs.append(kw["workdir"])
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         result_path.write_text(DEV_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -2098,6 +2100,18 @@ def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_p
 
     assert seen_workdirs == [paths.worktree]
     assert paths.worktree != paths.repo_root
+
+
+def test_dev_fix_from_final_review_requires_a_pass_number(tmp_path):
+    """Without this, a caller that forgets `pass_number` would silently
+    reach `DispatchDescriptor(cycle="cNone", ...)` -- a non-empty `cycle`
+    the descriptor's own empty-cycle guard cannot catch."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    with pytest.raises(ValueError, match="pass_number"):
+        orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[], from_final_review=True)
 
 
 def test_a_single_reviewer_dispatches_in_the_run_worktree_not_the_checkout(tmp_path, monkeypatch):
@@ -2111,7 +2125,7 @@ def test_a_single_reviewer_dispatches_in_the_run_worktree_not_the_checkout(tmp_p
     def fake_run_role(**kw):
         seen_workdirs.append(kw["workdir"])
         log_path = Path(kw["log_path"])
-        result_path = log_path.parent / (log_path.stem + ".result.txt")
+        result_path = out_for_log(log_path)
         result_path.write_text(REVIEW_PASS, encoding="utf-8")
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
@@ -2867,7 +2881,7 @@ def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
 
     seen = {}
 
-    def fake_gate(paths_, dev_model, cycle, *, max_attempts):
+    def fake_gate(paths_, dev_model, cycle, *, max_attempts, from_final_review=False, pass_number=None):
         seen["max_attempts"] = max_attempts
 
     monkeypatch.setattr(orchestrate, "_drive_format_gate", fake_gate)
@@ -2876,6 +2890,48 @@ def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
     orchestrate._dev_fix_and_gate(paths, model, 1, [roles.Finding(ref=None, desc="d")])
 
     assert seen["max_attempts"] == 1
+
+
+def test_a_final_passs_format_fix_carries_that_passs_own_number(tmp_path, monkeypatch):
+    """`_drive_format_gate()`'s own `dev_fix()` calls used to leave
+    `from_final_review`/`pass_number` at their defaults, so a format-only
+    fix driven by the final pass named under `main-c{st.cycle}-dev-...`
+    instead of `final-c{pass_number}-dev-...` -- misattributed to the
+    main phase even though nothing in the run actually collided (`st.cycle`
+    keeps climbing through the final phase and is never reused). Call-site
+    regression: `_dev_fix_and_gate(..., from_final_review=True, ...)`
+    routes its primary fix correctly already; this pins that the format
+    gate follow-up it drives gets the same two kwargs."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    calls = []
+
+    def fake_dev_fix(**kw):
+        calls.append((kw.get("from_final_review", False), kw.get("pass_number")))
+        return roles.DevResult(result="PASS", changes="c")
+
+    reports = [{"verdict": "FAIL", "violations": ["v"]}, {"verdict": "PASS", "violations": []}]
+
+    def fake_gate(plan_file, worktree):
+        return reports.pop(0)
+
+    monkeypatch.setattr(orchestrate, "dev_fix", fake_dev_fix)
+    monkeypatch.setattr(orchestrate.format_gate, "gate", fake_gate)
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+
+    orchestrate._dev_fix_and_gate(
+        paths, model, 1, [roles.Finding(ref=None, desc="d")],
+        from_final_review=True, pass_number=3,
+    )
+
+    # call 0: the primary fix `_dev_fix_and_gate()` dispatches directly;
+    # call 1: the format gate's own follow-up fix -- both must carry the
+    # SAME final pass identity, not fall back to phase="main".
+    assert calls == [(True, 3), (True, 3)]
 
 
 def test_dispatch_attempt_budget_comes_from_reasona_yaml(tmp_path, monkeypatch):

@@ -66,10 +66,11 @@ unit's session table.
 **What gets stored, and why nothing else does.** Just the session id and
 enough provenance to make sense of the file by hand: the tool, the
 resolved model, and when it was warmed. Never the prompt and never the
-role's output -- those already live in that unit's own
-`<role>-c<cycle>.raw.txt`, and duplicating them here would make this file
-exactly the thing a reviewer has to re-read to trust, instead of a small
-lookup table.
+role's output -- those already live in that unit's own dispatch files
+(named under the phase-first scheme, `run_artifacts.build_group()`,
+docs/ARCHITECTURE.md §3.93), and duplicating them here would make this
+file exactly the thing a reviewer has to re-read to trust, instead of a
+small lookup table.
 
 **A missing or structurally corrupt entry reads as absent, never
 raises.** A lost session costs one extra warmup; treating a read failure

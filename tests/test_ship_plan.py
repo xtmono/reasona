@@ -7,7 +7,14 @@ import pytest
 
 from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, run_artifacts, ship_plan
 from reasona.gh_review import GhReviewResult
+from reasona.model_config import ResolvedModel
 from reasona.squash import SquashMessage
+
+#: A stand-in dev model for `_build_fix_role_adapter()`'s own adapter --
+#: the model is now a naming input (docs/plans/03-run-log-naming.md), so
+#: `model=None` can no longer stand in for "the adapter ignores this
+#: field" the way it did before this PR.
+_MODEL = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
 
 # --- fixtures & helpers -------------------------------------------------------
 
@@ -1099,7 +1106,10 @@ def test_dispatch_doc_fix_uses_the_dev_shaped_timeout(repo, monkeypatch, tmp_pat
     model = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
     rundir = tmp_path / "rundir"
     group = run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(rundir=rundir, stem="doc-fix-c1"),
+        run_artifacts.DispatchDescriptor(
+            rundir=rundir, phase="ship", scope="w1", cycle="c1", kind="dev",
+            model=f"{model.adapter}:{model.model}:{model.effort}",
+        ),
     )
     ship_plan._dispatch_doc_fix(workdir=repo, prompt="do it", model=model, group=group)
 
@@ -1137,7 +1147,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
     head_before = ship_plan._head_sha(repo)
     with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
         adapter(
-            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
     assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
@@ -1170,7 +1180,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_del
     head_before = ship_plan._head_sha(repo)
     with pytest.raises(ship_plan.FixHalted, match="outside the ship-set"):
         adapter(
-            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
     assert ship_plan._head_sha(repo) == head_before  # halted before the adapter's own commit
@@ -1203,7 +1213,7 @@ def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(
     )
 
     result = adapter(
-        workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+        workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
         rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
     )
 
@@ -1247,7 +1257,7 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
         dispatch_fn=_make_dispatch_fn("first watch\n"), watch_pass=1,
     )
     first_result = first_adapter(
-        workdir=repo, role="backend", title="t", prompt="fix it", model=None, rundir=rundir, cycle=1,
+        workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL, rundir=rundir, cycle=1,
     )
 
     second_adapter = ship_plan._build_fix_role_adapter(
@@ -1255,12 +1265,12 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
         dispatch_fn=_make_dispatch_fn("second watch\n"), watch_pass=2,
     )
     second_result = second_adapter(
-        workdir=repo, role="backend", title="t", prompt="fix it", model=None, rundir=rundir, cycle=1,
+        workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL, rundir=rundir, cycle=1,
     )
 
     assert first_result.raw_output_path != second_result.raw_output_path
-    assert first_result.raw_output_path.name == "doc-fix-w1-c1.raw.txt"
-    assert second_result.raw_output_path.name == "doc-fix-w2-c1.raw.txt"
+    assert first_result.raw_output_path.name == "ship-w1-c1-dev-out_claude_sonnet_medium.txt"
+    assert second_result.raw_output_path.name == "ship-w2-c1-dev-out_claude_sonnet_medium.txt"
     assert first_result.raw_output_path.read_text(encoding="utf-8") == "first watch\n"
     assert second_result.raw_output_path.read_text(encoding="utf-8") == "second watch\n"
 
@@ -1287,7 +1297,7 @@ def test_fix_role_adapter_halts_when_nothing_changed(repo, monkeypatch):
 
     with pytest.raises(ship_plan.FixHalted, match="changed nothing"):
         adapter(
-            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
 
@@ -1314,7 +1324,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_produced_no_output(repo, monke
 
     with pytest.raises(ship_plan.FixHalted, match="no output"):
         adapter(
-            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
 
@@ -1353,7 +1363,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_failed_despite_leaving_output(
 
     with pytest.raises(ship_plan.FixHalted, match="dispatch failed"):
         adapter(
-            workdir=repo, role="backend", title="t", prompt="fix it", model=None,
+            workdir=repo, role="backend", title="t", prompt="fix it", model=_MODEL,
             rundir=repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan", cycle=1,
         )
     # Never committed -- the halt must fire before the adapter's own commit step.

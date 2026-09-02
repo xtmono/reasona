@@ -225,7 +225,7 @@ def test_run_gh_review_threads_its_own_base_into_the_dispatched_sweep(tmp_path, 
     `git diff` bounded to the branch this PR actually diverged from."""
     captured_prompts = []
 
-    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         captured_prompts.append(prompt)
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -445,7 +445,7 @@ def test_run_gh_review_carries_deferred_notes_into_the_next_actionable_prompt(tm
     out2.write_text("FIXED: something else\n", encoding="utf-8")
     prompts_seen = []
 
-    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         prompts_seen.append(prompt)
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -478,7 +478,7 @@ def test_run_gh_review_terminal_with_backlog_dispatches_a_backlog_only_cycle(tmp
     out2.write_text("FIXED: closed the leftover nit\n", encoding="utf-8")
     prompts_seen = []
 
-    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_capture(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         prompts_seen.append(prompt)
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -525,7 +525,7 @@ def test_run_gh_review_terminal_with_backlog_and_budget_exhausted_passes_with_de
     out1 = tmp_path / "raw1.txt"
     out1.write_text("DEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)
@@ -553,7 +553,7 @@ def test_run_gh_review_backlog_only_cycle_spends_the_review_budget_same_as_any_o
     out2 = tmp_path / "raw2.txt"
     out2.write_text("FIXED: closed it\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1 if cycle == 1 else out2)
@@ -582,7 +582,7 @@ def test_run_gh_review_terminal_with_backlog_skips_the_extra_cycle_when_wall_clo
     out1 = tmp_path / "raw1.txt"
     out1.write_text("DEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)
@@ -609,7 +609,7 @@ def test_run_gh_review_a_no_op_dispatch_does_not_spend_budget_or_record_a_phanto
     exit 0 ("Everything up-to-date"), and `git rev-parse` afterward still
     resolves to a real SHA -- the SAME one as before the dispatch.
     `_dispatch_fix_and_push()` must not read that as a landed fix."""
-    def _fn_no_change(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_no_change(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
@@ -937,7 +937,7 @@ def test_run_gh_review_backlog_floor_is_the_branchs_cost_not_one_poll(tmp_path, 
     out1 = tmp_path / "raw1.txt"
     out1.write_text("DEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)
@@ -968,7 +968,7 @@ def test_run_gh_review_backlog_cycle_leaves_a_cycle_to_repair_what_it_breaks(tmp
     out1 = tmp_path / "raw1.txt"
     out1.write_text("DEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)
@@ -1000,7 +1000,7 @@ def test_run_gh_review_backlog_cycle_runs_after_an_ordinary_actionable_cycle(tmp
     out2 = tmp_path / "raw2.txt"
     out2.write_text("FIXED: closed the leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1 if cycle == 1 else out2)
@@ -1046,7 +1046,7 @@ def test_run_gh_review_backlog_push_site_resets_the_stall_clock(tmp_path, monkey
     clock = {"t": 0.0}
     monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
 
-    def _fn_slow_backlog_dispatch(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_slow_backlog_dispatch(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if cycle == 2:  # the backlog-only cycle -- slow, but it SUCCEEDS
             clock["t"] += 950.0  # exceeds max_wait_seconds -- proves this is not stall
         return RoleRunResult(role=role, cycle=cycle,
@@ -1084,7 +1084,7 @@ def test_run_gh_review_backlog_floor_uses_the_actionable_cycles_own_measured_dis
     clock = {"t": 0.0}
     monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
 
-    def _fn_slow_dispatch(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_slow_dispatch(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if cycle == 1:
             clock["t"] += 500.0  # the one, real actionable dispatch this run pays
         return RoleRunResult(role=role, cycle=cycle,
@@ -1152,7 +1152,7 @@ def test_run_gh_review_backlog_overrun_still_passes_when_the_dispatch_landed_not
     clock = {"t": 0.0}
     monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
 
-    def _fn_noop_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_noop_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if cycle == 2:  # the backlog-only cycle -- its dispatch alone blows the budget
             clock["t"] += 1000.0
         return RoleRunResult(role=role, cycle=cycle,
@@ -1204,7 +1204,7 @@ def test_run_gh_review_repins_last_pushed_sha_when_a_synced_merge_rides_a_noop_d
     out2 = tmp_path / "raw2.txt"
     out2.write_text("not fixed: nothing left to change here\n", encoding="utf-8")  # cycle 2: a no-op
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1 if cycle == 1 else out2)
@@ -1257,7 +1257,7 @@ def test_run_gh_review_backlog_overrun_after_a_landed_push_times_out_not_a_stale
     out2 = tmp_path / "raw2.txt"
     out2.write_text("FIXED: closed it\n", encoding="utf-8")
 
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1 if cycle == 1 else out2)
@@ -1310,7 +1310,7 @@ def test_run_gh_review_a_reverified_non_terminal_poll_clears_the_stale_latch(tmp
     clock = {"t": 0.0}
     monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
 
-    def _fn_regress(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_regress(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if cycle == 3:  # the SECOND actionable dispatch -- for the regression -- blows the budget
             clock["t"] += 1000.0
         out = {1: out1, 2: out2, 3: out3}[cycle]
@@ -1366,7 +1366,7 @@ def test_run_gh_review_a_still_pending_same_head_poll_does_not_clear_the_latch(t
     clock = {"t": 0.0}
     monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
 
-    def _fn_noop_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_noop_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1 if cycle == 1 else out2)
@@ -1426,7 +1426,7 @@ def test_run_gh_review_backlog_push_failure_does_not_fail_an_already_green_run(t
     out1 = tmp_path / "raw1.txt"
     out1.write_text("DEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_backlog(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)
@@ -1468,7 +1468,7 @@ def test_dispatch_fix_and_push_reports_no_account_when_the_dispatch_errored(tmp_
     backlog", so `run_gh_review()` can skip replacing `deferred_notes`."""
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
-    def _fn_error(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_error(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.ERROR),
                              raw_output_path=Path("/dev/null"), error_detail="turn budget exhausted")
@@ -1490,7 +1490,7 @@ def test_dispatch_fix_and_push_reports_zero_backlog_when_the_dispatch_says_so(tm
     out = tmp_path / "raw.txt"
     out.write_text("FIXED: closed everything\n", encoding="utf-8")
 
-    def _fn_clean(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_clean(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out)
@@ -1503,6 +1503,29 @@ def test_dispatch_fix_and_push_reports_zero_backlog_when_the_dispatch_says_so(tm
     assert deferred_bullets == []
 
 
+def test_dispatch_fix_and_push_names_its_dispatch_under_the_gh_phase(tmp_path, monkeypatch):
+    """docs/plans/03-run-log-naming.md's own "the gh phase closes a
+    collision that exists today" -- `_dispatch_fix_and_push()`'s fix
+    dispatch must carry `phase="gh"`, distinct from the main phase's own
+    `backend`/`dev` fix at the same cycle number in the same rundir (the
+    exact overwrite the plan introduces this phase to close)."""
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+    seen_phases = []
+
+    def _fn_capture_phase(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None,
+                           files=None, phase="main", **_):
+        seen_phases.append(phase)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    gh_review._dispatch_fix_and_push(
+        workdir=tmp_path, pr_title="t", cycle=1, prompt="fix it",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(), run_role_fn=_fn_capture_phase,
+    )
+    assert seen_phases == ["gh"]
+
+
 def test_run_gh_review_preserves_deferred_notes_when_a_dispatch_produces_no_account(tmp_path, monkeypatch):
     """`deferred_notes` must only be replaced by a dispatch that actually
     produced an account. An errored dispatch (`error_detail` set, no
@@ -1513,7 +1536,7 @@ def test_run_gh_review_preserves_deferred_notes_when_a_dispatch_produces_no_acco
     out1 = tmp_path / "raw1.txt"
     out1.write_text("FIXED: fixed compliance\nDEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_error_on_cycle_2(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_error_on_cycle_2(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if cycle == 1:
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -1627,7 +1650,7 @@ def test_run_gh_review_a_sync_conflict_preserves_an_earlier_cycles_deferred_note
     out1 = tmp_path / "raw1.txt"
     out1.write_text("FIXED: fixed compliance\nDEFERRED: a leftover nit\n", encoding="utf-8")
 
-    def _fn_cycle1(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None):
+    def _fn_cycle1(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         return RoleRunResult(role=role, cycle=cycle,
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=out1)

@@ -409,6 +409,7 @@ def generate_pr_summary(
         result = run_role_fn(
             workdir=workdir, role="backend", label="pr_body",
             title=f"pr-body summary: {unit.title}",
+            phase="pr",
             prompt=_pr_summary_prompt(unit=unit, plan_name=plan_name, cc_types=_CC_TYPES),
             model=model, rundir=Path(rundir), cycle=1,
         )

@@ -13,6 +13,53 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO_PROMPTS = REPO_ROOT / "reasona" / "reference" / "prompts"
 
 
+def out_for_log(log_path: Path) -> Path:
+    """The `.out` path belonging to the SAME dispatch as `log_path`, under
+    the phase-first scheme's own `<prefix>-log_<model>.log` /
+    `<prefix>-out_<model>.txt` shapes -- both share one `<prefix>`.
+
+    A test double that only ever sees `log_path` (a real
+    `agent_dispatch.run_role()` fake's own kwarg) writes its answer here,
+    so it lands on the path `pr_cycle.run_role()`/`plan.orchestrate.
+    dispatch_role()` actually read (`build_group().out`) rather than on a
+    name derived from the log's own. Lives in `tests/conftest.py` because
+    all three files that need it -- `tests/test_pr_cycle.py`,
+    `tests/test_bounded_recheck.py` and `tests/plan/test_orchestrate.py`
+    (`tests/plan/` has no conftest of its own) -- would otherwise each
+    carry the same transform, and a rename of the artifact markers would
+    then have to find every copy.
+    """
+    stem = log_path.name.removesuffix(".log")
+    prefix, _, model = stem.rpartition("-log_")
+    return log_path.parent / f"{prefix}-out_{model}.txt"
+
+
+def write_result_log(log_path: Path, text: str) -> None:
+    """What a fake `agent_dispatch.run_role()` writes so `text` becomes the
+    dispatch's final answer -- a minimal claude-shaped stream-json log whose
+    `type: "result"` event carries it.
+
+    The LOG is what matters for a registered adapter: `pr_cycle.run_role()`
+    extracts every such role's answer straight from it
+    (`provider.extract_result()`) and writes the extraction out itself,
+    rather than waiting on a file the role was told to write. A double that
+    puts its answer only in the `.out` file leaves the log unparseable, and
+    the review loop then burns its whole inconclusive-retry budget on "no
+    extractable final answer" while still passing any assertion that only
+    needs a row to exist.
+
+    `out_for_log()` is written too, for a double naming an adapter nobody
+    registered (`tests/test_bounded_recheck.py`'s own `"kilo"` fixture):
+    `_provider_or_none()` returns `None` there, so `run_role()` falls back
+    to the pre-extraction file-wait. Harmless for a registered adapter --
+    that path never reads the direct write at all.
+    """
+    import json
+
+    log_path.write_text(json.dumps({"type": "result", "result": text}) + "\n")
+    out_for_log(log_path).write_text(text)
+
+
 @pytest.fixture(autouse=True)
 def _no_auto_dashboard(monkeypatch):
     """`run-plan`/`make-plan` auto-start a live dashboard (a real socket

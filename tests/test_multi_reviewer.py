@@ -18,6 +18,7 @@ from reasona.agent import dispatch as agent_dispatch
 from reasona.finding_adapter import parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_pr_cycle
+from tests.conftest import write_result_log
 
 _RESOLVED_BASE = {
     "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
@@ -530,18 +531,13 @@ def test_two_reviewers_get_distinct_sessions_and_resume_them_on_the_next_cycle(
         *, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None,
         session_id="", new_session=False, prompt_path=None,
     ):
-        import json
-
-        stem = log_path.stem  # e.g. "reviewer_2-c1"
-        label, cyc = stem.rsplit("-c", 1)
-        calls.append((label, int(cyc), session_id, new_session))
-        must_fix = label in ("reviewer", "reviewer_2") and int(cyc) == 1
-        text = MUST_FIX_TEXT if must_fix else PASS_TEXT
-        # `pr_cycle.run_role()` now extracts every role's final answer from
-        # the dispatch log itself (`provider.extract_result()`) instead of
-        # waiting on a role-written `raw_output_path` file -- a claude-shaped
-        # `type: "result"` event is what it reads.
-        log_path.write_text(json.dumps({"type": "result", "result": text}) + "\n")
+        # `tracker_key` is `f"{label or role}:{adapter}:{model}:{effort}"`
+        # -- naming-independent, unlike parsing `log_path`'s own stem.
+        label = (tracker_key or role).split(":", 1)[0]
+        cyc = sum(1 for l, _, _, _ in calls if l == label) + 1  # this label's own Nth dispatch so far
+        calls.append((label, cyc, session_id, new_session))
+        must_fix = label in ("reviewer", "reviewer_2") and cyc == 1
+        write_result_log(log_path, MUST_FIX_TEXT if must_fix else PASS_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)

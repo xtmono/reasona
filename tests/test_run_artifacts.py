@@ -94,107 +94,289 @@ def test_a_different_dispatch_in_the_same_directory_keeps_its_own_count(tmp_path
     assert (tmp_path / "backend-c2.raw.prev1.txt").read_text() == "y"
 
 
+def test_a_glob_metacharacter_in_the_stem_still_finds_its_own_generations(tmp_path):
+    """A model spec like `claude:sonnet-4-5[1m]:high`, sanitized only on
+    `/` and `:`, leaves `[1m]` in the stem -- a character class that
+    matches a literal `1` or `m`. Unescaped, the second rotation's glob
+    would miss `.prev1` and overwrite it as `.prev1` again instead of
+    advancing to `.prev2`."""
+    raw = tmp_path / "main-c1-dev-out_claude_sonnet-4-5[1m]_high.txt"
+    for text in ("oldest", "middle"):
+        run_artifacts.rotate(_write(raw, text))
+    assert (tmp_path / "main-c1-dev-out_claude_sonnet-4-5[1m]_high.prev1.txt").read_text() == "oldest"
+    assert (tmp_path / "main-c1-dev-out_claude_sonnet-4-5[1m]_high.prev2.txt").read_text() == "middle"
+
+
 # --- DispatchDescriptor / build_group() --------------------------------------
 
-#: The full inventory of name shapes this repository produces today, one
-#: row per call site `build_group()` now names for -- `pr_cycle.run_role()`,
-#: `ship_plan`'s doc-fix adapter, `orchestrate.dispatch_unit_cycle0()`, each
-#: of `plan.orchestrate.dispatch_role()`'s four callers, and the two warmup
-#: shapes (`pr_cycle`/`plan.orchestrate`'s indexed one, `final_phase`'s
-#: bare one). This PR's own point is that every one of these is
-#: BYTE-IDENTICAL to what the repository wrote before the builder existed
-#: -- PR 2 (docs/plans/03-run-log-naming.md) is what changes the shapes
-#: themselves.
-#:
-#: Each row's `expected` covers only the artifacts that call site actually
-#: PRODUCES -- `dispatch_unit_cycle0()` writes just `.prompt`/`.log` today
-#: (PR 3 is what gives cycle 0 an answer file), so its row checks those two
-#: only rather than asserting a `.raw.txt` nothing writes.
+_SONNET = "claude:sonnet:high"
+_OPUS = "claude:opus:high"
+_OCR = "ocr:opencode-go/muse-spark-1.2-contributor:high"
+_OCR_SANITIZED = "ocr_opencode-go_muse-spark-1.2-contributor_high"
+
+
+def _descriptor(**kwargs):
+    kwargs.setdefault("rundir", Path("run"))
+    return run_artifacts.DispatchDescriptor(**kwargs)
+
+
+#: The two worked-example tables in docs/plans/03-run-log-naming.md, made
+#: into the builder's own test table -- every row of both is asserted
+#: here, one `DispatchDescriptor` per "under this plan" column entry. The
+#: first block is the dev half (`pr_cycle`/`final_phase`/`gh_pr`/
+#: `gh_review`/`ship_plan`); the second is `make-plan`
+#: (`plan.orchestrate`), which shares the same dispatch layer and scheme.
 _INVENTORY = [
     pytest.param(
-        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="backend-c1"),
-        {"prompt": "run/backend-c1.prompt.txt", "out": "run/backend-c1.raw.txt", "log": "run/backend-c1.log"},
-        id="pr_cycle.run_role",
+        _descriptor(phase="main", cycle="c0", kind="dev", model=_SONNET),
+        "log", "run/main-c0-dev-log_claude_sonnet_high.log",
+        id="cycle0.log",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="doc-fix-w1-c1"),
-        {"prompt": "run/doc-fix-w1-c1.prompt.txt", "out": "run/doc-fix-w1-c1.raw.txt", "log": "run/doc-fix-w1-c1.log"},
-        id="ship_plan._dispatch_doc_fix",
+        _descriptor(phase="main", cycle="c1", kind="review", index=1, model=_OPUS),
+        "out", "run/main-c1-review1-out_claude_opus_high.txt",
+        id="reviewer-c1.raw.txt",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="cycle0"),
-        {"prompt": "run/cycle0.prompt.txt", "log": "run/cycle0.log"},
-        id="orchestrate.dispatch_unit_cycle0",
+        _descriptor(phase="main", cycle="c1", kind="review", index=2, model=_OCR),
+        "log", f"run/main-c1-review2-log_{_OCR_SANITIZED}.log",
+        id="ocr_reviewer-c1.log",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(
-            rundir=Path("run"), stem="consolidate-c0", out_stem="consolidate", out_suffix=".result.txt",
+        _descriptor(phase="main", cycle="c1", kind="dev", model=_SONNET),
+        "prompt", "run/main-c1-dev-prompt_claude_sonnet_high.txt",
+        id="backend-c1.prompt.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="main", cycle="c2", kind="dev", suffix=("escalate",), model=_OPUS),
+        "out", "run/main-c2-dev-escalate-out_claude_opus_high.txt",
+        id="backend-escalated-c2.raw.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="bugbot", cycle="c1", kind="review", index=1, model=_OPUS),
+        "log", "run/bugbot-c1-review1-log_claude_opus_high.log",
+        id="bugbot-c1.log",
+    ),
+    pytest.param(
+        _descriptor(phase="compliance", cycle="c1", kind="review", index=1, model=_SONNET),
+        "out", "run/compliance-c1-review1-out_claude_sonnet_high.txt",
+        id="compliance-c1.raw.txt",
+    ),
+    pytest.param(
+        _descriptor(
+            phase="main", cycle="c1", kind="review", index=1,
+            suffix=("evidence_correction2",), model=_OPUS,
         ),
-        {"prompt": "run/consolidate-c0.prompt.txt", "out": "run/consolidate.result.txt", "log": "run/consolidate-c0.log"},
-        id="plan.orchestrate.consolidate",
+        "out", "run/main-c1-review1-evidence_correction2-out_claude_opus_high.txt",
+        id="reviewer-evidence-correction-2-c1.raw.txt",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="dev-c1", out_suffix=".result.txt"),
-        {"prompt": "run/dev-c1.prompt.txt", "out": "run/dev-c1.result.txt", "log": "run/dev-c1.log"},
-        id="plan.orchestrate.dev_fix",
+        _descriptor(phase="gh", cycle="c1", kind="dev", model=_SONNET),
+        "out", "run/gh-c1-dev-out_claude_sonnet_high.txt",
+        id="gh-review fix -- backend-c1.raw.txt",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="review-0-c1", out_suffix=".result.txt"),
-        {"prompt": "run/review-0-c1.prompt.txt", "out": "run/review-0-c1.result.txt", "log": "run/review-0-c1.log"},
-        id="plan.orchestrate.review_all",
+        _descriptor(phase="pr", cycle="c1", kind="dev", model=_SONNET),
+        "prompt", "run/pr-c1-dev-prompt_claude_sonnet_high.txt",
+        id="pr_body-c1.prompt.txt",
     ),
     pytest.param(
-        run_artifacts.DispatchDescriptor(
-            rundir=Path("run"), stem="final-c1", out_stem="final-p1", out_suffix=".result.txt",
+        _descriptor(phase="final", scope="r1", cycle="c1", kind="review", index=1, model=_OPUS),
+        "out", "run/final-r1-c1-review1-out_claude_opus_high.txt",
+        id="final-audit-r1-c1.raw.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="final", scope="r1", cycle="c1", kind="dev", model=_SONNET),
+        "log", "run/final-r1-c1-dev-log_claude_sonnet_high.log",
+        id="backend-final-r1-c1.log",
+    ),
+    pytest.param(
+        _descriptor(
+            phase="final", scope="r1", cycle="c1", kind="dev",
+            suffix=("sync", "conflict"), model=_SONNET,
         ),
-        {"prompt": "run/final-c1.prompt.txt", "out": "run/final-p1.result.txt", "log": "run/final-c1.log"},
-        id="plan.orchestrate.final_review",
+        "log", "run/final-r1-c1-dev-sync-conflict-log_claude_sonnet_high.log",
+        id="sync-r1-conflict-c1.log",
+    ),
+    pytest.param(
+        _descriptor(
+            phase="final-preship", cycle="c1", kind="dev",
+            suffix=("sync", "ci"), model=_SONNET,
+        ),
+        "log", "run/final-preship-c1-dev-sync-ci-log_claude_sonnet_high.log",
+        id="sync-preship-ci-c1.log",
+    ),
+    pytest.param(
+        _descriptor(
+            phase="final", scope="r1", cycle="c1", kind="dev",
+            suffix=("ship_fix",), model=_SONNET,
+        ),
+        "out", "run/final-r1-c1-dev-ship_fix-out_claude_sonnet_high.txt",
+        id="ship-fix-r1-c1.raw.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="ship", scope="w1", cycle="c1", kind="dev", model=_SONNET),
+        "out", "run/ship-w1-c1-dev-out_claude_sonnet_high.txt",
+        id="doc-fix-w1-c1.raw.txt",
+    ),
+    # -- make-plan (plan.orchestrate) --------------------------------------
+    pytest.param(
+        _descriptor(phase="main", cycle="c0", kind="dev", suffix=("consolidate",), model=_SONNET),
+        "log", "run/main-c0-dev-consolidate-log_claude_sonnet_high.log",
+        id="consolidate-c0.log",
+    ),
+    pytest.param(
+        _descriptor(phase="main", cycle="c0", kind="dev", suffix=("consolidate",), model=_SONNET),
+        "out", "run/main-c0-dev-consolidate-out_claude_sonnet_high.txt",
+        id="consolidate.result.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="main", cycle="c3", kind="dev", model=_SONNET),
+        "out", "run/main-c3-dev-out_claude_sonnet_high.txt",
+        id="dev-c3.result.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="main", cycle="c3", kind="review", index=1, model=_OPUS),
+        "log", "run/main-c3-review1-log_claude_opus_high.log",
+        id="review-1-c3.log",
+    ),
+    pytest.param(
+        _descriptor(phase="main", cycle="c3", kind="review", index=2, model=_OPUS),
+        "out", "run/main-c3-review2-out_claude_opus_high.txt",
+        id="review-2-c3.result.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="final", cycle="c1", kind="review", index=1, model=_OPUS),
+        "out", "run/final-c1-review1-out_claude_opus_high.txt",
+        id="final-p1.result.txt",
+    ),
+    pytest.param(
+        _descriptor(phase="final", cycle="c1", kind="dev", model=_SONNET),
+        "out", "run/final-c1-dev-out_claude_sonnet_high.txt",
+        id="dev-c7.result.txt -- dispatched by a final pass",
     ),
 ]
 
 
-@pytest.mark.parametrize("descriptor, expected", _INVENTORY)
-def test_build_group_reproduces_every_name_shape_the_repository_produces(descriptor, expected):
+@pytest.mark.parametrize("descriptor, artifact, expected", _INVENTORY)
+def test_build_group_reproduces_every_worked_example(descriptor, artifact, expected):
     group = run_artifacts.build_group(descriptor)
-    actual = {"prompt": str(group.prompt), "out": str(group.out), "log": str(group.log)}
-    for key, path in expected.items():
-        assert actual[key] == path
+    assert str(getattr(group, artifact)) == expected
 
 
-@pytest.mark.parametrize("role, index, expected", [
-    ("dev", 1, "run/warmup-dev-1.log"),
-    ("reviewer", 2, "run/warmup-reviewer-2.log"),
-    ("final_audit", None, "run/warmup-final_audit.log"),
+@pytest.mark.parametrize("phase, scope, kind, index, suffix, expected", [
+    ("main", None, "dev", None, (), "run/main-warmup-dev-log_claude_sonnet_high.log"),
+    ("main", None, "review", 1, (), "run/main-warmup-review1-log_claude_opus_high.log"),
+    ("main", None, "review", 1, ("recheck",), "run/main-warmup-review1-recheck-log_claude_opus_high.log"),
+    ("final", "r1", "review", 1, (), "run/final-r1-warmup-review1-log_claude_opus_high.log"),
 ])
-def test_warmup_log_path_reproduces_both_warmup_shapes(role, index, expected):
-    assert str(run_artifacts.warmup_log_path(Path("run"), role=role, index=index)) == expected
+def test_warmup_log_path_reproduces_every_worked_example(phase, scope, kind, index, suffix, expected):
+    model = _SONNET if kind == "dev" else _OPUS
+    path = run_artifacts.warmup_log_path(
+        Path("run"), phase=phase, scope=scope, kind=kind, index=index, suffix=suffix, model=model,
+    )
+    assert str(path) == expected
 
 
-@pytest.mark.parametrize("index", [None, 1])
-def test_warmup_log_path_rejects_an_empty_role(index):
-    """An empty `role` interpolates straight into `stem`
-    (`warmup-.log`/`warmup--1.log`), a name with an empty segment that
-    `build_group()`'s own stem check cannot see, since the assembled stem
-    itself is never empty."""
+def test_sanitize_model_replaces_slash_and_colon():
+    """AC-2-2 pins this mapping directly; the negative test below pins
+    that every call site actually USES it, which this alone cannot."""
+    assert run_artifacts.sanitize_model(_OCR) == _OCR_SANITIZED
+
+
+def test_a_model_spec_with_a_slash_or_colon_never_reaches_a_built_path():
+    """Asserted on the BUILT path, not on `sanitize_model()`'s own return
+    -- so this cannot pass while a call site forgets to call it."""
+    group = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="review", index=2, model=_OCR))
+    for path in group.paths():
+        assert "/" not in path.name
+        assert ":" not in path.name
+
+
+def test_two_reviewers_in_one_cycle_never_collide():
+    first = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="review", index=1, model=_OPUS))
+    second = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="review", index=2, model=_OPUS))
+    assert set(first.paths()).isdisjoint(second.paths())
+
+
+def test_final_round_2_never_collides_with_round_1_at_the_same_cycle():
+    r1 = run_artifacts.build_group(_descriptor(phase="final", scope="r1", cycle="c1", kind="dev", model=_SONNET))
+    r2 = run_artifacts.build_group(_descriptor(phase="final", scope="r2", cycle="c1", kind="dev", model=_SONNET))
+    assert set(r1.paths()).isdisjoint(r2.paths())
+
+
+def test_two_evidence_corrections_for_one_reviewer_land_on_two_groups():
+    first = run_artifacts.build_group(_descriptor(
+        phase="main", cycle="c1", kind="review", index=1, suffix=("evidence_correction1",), model=_OPUS,
+    ))
+    second = run_artifacts.build_group(_descriptor(
+        phase="main", cycle="c1", kind="review", index=1, suffix=("evidence_correction2",), model=_OPUS,
+    ))
+    assert set(first.paths()).isdisjoint(second.paths())
+
+
+def test_a_gh_fix_and_a_main_fix_at_the_same_cycle_never_collide():
+    """The pair that overwrites today -- `gh_review._dispatch_fix_and_push()`
+    dispatches into the same `rundir` the main phase already wrote cycle 1
+    of `backend` into."""
+    main_fix = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="dev", model=_SONNET))
+    gh_fix = run_artifacts.build_group(_descriptor(phase="gh", cycle="c1", kind="dev", model=_SONNET))
+    assert set(main_fix.paths()).isdisjoint(gh_fix.paths())
+
+
+def test_descriptor_rejects_an_unknown_phase():
     with pytest.raises(ValueError):
-        run_artifacts.warmup_log_path(Path("run"), role="", index=index)
+        _descriptor(phase="not-a-phase", cycle="c1", kind="dev", model=_SONNET)
 
 
-def test_build_group_rejects_an_empty_stem():
-    """A missing identity field must raise rather than produce a name with
-    an empty segment (`.prompt.txt` instead of `<stem>.prompt.txt`)."""
+def test_descriptor_rejects_an_unknown_kind():
     with pytest.raises(ValueError):
-        run_artifacts.build_group(run_artifacts.DispatchDescriptor(rundir=Path("run"), stem=""))
+        _descriptor(phase="main", cycle="c1", kind="not-a-kind", model=_SONNET)
 
 
-def test_build_group_rejects_two_artifacts_sharing_one_path():
-    """The invariant `ship_plan._dispatch_doc_fix()`'s own retired guard
-    checked by hand -- a collapsed `out_suffix` must never let the log
-    dispatch write over the answer file."""
+def test_descriptor_rejects_an_unknown_suffix():
     with pytest.raises(ValueError):
-        run_artifacts.build_group(
-            run_artifacts.DispatchDescriptor(rundir=Path("run"), stem="backend-c1", out_suffix=".log"),
-        )
+        _descriptor(phase="main", cycle="c1", kind="dev", suffix=("not-a-suffix",), model=_SONNET)
+
+
+def test_descriptor_requires_index_on_review():
+    with pytest.raises(ValueError):
+        _descriptor(phase="main", cycle="c1", kind="review", model=_OPUS)
+
+
+def test_descriptor_forbids_index_on_dev():
+    with pytest.raises(ValueError):
+        _descriptor(phase="main", cycle="c1", kind="dev", index=1, model=_SONNET)
+
+
+def test_descriptor_rejects_an_empty_cycle():
+    with pytest.raises(ValueError):
+        _descriptor(phase="main", cycle="", kind="dev", model=_SONNET)
+
+
+def test_descriptor_rejects_an_empty_model():
+    with pytest.raises(ValueError):
+        _descriptor(phase="main", cycle="c1", kind="dev", model="")
+
+
+def test_descriptor_rejects_a_scope_on_a_phase_that_admits_none():
+    """`main-r1-c1-dev-...` is a name outside the grammar -- only `final`
+    (a round) and `ship` (a watch pass) carry a `scope` at all."""
+    with pytest.raises(ValueError):
+        _descriptor(phase="main", scope="r1", cycle="c1", kind="dev", model=_SONNET)
+
+
+def test_descriptor_rejects_a_scope_that_does_not_match_its_phase_shape():
+    with pytest.raises(ValueError):
+        _descriptor(phase="final", scope="w1", cycle="c1", kind="dev", model=_SONNET)
+    with pytest.raises(ValueError):
+        _descriptor(phase="ship", scope="r1", cycle="c1", kind="dev", model=_SONNET)
+
+
+def test_descriptor_permits_final_with_no_scope_at_all():
+    """make-plan's own `final` legitimately has no round coordinate -- see
+    `plan.orchestrate.final_review()`."""
+    _descriptor(phase="final", cycle="c1", kind="dev", model=_SONNET)  # must not raise
 
 
 def test_dispatch_group_itself_rejects_two_fields_sharing_one_path():
@@ -203,7 +385,7 @@ def test_dispatch_group_itself_rejects_two_fields_sharing_one_path():
     the builder) must not be able to skip it either."""
     with pytest.raises(ValueError):
         run_artifacts.DispatchGroup(
-            prompt=Path("run/backend-c1.prompt.txt"),
-            out=Path("run/backend-c1.log"),
-            log=Path("run/backend-c1.log"),
+            prompt=Path("run/main-c1-dev-prompt_claude_sonnet_high.txt"),
+            out=Path("run/main-c1-dev-log_claude_sonnet_high.log"),
+            log=Path("run/main-c1-dev-log_claude_sonnet_high.log"),
         )

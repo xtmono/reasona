@@ -324,11 +324,11 @@ profiles is refused at compile time** — split it or set `profile:`.
 |---|---|---|
 | `<repo>/.reasona/acceptance-<stage>.json` | `compile-plan` | the manifest's `acceptance:` |
 | `<repo>/.worktrees/<plan>/<stage>/` | `run-plan` | this PR unit's own git worktree (dev-0 through squash-merge/cleanup) |
-| `<repo>/.reasona/log/<plan>/<stage>/cycle0.prompt.txt` | `run-plan` (unless `--skip-dev`) | the exact prompt text dispatched for this unit's cycle-0 |
-| `<repo>/.reasona/log/<plan>/<stage>/cycle0.log` | `run-plan` (unless `--skip-dev`) | the raw process stream from that dispatch |
-| `<repo>/.reasona/log/<plan>/<stage>/ledger.json` | `run-plan` | this PR unit's dev-dispatched flag, review/scan progress, terminal outcome, and PR-url/issue-number hints (resume state) |
-| `<repo>/.reasona/log/<plan>/<stage>/*.raw.txt` | `run-plan` | raw per-role output |
-| `<repo>/.reasona/log/<plan>/<stage>/*.log` | `run-plan` | raw per-role process stream |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/main-c0-dev-prompt_<model>.txt` | `run-plan` (unless `--skip-dev`) | the exact prompt text dispatched for this unit's cycle-0 |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/main-c0-dev-log_<model>.log` | `run-plan` (unless `--skip-dev`) | the raw process stream from that dispatch |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/ledger.json` | `run-plan` | this PR unit's dev-dispatched flag, review/scan progress, terminal outcome, and PR-url/issue-number hints (resume state) |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/<phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-out_<model>.txt` | `run-plan` | raw per-role output — see README.md "Run-log naming" for the full grammar |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/<phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-log_<model>.log` | `run-plan` | raw per-role process stream |
 | `<repo>/.reasona/cycles.jsonl` | `run-plan` | instrumentation |
 | `<repo>/.reasona/memory/*.md` | `run-plan` | generated from `cycles.jsonl` |
 
@@ -407,7 +407,7 @@ the exact same command again:
 reasona run-plan docs/plans/<plan>.md --workdir <repo>
 ```
 
-A progress ledger under `.reasona/log/<plan>/<stage>/` (see
+A progress ledger under `.reasona/log/dev/<plan>/<stage>/ledger.json` (see
 `reasona/ledger.py`) records, per PR unit, whether its own cycle-0 has
 already been dispatched (into that unit's own worktree, reused as-is on
 resume rather than recreated), its terminal outcome, and its in-progress

@@ -6522,3 +6522,56 @@ conditioned on landing the SAME deliverable, split triggered directly by a two-d
 Separately, `review.md` item 4 still named `right-sized` as if it were a defined checklist item; the name
 retired with `plan-format.md`'s bullet rename, leaving item 4's cross-reference pointing at nothing --
 retargeted to name item 6 explicitly.
+
+## 3.78 The make-plan rules a role must obey now live only inside the injected fence
+
+`reference/plan-format.md` has two audiences and only one of them reads the whole file. As a **skill**
+(`paths: docs/plans/**`) it loads entire for a human or agent editing a plan. As the **source of the
+dispatched prompts** only its `<!-- BEGIN/END ROLE-INVARIANTS -->` fence travels: `roles.plan_format_block()`
+extracts it and every one of the four make-plan role prompts pastes it in via `$plan_format_block`.
+Anything written outside the fence therefore reaches a human and no role at all.
+
+`tests/test_role_preamble.py` already records the first time that split bit -- plan-format's own
+"read the source FULLY + AGENTS.md" step sat outside the fence, so the roles never got it. **3.77 hit it a
+second time.** The deliverable definition landed in the §Authoring decompose step, outside the fence, and
+the only way to put it in front of the roles was to hand-copy it into all four prompts. `grep -c deliverable`
+across the packaged markdown then read 6/6/4/4/2 -- one fact with five definitions, which is precisely the
+defect the fence's own `SINGLE AUTHORITY` clause names ("if this fact changes, how many places must I edit?
+>1 is a defect. Consolidation is the fix, not synchronisation").
+
+Two rules moved into the fence, and the file's existing idiom -- visible in `## Single authority`, which
+opens "The rule is stated once, in the ROLE-INVARIANTS block above ... What follows is the evidence" --
+now governs both:
+
+- `PR SIZE = DELIVERABLE COUNT` (3.77's definition, its two boundary cases, and the three
+  stay-whole shapes). §Authoring's decompose step keeps a one-line pointer; the four role prompts keep only
+  their role-specific behaviour (BLOCKING threshold, split mechanics, standing bias).
+- `DRIFT DISCIPLINE` (post-conditions over baselines, symbol over `path:line`, no hand-copied
+  manifest-derived matrices, non-normative sizing figures, and the "what still blocks" boundary). This copy
+  predates 3.77: `dev_fix.md` carried a hand-written `(i)`-`(iv)` restatement of §Drift discipline, down to
+  the identical `Before exclusion 249 lines` example. §Drift discipline is now written the way
+  §Single authority is, and `dev_fix.md` points at the fence.
+
+**The regression test asserts on the copy marker, not the fence's phrasing.** `_FENCED_RULES` in
+`tests/plan/test_roles.py` carries a third element per rule for exactly this: the drift copies had already
+drifted (`POST-CONDITIONS, not baselines` in `dev_fix.md` vs `never baselines` in the fence), so a
+no-restate check written against the current wording passes over the duplication it exists to catch. The
+markers are what the copies actually shared -- `revertible on`, `249 lines`. This is the invariants block's
+own "verify by CONCEPT, not by the sentence you just edited", applied to the test rather than to a plan.
+
+**Also corrected, from the same review:** `dev_fix.md` listed `split-vs-merge a PR` as the first example of
+a reviewer conflict to escalate. Since 3.77 that is decided by deliverable count, so the example gave a dev
+a standing licence to park a decidable finding in `## Open decisions` and pass review's BLOCKING item --
+replaced with genuinely undecidable pairs, plus an explicit "split-vs-merge is NOT such a conflict". And
+four tool paths inherited from the old dev-ralf plugin layout were repaired against the actual tree:
+`parse_plan.py <file>` (not runnable -- no `__main__`) to `reasona compile-plan <file>`,
+`tools/check_plan.py` to `reasona/plan/check_plan.py`, `dev-ralf/tools/acceptance.py` to
+`reasona/acceptance.py`, and a citation of dev-ralf's `reference/rationale.md`, which does not exist in
+this repository, dropped. The `.py` docstrings that say "port of `dev-ralf/tools/...`" are provenance, not
+paths to run, and stay.
+
+**Left for a separate change:** `rust-dev` and `python-dev` are twins -- five prompt pairs whose entire
+difference is two example paths per file (`src/session.rs:142 rotate_token` vs
+`reasona/squash.py:142 guard`), with no language-specific content in either. Collapsing them to one
+profile plus example substitution touches `prompt_profile.py`'s resolution chain and the CLI surface, which
+is a different rollback unit from a text-consolidation pass.

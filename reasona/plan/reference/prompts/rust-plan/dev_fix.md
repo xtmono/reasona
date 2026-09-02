@@ -15,28 +15,16 @@ $findings_block
 Standing rules while revising:
 - Keep EVERY invariant in the PLAN-FORMAT block above intact after each edit — the block is the list;
   this line does not repeat it.
-- ONE DELIVERABLE PER PR is the standing bias — not "fewer PRs". Merge two PRs only when they land the
-  SAME deliverable (a contract revertible on its own: type/trait/schema, config axis, metric family +
-  dashboard panels, mapping-table entry set, default-value change; "introduce X" + "retire what X
-  replaces" is one such deliverable). NEVER force a merge that puts two deliverables in one PR or makes a
-  PR un-reviewable, and never split a single deliverable whose halves would not compile. When a finding
-  says a PR lands two deliverables, split it.
+- ONE DELIVERABLE PER PR is the standing bias — not "fewer PRs". The PLAN-FORMAT block above defines the
+  count. Merge two PRs only when they land the SAME deliverable; never force a merge that puts two
+  deliverables in one PR or makes a PR un-reviewable, and never split a single deliverable whose halves
+  would not compile. When a finding says a PR lands two deliverables, split it.
 - Reconcile against the ACTUAL current code (not just the plan): EXTEND/CONSUME existing schema/contracts
   (never re-introduce); before naming a path/symbol, OPEN it in $repo_root and confirm the PATH and the
   SYMBOL are real and that their runtime semantics match your claim.
-- WRITE THE PLAN SO IT SURVIVES OTHER PLANS MERGING. Several plans may be in flight at once, so anything
-  pinned about today's tree is falsified by an unrelated merge and turns into a fix cycle that has
-  nothing to do with the requirements. Therefore:
-  (i) express acceptance as POST-CONDITIONS, not baselines — `After this PR <command> → 0 matches`
-      survives any merge, `Before exclusion 249 lines → After exclusion 247 lines` does not;
-  (ii) cite `path` + `symbol`, NOT `path:line` — a line number moves when anything above it changes;
-  (iii) never hand-copy what the manifest determines (pair-wise `files` intersections, shared-file
-      degrees, cliques, wave tables, critical-path depth) — state the DAG in `files`/`depends_on` and
-      argue scheduling in words, not in a matrix of counts that must be re-synced on every edit;
-  (iv) when a magnitude is genuinely needed to judge review size, mark it non-normative:
-      `~150 files (for scale sense; remeasure at startup; variance is not a defect)`.
-  If a reviewer's finding is only that a number no longer reproduces, fix it by REPLACING THE NUMBER WITH
-  A POST-CONDITION — do not re-pin a fresh value, which merely restarts the cycle on the next merge.
+- WRITE THE PLAN SO IT SURVIVES OTHER PLANS MERGING — the PLAN-FORMAT block above states the rule
+  (`DRIFT DISCIPLINE`), its four substitutions, and what still blocks despite them; this line does not
+  repeat them. Apply it to every edit you make this cycle, not only where a finding names it.
 - Maintain a final `## Open decisions (human)` section that COLLECTS every unresolved external decision,
   cross-artifact conflict (the plan's policy vs a spec/test-matrix/source it derives from), and
   unknown-fact TBD. NEVER bury a TBD/assumption/conflict silently in prose; surface it here so the human
@@ -45,11 +33,13 @@ Standing rules while revising:
   malformed entry is invisible rather than merely untidy.
 - ESCALATE, do not flip-flop: findings tagged `ESCALATE:` above have already recurred across cycles, or
   oscillated with the final review, or (below) you yourself judge them a genuine conflict — YOU
-  additionally detect **reviewer conflict**: two findings you cannot BOTH satisfy (split-vs-merge a PR,
-  block-vs-observe a policy) — report it as `CONFLICT: X ⊥ Y`. Any such item is NOT a fix-again item: move
-  it to `## Open decisions (human)` as `[decision / options / default-if-unresolved]` tagged
-  `escalated: <reason>` **plus the edit-invariant `[key: <key>]`** shown next to the finding above (the
-  SAME key the orchestrator's escalation-drop string-matches — never re-derive one from prose), apply
+  additionally detect **reviewer conflict**: two findings you cannot BOTH satisfy (block-vs-observe a
+  policy, two incompatible schema shapes) — report it as `CONFLICT: X ⊥ Y`. Split-vs-merge is NOT such a
+  conflict: the deliverable count in the PLAN-FORMAT block decides it, so apply the rule instead of
+  escalating. Any such item is NOT a fix-again item: move it to `## Open decisions (human)` as
+  `[decision / options / default-if-unresolved]` tagged `escalated: <reason>` **plus the edit-invariant
+  `[key: <key>]`** shown next to the finding above (the SAME key the orchestrator's escalation-drop
+  string-matches — never re-derive one from prose), apply
   whichever option **best preserves scope and keeps plan-format clean** (a plan has no build tree; else
   leave the current text), and STOP changing the plan on it.
   **Escalate ONLY genuine judgment/conflict — NEVER escalate a real format/completeness/reconcile defect

@@ -73,15 +73,12 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    by symbol ownership — that is the declaration keeping two concurrent PRs off one file, and omitting it
    is a real compile break rather than drift.
 
-6. PR-COUNT — is the decomposition minimal-yet-sound? Judge by DELIVERABLES, never by file count or diff
-   size. Count each PR's independent deliverables (a contract revertible on its own — type/trait/schema,
-   config axis, metric family + dashboard panels, mapping-table entry set, default-value change);
-   "introduce X" + "retire what X replaces" counts as ONE. A PR at >= 2 deliverables is BLOCKING: name the
+6. PR-COUNT — is the decomposition minimal-yet-sound? Size by DELIVERABLES as the PLAN-FORMAT block above
+   defines them, never by file count or diff size. A PR at >= 2 deliverables is BLOCKING: name the
    deliverable to split off and say which Items/Tests/`files` entries go to each half. A conjunctive title
    ("A and B") is the usual tell, but read the Items — a single-deliverable title can still hide a second
-   axis. Do NOT flag a single-deliverable PR for being wide: a rename or a type migration whose call sites
-   break with it is atomic however many files it lists. Flag NEEDLESS splitting (PRs that should merge) as
-   NON_BLOCKING. Do NOT demand fewer PRs at the cost of atomicity/green-CI.
+   axis. Do NOT flag a single-deliverable PR for being wide. Flag NEEDLESS splitting (PRs that should
+   merge) as NON_BLOCKING. Do NOT demand fewer PRs at the cost of atomicity/green-CI.
 
 7. OPEN DECISIONS SURFACED — every unresolved external decision, cross-artifact conflict (the plan's
    policy vs a spec/test-matrix/source it derives from), or unknown-fact TBD in the plan body MUST be
@@ -111,10 +108,10 @@ End with this exact RESULT format:
 === plan-ralf-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
-- <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>
+- <plan-or-repo path + symbol (line optional)> — <what is wrong / missing> — <how to fix>
 - ... (empty if none)
 NON_BLOCKING:
-- <file:line> — <suggestion>
+- <path + symbol (line optional)> — <suggestion>
 - ... (empty if none)
 === END ===
 Write your result EXACTLY to this file (create it, overwrite if present): $result_path

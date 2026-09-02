@@ -45,9 +45,9 @@ an **already-written, free-form** PRD into the strict format below.
    ---
    ```
 
-   Optional — a unit with none passes dev-ralf's ship gate with a warning, never a refusal (why:
-   dev-ralf `reference/rationale.md` → *Executable acceptance criteria*). `dev-ralf/tools/acceptance.py`
-   is the single authority on an entry's validity — this format documents the shape, not the validation.
+   Optional — a unit with none passes the ship gate with a warning, never a refusal.
+   `reasona/acceptance.py` is the single authority on an entry's validity — this format documents the
+   shape, not the validation.
 
 2. **Body — one prose section per PR**, in the shape the ROLE-INVARIANTS block pins:
 
@@ -79,7 +79,7 @@ an **already-written, free-form** PRD into the strict format below.
    ```
 
    Both this skill's format gate and `/dev-ralf`'s Open Decisions Gate parse the section with
-   `tools/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule in the block earns
+   `reasona/plan/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule earns
    its place: a section written as a **table** reports **zero** entries, because the rows are invisible to
    the parser and every decision in them goes uncounted — `check_plan.py` rejects column-0 table rows for
    exactly that reason. `[key: …]` exists because the escalation-drop string-matches that tag. `decided:`
@@ -110,6 +110,14 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 - `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is dev-ralf's parallelism
   basis: PRs with disjoint files run concurrently, so under-declaring risks two PRs editing one file. When two
   PRs might share a file, either widen `files` or add an explicit depends_on to serialize them.
+- PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
+  its own: a type/trait/schema, a config axis, a metric family + its dashboard panels, a mapping-table
+  entry set, a default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays
+  together; "introduce X" + "introduce Y" is TWO and splits, even when both land in the same file. A wide
+  single-deliverable PR — a rename, a type migration whose call sites break with it — is correctly sized
+  however many files it touches: splitting it leaves a middle state that does not compile. Three shapes
+  stay whole even at one deliverable and cost extra cycles instead — a foundation schema, a mapping-table
+  authoring pass, a default-value flip; for those, pin every field/row explicitly in Items.
 - Adding/removing/reordering a PR updates BOTH the manifest entry AND its prose section.
 - `## Open decisions (human)` is the LAST `##` section. Every entry is a column-0 `-` bullet carrying
   `[key: <slug>]`. Continuation lines are indented two spaces and belong to the entry above; a column-0 line
@@ -133,6 +141,23 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     so they will not match it literally — match the construction: a determiner or quantifier standing in
     for an enumeration defined elsewhere, a group token standing in for its members.
   * Consolidation is the fix, not synchronisation: when two locations define one fact, delete one.
+- DRIFT DISCIPLINE — a plan is a requirements document, not a pre-computed implementation ledger. Several
+  plans are in flight at once, so anything pinned about today's tree is falsified by an unrelated merge and
+  turns into a fix cycle that has nothing to do with the requirements. Test: does this sentence become
+  false when somebody else merges? If yes, it must not be pinned.
+  * Acceptance as POST-CONDITIONS, never baselines — `After this PR <command> → 0 matches` survives any
+    merge; `Before exclusion 249 lines → After exclusion 247 lines` does not.
+  * Cite `path` + SYMBOL, not `path:line` — a line number moves when anything above it changes.
+  * Never hand-copy what the manifest determines — pair-wise `files` intersections, shared-file degrees,
+    cliques, wave tables, critical-path depth. State the DAG in `files`/`depends_on` and argue scheduling
+    in words, not in a matrix that must be re-synced on every `files` edit.
+  * Mark sizing figures NON-NORMATIVE where a magnitude is genuinely needed to judge review size:
+    `~150 files (for scale sense; remeasure at startup; variance is not a defect)`.
+  * When a finding is only that a number no longer reproduces, fix it by REPLACING THE NUMBER WITH A
+    POST-CONDITION — re-pinning a fresh value restarts the same cycle on the next merge.
+  * What still BLOCKS despite the above: `files` omitting a file the PR must edit; a cited path or symbol
+    that does not exist; a runtime-semantics claim the named code contradicts; uncovered scope; an
+    unresolved decision. Those are contract statements, not snapshots.
 ```
 <!-- END ROLE-INVARIANTS -->
 
@@ -144,8 +169,10 @@ explicit `depends_on`.
 
 ## Drift discipline — write a plan that survives other plans merging
 
-A plan is a **requirements document**, not a pre-computed implementation ledger. Concrete implementation
-decisions belong to the dev stage that executes it.
+The rule is stated once, in the ROLE-INVARIANTS block above (`DRIFT DISCIPLINE`), together with the four
+substitutions and the list of what still blocks. This section does not restate them. What follows is the
+evidence for why it is an invariant rather than a style preference, and the illustrations a reviewer needs
+to recognise a violation.
 
 **Why this is an invariant and not a style note.** Several plans are in flight at once, and each one's PRs
 merge while the others are still being authored. Every statement a plan makes about *today's* tree is
@@ -153,27 +180,16 @@ therefore falsifiable by an unrelated merge — and a reviewer is right to check
 statements forces a fix cycle on every merge, and only one plan can exist at a time. Parallel planning dies
 not because reviewers are strict but because the document made hundreds of claims with a shelf life.
 
-The test: **does this sentence become false when somebody else merges?** If yes, it must not be pinned.
-
 | ✗ Drifts | ✓ Stable |
 | --- | --- |
 | `Before exclusion 249 lines → After exclusion 247 lines` | `After this PR <command> → 0 matches` |
 | `crates/target-plan/src/config_loader.rs:256` | `config_loader.rs`'s `MIN_SUPPORTED_SCHEMA` |
 | a hand-copied 36-pair `files` intersection matrix | the `files`/`depends_on` in the manifest |
 
-1. **Acceptance as post-conditions, never baselines.** A zero-count assertion holds no matter what else
-   merged; a population count holds only on the tree that was measured.
-2. **Cite path + symbol, not `path:line`.** A line number moves when anything above it changes.
-3. **Never hand-copy what the manifest determines** — pair intersections, shared-file degrees, cliques,
-   wave tables, critical-path depth. Argue scheduling in words ("PR 6 must follow PR 5 because it edits the
-   file PR 5 deletes"), not with a matrix that must be re-synced on every `files` edit.
-4. **Mark sizing figures non-normative** where a magnitude is genuinely needed to judge review size:
-   `~150 files (for scale sense; remeasure at startup; variance is not a defect)`.
-
-What still blocks: `files` omitting a file the PR must edit; a cited path or symbol that does not exist; a
-runtime-semantics claim the named code contradicts; uncovered scope; an unresolved decision. Those are
-contract statements, not snapshots — and `files` in particular is the only declaration keeping two
-concurrent PRs off one file.
+Concrete implementation decisions belong to the dev stage that executes the plan, which is why the
+substitutions above lose nothing: a post-condition states the requirement the baseline was standing in for,
+and a symbol names the thing a line number was pointing at. `files` is the one snapshot that stays
+blocking, because it is the only declaration keeping two concurrent PRs off one file.
 
 ## Single authority — one definition, one place
 
@@ -219,18 +235,8 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    rollout runbooks are the ones most often dropped — list them explicitly.)
 3. **Decompose into PRs:**
    - **Atomic & green** — each PR is independently reviewable, mergeable, and leaves CI green.
-   - **One deliverable per PR** — size a PR by the number of independent DELIVERABLES it lands, NEVER by
-     file count or diff size. A deliverable is a contract revertible on its own: a type/trait/schema, a
-     config axis, a metric family + its dashboard panels, a mapping-table entry set, a default-value
-     change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays together; "introduce
-     X" + "introduce Y" is TWO and splits, even when both land in the same file. A wide but
-     single-deliverable PR — a rename, a type migration whose call sites break with it — is right-sized
-     however many files it touches: splitting it leaves a middle state that does not compile.
-   - **Budget, don't split, the expensive single-deliverable shapes** — a foundation schema, a
-     mapping-table authoring pass, and a default-value flip each cost several review cycles at one
-     deliverable, because the reviewer diffs them against an external spec, deployment docs and runbooks.
-     Keep them whole and pin every field/row explicitly in the PR's Items so the first cycle has
-     something exact to check.
+   - **One deliverable per PR** — the PLAN-FORMAT block above defines the count, its two boundary cases,
+     and the three shapes that stay whole; this step only applies it while decomposing.
    - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under dev-ralf, so maximize disjoint ones.
@@ -244,7 +250,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
 5. **Coverage check (the critical guard).** Confirm **every inventory item from step 2 maps to ≥1 PR.**
    List anything uncovered — an uncovered resilience feature, test corpus, metric, or runbook is a
    silent scope loss. **Loop back to step 3 until nothing is uncovered.**
-6. **Verify parseability.** Run `parse_plan.py <file>` → `has_manifest: true` and the `pr_units` count
+6. **Verify parseability.** Run `reasona compile-plan <file>` → `plan valid: <n> unit(s)`, where `<n>`
    equals the number of PRs you authored. Then run the **Invariants** checklist above.
 
 > To reformat an EXISTING free-form PRD (already decomposed into PRs) into this format, use the

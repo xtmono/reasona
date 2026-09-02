@@ -32,10 +32,9 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
    end-to-end.
 
 3. PR-COUNT & COHERENCE — the decomposition is sound as a whole: no needless split, and no PR landing two
-   independent deliverables (a contract revertible on its own — type/trait/schema, config axis, metric
-   family + dashboard, mapping-table entry set, default-value change; "introduce X" + "retire what X
-   replaces" counts as one). Judge by deliverables, not by file count — a wide single-deliverable PR is
-   sound. The DAG maximizes safe parallelism and the plan reads as a coherent, buildable sequence.
+   independent deliverables (the PLAN-FORMAT block above defines the count). Judge by deliverables, not by
+   file count — a wide single-deliverable PR is sound. The DAG maximizes safe parallelism and the plan
+   reads as a coherent, buildable sequence.
 
 4. OPEN DECISIONS — confirm a `## Open decisions (human)` section exists and captures EVERY unresolved
    external decision / cross-artifact conflict / unknown-fact TBD present anywhere in the plan (none left
@@ -75,10 +74,10 @@ End with this exact RESULT format:
 === plan-ralf-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
-- <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>
+- <plan-or-repo path + symbol (line optional)> — <what is wrong / missing> — <how to fix>
 - ... (empty if none)
 NON_BLOCKING:
-- <file:line> — <suggestion>
+- <path + symbol (line optional)> — <suggestion>
 - ... (empty if none)
 === END ===
 Write your result EXACTLY to this file (create it, overwrite if present): $result_path

@@ -1,3 +1,7 @@
+from importlib import resources
+
+import pytest
+
 from reasona.plan.roles import (
     Finding,
     ReviewResult,
@@ -256,3 +260,56 @@ CONFLICT: none
     r = parse_dev_result(text)
     assert r.parsed is False
     assert r.role_status is RoleStatus.INCONCLUSIVE
+
+
+#: A rule the four make-plan roles must obey has exactly one home: the
+#: `<!-- BEGIN/END ROLE-INVARIANTS -->` fence, because `plan_format_block()`
+#: is the only path from `plan-format.md` into a dispatched prompt. Written
+#: anywhere else in that file it reaches a human editing `docs/plans/` and
+#: nobody else -- so the roles end up carrying it by hand-copy, and one fact
+#: acquires five definitions. `tests/test_role_preamble.py` records the first
+#: instance of this shape ("read the source FULLY" sat outside the fence);
+#: these two pin the rules that hit it since.
+#: Each entry is (headline, definition, copy_marker). `copy_marker` is the
+#: string the hand-copies ACTUALLY shared -- never the fence's own current
+#: phrasing, which the copies had already drifted away from ("not baselines"
+#: vs "never baselines"). Asserting on the phrasing just written is the
+#: false-negative the invariants block names: verify by concept, not by the
+#: sentence you edited.
+_FENCED_RULES = [
+    ("PR SIZE = DELIVERABLE COUNT", "a contract revertible on", "revertible on"),
+    ("DRIFT DISCIPLINE", "POST-CONDITIONS, never baselines", "249 lines"),
+]
+
+_ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md"]
+
+
+@pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)
+def test_role_rules_are_defined_inside_the_injected_fence(headline, definition, copy_marker):
+    block = plan_format_block()
+    assert headline in block
+    assert definition in block
+
+
+@pytest.mark.parametrize("template", _ROLE_PROMPTS)
+@pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)
+def test_no_role_prompt_restates_a_fenced_rule(template, headline, definition, copy_marker):
+    text = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", template)
+        .read_text(encoding="utf-8")
+    )
+    assert copy_marker not in text, f"{template} restates {headline}, which the fence already defines"
+
+
+@pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)
+def test_every_role_prompt_receives_the_fenced_rule(tmp_path, headline, definition, copy_marker):
+    common = {"plan_file": "/x/plan.md", "repo_root": "/x", "result_path": "/x/r.txt", "workdir": tmp_path}
+    rendered = [
+        review_prompt(cycle=0, **common),
+        consolidate_prompt(**common),
+        dev_fix_prompt(blocking=[Finding(ref="PR 1", desc="split it")], cycle=1, **common),
+        final_review_prompt(pass_number=1, **common),
+    ]
+    for p in rendered:
+        assert definition in p

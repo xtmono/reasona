@@ -6805,3 +6805,34 @@ ever passed a resolved value. Setting either in `reasona.yaml` did nothing. Both
 has reason to tune, so they are wired rather than deleted: `load_criteria_file()` takes the resolved
 default (applied at ship-gate time, not compile time, so the current file decides), and `take_snapshot()`
 threads `gh_timeout` into every `gh` call it makes.
+
+## 3.85 The flag layer, generated rather than listed
+
+§3.84 gave every cap a five-layer chain but left the top layer reachable by only two flags. Filling it in
+by hand would have meant 35 `add_argument` calls across three subparsers, and a 36th cap added later would
+ship with no flag and nothing to notice it.
+
+`_add_limit_flags(parser, scope)` generates them FROM the scope instead, so the flag set and the key set
+cannot drift: a key added to `RUN_PLAN_DEFAULTS` gets `--its-name` with no CLI edit, and no flag can name a
+cap its command does not read. `tests/test_cli.py::test_every_cap_a_command_reads_has_exactly_one_flag`
+asserts the two sets are equal for all three commands.
+
+**Two caps keep an older flag name.** `make_plan: cycles` was `--max-cycles` and `gh_review_max_wait_s` was
+`--gh-review-max-wait` before either had a config key, and those spellings are what operators know.
+`_LIMIT_FLAG_ALIASES` records them and the generator skips those keys, so no cap ends up with two flags --
+which would be the same one-fact-two-places defect the per-command split existed to remove.
+
+**The pins are process-global, deliberately.** `config_file.pin_flags()` records them once, right after
+parsing, and `resolve_limit()` reads them as its top layer. The alternative is threading a flags dict
+through every judgment site in `pr_cycle`, `final_phase`, `gh_review` and `cycle_gate` -- modules that have
+no business knowing a CLI exists -- and a command line genuinely IS a property of the process, the same
+shape `console.set_enabled()` already uses. A library caller wanting a one-off override passes
+`resolve_limit(..., flag=N)` and touches nothing global.
+
+Two consequences follow, and both are tested. `_pin_limit_flags()` writes the WHOLE scope every call, so an
+unflagged run clears what a flagged one set rather than inheriting it. And because process state outlives
+the call that set it, an autouse fixture clears pins around every test -- one test's command line must not
+cap the next one's.
+
+Values are validated at pin time, not at first use: `--review-cycles 0` fails at startup naming the flag,
+rather than thirty minutes into a run at whichever judgment happened to read it first.

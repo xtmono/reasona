@@ -51,6 +51,51 @@ from pathlib import Path
 _ROLE_FLAGS = ("dev", "review", "recheck", "bugbot", "compliance", "final_audit")
 
 
+#: Limit keys a subcommand already exposes under an older, established
+#: flag name, mapped to that flag's `dest`. Those flags keep their spelling
+#: -- they were the operator-facing name for the cap before it had a config
+#: key -- and `_add_limit_flags()` skips generating a second one, so no cap
+#: ever has two flags.
+_LIMIT_FLAG_ALIASES: dict[str, dict[str, str]] = {
+    "make_plan": {"cycles": "max_cycles"},
+    "run_plan": {"gh_review_max_wait_s": "gh_review_max_wait"},
+    "ship_plan": {"gh_review_max_wait_s": "gh_review_max_wait"},
+}
+
+
+def _add_limit_flags(parser: argparse.ArgumentParser, scope) -> None:
+    """One `--<key>` per cap this command has, generated FROM the scope
+    rather than hand-listed: a key added to `RUN_PLAN_DEFAULTS` and friends
+    gets its flag with no CLI edit, and no flag can name a cap the command
+    does not read."""
+    aliases = _LIMIT_FLAG_ALIASES.get(scope.section, {})
+    for name, default in scope.defaults.items():
+        if name in aliases:
+            continue
+        parser.add_argument(
+            f"--{name.replace('_', '-')}", dest=f"limit_{name}", type=int, default=None, metavar="N",
+            help=(
+                f"Pin {scope.section}.{name} for this run (default {default}). "
+                f"Omitted, it tracks {scope.env_var(name)} then .reasona/reasona.yaml, "
+                f"re-read at every decision."
+            ),
+        )
+
+
+def _pin_limit_flags(args: argparse.Namespace, scope) -> None:
+    """Hand this process's `--<key>` values to `config_file`, once, right
+    after parsing -- every later judgment reads them from there. Values that
+    were not given are `None` and drop out; an unusable one raises here,
+    at startup, rather than mid-run."""
+    from reasona import config_file
+
+    aliases = _LIMIT_FLAG_ALIASES.get(scope.section, {})
+    config_file.pin_flags(scope, {
+        name: getattr(args, aliases.get(name, f"limit_{name}"), None)
+        for name in scope.defaults
+    })
+
+
 def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> None:
     for role in roles:
         flag_name = "--final-audit" if role == "final_audit" else f"--{role}"
@@ -253,11 +298,12 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
-    from reasona import console, ledger, orchestrate, plan_report
+    from reasona import config_file, console, ledger, orchestrate, plan_report
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
 
     console.set_enabled(not args.quiet)
+    _pin_limit_flags(args, config_file.RUN_PLAN)
     workdir = _workdir(args)
     try:
         plan_text = _read_plan_file(args.plan_file)
@@ -464,10 +510,11 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     """`make-plan` -- the former standalone `reasona-plan run`, merged into
     this CLI. See `reasona.plan.orchestrate.run()`'s own docstring for
     the dev<->review(s)<->final-audit convergence loop this drives."""
-    from reasona import console
+    from reasona import config_file, console
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
     console.set_enabled(not args.quiet)
+    _pin_limit_flags(args, config_file.MAKE_PLAN)
     workdir = _workdir(args)
     plan_path = Path(args.plan_file)
     if plan_path.is_file():
@@ -491,9 +538,10 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
     docstring for why this is a new driver rather than `gh_pr.run_gh_pr()`
     called with a different unit."""
-    from reasona import ship_plan
+    from reasona import config_file, ship_plan
     from reasona.model_config import resolve_all
 
+    _pin_limit_flags(args, config_file.SHIP_PLAN)
     workdir = _workdir(args)
     # `_workdir()` always returns an absolute path; `args.plan_file` does
     # not get the same treatment by default. `ship_plan.run_ship_plan()`
@@ -553,6 +601,12 @@ spellings always correspond. `run_plan:`/`make_plan:`/`ship_plan:` in
 reasona.yaml hold the same keys; see README.md's "Caps and timeouts" for
 the full list.
 
+Every one of those keys also has a flag on its own subcommand, spelled
+like the key -- `--review-cycles`, `--ci-full-timeout-s`,
+`--inconclusive-attempts`. Two keep an older name rather than gaining a
+second spelling: make_plan.cycles is `--max-cycles`, and
+gh_review_max_wait_s is `--gh-review-max-wait`.
+
 Priority, for every setting above: --flag > env var >
 project .reasona/reasona.yaml > global ~/.reasona/reasona.yaml > default.
 The two file layers are re-read live, at every cycle/poll/dispatch; a flag
@@ -561,7 +615,9 @@ or env var is fixed for the life of the process and so pins that one run.
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from reasona.config_file import MAKE_PLAN_DEFAULTS, RUN_PLAN_DEFAULTS
+    from reasona.config_file import (
+        MAKE_PLAN, MAKE_PLAN_DEFAULTS, RUN_PLAN, RUN_PLAN_DEFAULTS, SHIP_PLAN,
+    )
 
     parser = argparse.ArgumentParser(
         prog="reasona", epilog=_ENV_VAR_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -689,6 +745,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_role_flags(p_run, _ROLE_FLAGS)
     _add_dashboard_flags(p_run)
+    _add_limit_flags(p_run, RUN_PLAN)
     p_run.set_defaults(func=_cmd_run_plan)
 
     p_stop = sub.add_parser(
@@ -811,6 +868,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     _add_dashboard_flags(p_make_plan)
+    _add_limit_flags(p_make_plan, MAKE_PLAN)
     p_make_plan.set_defaults(func=_cmd_make_plan)
 
     p_ship_plan = sub.add_parser(
@@ -835,6 +893,7 @@ def build_parser() -> argparse.ArgumentParser:
              "([key: fix-role]: dispatched as the `doc` kind). Highest priority -- overrides "
              "REASONA_DEV_DEV_MODEL and config file.",
     )
+    _add_limit_flags(p_ship_plan, SHIP_PLAN)
     p_ship_plan.set_defaults(func=_cmd_ship_plan)
 
     return parser

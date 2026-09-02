@@ -34,6 +34,20 @@ def _no_auto_dashboard(monkeypatch):
     monkeypatch.setattr(dashboard_server_mod, "start_background", lambda *a, **kw: (None, "http://stub.invalid/"))
 
 
+@pytest.fixture(autouse=True)
+def _no_leaked_limit_flag_pins():
+    """`cli._pin_limit_flags()` writes this process's `--<key>` overrides
+    into `config_file`, where they outlive the call that set them -- which
+    is right for a real process and wrong for a test suite that runs many
+    command lines in one. Cleared around every test so a pin cannot leak
+    into the next one and silently cap it."""
+    from reasona import config_file
+
+    config_file.clear_flag_pins()
+    yield
+    config_file.clear_flag_pins()
+
+
 @pytest.fixture
 def rust_dev_prompts(tmp_path):
     """Seed `<tmp_path>/.reasona/prompts/rust-dev/` from the packaged copy.

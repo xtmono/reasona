@@ -878,3 +878,72 @@ def test_ship_plan_returns_1_on_failure(tmp_path, monkeypatch):
     rc = main(["ship-plan", str(plan), "--workdir", str(workdir)])
 
     assert rc == 1
+
+
+# --- generated limit flags ----------------------------------------------------
+
+@pytest.mark.parametrize("command,section", [
+    ("run-plan", "run_plan"), ("make-plan", "make_plan"), ("ship-plan", "ship_plan"),
+])
+def test_every_cap_a_command_reads_has_exactly_one_flag(command, section):
+    """Generated FROM the scope, so a key added to the defaults cannot ship
+    without its flag -- and an aliased key (`--max-cycles`,
+    `--gh-review-max-wait`) must not gain a second spelling."""
+    from reasona import cli, config_file
+
+    scope = {"run_plan": config_file.RUN_PLAN, "make_plan": config_file.MAKE_PLAN,
+             "ship_plan": config_file.SHIP_PLAN}[section]
+    sub = cli.build_parser()._subparsers._group_actions[0].choices[command]
+    aliases = cli._LIMIT_FLAG_ALIASES.get(section, {})
+
+    generated = {a.dest[len("limit_"):] for a in sub._actions if a.dest.startswith("limit_")}
+    assert generated == set(scope.defaults) - set(aliases)
+
+    # The aliased keys are reachable, just under their established names.
+    dests = {a.dest for a in sub._actions}
+    for key, alias_dest in aliases.items():
+        assert key in scope.defaults
+        assert alias_dest in dests
+        assert f"limit_{key}" not in dests
+
+
+def test_a_limit_flag_reaches_the_resolver(tmp_path, monkeypatch):
+    """End to end: the flag outranks a project reasona.yaml that sets the
+    same key."""
+    from reasona import config_file, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
+    (workdir / ".reasona" / "reasona.yaml").write_text("run_plan:\n  review_cycles: 9\n")
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["review_cycles"] = config_file.resolve_limit(
+            config_file.RUN_PLAN, "review_cycles",
+            project_cfg=config_file.load_project(workdir), global_cfg={}, env={},
+        )
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), "--review-cycles", "2"]) == 0
+    assert seen["review_cycles"] == 2
+
+    seen.clear()
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 0
+    assert seen["review_cycles"] == 9  # unflagged, the file is back in charge
+
+
+def test_a_command_line_pin_does_not_leak_into_the_next_command(tmp_path, monkeypatch):
+    """Pins are process state. `_pin_limit_flags()` writes the whole scope
+    every time, so an unflagged run must CLEAR what a flagged one set --
+    not inherit it."""
+    from reasona import config_file, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--scan-cycles", "2"])
+    assert config_file.flag_pin(config_file.RUN_PLAN, "scan_cycles") == 2
+
+    main(["run-plan", str(plan), "--workdir", str(workdir)])
+    assert config_file.flag_pin(config_file.RUN_PLAN, "scan_cycles") is None

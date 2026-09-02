@@ -327,3 +327,46 @@ def test_every_scopes_keys_are_actually_read_by_that_command():
     for s in scopes:
         assert s.defaults, s.command
         assert all(v > 0 for v in s.defaults.values()), s.command
+
+
+# --- the flag layer -----------------------------------------------------------
+
+def test_a_pinned_flag_outranks_env_and_both_files():
+    config_file.pin_flags(config_file.RUN_PLAN, {"review_cycles": 2})
+    assert config_file.resolve_limit(
+        config_file.RUN_PLAN, "review_cycles",
+        project_cfg={"run_plan": {"review_cycles": 9}},
+        global_cfg={"run_plan": {"review_cycles": 30}},
+        env={"REASONA_RUN_PLAN_REVIEW_CYCLES": "16"},
+    ) == 2
+
+
+def test_a_flag_that_was_not_given_drops_out_of_the_chain():
+    """argparse hands back `None` for every unpassed flag; those must not
+    become pins, or the file layer below them would never be read."""
+    config_file.pin_flags(config_file.RUN_PLAN, {"review_cycles": None, "scan_cycles": 2})
+    assert config_file.resolve_limit(
+        config_file.RUN_PLAN, "review_cycles", project_cfg={"run_plan": {"review_cycles": 9}}, env={},
+    ) == 9
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "scan_cycles", env={}) == 2
+
+
+def test_pinning_one_command_never_pins_another():
+    config_file.pin_flags(config_file.RUN_PLAN, {"dev_dispatch_timeout_s": 7200})
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "dev_dispatch_timeout_s", env={}) == 7200
+    assert config_file.resolve_limit(
+        config_file.MAKE_PLAN, "dev_dispatch_timeout_s", env={},
+    ) == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
+
+
+def test_a_bad_flag_value_fails_at_pin_time_not_at_first_use():
+    """Thirty minutes into a run is the wrong place to learn that
+    `--review-cycles 0` was unusable."""
+    with pytest.raises(config_file.LimitError) as e:
+        config_file.pin_flags(config_file.RUN_PLAN, {"review_cycles": 0})
+    assert "--review-cycles" in str(e.value)
+
+
+def test_pinning_a_key_the_command_does_not_have_is_refused():
+    with pytest.raises(config_file.LimitError):
+        config_file.pin_flags(config_file.MAKE_PLAN, {"review_cycles": 4})

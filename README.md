@@ -330,8 +330,20 @@ slow CI queue.
 
 A flag or env var cannot do that: both are fixed the moment the process
 starts. That is what they are for — pinning ONE run against a file the
-other runs are tracking. So `make-plan --max-cycles` and
-`--gh-review-max-wait` mean *pin*, not *default*; omit them to track the
+other runs are tracking.
+
+Every key has a flag, spelled like the key:
+
+```bash
+reasona run-plan docs/plans/x.md --review-cycles 12 --ci-full-timeout-s 2400
+reasona make-plan docs/plans/x.md --inconclusive-attempts 5
+reasona ship-plan docs/plans/x.md --final-phase-rounds 4
+```
+
+Two caps keep an older flag name instead of gaining a second one:
+`make_plan: cycles` is `make-plan --max-cycles`, and
+`gh_review_max_wait_s` is `--gh-review-max-wait` on both commands that
+have it. Every flag means *pin*, not *default* — omit it to track the
 config.
 
 ## Open decisions

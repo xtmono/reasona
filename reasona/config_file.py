@@ -425,6 +425,44 @@ def limit_from_env(scope: LimitScope, name: str, env: dict) -> int | None:
     return _coerce(raw, where=f"${scope.env_var(name)}", key=name)
 
 
+#: Caps pinned by THIS process's command line, keyed by scope section.
+#: Written once, by `cli.py`, immediately after argument parsing; read by
+#: `resolve_limit()` as the top layer.
+#:
+#: Process-global on purpose, and the same shape `console.set_enabled()`
+#: already uses: a command-line flag IS a property of the process, not of
+#: any one call, and the alternative is threading a flags dict through
+#: every judgment site in `pr_cycle`, `final_phase`, `gh_review` and
+#: `cycle_gate` -- modules that have no business knowing a CLI exists. A
+#: library caller that wants a one-off override passes `resolve_limit(...,
+#: flag=N)` instead and touches nothing global.
+_FLAG_PINS: dict[str, dict[str, int]] = {}
+
+
+def pin_flags(scope: LimitScope, flags: dict[str, int]) -> None:
+    """Record this process's `--<key>` overrides for `scope`. Values are
+    validated here rather than at first use, so a bad one fails at startup
+    naming the flag, not thirty minutes into a run."""
+    pinned = {}
+    for name, value in flags.items():
+        if value is None:
+            continue
+        if name not in scope.defaults:
+            raise LimitError(f"{scope.command}: unknown limit {name!r}")
+        pinned[name] = _coerce(value, where=f"{scope.command} --{name.replace('_', '-')}", key=name)
+    _FLAG_PINS[scope.section] = pinned
+
+
+def flag_pin(scope: LimitScope, name: str) -> int | None:
+    return _FLAG_PINS.get(scope.section, {}).get(name)
+
+
+def clear_flag_pins() -> None:
+    """Drop every pin. For tests -- one test's command line must not be the
+    next one's."""
+    _FLAG_PINS.clear()
+
+
 def resolve_limit(
     scope: LimitScope, name: str, *,
     flag: int | None = None,
@@ -446,9 +484,15 @@ def resolve_limit(
     flight, not just the next launch. `flag` and `env` cannot participate in
     that: both are fixed the moment the process starts. That is what they
     are FOR here -- pinning one run against a file other runs are tracking.
+
+    `flag`, when given, is this call's own override. Omitted, the flag layer
+    is whatever this process was launched with (`pin_flags()`), which is
+    where `--review-cycles` and its siblings land.
     """
     if name not in scope.defaults:
         raise LimitError(f"{scope.command}: unknown limit {name!r}")
+    if flag is None:
+        flag = flag_pin(scope, name)
     if flag is not None:
         return _coerce(flag, where=f"{scope.command} flag", key=name)
 

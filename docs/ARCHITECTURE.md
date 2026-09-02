@@ -6512,3 +6512,13 @@ were checked against the same dataset and each broke on a real case -- deliverab
 plan 50 PR3 (five kinds, seven commits, cheap); manifest-vs-actual file-count ratio gives opposite
 readings on plan 52 PR1 (2.1x, 3 commits) and plan 52 PR3 (1.3x, 17 commits). The judgment stays in the
 reviewer prompt; `check_plan.py`/`format_gate.py` are untouched.
+
+**Follow-up, same source: two sites the original `Right-sized|PR-COUNT|MERGE OVERLAPPING` grep missed.**
+`dev_fix.md`'s own standing rules opened with "PREFER FEWER PRs ... merge PRs only when they are genuinely
+one unit", splitting only as a named exception -- the opposite bias from what the measurement shows
+(over-bundling costs more than over-splitting), and the one prompt that actually applies a review finding
+to the plan. Replaced with "ONE DELIVERABLE PER PR is the standing bias -- not 'fewer PRs'", merge
+conditioned on landing the SAME deliverable, split triggered directly by a two-deliverable finding.
+Separately, `review.md` item 4 still named `right-sized` as if it were a defined checklist item; the name
+retired with `plan-format.md`'s bullet rename, leaving item 4's cross-reference pointing at nothing --
+retargeted to name item 6 explicitly.

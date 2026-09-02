@@ -15,9 +15,12 @@ $findings_block
 Standing rules while revising:
 - Keep EVERY invariant in the PLAN-FORMAT block above intact after each edit — the block is the list;
   this line does not repeat it.
-- PREFER FEWER PRs where it does not hurt atomicity or green-CI — merge PRs only when they are genuinely
-  one unit; NEVER force a merge that bundles unrelated work or makes a PR un-reviewable. If a finding is
-  best fixed by splitting, split.
+- ONE DELIVERABLE PER PR is the standing bias — not "fewer PRs". Merge two PRs only when they land the
+  SAME deliverable (a contract revertible on its own: type/trait/schema, config axis, metric family +
+  dashboard panels, mapping-table entry set, default-value change; "introduce X" + "retire what X
+  replaces" is one such deliverable). NEVER force a merge that puts two deliverables in one PR or makes a
+  PR un-reviewable, and never split a single deliverable whose halves would not compile. When a finding
+  says a PR lands two deliverables, split it.
 - Reconcile against the ACTUAL current code (not just the plan): EXTEND/CONSUME existing schema/contracts
   (never re-introduce); before naming a path/symbol, OPEN it in $repo_root and confirm the PATH and the
   SYMBOL are real and that their runtime semantics match your claim.

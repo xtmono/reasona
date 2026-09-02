@@ -39,8 +39,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    improvement = NON_BLOCKING; something needing a human/external call = surface it into
    `## Open decisions (human)` (item 7).
 
-4. CORRECTNESS — PR decomposition (atomic, right-sized, foundations-first, vertical when possible);
-   depends_on captures REAL deps (the PLAN-FORMAT block above governs its form); `files` disjoint across
+4. CORRECTNESS — PR decomposition (atomic, one deliverable per PR — item 6, foundations-first, vertical
+   when possible); depends_on captures REAL deps (the PLAN-FORMAT block above governs its form); `files` disjoint across
    PRs or serialized by depends_on; each PR leaves the tree green; Tests cover positive AND negative;
    Rollback is real.
 

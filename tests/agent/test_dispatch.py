@@ -1125,26 +1125,90 @@ def test_resolve_session_warms_fresh_when_the_stored_entry_is_a_different_tool(t
     assert stored["tool"] == "claude"
 
 
-def test_resolve_session_warms_fresh_when_the_stored_entry_is_the_same_tool_different_model(tmp_path):
-    """Same tool, different resolved model/effort (e.g. `--review
-    claude:sonnet:high` after a prior `claude:opus:high` run) is the same
-    hazard as a different tool -- the stored id names a conversation
-    warmed under the OLD model, not this one."""
-    warm = _warm_stub([
-        _outcome(tool="claude", model="opus", session_id="sess-opus"),
-        _outcome(tool="claude", model="sonnet", session_id="sess-sonnet"),
-    ])
-    dispatch.resolve_session(
-        model=_model(adapter="claude", model="opus", effort="high"), role="reviewer", workdir=tmp_path,
+def test_resolve_session_keeps_the_conversation_when_only_the_model_changed(tmp_path):
+    """`claude` declares `session_model_swappable`: `--resume <id>` and
+    `--model <m>` are independent flags in its `build_command`, so the new
+    model continues the SAME conversation. That is what an escalation
+    wants -- the stronger model inherits everything the weaker one already
+    tried, instead of starting from a blank turn."""
+    warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
+    first = dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="claude", model="sonnet", effort="high"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
+    )
+    assert second.session_id == first.session_id == "sess-1"
+    assert second.new_session is False
+    assert len(warm.calls) == 1  # the model changed; the conversation did not
+
+
+def test_resolve_session_records_the_model_it_is_now_resuming_under(tmp_path):
+    """The entry has to keep saying what is actually running on that
+    conversation. Left at the old spec it reads as a warmup that never
+    happened, and the next mismatch check compares against a model no
+    dispatch is using. `warmed_at` and `session_id` stay put -- the
+    conversation was not re-created, only re-pointed."""
+    warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
+    for spec_model, now in (("sonnet", "2026-08-25T00:00:00Z"), ("opus", "2026-08-25T09:99:99Z")):
+        dispatch.resolve_session(
+            model=_model(adapter="claude", model=spec_model, effort="high"), role="dev", workdir=tmp_path,
+            plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+            warm_fn=warm, now_fn=lambda now=now: now,
+        )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "dev", 1)
+    assert stored["model"] == "claude:opus:high"
+    assert stored["session_id"] == "sess-1"
+    assert stored["tool"] == "claude"
+    assert stored["warmed_at"] == "2026-08-25T00:00:00Z"
+
+
+def test_resolve_session_warms_fresh_on_a_model_change_for_a_non_swappable_provider(tmp_path):
+    """`session_model_swappable` is opt-in, and `codex` has not opted in:
+    nothing here has verified that `codex exec resume <id> -m <model>`
+    actually honors the new model rather than replaying the conversation's
+    own. Unverified means the pre-existing behavior stands -- warm fresh."""
+    warm = _warm_stub([
+        _outcome(tool="codex", model="opus", session_id="sess-opus"),
+        _outcome(tool="codex", model="sonnet", session_id="sess-sonnet"),
+    ])
+    dispatch.resolve_session(
+        model=_model(adapter="codex", model="opus", effort="high"), role="reviewer", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    second = dispatch.resolve_session(
+        model=_model(adapter="codex", model="sonnet", effort="high"), role="reviewer", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
     assert second.session_id == "sess-sonnet"
+    assert len(warm.calls) == 2
+
+
+def test_resolve_session_never_swaps_across_tools_even_when_swappable(tmp_path):
+    """`session_model_swappable` relaxes the MODEL half of the match and
+    nothing else. A `claude` id names a conversation `omp` never created,
+    so the tool check stays absolute in both directions."""
+    warm = _warm_stub([
+        _outcome(tool="claude", model="sonnet", session_id="sess-claude"),
+        _outcome(tool="omp", model="deepseek_v4_pro", session_id="sess-omp"),
+    ])
+    dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    second = dispatch.resolve_session(
+        model=_model(adapter="omp", model="deepseek_v4_pro", effort="high"), role="dev", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
+    )
+    assert second.session_id == "sess-omp"
     assert len(warm.calls) == 2
 
 

@@ -164,6 +164,10 @@ class ClaudeProvider(Provider):
     name = "claude"
     exec_spec = ExecSpec(mode=Mode.PIPE)
     warmup_required = False
+    # `--resume <id>` and `--model <m>` are separate, independent entries in
+    # `build_command` below: resuming picks the conversation, `--model` picks
+    # who answers this turn. Nothing binds a model to a claude conversation.
+    session_model_swappable = True
 
     def build_command(
         self,

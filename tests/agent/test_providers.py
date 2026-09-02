@@ -453,6 +453,26 @@ def test_warmup_required_is_false_only_for_claude_ocr_and_muse():
     assert exempt == {"claude", "ocr", "muse"}
 
 
+def test_session_model_swappable_is_opt_in_and_only_claude_has_opted_in():
+    # Every provider's `build_command` happens to emit its model flag
+    # independently of its resume flag, so argv shape alone would let all of
+    # them in. That is not the bar: the tool has to be observed HONORING the
+    # new model rather than replaying the one its conversation was created
+    # with, and only `claude` has been. Adding a name here means that check
+    # was done -- never that the argv looked right.
+    swappable = {n for n in registry.names() if registry.get(n).session_model_swappable}
+    assert swappable == {"claude"}
+
+
+def test_a_provider_that_cannot_hold_a_session_is_never_marked_swappable():
+    """`ocr` re-diffs the repository on every dispatch. A model swap on a
+    conversation it does not have is a contradiction, not a no-op."""
+    for name in registry.names():
+        provider = registry.get(name)
+        if not provider.supports_session:
+            assert not provider.session_model_swappable, name
+
+
 # ---- session flags: cycle argv, one form per tool --------------------------
 
 

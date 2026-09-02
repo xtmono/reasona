@@ -129,6 +129,18 @@ class Provider:
     #: default, so a caller does not have to check both attributes to learn
     #: "never call `build_warmup_command` on this one".
     warmup_required: bool = True
+    #: Whether a conversation this tool holds survives a change of model.
+    #: `True` only where `build_command` emits the model flag independently
+    #: of the resume flag AND the tool has been observed to honor it; the
+    #: default is `False`, so a provider nobody has checked keeps the
+    #: conservative behavior of warming a fresh session on any model change.
+    #: What this buys, where it is on: an escalation (`dev` -> `dev_escalation`)
+    #: continues the conversation the weaker model already built instead of
+    #: re-arguing the same PR from a blank turn. It relaxes the MODEL half of
+    #: `dispatch.resolve_session()`'s match and nothing else -- a stored id
+    #: from a DIFFERENT tool names a conversation this one never created, and
+    #: that check stays absolute regardless of this flag.
+    session_model_swappable: bool = False
     #: Whether this tool is an agent with filesystem access -- one that can
     #: open a path the driver names in its prompt. `True` for every session
     #: provider; `False` only for `ocr`, which reviews the diff it re-computes

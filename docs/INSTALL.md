@@ -237,6 +237,23 @@ Three exemptions, called out explicitly because they are easy to mistake for bug
   role-level exemption in `agent.dispatch.resolve_session()`, independent of the per-tool table
   above — an audit role never reads from or writes to the session store.
 
+**Changing the model mid-plan.** A stored session is reused when its recorded **tool** matches the
+one now resolving. Switching tools (`--review claude:...` after a `codex` run) always warms a fresh
+session: the stored id names a conversation the new tool never created, and resuming it fails with
+`No conversation found with session ID: ...`.
+
+Changing only the **model** on the same tool is different, and depends on `Provider.session_model_swappable`:
+
+| | model change on the same tool |
+|---|---|
+| `claude` (`session_model_swappable = True`) | resumes the same conversation; the stored entry is re-pointed at the new spec |
+| every other provider (the default, `False`) | warms a fresh session, exactly as a tool change does |
+
+This is what makes an escalation continuous: `dev_escalation` picks up the conversation `dev` already
+built rather than re-deriving the PR from a blank turn. The flag is opt-in per provider because argv
+carrying `--model` on a resume does not prove the tool honors it instead of replaying the model its
+conversation was created with — that has been checked only for `claude`.
+
 **Failure disposition.** A warmup failure is a hard abort, never retried — the same disposition as
 an unusable worktree. `reasona/pr_cycle.py`'s `warm_unit_sessions()` warms every role this unit
 will dispatch that actually needs a warmup dispatch (see the exemptions above — `claude`/`ocr` never

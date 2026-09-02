@@ -511,18 +511,34 @@ def resolve_session(
     `(plan_name, stage_name, role, index)`: an existing entry is reused
     (`new_session=False` -- the id already names an existing conversation,
     including `claude`'s, whose own creating dispatch already happened the
-    one time it was warmed) ONLY when its stored `tool`/`model` still match
-    this dispatch's own `model.adapter`/`_spec(model)`. A caller that
-    re-runs the same command with a different `--dev`/`--review`/etc. (a
-    burned-out provider, an operator override) resolves to a different
-    tool or spec than the entry a prior run warmed under the old one; that
-    entry's `session_id` names a conversation on the OLD tool, and handing
-    it to the new tool's `build_command` asks that tool to resume a
-    conversation it never created -- observed directly as three straight
-    `No conversation found with session ID: ...` failures and an
-    `INCONCLUSIVE` abort. A mismatched entry is therefore treated exactly
-    like a missing one: warmed fresh below, and the stale entry is
-    overwritten by the `save_session()` call that follows.
+    one time it was warmed) when its stored `tool` still matches this
+    dispatch's own `model.adapter`.
+
+    **The tool must match, always.** A caller that re-runs the same command
+    with a different `--dev`/`--review`/etc. (a burned-out provider, an
+    operator override) resolves to a different tool than the entry a prior
+    run warmed under the old one; that entry's `session_id` names a
+    conversation on the OLD tool, and handing it to the new tool's
+    `build_command` asks that tool to resume a conversation it never
+    created -- observed directly as three straight `No conversation found
+    with session ID: ...` failures and an `INCONCLUSIVE` abort. Such an
+    entry is treated exactly like a missing one: warmed fresh below, and
+    the stale entry is overwritten by the `save_session()` call that
+    follows.
+
+    **The model may change, on a provider that says so.** Same tool,
+    different `_spec(model)` (an escalation `dev` -> `dev_escalation`, or a
+    config edit a live-tunable run picked up between rounds) resumes the
+    same conversation when the provider declares
+    `session_model_swappable`, and the entry is re-pointed at the new spec.
+    That is what an escalation is for: the stronger model inherits every
+    turn the weaker one already spent on this PR instead of re-deriving it
+    from a blank prompt. Only `claude` declares it today -- `--resume` and
+    `--model` are independent flags there, so nothing binds a model to the
+    conversation. Every other provider keeps the conservative behavior (a
+    model change warms fresh), because "the argv carries the new model"
+    does not prove the tool honors it rather than replaying the model the
+    conversation was created with.
 
     A missing (or mismatched) entry is warmed through `warm_fn`
     (`warmup.warm` by default, which itself returns a locally generated id
@@ -546,8 +562,22 @@ def resolve_session(
         return SessionResolution()
 
     existing = session_store.load_session(workdir, plan_name, stage_name, role, index, half=half)
-    if existing is not None and existing.get("tool") == model.adapter and existing.get("model") == _spec(model):
-        return SessionResolution(session_id=existing["session_id"], new_session=False)
+    if existing is not None and existing.get("tool") == model.adapter:
+        stored_spec = existing.get("model")
+        if stored_spec == _spec(model):
+            return SessionResolution(session_id=existing["session_id"], new_session=False)
+        if provider.session_model_swappable:
+            # Re-point the entry at the model now running on it. Left at the
+            # old spec it would read as a warmup that never happened, and the
+            # comparison above would keep firing against a model no dispatch
+            # is using. The conversation itself is untouched, so `session_id`
+            # and `warmed_at` (when it was CREATED) stay exactly as they were.
+            session_store.save_session(
+                workdir, plan_name, stage_name, role, index, existing["session_id"],
+                tool=existing["tool"], model=_spec(model),
+                warmed_at=existing.get("warmed_at", ""), half=half,
+            )
+            return SessionResolution(session_id=existing["session_id"], new_session=False)
 
     warm = warm_fn or warmup.warm
     outcome = warm(model=model, workdir=warm_cwd if warm_cwd is not None else workdir, log_path=log_path)

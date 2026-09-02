@@ -115,7 +115,9 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   entry set, a default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays
   together; "introduce X" + "introduce Y" is TWO and splits, even when both land in the same file. A wide
   single-deliverable PR — a rename, a type migration whose call sites break with it — is correctly sized
-  however many files it touches: splitting it leaves a middle state that does not compile. Three shapes
+  however many files it touches: splitting it leaves a middle state that does not compile. An end-to-end
+  increment that reverts as ONE unit is likewise ONE deliverable however many layers it spans, so
+  "vertical" and "one deliverable" never pull against each other. Three shapes
   stay whole even at one deliverable and cost extra cycles instead — a foundation schema, a mapping-table
   authoring pass, a default-value flip; for those, pin every field/row explicitly in Items.
 - Adding/removing/reordering a PR updates BOTH the manifest entry AND its prose section.
@@ -169,7 +171,7 @@ explicit `depends_on`.
 
 ## Drift discipline — write a plan that survives other plans merging
 
-The rule is stated once, in the ROLE-INVARIANTS block above (`DRIFT DISCIPLINE`), together with the four
+The rule is stated once, in the ROLE-INVARIANTS block above (`DRIFT DISCIPLINE`), together with its
 substitutions and the list of what still blocks. This section does not restate them. What follows is the
 evidence for why it is an invariant rather than a style preference, and the illustrations a reviewer needs
 to recognise a violation.

@@ -23,7 +23,7 @@ Standing rules while revising:
   (never re-introduce); before naming a path/symbol, OPEN it in $repo_root and confirm the PATH and the
   SYMBOL are real and that their runtime semantics match your claim.
 - WRITE THE PLAN SO IT SURVIVES OTHER PLANS MERGING — the PLAN-FORMAT block above states the rule
-  (`DRIFT DISCIPLINE`), its four substitutions, and what still blocks despite them; this line does not
+  (`DRIFT DISCIPLINE`), its substitutions, and what still blocks despite them; this line does not
   repeat them. Apply it to every edit you make this cycle, not only where a finding names it.
 - Maintain a final `## Open decisions (human)` section that COLLECTS every unresolved external decision,
   cross-artifact conflict (the plan's policy vs a spec/test-matrix/source it derives from), and

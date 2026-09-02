@@ -13,7 +13,8 @@ Three goals, worked together in one pass over the WHOLE plan:
 
 1. MERGE OVERLAPPING PRs. Read every `## PR <index>:` section. Any two (or more) PRs whose Items/Design
    achieve the SAME or substantially overlapping functionality — near-duplicate scope, one PR's Items a
-   strict subset of another's, or both editing the same files for the same purpose — MERGE into ONE PR:
+   strict subset of another's, or both editing the same files for the same purpose AND landing one
+   deliverable between them — MERGE into ONE PR:
    union their Items (dedup), union `files`, combine Tests (positive + negative, dedup) and Rollback
    notes into one, write a single clear title, and re-derive `depends_on` (union of the originals'
    EXTERNAL edges, minus any edge that pointed at a PR now merged INTO this one — never self-dependent; a
@@ -38,6 +39,10 @@ Three goals, worked together in one pass over the WHOLE plan:
    shared-`files` serialization — explicit is clearer for a later reader than an implicit ordering.
 
 Standing rules (same as any plan revision):
+- GOAL 2 WINS OVER GOAL 1. Never merge two PRs that land DIFFERENT deliverables, however much their
+  `files` overlap — a shared file is what goal 3's `depends_on` is for, not a reason to merge. Two PRs
+  editing the same two files for two different deliverables is the shape that costs the most cycles, and
+  it reads as a merge candidate under goal 1 unless you count deliverables first.
 - NEVER drop scope. A finding that conflicts with scope gets resolved in prose (or recorded as an Open
   decision), never silently dropped.
 - Keep every invariant in the PLAN-FORMAT block above intact after every edit. The block is the list; it

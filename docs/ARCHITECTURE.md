@@ -6637,3 +6637,44 @@ is the silent one -- `ref=None`, plan-level, no repo/PR bucket -- which is the c
 an internal space. Hyphenated paths stay safe for the same reason the tightening bought: a `-` inside a
 path has no whitespace on either side. The regression test is parametrized over the three separators, so
 narrowing the class again fails a named case rather than passing quietly.
+
+## 3.81 consolidate's merge goal could undo its own split goal
+
+3.77 added `consolidate.md`'s goal 2 (SPLIT MULTI-DELIVERABLE PRs) between the existing MERGE and
+MAXIMIZE-PARALLELISM goals, and nobody re-read goal 1 against it. All three run **in one pass with no
+stated order**, and goal 1's third merge trigger read:
+
+```
+... or both editing the same files for the same purpose — MERGE into ONE PR
+```
+
+That is the measured worst case stated as a merge instruction. Plan 52 PR6 landed two deliverables --
+a default + selector, and a volume metric -- precisely because both edited `crates/target-audit/src/lib.rs`
+and `services/engine/src/pipeline.rs`; the shared `files` is what made it look like one PR in the first
+place. Goal 2 splits it, goal 1 merges it back, and the prompt says nothing about which wins.
+
+The trigger is now conditioned (`... for the same purpose AND landing one deliverable between them`) and a
+standing rule states the precedence: goal 2 wins, a shared file is what goal 3's `depends_on` is for
+rather than a reason to merge. `tests/plan/test_roles.py` pins both halves.
+
+**Three adjacency defects from the same source, all textual:**
+
+- `review.md` item 5 ends "**What stays blocking is (d) only**", which was written when the drift text
+  lived outside the fence and never reached a reviewer. Since 3.78 the fence puts its own five-item
+  blocking list in the same prompt. The two are not logically inconsistent -- item 5's sentence scopes to
+  the measurement paragraph above it -- but they had never been adjacent before, so the scope is now stated
+  ("Among the measurement findings above, ...") instead of inferred.
+- `dev_fix.md` and `plan-format.md` both said "its **four** substitutions". The `DRIFT DISCIPLINE` bullet
+  carries six sub-bullets, and any count in prose is a copy of the list it summarises -- the defect the
+  fence's own `SINGLE AUTHORITY` clause names ("It survives the row added later"). The number is gone from
+  both.
+- `§Decompose` places **Vertical when possible** next to **One deliverable per PR** without saying how they
+  relate. They do not conflict -- a vertical slice reverts as one unit, so it is one deliverable -- but a
+  reviewer holding ">= 2 is BLOCKING" next to "prefer end-to-end" has to derive that. The fence's PR SIZE
+  bullet now says it.
+
+**Accounting, for future edits to the fence.** Measured on the two trees: the fence body went 39 lines at
+0.1.44 to 66 at 0.1.48, and `plan_format_block()` injects it into all four make-plan role prompts. The
+rendered prompts today are review 220, consolidate 166, dev_fix 179, final_review 185 lines. Consolidation
+bought a single edit site, not fewer tokens -- the trade was worth making because the copies had already
+drifted apart before it -- but every future line added to the fence is paid four times.

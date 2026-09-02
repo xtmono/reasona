@@ -359,3 +359,18 @@ def test_every_plausible_separator_still_yields_the_ref(sep):
     f = _parse_finding(f"crates/target-audit/src/lib.rs:142 {sep} X {sep} fix", 0)
     assert f.ref == "crates/target-audit/src/lib.rs:142"
     assert f.desc == f"X {sep} fix"
+
+
+def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):
+    """Goal 1 (MERGE) and goal 2 (SPLIT) run in ONE pass with no stated
+    order, so an unconditioned merge trigger can re-bundle what the split
+    just separated. `both editing the same files for the same purpose`
+    was exactly that: two deliverables sharing two files is the measured
+    worst case (plan 52 PR6), and it reads as a merge candidate unless
+    deliverables are counted first. A shared file is what goal 3's
+    `depends_on` exists for.
+    """
+    p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    merge_trigger = " ".join(p.split())
+    assert "same files for the same purpose AND landing one deliverable between them" in merge_trigger
+    assert "GOAL 2 WINS OVER GOAL 1" in p

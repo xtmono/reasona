@@ -69,7 +69,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    disagreeing with a stated number; two figures in the prose disagreeing with each other; a shifted
    `file:line`. Do not propose corrected VALUES either — proposing "134 → 129" starts the same cycle from
    the other end. If the plan leans on a figure where a post-condition would do (`... → 0 matches`), say
-   so ONCE as NON_BLOCKING and move on. **What stays blocking is (d) only**: `files` completeness, judged
+   so ONCE as NON_BLOCKING and move on. **Among the measurement findings above, what stays blocking is
+   (d) only**: `files` completeness, judged
    by symbol ownership — that is the declaration keeping two concurrent PRs off one file, and omitting it
    is a real compile break rather than drift.
 

@@ -6917,3 +6917,24 @@ subject that fails that test fails it whichever string ends up on the issue.
 
 A failed search reads as no match, so the fallback is to create. An extra issue is recoverable; silently
 skipping issue creation because `gh` was unreachable is not.
+
+## 3.88 --restart cleared the ledger after consuming it
+
+`--restart` (§3.86) exists so a run resolves its branch, issue and PR from scratch. It cleared the ledger
+seventy lines below the code that reads it: `ledger.load_progress()` and the checkout of the recorded
+`ship_branch` both ran first, so a restart still moved onto the branch the flag was supposed to discard —
+and failed outright when that checkout could not proceed, reporting a *recorded ship branch* the operator
+had just asked it to forget.
+
+Observed live on `target-repo` plan 53: an untracked copy of the plan document on `main`, the same
+document committed on the recorded branch, so `git checkout <recorded>` refused to overwrite it and the
+restart died on a branch it had no business touching. Harmless there only because that branch happened to
+hold the wanted content.
+
+The clear now runs above the first read of the ledger. Nothing it drops can have been consumed already,
+which is the property the flag was always supposed to have.
+
+The general shape is worth naming, because it is easy to reintroduce: a flag that invalidates state must
+run before every read of that state, not merely before the reads that are *about* what it invalidates. The
+branch read sits under a different heading than the issue/PR reads it was placed next to, and that was the
+whole distance the defect needed.

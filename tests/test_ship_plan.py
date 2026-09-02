@@ -2099,3 +2099,59 @@ def test_restart_still_opens_an_issue_when_none_is_open(repo, monkeypatch):
     assert result.passed is True
     assert result.issue_num == 101
     assert "create_issue" in calls
+
+
+def test_restart_ignores_the_recorded_branch_instead_of_checking_it_out(repo, monkeypatch):
+    """0.1.54's `--restart` cleared the ledger seventy lines AFTER the code
+    that reads it, so a restart still checked out the recorded ship branch
+    -- and failed outright when that checkout could not proceed, reporting
+    a "recorded ship branch" the flag was supposed to have discarded.
+
+    Reproduced with a dirty working tree, which is what makes the checkout
+    fail (observed live on target-repo plan 53)."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    legacy = f"docs/{plan_name}"
+    _git(repo, "checkout", "-b", legacy)
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+    _git(repo, "checkout", "main")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": legacy})
+    # The document is committed on `legacy` and absent from `main`, so an
+    # untracked copy here is exactly what `git checkout legacy` refuses to
+    # overwrite -- the shape observed live.
+    _write_plan(repo)
+
+    _stub_gh(monkeypatch)
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert "recorded ship branch" not in (result.reason or "")
+    assert result.branch != legacy
+
+
+def test_without_restart_the_recorded_branch_is_still_honoured(repo, monkeypatch):
+    """The negative case: dropping the ledger is what `--restart` is for,
+    and an ordinary run must still resume onto what it recorded."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    legacy = f"docs/{plan_name}"
+    _git(repo, "checkout", "-b", legacy)
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+    _git(repo, "checkout", "main")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": legacy})
+
+    _stub_gh(monkeypatch)
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    # Resumed onto the recorded branch, then renamed off the legacy name
+    # (0.1.54) because no PR was open on it.
+    assert result.branch == _shipped_branch(state="update")

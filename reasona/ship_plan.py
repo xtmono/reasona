@@ -856,6 +856,17 @@ def run_ship_plan(
         return _terminal(_fail(f"could not read baseline git status: {exc}"))
 
     # --- ledger read + branch restore, before the plan file is read at all -
+    # `--restart` drops the ledger HERE, above the first read of it. It used
+    # to run seventy lines further down, next to the issue/PR reads, which
+    # meant a restart still checked out the branch the ledger recorded --
+    # and failed outright when that checkout could not proceed. The whole
+    # point of the flag is that this run resolves its branch, issue and PR
+    # from scratch, so nothing it drops may have been consumed already.
+    #
+    # Nothing on GitHub is touched: the issue and PR the ledger named stay
+    # exactly where they are for a human to close or reopen.
+    if restart:
+        ledger.clear(workdir, plan_name, [STAGE_NAME])
     progress = ledger.load_progress(workdir, plan_name, STAGE_NAME) or {}
     ship_branch_from_ledger: str | None = progress.get("ship_branch")
     if ship_branch_from_ledger:
@@ -924,15 +935,6 @@ def run_ship_plan(
         return _terminal(_fail(f"scope guard: {'; '.join(violations)}", state=doc_state))
 
     # --- remaining reads, before any creation ----------------------------------
-    # `--restart` drops the ledger BEFORE anything reads it, so this run
-    # resolves its issue, branch and PR from scratch. The recorded state can
-    # outlive what it points at -- a PR someone closed, a branch someone
-    # renamed (renaming a PR's head branch closes the PR) -- and without
-    # this the only way out was editing the ledger JSON by hand. Nothing on
-    # GitHub is touched: the old issue and PR stay exactly where they are
-    # for a human to close or reopen.
-    if restart:
-        ledger.clear(workdir, plan_name, [STAGE_NAME])
     known_issue = ledger.known_issue_number(workdir, plan_name, STAGE_NAME)
     known_pr_url = ledger.known_pr_url(workdir, plan_name, STAGE_NAME)
 

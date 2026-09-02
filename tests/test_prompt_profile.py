@@ -1,5 +1,6 @@
 import pytest
 
+from reasona import prompt_profile
 from reasona.prompt_profile import available_profiles, resolve_profile_name, resolve_prompt
 
 
@@ -214,3 +215,56 @@ def test_every_reviewer_shaped_prompt_demands_one_finding_per_location(profile, 
     text = resolve_prompt(role, profile=profile)
     assert text is not None
     assert "ONE FINDING PER LOCATION" in text
+
+
+# --- dev-profile-map, all five layers -------------------------------------------
+
+def test_parse_profile_map_accepts_both_repeatable_shapes():
+    """A repeated flag gives a list, an env var gives one comma-separated
+    string -- the same two shapes `--review`/`REASONA_*_REVIEW_MODEL`
+    already use, rather than a third syntax for the same idea."""
+    expected = {"crates/**": "rust-dev", "services/**/*.py": "python-dev"}
+    assert prompt_profile.parse_profile_map(
+        ["crates/**=rust-dev", "services/**/*.py=python-dev"]) == expected
+    assert prompt_profile.parse_profile_map(
+        "crates/**=rust-dev,services/**/*.py=python-dev") == expected
+
+
+def test_parse_profile_map_splits_on_the_first_equals_only():
+    """A profile name never contains `=`; a glob plausibly could."""
+    assert prompt_profile.parse_profile_map(["a=b=c"]) == {"a": "b=c"}
+
+
+def test_parse_profile_map_refuses_a_malformed_entry():
+    """Dropping it would send that unit's files to the default profile --
+    the silent substitution this module refuses everywhere else."""
+    for bad in (["crates/**"], ["=rust-dev"], ["crates/**="]):
+        with pytest.raises(ValueError):
+            prompt_profile.parse_profile_map(bad)
+
+
+def test_profile_map_layers_flag_over_env_over_project_over_global():
+    files = ["crates/x/lib.rs"]
+    project = {"dev-profile-map": {"crates/**": "from-project"}}
+    global_ = {"dev-profile-map": {"crates/**": "from-global"}}
+    env = {"REASONA_DEV_PROFILE_MAP": "crates/**=from-env"}
+    r = prompt_profile.resolve_unit_profile
+
+    assert r(files=files, flag_map={"crates/**": "from-flag"}, project_cfg=project, global_cfg=global_, env=env) == "from-flag"
+    assert r(files=files, project_cfg=project, global_cfg=global_, env=env) == "from-env"
+    assert r(files=files, project_cfg=project, global_cfg=global_, env={}) == "from-project"
+    assert r(files=files, project_cfg={}, global_cfg=global_, env={}) == "from-global"
+    assert r(files=files, env={}) == prompt_profile.DEFAULT_PROFILE
+
+
+def test_a_profile_map_layer_wins_whole_block_not_entry_by_entry():
+    """Half a mapping from one layer and half from another is a map nobody
+    wrote -- the same whole-block rule the file layers already had."""
+    got = prompt_profile.resolve_unit_profile(
+        files=["services/a.py"],
+        project_cfg={"dev-profile-map": {"crates/**": "rust-dev"}},
+        env={},
+    )
+    # The project layer wins outright, and it has no entry for this path --
+    # so nothing matches, rather than falling through to a global entry.
+    assert got == prompt_profile.DEFAULT_PROFILE

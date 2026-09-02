@@ -346,6 +346,61 @@ Two caps keep an older flag name instead of gaining a second one:
 have it. Every flag means *pin*, not *default* — omit it to track the
 config.
 
+## Run options
+
+The same section, the same env prefix, the same five layers — for the
+values that are not caps:
+
+```yaml
+# <repo>/.reasona/reasona.yaml
+run_plan:
+  base: origin/main
+  job: 4                # max PR units at once
+  quiet: false
+  dashboard_port: 8765
+ship_plan:
+  base: origin/main
+```
+
+`run_plan: base` is `REASONA_RUN_PLAN_BASE` and `run-plan --base`, exactly
+as `run_plan: review_cycles` is `REASONA_RUN_PLAN_REVIEW_CYCLES` and
+`--review-cycles`. Caps and options share one section so everything about
+one command is in one place.
+
+They differ in one way: an option is read **once at startup**, a cap at
+every decision. `base` naming a different branch halfway through a run
+would not be a tuning change, it would be a different run.
+
+Flags that select what *this invocation does* rather than what value it
+uses — `--restart`, `--skip-dev`, `--no-ship`, `--no-merge`, `--until-pr` —
+are deliberately not options. A standing `restart: true` in a config file
+is a footgun with no use case.
+
+## Everything else in the chain
+
+`ci:` and `dev-profile-map` resolve through the same five layers:
+
+```bash
+reasona run-plan docs/plans/x.md \
+  --ci-fast "cargo check --workspace" \
+  --profile-map "crates/**=rust-dev" --profile-map "services/**/*.py=python-dev"
+```
+
+```bash
+REASONA_DEV_CI_FAST="cargo check --workspace"
+REASONA_DEV_PROFILE_MAP="crates/**=rust-dev,services/**/*.py=python-dev"
+```
+
+Both stay **top-level** sections rather than moving under a command:
+how to build this repository, and which prompt profile its paths belong
+to, are properties of the repository, not of which pipeline is running.
+That is why their env vars are `REASONA_DEV_*` — the tool's namespace —
+while caps and options are `REASONA_<COMMAND>_*`.
+
+`dev-profile-map` resolves **whole-block**: the first layer with any entry
+supplies all of them. Half a mapping from one layer and half from another
+is a map nobody wrote.
+
 ## Open decisions
 
 A plan's `## Open decisions (human)` section (plan-ralf's own output format) must have every entry

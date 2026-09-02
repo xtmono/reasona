@@ -370,3 +370,93 @@ def test_a_bad_flag_value_fails_at_pin_time_not_at_first_use():
 def test_pinning_a_key_the_command_does_not_have_is_refused():
     with pytest.raises(config_file.LimitError):
         config_file.pin_flags(config_file.MAKE_PLAN, {"review_cycles": 4})
+
+
+# --- run options ----------------------------------------------------------------
+
+def test_an_option_applies_all_five_layers_in_order():
+    project = {"run_plan": {"base": "origin/project"}}
+    global_ = {"run_plan": {"base": "origin/global"}}
+    env = {"REASONA_RUN_PLAN_BASE": "origin/env"}
+    r = config_file.resolve_option
+
+    assert r(config_file.RUN_PLAN, "base", flag="origin/flag", project_cfg=project, global_cfg=global_, env=env) == "origin/flag"
+    assert r(config_file.RUN_PLAN, "base", project_cfg=project, global_cfg=global_, env=env) == "origin/env"
+    assert r(config_file.RUN_PLAN, "base", project_cfg=project, global_cfg=global_, env={}) == "origin/project"
+    assert r(config_file.RUN_PLAN, "base", project_cfg={}, global_cfg=global_, env={}) == "origin/global"
+    assert r(config_file.RUN_PLAN, "base", env={}) == config_file.RUN_PLAN_OPTIONS["base"]
+
+
+def test_an_option_is_coerced_to_the_type_its_default_declares():
+    r = config_file.resolve_option
+    assert r(config_file.RUN_PLAN, "job", env={"REASONA_RUN_PLAN_JOB": "8"}) == 8
+    assert r(config_file.RUN_PLAN, "quiet", env={"REASONA_RUN_PLAN_QUIET": "true"}) is True
+    assert r(config_file.RUN_PLAN, "quiet", env={"REASONA_RUN_PLAN_QUIET": "no"}) is False
+    assert r(config_file.RUN_PLAN, "quiet", project_cfg={"run_plan": {"quiet": True}}, env={}) is True
+
+
+def test_an_unusable_option_value_is_an_error_naming_its_layer():
+    with pytest.raises(config_file.ConfigError) as e:
+        config_file.resolve_option(config_file.RUN_PLAN, "job", env={"REASONA_RUN_PLAN_JOB": "lots"})
+    assert "REASONA_RUN_PLAN_JOB" in str(e.value)
+    with pytest.raises(config_file.ConfigError):
+        config_file.resolve_option(config_file.RUN_PLAN, "quiet", env={"REASONA_RUN_PLAN_QUIET": "maybe"})
+
+
+def test_a_boolean_option_is_not_read_as_a_number():
+    """`isinstance(True, int)` is True in Python -- `job: true` must not
+    resolve to 1."""
+    with pytest.raises(config_file.ConfigError):
+        config_file.resolve_option(config_file.RUN_PLAN, "job", project_cfg={"run_plan": {"job": True}}, env={})
+
+
+def test_options_and_caps_share_one_section_without_colliding():
+    """They live under the same `run_plan:` key, so an operator sets
+    everything about one command in one place. Each resolver reads only the
+    names it declares."""
+    cfg = {"run_plan": {"base": "origin/dev", "review_cycles": 3}}
+    assert config_file.resolve_option(config_file.RUN_PLAN, "base", project_cfg=cfg, env={}) == "origin/dev"
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "review_cycles", project_cfg=cfg, env={}) == 3
+    assert set(config_file.resolve_options(config_file.RUN_PLAN, project_cfg=cfg, env={})) == set(
+        config_file.RUN_PLAN_OPTIONS)
+
+
+def test_one_commands_option_never_reaches_another():
+    env = {"REASONA_RUN_PLAN_BASE": "origin/run"}
+    assert config_file.resolve_option(config_file.RUN_PLAN, "base", env=env) == "origin/run"
+    assert config_file.resolve_option(
+        config_file.SHIP_PLAN, "base", env=env) == config_file.SHIP_PLAN_OPTIONS["base"]
+
+
+def test_resolve_option_refuses_a_name_the_command_does_not_have():
+    with pytest.raises(config_file.ConfigError):
+        config_file.resolve_option(config_file.MAKE_PLAN, "job", env={})
+
+
+# --- ci commands ----------------------------------------------------------------
+
+def test_a_ci_command_applies_all_five_layers_in_order():
+    project = {"ci": {"fast": "project"}}
+    global_ = {"ci": {"fast": "global"}}
+    env = {"REASONA_DEV_CI_FAST": "env"}
+    r = config_file.resolve_ci_command
+
+    assert r("fast", project, global_, flag="flag", env=env) == "flag"
+    assert r("fast", project, global_, env=env) == "env"
+    assert r("fast", project, global_, env={}) == "project"
+    assert r("fast", {}, global_, env={}) == "global"
+    # Unset stays a real answer, not a default: the gate simply does not run.
+    assert r("fast", {}, {}, env={}) is None
+
+
+def test_a_pinned_ci_command_outranks_env_and_both_files():
+    config_file.pin_ci_commands({"fast": "cargo check", "full": None})
+    assert config_file.resolve_ci_command(
+        "fast", {"ci": {"fast": "project"}}, {}, env={"REASONA_DEV_CI_FAST": "env"}) == "cargo check"
+    # An unpassed flag is None and drops out, leaving the file in charge.
+    assert config_file.resolve_ci_command("full", {"ci": {"full": "project"}}, {}, env={}) == "project"
+
+
+def test_pinning_an_unknown_ci_kind_is_refused():
+    with pytest.raises(config_file.ConfigError):
+        config_file.pin_ci_commands({"slow": "make slow"})

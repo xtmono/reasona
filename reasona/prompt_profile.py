@@ -110,6 +110,33 @@ def _profile_map(cfg: dict | None) -> dict[str, str]:
     }
 
 
+def parse_profile_map(entries) -> dict[str, str]:
+    """`GLOB=PROFILE` pairs from a repeated flag or a comma-separated env
+    var, in the order given -- the same two shapes `--review` and
+    `REASONA_*_REVIEW_MODEL` already use for a repeatable setting, rather
+    than a third syntax for the same idea.
+
+    Split on the FIRST `=`: a profile name never contains one, a glob
+    plausibly could. An entry with no `=`, an empty glob or an empty name
+    raises rather than being dropped -- a mapping silently missing one
+    entry sends that unit's files to the default profile, which is the
+    silent-substitution failure this module refuses everywhere else.
+    """
+    if isinstance(entries, str):
+        entries = [e for e in entries.split(",")]
+    mapping: dict[str, str] = {}
+    for entry in entries or []:
+        entry = str(entry).strip()
+        if not entry:
+            continue
+        glob, sep, name = entry.partition("=")
+        glob, name = glob.strip(), name.strip()
+        if not sep or not glob or not name:
+            raise ValueError(f"profile map entry must be GLOB=PROFILE, got {entry!r}")
+        mapping[glob] = name
+    return mapping
+
+
 def _match_glob(path: str, glob: str) -> bool:
     """`fnmatch` with the `**/` prefix people expect -- same reasoning as
     the glob helpers elsewhere in this project: `fnmatch`'s `*` already
@@ -131,6 +158,8 @@ def resolve_unit_profile(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
     fallback: str | None = None,
+    flag_map: dict[str, str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> str:
     """The profile one PR unit is reviewed under.
 
@@ -138,8 +167,11 @@ def resolve_unit_profile(
     author stating the answer, and a path map is a default, never an
     override of an explicit statement.
 
-    Otherwise every declared file is matched against `dev-profile-map`
-    (project layer beats global, whole-block). Files matching nothing are ignored rather than treated as the
+    Otherwise every declared file is matched against the profile map,
+    resolved through the same five layers every other setting uses
+    (`--profile-map GLOB=PROFILE` repeated > `REASONA_DEV_PROFILE_MAP`
+    comma-separated > project `dev-profile-map:` > global > empty),
+    whole-block at each. Files matching nothing are ignored rather than treated as the
     default profile: a PR that edits `crates/x/lib.rs` and `README.md` is a
     Rust PR, and counting the README as "rust-dev" would manufacture a
     conflict out of every doc change.
@@ -149,7 +181,22 @@ def resolve_unit_profile(
     if unit_profile and unit_profile.strip():
         return unit_profile.strip()
 
-    mapping = _profile_map(project_cfg) or _profile_map(global_cfg)
+    # flag (this call's own, then this process's `--profile-map`) >
+    # REASONA_DEV_PROFILE_MAP > project > global, whole-block at
+    # every layer -- the same precedence `resolve_profile_name()` applies to
+    # the single `dev-profile:`, and whole-block for the reason the
+    # docstring above gives: half a mapping from one layer and half from
+    # another is a map nobody wrote.
+    from reasona import config_file
+
+    env = env if env is not None else dict(os.environ)
+    mapping = (
+        (flag_map or {})
+        or config_file.profile_map_pin()
+        or parse_profile_map(env.get("REASONA_DEV_PROFILE_MAP") or "")
+        or _profile_map(project_cfg)
+        or _profile_map(global_cfg)
+    )
     matched: dict[str, str] = {}
     for path in files or []:
         for glob, name in mapping.items():

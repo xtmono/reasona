@@ -82,6 +82,110 @@ def _add_limit_flags(parser: argparse.ArgumentParser, scope) -> None:
         )
 
 
+#: What each run option is for, in the words its hand-written flag used
+#: before `_add_option_flags()` generated them. Keyed by name alone: a name
+#: means the same thing in every command that has it (`base` is the branch
+#: to work against, whichever pipeline is asking).
+_OPTION_HELP: dict[str, str] = {
+    "job": "Max PR units to run at once. --job 1 forces the original strictly-sequential behavior.",
+    "base": "Branch this run works against.",
+    "head": "Ref this run starts from.",
+    "rundir": "Where role outputs and the ledger land. Empty derives <workdir>/.reasona/log/dev/<plan>.",
+    "dashboard_host": "Interface the auto-started dashboard binds -- 0.0.0.0 is reachable from the LAN, "
+                      "not just this machine.",
+    "dashboard_port": "Starting port for the auto-started dashboard -- already in use increments to the "
+                      "next port rather than failing the run.",
+    "quiet": "Suppress the per-unit progress lines this prints to stderr as each unit's state changes. "
+             "Off by default -- a plan can otherwise run for a long time with nothing on the console.",
+}
+
+
+def _add_option_flags(parser: argparse.ArgumentParser, scope) -> None:
+    """One `--<name>` per run option this command has, generated FROM the
+    scope for the same reason `_add_limit_flags()` is: the flag set and the
+    key set cannot drift, and an option added later gets its flag with no
+    CLI edit.
+
+    Each defaults to `None` rather than to its value, so an unpassed flag is
+    distinguishable from one passed at the default -- without that, the
+    env-var and file layers below it could never be reached.
+    """
+    for name, default in scope.options.items():
+        flag = f"--{name.replace('_', '-')}"
+        common = dict(
+            dest=f"opt_{name}", default=None,
+            help=(
+                f"{_OPTION_HELP.get(name, '')} "
+                f"Default {default!r}; omitted, it reads {scope.env_var(name)} then "
+                f"`{scope.section}: {name}:` in .reasona/reasona.yaml."
+            ).strip(),
+        )
+        if isinstance(default, bool):
+            parser.add_argument(flag, action="store_true", **{**common, "default": None})
+        elif isinstance(default, int):
+            parser.add_argument(flag, type=int, metavar="N", **common)
+        else:
+            parser.add_argument(flag, metavar="VALUE", **common)
+
+
+def _resolved_options(args: argparse.Namespace, scope, workdir) -> dict:
+    """This command's run options, through all five layers. Resolved once,
+    here -- unlike a cap, an option read again mid-run would not be a tuning
+    change but a different run (`config_file.RUN_PLAN_OPTIONS`)."""
+    from reasona import config_file
+
+    return config_file.resolve_options(
+        scope,
+        flags={name: getattr(args, f"opt_{name}", None) for name in scope.options},
+        project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+    )
+
+
+def _add_ci_flags(parser: argparse.ArgumentParser) -> None:
+    """`--ci-fast`/`--ci-full`/`--ci-doc`. Not per-command: a CI command is
+    a property of the repository, which is why `ci:` stays one top-level
+    section while the caps are split."""
+    from reasona.config_file import CI_KINDS
+
+    for kind in CI_KINDS:
+        parser.add_argument(
+            f"--ci-{kind}", dest=f"ci_{kind}", default=None, metavar="COMMAND",
+            help=(
+                f"Shell command for the `{kind}` CI gate, for this run. Omitted, it reads "
+                f"REASONA_DEV_CI_{kind.upper()} then `ci: {kind}:` in .reasona/reasona.yaml; "
+                "unset anywhere, the gate does not run."
+            ),
+        )
+
+
+def _add_profile_map_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--profile-map", dest="profile_map", action="append", default=None, metavar="GLOB=PROFILE",
+        help=(
+            "Map a path glob to a prompt profile, for this run. Repeatable. "
+            "Omitted, it reads REASONA_DEV_PROFILE_MAP (comma-separated) then "
+            "`dev-profile-map:` in .reasona/reasona.yaml. Whole-block: the first "
+            "layer that has any entry supplies all of them."
+        ),
+    )
+
+
+def _pin_profile_map(args: argparse.Namespace) -> None:
+    from reasona import config_file
+    from reasona.prompt_profile import parse_profile_map
+
+    entries = getattr(args, "profile_map", None)
+    config_file.pin_profile_map(parse_profile_map(entries) if entries else None)
+
+
+def _pin_ci_flags(args: argparse.Namespace) -> None:
+    from reasona import config_file
+
+    config_file.pin_ci_commands(
+        {kind: getattr(args, f"ci_{kind}", None) for kind in config_file.CI_KINDS}
+    )
+
+
 def _pin_limit_flags(args: argparse.Namespace, scope) -> None:
     """Hand this process's `--<key>` values to `config_file`, once, right
     after parsing -- every later judgment reads them from there. Values that
@@ -140,17 +244,12 @@ def _add_dashboard_flags(parser: argparse.ArgumentParser) -> None:
             "of it -- this opts out of the second one."
         ),
     )
-    parser.add_argument(
-        "--dashboard-host", default="0.0.0.0", metavar="HOST",
-        help="Interface the auto-started dashboard binds -- 0.0.0.0 (default) is reachable from the LAN, not just this machine.",
-    )
-    parser.add_argument(
-        "--dashboard-port", type=int, default=8765, metavar="PORT",
-        help="Starting port for the auto-started dashboard -- already in use increments to the next port rather than failing the run.",
-    )
 
 
-def _maybe_start_dashboard(args: argparse.Namespace, workdir: Path, plan_name: str, plan_text: str, mode: str) -> None:
+def _maybe_start_dashboard(
+    args: argparse.Namespace, workdir: Path, plan_name: str, plan_text: str, mode: str,
+    *, host: str, port: int,
+) -> None:
     if args.no_dashboard:
         return
     from reasona.dashboard_server import start_background
@@ -158,7 +257,7 @@ def _maybe_start_dashboard(args: argparse.Namespace, workdir: Path, plan_name: s
     try:
         _, url = start_background(
             workdir, plan_name, plan_text,
-            host=args.dashboard_host, port=args.dashboard_port, mode=mode,
+            host=host, port=port, mode=mode,
         )
     except OSError as exc:
         # A convenience view failing to bind must never abort the actual
@@ -238,6 +337,7 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
     """
     from reasona.plan_compile import PlanError, compile_plan_units
 
+    _pin_profile_map(args)
     try:
         plan_text = _read_plan_file(args.plan_file)
     except PlanFileNotFoundError as exc:
@@ -302,8 +402,11 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
 
-    console.set_enabled(not args.quiet)
     _pin_limit_flags(args, config_file.RUN_PLAN)
+    _pin_ci_flags(args)
+    _pin_profile_map(args)
+    opts = _resolved_options(args, config_file.RUN_PLAN, _workdir(args))
+    console.set_enabled(not opts["quiet"])
     workdir = _workdir(args)
     try:
         plan_text = _read_plan_file(args.plan_file)
@@ -327,9 +430,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         return resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
 
     plan_name = Path(args.plan_file).stem
-    _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan")
+    _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
 
-    upstream_warning = orchestrate.plan_upstream_warning(workdir, args.plan_file, base=args.base)
+    upstream_warning = orchestrate.plan_upstream_warning(workdir, args.plan_file, base=opts["base"])
     if upstream_warning:
         print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
 
@@ -349,10 +452,10 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             plan_name=plan_name,
             plan_text=plan_text,
             resolved=resolved,
-            rundir=Path(args.rundir).resolve() if args.rundir else None,
-            job=args.job,
-            base=args.base,
-            head=args.head,
+            rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
+            job=opts["job"],
+            base=opts["base"],
+            head=opts["head"],
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
             until_pr=until_pr,
@@ -513,16 +616,17 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     from reasona import config_file, console
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
-    console.set_enabled(not args.quiet)
     _pin_limit_flags(args, config_file.MAKE_PLAN)
     workdir = _workdir(args)
+    opts = _resolved_options(args, config_file.MAKE_PLAN, workdir)
+    console.set_enabled(not opts["quiet"])
     plan_path = Path(args.plan_file)
     if plan_path.is_file():
         # A missing plan_file is a graceful ABORT inside `plan_orchestrate.
         # run()` itself (`plan_path_check.is_file()`) -- read it here only
         # when it exists, so this dashboard convenience never turns that
         # into an unhandled FileNotFoundError instead.
-        _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan")
+        _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
     result = plan_orchestrate.run(
         args.plan_file, workdir=workdir,
         dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
@@ -543,6 +647,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
 
     _pin_limit_flags(args, config_file.SHIP_PLAN)
     workdir = _workdir(args)
+    opts = _resolved_options(args, config_file.SHIP_PLAN, workdir)
     # `_workdir()` always returns an absolute path; `args.plan_file` does
     # not get the same treatment by default. `ship_plan.run_ship_plan()`
     # requires its `plan_file` to name the same file `preflight()` reads and
@@ -557,7 +662,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
         plan_file = str((workdir / plan_file).resolve())
     resolved = resolve_all(workdir=workdir, flags={"dev": args.dev} if args.dev else {})
     result = ship_plan.run_ship_plan(
-        plan_file=plan_file, workdir=workdir, base=args.base,
+        plan_file=plan_file, workdir=workdir, base=opts["base"],
         merge=not args.no_merge, gh_review_max_wait_seconds=args.gh_review_max_wait,
         resolved=resolved, restart=args.restart,
     )
@@ -634,6 +739,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_plan.add_argument("--description", default=None)
     p_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
     _add_role_flags(p_plan, _ROLE_FLAGS)
+    _add_profile_map_flag(p_plan)
     p_plan.set_defaults(func=_cmd_compile_plan)
 
     p_accept = sub.add_parser(
@@ -660,24 +766,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("plan_file", help="Path to the plan document (manifest form)")
     p_run.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
-    p_run.add_argument("--rundir", default=None, help="Where role outputs and the ledger land (default: <workdir>/.reasona/log/dev/<plan>)")
-    p_run.add_argument(
-        "--job", type=int, default=4,
-        help="Max PR units to run at once (default: 4, matching dev-ralf's own default). "
-             "--job 1 forces the original strictly-sequential behavior.",
-    )
-    p_run.add_argument("--base", default="origin/main")
-    p_run.add_argument("--head", default="HEAD")
-    p_run.add_argument(
-        "--quiet", action="store_true",
-        help=(
-            "Suppress the per-unit progress lines this prints to stderr as each "
-            "unit's state changes (worktree ready, cycle-0 dispatched, each "
-            "review/scan cycle checkpointed, ship stage entered, terminal "
-            "outcome, PR/issue created). On by default -- a plan can otherwise "
-            "run for a long time with nothing at all on the console."
-        ),
-    )
     p_run.add_argument(
         "--gh-review-max-wait", type=int, default=None, dest="gh_review_max_wait",
         metavar="SECONDS",
@@ -745,6 +833,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_role_flags(p_run, _ROLE_FLAGS)
     _add_dashboard_flags(p_run)
+    _add_option_flags(p_run, RUN_PLAN)
+    _add_ci_flags(p_run)
+    _add_profile_map_flag(p_run)
     _add_limit_flags(p_run, RUN_PLAN)
     p_run.set_defaults(func=_cmd_run_plan)
 
@@ -858,16 +949,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--restart", action="store_true",
         help="Clear state.json/cycles.jsonl/draft.orig.md and start over.",
     )
-    p_make_plan.add_argument(
-        "--quiet", action="store_true",
-        help=(
-            "Suppress the per-cycle progress lines this prints to stderr as "
-            "the run's state changes (worktree ready, each review/final-audit "
-            "cycle dispatched and checkpointed, terminal outcome). On by "
-            "default, matching run-plan's own --quiet."
-        ),
-    )
     _add_dashboard_flags(p_make_plan)
+    _add_option_flags(p_make_plan, MAKE_PLAN)
     _add_limit_flags(p_make_plan, MAKE_PLAN)
     p_make_plan.set_defaults(func=_cmd_make_plan)
 
@@ -877,7 +960,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ship_plan.add_argument("plan_file", help="Path to the plan document under docs/plans/")
     p_ship_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
-    p_ship_plan.add_argument("--base", default="origin/main")
     p_ship_plan.add_argument(
         "--no-merge", action="store_true",
         help="Stop at an open PR instead of squash-merging it once it passes the up-to-date gate.",
@@ -902,6 +984,7 @@ def build_parser() -> argparse.ArgumentParser:
             "stays where it is."
         ),
     )
+    _add_option_flags(p_ship_plan, SHIP_PLAN)
     _add_limit_flags(p_ship_plan, SHIP_PLAN)
     p_ship_plan.set_defaults(func=_cmd_ship_plan)
 

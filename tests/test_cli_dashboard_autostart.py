@@ -6,23 +6,35 @@ run) by re-patching `dashboard_server.start_background()`, the same seam
 `tests/conftest.py`'s autouse fixture stubs for every other CLI test.
 """
 
-from reasona import cli, dashboard_server
+from reasona import cli, config_file, dashboard_server
 
 
 def test_run_plan_flags_default_dashboard_on(tmp_path):
     parser = cli.build_parser()
     args = parser.parse_args(["run-plan", "plan.md"])
     assert args.no_dashboard is False
-    assert args.dashboard_host == "0.0.0.0"
-    assert args.dashboard_port == 8765
+    # The host/port flags default to None, not to their values: an unpassed
+    # flag has to be distinguishable from one passed at the default, or the
+    # env-var and reasona.yaml layers below could never be reached. The
+    # values themselves live in the scope.
+    assert args.opt_dashboard_host is None
+    assert args.opt_dashboard_port is None
+    assert config_file.RUN_PLAN.options["dashboard_host"] == "0.0.0.0"
+    assert config_file.RUN_PLAN.options["dashboard_port"] == 8765
 
 
 def test_make_plan_flags_default_dashboard_on(tmp_path):
     parser = cli.build_parser()
     args = parser.parse_args(["make-plan", "plan.md"])
     assert args.no_dashboard is False
-    assert args.dashboard_host == "0.0.0.0"
-    assert args.dashboard_port == 8765
+    # The host/port flags default to None, not to their values: an unpassed
+    # flag has to be distinguishable from one passed at the default, or the
+    # env-var and reasona.yaml layers below could never be reached. The
+    # values themselves live in the scope.
+    assert args.opt_dashboard_host is None
+    assert args.opt_dashboard_port is None
+    assert config_file.MAKE_PLAN.options["dashboard_host"] == "0.0.0.0"
+    assert config_file.MAKE_PLAN.options["dashboard_port"] == 8765
 
 
 def test_run_plan_auto_starts_the_dashboard_with_run_plan_mode(monkeypatch, tmp_path, capsys):

@@ -6938,3 +6938,48 @@ The general shape is worth naming, because it is easy to reintroduce: a flag tha
 run before every read of that state, not merely before the reads that are *about* what it invalidates. The
 branch read sits under a different heading than the issue/PR reads it was placed next to, and that was the
 whole distance the defect needed.
+
+## 3.89 The rest of the chain
+
+§3.84 and §3.85 gave the caps all five layers. An audit of every other setting the tool reads found three
+surfaces still short of it, and this closes them.
+
+| surface | had | now |
+|---|---|---|
+| run options (`job`, `base`, `head`, `rundir`, `dashboard_host`, `dashboard_port`, `quiet`) | flag + default | all five |
+| `ci: fast/full/doc` | project + global + unset | all five |
+| `dev-profile-map` | project + global + empty | all five |
+
+**Options live in their command's own section, beside its caps.** `run_plan: base` is
+`REASONA_RUN_PLAN_BASE` and `--base`, exactly as `run_plan: review_cycles` is
+`REASONA_RUN_PLAN_REVIEW_CYCLES` and `--review-cycles`. Each resolver reads only the names it declares, so
+the two kinds share a section without colliding, and an operator sets everything about one command in one
+place.
+
+They differ in when they are read. A cap is re-resolved at every judgment, which is what makes it tunable
+mid-run; an option is read once at startup, because `base` naming a different branch halfway through a run
+would not be a tuning change but a different run. `_coerce_option()` types each value from the type its
+default declares, `bool` before `int` because `isinstance(True, int)` is `True` in Python.
+
+**`ci:` and `dev-profile-map` stay top-level, and their env vars stay `REASONA_DEV_*`.** How to build this
+repository, and which profile its paths belong to, are properties of the REPOSITORY — the same fact
+whichever pipeline is asking. Splitting them per command would have invented three answers to a
+one-answer question, which is the mirror image of the mistake §3.84 corrected: there, one number was
+serving three questions.
+
+**Flags that instruct rather than configure are deliberately absent.** `--restart`, `--skip-dev`,
+`--no-ship`, `--no-merge`, `--until-pr` say what this invocation does, not what value it uses. A standing
+`restart: true` in a config file is a footgun with no use case.
+
+Two mechanical notes. Every generated flag defaults to `None` rather than to its value — without that, an
+unpassed flag is indistinguishable from one passed at the default, and the env-var and file layers below
+could never be reached; `tests/test_cli_dashboard_autostart.py` now asserts that shape rather than the old
+`args.dashboard_host == "0.0.0.0"`. And `ci:` and `dev-profile-map` reach their deep consumers through the
+same process-global pins the caps use (§3.85), for the same reason: `pr_cycle`, `final_phase` and
+`plan_compile` have no business knowing a CLI exists.
+
+`--profile-map GLOB=PROFILE` is repeatable and its env var is comma-separated — the two shapes `--review`
+and `REASONA_*_REVIEW_MODEL` already use for a repeatable setting, rather than a third syntax for the same
+idea. It splits on the FIRST `=` (a profile name never contains one; a glob plausibly could) and raises on
+a malformed entry rather than dropping it, because a mapping silently missing one entry sends that unit's
+files to the default profile — the silent substitution this module refuses everywhere else.

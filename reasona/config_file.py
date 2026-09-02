@@ -179,6 +179,10 @@ def model_specs_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> 
     )
 
 
+#: The three `ci:` entries, in the order they run.
+CI_KINDS = ("fast", "full", "doc")
+
+
 def ci_command(kind: str, cfg: dict) -> str | None:
     """Extract `ci.<kind>` (`kind` is `"fast"`, `"full"`, or `"doc"`) from a
     loaded config dict -- B-5's local CI gate (`reasona.ci_gate`):
@@ -200,10 +204,70 @@ def ci_command(kind: str, cfg: dict) -> str | None:
     return val.strip() if isinstance(val, str) and val.strip() else None
 
 
-def resolve_ci_command(kind: str, project_cfg: dict, global_cfg: dict) -> str | None:
-    """Project config wins over global, same precedence as every model
-    slot -- see `model_config.resolve()`."""
-    return ci_command(kind, project_cfg) or ci_command(kind, global_cfg)
+#: `ci:` commands pinned by this process's command line, by kind. Written
+#: once by `cli.py`; read by `resolve_ci_command()` as its top layer. Same
+#: reasoning as `_FLAG_PINS` below -- a command line is a property of the
+#: process, and threading a dict through `pr_cycle`/`final_phase`/`gh_pr`
+#: would push a CLI concept into modules that have no business knowing one
+#: exists.
+_CI_PINS: dict[str, str] = {}
+
+
+def pin_ci_commands(commands: dict[str, str | None]) -> None:
+    """Record this process's `--ci-fast`/`--ci-full`/`--ci-doc` overrides."""
+    _CI_PINS.clear()
+    for kind, value in commands.items():
+        if kind not in CI_KINDS:
+            raise ConfigError(f"unknown ci kind {kind!r} -- expected one of {', '.join(CI_KINDS)}")
+        if isinstance(value, str) and value.strip():
+            _CI_PINS[kind] = value.strip()
+
+
+#: `dev-profile-map` pinned by this process's `--profile-map` flags. Kept
+#: here rather than in `prompt_profile` so every pin this process holds is
+#: cleared from one place -- see `clear_flag_pins()`.
+_PROFILE_MAP_PIN: dict[str, str] = {}
+
+
+def pin_profile_map(mapping: dict[str, str] | None) -> None:
+    _PROFILE_MAP_PIN.clear()
+    if mapping:
+        _PROFILE_MAP_PIN.update(mapping)
+
+
+def profile_map_pin() -> dict[str, str]:
+    return dict(_PROFILE_MAP_PIN)
+
+
+def ci_command_from_env(kind: str, env: dict) -> str | None:
+    """`REASONA_DEV_CI_FAST`/`_FULL`/`_DOC` -- named for the tool rather
+    than for one command, because a CI command is a property of the
+    REPOSITORY (how to build and test it), not of which pipeline is
+    running. That is also why `ci:` stays a top-level section while the
+    caps are split per command."""
+    raw = env.get(f"REASONA_DEV_CI_{kind.upper()}")
+    return raw.strip() if isinstance(raw, str) and raw.strip() else None
+
+
+def resolve_ci_command(
+    kind: str, project_cfg: dict, global_cfg: dict, *,
+    flag: str | None = None, env: dict | None = None,
+) -> str | None:
+    """flag > env var > project yaml > global yaml > unset.
+
+    Unset is a real answer here, not a missing default: the gate this feeds
+    simply does not run. That is the pre-existing behaviour for a repo with
+    no `ci:` key, and the reason this returns `None` rather than raising."""
+    if flag is None:
+        flag = _CI_PINS.get(kind)
+    if isinstance(flag, str) and flag.strip():
+        return flag.strip()
+    env = env if env is not None else dict(os.environ)
+    return (
+        ci_command_from_env(kind, env)
+        or ci_command(kind, project_cfg)
+        or ci_command(kind, global_cfg)
+    )
 
 
 # --- caps and timeouts, per command -------------------------------------------
@@ -334,11 +398,51 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 }
 
 
-class LimitError(ValueError):
-    """A limit an operator set to something unusable. Raised rather than
-    ignored, for the same reason `model_spec.ModelSpecError` is: a value
-    silently read as "not configured" is a setting the operator believes is
-    in force and is not."""
+#: Run OPTIONS -- the per-command values that are not caps: where to run,
+#: what to run against, how much to run at once. Same `reasona.yaml`
+#: sections and env prefixes as the caps above, so an operator sets
+#: everything about one command in one place.
+#:
+#: Unlike a cap, an option is read ONCE at startup rather than at every
+#: judgment: `base` naming a different branch halfway through a run would
+#: not be a tuning change, it would be a different run. The five layers are
+#: the same either way.
+#:
+#: A flag that selects what THIS invocation does rather than what value it
+#: uses is deliberately absent -- `--restart`, `--skip-dev`, `--no-ship`,
+#: `--no-merge`, `--until-pr`. Those are instructions, not settings, and a
+#: standing `restart: true` in a config file is a footgun with no use case.
+RUN_PLAN_OPTIONS: dict[str, object] = {
+    "job": 4,
+    "base": "origin/main",
+    "head": "HEAD",
+    "rundir": "",  # empty = derive from workdir, the flag's own default
+    "dashboard_host": "0.0.0.0",
+    "dashboard_port": 8765,
+    "quiet": False,
+}
+
+MAKE_PLAN_OPTIONS: dict[str, object] = {
+    "dashboard_host": "0.0.0.0",
+    "dashboard_port": 8765,
+    "quiet": False,
+}
+
+SHIP_PLAN_OPTIONS: dict[str, object] = {
+    "base": "origin/main",
+}
+
+
+class ConfigError(ValueError):
+    """A setting an operator gave a value this code cannot use. Raised
+    rather than ignored, for the same reason `model_spec.ModelSpecError`
+    is: a value silently read as "not configured" is a setting the operator
+    believes is in force and is not."""
+
+
+class LimitError(ConfigError):
+    """A cap specifically. Kept as its own type because callers that catch
+    limit problems predate the wider `ConfigError`."""
 
 
 @dataclass(frozen=True)
@@ -351,15 +455,16 @@ class LimitScope:
     command: str  # the subcommand's own name, for error messages
     section: str  # the `reasona.yaml` top-level key
     env_prefix: str
-    defaults: dict[str, int]
+    defaults: dict[str, int]  # caps: re-read at every judgment
+    options: dict[str, object]  # run options: read once at startup
 
     def env_var(self, name: str) -> str:
         return f"{self.env_prefix}{name.upper()}"
 
 
-RUN_PLAN = LimitScope("run-plan", "run_plan", "REASONA_RUN_PLAN_", RUN_PLAN_DEFAULTS)
-MAKE_PLAN = LimitScope("make-plan", "make_plan", "REASONA_MAKE_PLAN_", MAKE_PLAN_DEFAULTS)
-SHIP_PLAN = LimitScope("ship-plan", "ship_plan", "REASONA_SHIP_PLAN_", SHIP_PLAN_DEFAULTS)
+RUN_PLAN = LimitScope("run-plan", "run_plan", "REASONA_RUN_PLAN_", RUN_PLAN_DEFAULTS, RUN_PLAN_OPTIONS)
+MAKE_PLAN = LimitScope("make-plan", "make_plan", "REASONA_MAKE_PLAN_", MAKE_PLAN_DEFAULTS, MAKE_PLAN_OPTIONS)
+SHIP_PLAN = LimitScope("ship-plan", "ship_plan", "REASONA_SHIP_PLAN_", SHIP_PLAN_DEFAULTS, SHIP_PLAN_OPTIONS)
 
 #: The sections these three replaced. Present in a loaded config, they are
 #: reported rather than ignored -- see `RETIRED_SECTIONS`'s use in
@@ -458,9 +563,11 @@ def flag_pin(scope: LimitScope, name: str) -> int | None:
 
 
 def clear_flag_pins() -> None:
-    """Drop every pin. For tests -- one test's command line must not be the
-    next one's."""
+    """Drop every pin, caps and ci alike. For tests -- one test's command
+    line must not be the next one's."""
     _FLAG_PINS.clear()
+    _CI_PINS.clear()
+    _PROFILE_MAP_PIN.clear()
 
 
 def resolve_limit(
@@ -507,6 +614,84 @@ def resolve_limit(
             return found
 
     return scope.defaults[name]
+
+
+def _coerce_option(value, *, where: str, key: str, default):
+    """One yaml value, env string or flag as the type its default declares.
+    `bool` before `int`, since `isinstance(True, int)` is `True`."""
+    if isinstance(default, bool):
+        if isinstance(value, bool):
+            return value
+        text = str(value).strip().lower()
+        if text in ("1", "true", "yes", "on"):
+            return True
+        if text in ("0", "false", "no", "off"):
+            return False
+        raise ConfigError(f"{where}: {key} must be true or false, got {value!r}")
+    if isinstance(default, int):
+        if isinstance(value, bool):
+            raise ConfigError(f"{where}: {key} must be a number, got a boolean")
+        try:
+            return int(str(value).strip())
+        except ValueError:
+            raise ConfigError(f"{where}: {key} must be a number, got {value!r}") from None
+    return str(value).strip()
+
+
+def resolve_option(
+    scope: LimitScope, name: str, *,
+    flag=None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+    env: dict | None = None,
+):
+    """One run OPTION, through the same five layers a cap uses:
+
+        flag > env var > project reasona.yaml > global reasona.yaml > default
+
+    Read ONCE at startup, unlike a cap -- see `RUN_PLAN_OPTIONS`. Options
+    share their command's `reasona.yaml` section and env prefix, so
+    `run_plan: base` is `REASONA_RUN_PLAN_BASE`, next to `run_plan:
+    review_cycles` and `REASONA_RUN_PLAN_REVIEW_CYCLES`.
+    """
+    defaults = scope.options
+    if name not in defaults:
+        raise ConfigError(f"{scope.command}: unknown option {name!r}")
+    default = defaults[name]
+    if flag is not None:
+        return _coerce_option(flag, where=f"{scope.command} flag", key=name, default=default)
+
+    env = env if env is not None else dict(os.environ)
+    raw = env.get(scope.env_var(name))
+    if isinstance(raw, str) and raw.strip():
+        return _coerce_option(raw, where=f"${scope.env_var(name)}", key=name, default=default)
+
+    for cfg, source in ((project_cfg or {}, "project reasona.yaml"), (global_cfg or {}, "global reasona.yaml")):
+        section = cfg.get(scope.section)
+        if isinstance(section, dict) and name in section:
+            return _coerce_option(
+                section[name], where=f"{source}: {scope.section}", key=name, default=default,
+            )
+    return default
+
+
+def resolve_options(
+    scope: LimitScope, *,
+    flags: dict | None = None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+    env: dict | None = None,
+) -> dict:
+    """Every option in `scope`, resolved at once -- what `cli.py` calls
+    right after parsing."""
+    flags = flags or {}
+    env = env if env is not None else dict(os.environ)
+    return {
+        name: resolve_option(
+            scope, name, flag=flags.get(name), project_cfg=project_cfg, global_cfg=global_cfg, env=env,
+        )
+        for name in scope.options
+    }
 
 
 def resolve_limits(

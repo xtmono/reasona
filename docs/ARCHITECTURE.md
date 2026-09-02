@@ -6886,3 +6886,34 @@ they are for a human to close or reopen.
 
 Finally, `fix-role dispatch changed nothing` now says what a human can act on: that this role may only edit
 the one document, so a failing check about anything else cannot be repaired from here.
+
+## 3.87 --restart re-adopted the PR and duplicated the issue
+
+`--restart` (§3.86) drops the ledger so a run stops resuming into a dead PR. The ledger is also the only
+record that an ISSUE was created, and nothing re-derived that the way `find_duplicate_pr()` re-derives the
+PR. So a restart did exactly half the right thing: the PR guard correctly re-adopted the existing PR, and
+the issue was created a second time — after which the re-adopted PR's body was rewritten to `Closes` the
+new issue, orphaning the first.
+
+Both halves had it. `gh_pr.run_gh_pr()` (run-plan's ship stage) and `ship_plan.run_ship_plan()` create the
+issue under the identical `if known_issue is not None: ... else: create_issue(...)` shape, with no search
+between. Fixing only the command that surfaced it would have left the same defect one code path away.
+
+`find_duplicate_issue()` mirrors `find_duplicate_pr()` — open issues, exact-or-prefix title match, the
+prefix arm for the same reason (an issue opened before this subject grew past `_TITLE_WIDTH_LIMIT` still
+carries the full text, which is always a prefix of the title now built).
+
+**Identity is the title and nothing else, which makes `identity` load-bearing rather than advisory.** A PR
+body carries `plan_unit_reference()` to disambiguate a title match; an issue body does not.
+`build_issue_body()` writes `Implements PR <index> of plan <name>` only in its no-summary FALLBACK, so the
+ordinary summarised issue has no fingerprint at all. A `TRUNCATED` title is shared by every unit of a plan
+whose subjects differ only past the width limit, so adopting one would have this unit's PR close a
+DIFFERENT unit's issue. Refused outright: a duplicate issue is untidy, closing the wrong one is a defect.
+
+The run-plan call site derives `identity` from the plan's own `(unit_type, subject)` rather than from
+`issue_title`, which by then may be an LLM-generated title this module never truncated. The question the
+gate asks is whether THIS unit's subject is long enough that a sibling could share its built title, and a
+subject that fails that test fails it whichever string ends up on the issue.
+
+A failed search reads as no match, so the fallback is to create. An extra issue is recoverable; silently
+skipping issue creation because `gh` was unreachable is not.

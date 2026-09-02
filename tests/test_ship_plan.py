@@ -85,7 +85,7 @@ def _skip_lint(monkeypatch):
 
 
 def _stub_gh(
-    monkeypatch, *, duplicate=(None, None), issue=(101, "issue created"),
+    monkeypatch, *, duplicate=(None, None), duplicate_issue=(None, None), issue=(101, "issue created"),
     pr=("https://github.com/o/r/pull/5", "PR created"), pr_meta_violations=None,
     review=None, up_to_date=(True, "ok"), sync=(True, "ok"), squash_ok=True,
     squash_msg=None, merge_sha="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", calls: list[str] | None = None,
@@ -97,6 +97,10 @@ def _stub_gh(
     def _find_duplicate_pr(*a, **k):
         _record("find_duplicate_pr")
         return duplicate
+
+    def _find_duplicate_issue(*a, **k):
+        _record("find_duplicate_issue")
+        return duplicate_issue
 
     def _create_issue(*a, **k):
         _record("create_issue")
@@ -115,6 +119,7 @@ def _stub_gh(
         return (squash_ok, "squash-merged" if squash_ok else "merge failed")
 
     monkeypatch.setattr(gh_pr, "find_duplicate_pr", _find_duplicate_pr)
+    monkeypatch.setattr(gh_pr, "find_duplicate_issue", _find_duplicate_issue)
     monkeypatch.setattr(gh_pr, "create_issue", _create_issue)
     monkeypatch.setattr(gh_pr, "_view_meta", lambda *a, **k: ("t", "b", ""))
     monkeypatch.setattr(gh_pr, "validate_pr_meta", lambda *a, **k: pr_meta_violations or [])
@@ -323,7 +328,11 @@ def test_call_order_ledger_through_merge(repo, monkeypatch):
     assert result.merged is True
     expected_prefix = [
         "load_progress", "known_issue_number", "known_pr_url", "find_duplicate_pr",
-        "create_branch", "save_progress", "stage_and_commit", "create_issue",
+        "create_branch", "save_progress", "stage_and_commit",
+        # The duplicate guard runs before creating: `--restart` drops the
+        # ledger that recorded the issue, so without it a restart opens a
+        # second one for work that already has it.
+        "find_duplicate_issue", "create_issue",
         # The branch is renamed onto the issue number here, and the ship-branch
         # marker re-saved, before anything is pushed -- see `WORKING_BRANCH_PREFIX`.
         "save_progress", "create_pr", "run_gh_review",
@@ -2041,3 +2050,52 @@ def test_the_changed_nothing_halt_says_why_nothing_could_change(repo, monkeypatc
         assert "changed nothing" in exc.reason
         assert "may only edit" in exc.reason
         assert "branch-name" in exc.reason
+
+
+def test_restart_adopts_an_already_open_issue_instead_of_opening_a_second(repo, monkeypatch):
+    """The rough edge `--restart` shipped with in 0.1.54: it drops the
+    ledger, which is the only record that an issue exists, so a restart
+    whose PR guard correctly re-adopted its own PR still opened a SECOND
+    issue -- and the re-adopted PR's body was then rewritten to close the
+    new one, orphaning the first."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    ledger.mark_issue_created(repo, plan_name, ship_plan.STAGE_NAME, 1390)
+    ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/1391")
+
+    calls: list[str] = []
+    _stub_gh(
+        monkeypatch, calls=calls,
+        duplicate_issue=(1390, "https://github.com/o/r/issues/1390"),
+    )
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.issue_num == 1390          # the one already open, not a new one
+    assert "create_issue" not in calls
+    # And it is back in the ledger, so the next resume finds it without a search.
+    assert ledger.known_issue_number(repo, plan_name, ship_plan.STAGE_NAME) == 1390
+
+
+def test_restart_still_opens_an_issue_when_none_is_open(repo, monkeypatch):
+    """The negative case: the guard must not suppress issue creation on a
+    run that genuinely has no issue."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    ledger.mark_issue_created(repo, plan_name, ship_plan.STAGE_NAME, 1390)
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls, duplicate_issue=(None, None))
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.issue_num == 101
+    assert "create_issue" in calls

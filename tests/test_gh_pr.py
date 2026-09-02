@@ -705,6 +705,8 @@ def test_run_gh_pr_passes_through_a_transient_view_failure_during_repair(tmp_pat
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["git", "branch", "-m"]:
@@ -879,6 +881,8 @@ def test_repair_issue_and_repair_pr_have_independent_attempt_budgets_in_one_run(
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["git", "branch", "-m"]:
@@ -1306,6 +1310,8 @@ def test_run_gh_pr_does_not_accept_a_referenceless_match_when_the_title_is_trunc
                 {"number": 9, "title": title, "url": "https://gh/pr/9",
                  "body": "## Plan reference\n\nnone"},
             ]), ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["git", "branch", "-m"]:
@@ -1333,6 +1339,8 @@ def _stub_shell(monkeypatch, *, issue_out="https://github.com/o/r/issues/42\n"):
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, issue_out, ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1413,6 +1421,8 @@ def test_run_gh_pr_uses_the_llm_title_for_issue_pr_and_the_result(tmp_path, monk
     real_shell_run = gh_pr._shell.run
 
     def _shell_with_issue_capture(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             issue_titles.append(cmd[cmd.index("--title") + 1])
         return real_shell_run(cmd, workdir, **kw)
@@ -1567,6 +1577,8 @@ def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             pytest.fail("must not create a second issue -- one is already known")
         if cmd[:3] == ["gh", "pr", "view"]:
@@ -1602,6 +1614,8 @@ def test_run_gh_pr_reuses_a_known_issue_from_repo_workdir_not_the_worktree(tmp_p
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             pytest.fail("must not create a second issue -- one is already known")
         if cmd[:3] == ["gh", "pr", "view"]:
@@ -1672,6 +1686,8 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
     def _fake_run_with_edit(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1705,6 +1721,8 @@ def test_run_gh_pr_detects_pr_violations_from_the_actual_gh_state_and_repairs_th
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1749,6 +1767,8 @@ def test_run_gh_pr_never_calls_gh_issue_edit_when_the_issue_is_clean(tmp_path, m
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1789,6 +1809,8 @@ def test_run_gh_pr_detects_issue_violations_from_the_actual_gh_state_and_repairs
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1840,6 +1862,8 @@ def test_run_gh_pr_repairs_an_issue_violation_and_still_creates_the_pr(tmp_path,
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "edit"]:
@@ -1885,6 +1909,8 @@ def test_run_gh_pr_records_a_persisting_issue_violation_without_blocking(tmp_pat
     def _fake_run(cmd, workdir, **kw):
         if cmd[:3] == ["gh", "pr", "list"]:
             return 0, "[]", ""
+        if cmd[:3] == ["gh", "issue", "list"]:
+            return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "edit"]:
@@ -2170,3 +2196,75 @@ def test_find_duplicate_pr_by_index_survives_a_case_only_index_difference(tmp_pa
     )
     num, url = gh_pr.find_duplicate_pr(tmp_path, title="feat: shared title", unit_index="IV")
     assert (num, url) == (9, "https://gh/pr/9")
+
+
+# --- find_duplicate_issue -------------------------------------------------------
+
+def _issue_list_stub(monkeypatch, items, *, rc=0):
+    seen = {}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "issue", "list"]:
+            seen["cmd"] = cmd
+            return rc, json.dumps(items), ""
+        raise AssertionError(f"unexpected shell call: {cmd}")
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    return seen
+
+
+def test_find_duplicate_issue_matches_an_exact_open_title(tmp_path, monkeypatch):
+    _issue_list_stub(monkeypatch, [
+        {"number": 1390, "title": "docs: audit content retention PRD author",
+         "url": "https://github.com/o/r/issues/1390"},
+    ])
+    num, url = gh_pr.find_duplicate_issue(tmp_path, title="docs: audit content retention PRD author")
+    assert (num, url) == (1390, "https://github.com/o/r/issues/1390")
+
+
+def test_find_duplicate_issue_matches_an_untruncated_title_by_prefix(tmp_path, monkeypatch):
+    """Same reason `find_duplicate_pr()` accepts a prefix: an issue opened
+    before this subject grew past the width limit still carries the full
+    text on GitHub, which is always a prefix of what this run now builds."""
+    _issue_list_stub(monkeypatch, [
+        {"number": 7, "title": "docs: a subject that was longer once upon a time",
+         "url": "https://github.com/o/r/issues/7"},
+    ])
+    num, _ = gh_pr.find_duplicate_issue(tmp_path, title="docs: a subject that was longer")
+    assert num == 7
+
+
+def test_find_duplicate_issue_ignores_an_unrelated_open_issue(tmp_path, monkeypatch):
+    """The negative case: a search that returns something must not be read
+    as a match just because it returned rows."""
+    _issue_list_stub(monkeypatch, [
+        {"number": 9, "title": "feat: something else entirely", "url": "u"},
+    ])
+    assert gh_pr.find_duplicate_issue(tmp_path, title="docs: audit content retention") == (None, None)
+
+
+def test_find_duplicate_issue_refuses_to_adopt_under_a_truncated_title(tmp_path, monkeypatch):
+    """An issue body carries no reference line to disambiguate with
+    (`build_issue_body()` writes one only in its no-summary fallback), so
+    the title is the whole identity -- and a truncated title is shared by
+    every unit whose subject differs only past the width limit. Adopting
+    one would have this unit's PR close a DIFFERENT unit's issue."""
+    _issue_list_stub(monkeypatch, [{"number": 5, "title": "feat: shared prefix", "url": "u"}])
+    assert gh_pr.find_duplicate_issue(
+        tmp_path, title="feat: shared prefix", identity=gh_pr.TitleIdentity.TRUNCATED,
+    ) == (None, None)
+
+
+def test_find_duplicate_issue_searches_only_open_issues(tmp_path, monkeypatch):
+    """A closed issue is not something to adopt -- it is the state
+    `--restart` exists to move past."""
+    seen = _issue_list_stub(monkeypatch, [])
+    gh_pr.find_duplicate_issue(tmp_path, title="docs: x")
+    assert "--state" in seen["cmd"] and seen["cmd"][seen["cmd"].index("--state") + 1] == "open"
+
+
+def test_find_duplicate_issue_treats_a_failed_search_as_no_match(tmp_path, monkeypatch):
+    """Fail toward creating: a second issue is untidy, and silently
+    skipping issue creation because `gh` was unreachable is worse."""
+    _issue_list_stub(monkeypatch, [], rc=1)
+    assert gh_pr.find_duplicate_issue(tmp_path, title="docs: x") == (None, None)

@@ -1132,6 +1132,55 @@ def list_open_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[tu
     return _list_pr_titles_by_state(workdir, state="open", limit=limit)
 
 
+def find_duplicate_issue(
+    workdir: Path, *, title: str, identity: TitleIdentity = TitleIdentity.UNIQUE,
+) -> tuple[int | None, str | None]:
+    """`find_duplicate_pr()`'s counterpart for the ISSUE half: before
+    creating one, search OPEN issues for this title, matching either it
+    exactly or an issue whose title starts with it. Returns
+    `(issue_number, issue_url)` on a match, else `(None, None)`.
+
+    The gap this closes: `--restart` drops the ledger, and the ledger is the
+    only record that an issue was already created. Without this, restarting
+    a run whose PR guard correctly re-adopts its existing PR still opens a
+    SECOND issue for the same work -- and the re-adopted PR's body is then
+    rewritten to close the new one, orphaning the first.
+
+    Identity is the title and nothing else. Unlike a PR body, an issue body
+    carries no reference line to disambiguate with: `build_issue_body()`
+    writes `Implements PR <index> of plan <name>` only in its no-summary
+    FALLBACK, so the ordinary summarised issue has no fingerprint at all.
+    That makes `identity` load-bearing rather than advisory -- a `TRUNCATED`
+    title is shared by every unit of a plan whose subjects differ only past
+    `_TITLE_WIDTH_LIMIT`, and adopting one of those would have this unit's
+    PR close a DIFFERENT unit's issue. Refused outright in that case: a
+    duplicate issue is untidy, closing the wrong one is a defect.
+    """
+    if identity is TitleIdentity.TRUNCATED:
+        return None, None
+    code, out, _ = _shell.run(
+        ["gh", "issue", "list", "--state", "open", "--search", f"{title} in:title",
+         "--json", "number,title,url"],
+        workdir, timeout=60,
+    )
+    if code != 0 or not out.strip():
+        return None, None
+    try:
+        items = json.loads(out)
+    except json.JSONDecodeError:
+        return None, None
+    norm_title = " ".join(title.split())
+    for item in items:
+        candidate = " ".join(str(item.get("title") or "").split())
+        # Same exact-or-prefix split `find_duplicate_pr()` applies, and for
+        # the same reason: an issue opened before `build_pr_title()`
+        # truncated this subject still carries the full text on GitHub,
+        # which is always a prefix of the title this run builds.
+        if candidate == norm_title or candidate.startswith(norm_title):
+            return item.get("number"), item.get("url")
+    return None, None
+
+
 def create_issue(workdir: Path, *, title: str, body: str) -> tuple[int | None, str]:
     code, out, err = _shell.run(
         ["gh", "issue", "create", "--title", title, "--body", body], workdir, timeout=120,
@@ -1357,7 +1406,25 @@ def run_gh_pr(
     else:
         issue_title = title  # same title the PR itself will carry (LLM-generated when available)
         issue_body = build_issue_body(plan_name=plan_name or "", unit=unit, summary=summary)
-        issue_num, issue_reason = create_issue(workdir, title=issue_title, body=issue_body)
+        # Checked before creating, the same way `find_duplicate_pr()` is:
+        # `--restart` wipes the ledger that recorded the issue, and without
+        # this a restart opens a second one for work that already has it.
+        #
+        # `identity` is derived from the PLAN's own `(unit_type, subject)`,
+        # not from `issue_title` -- which may by now be an LLM-generated
+        # title (above) this function never truncated. The question the gate
+        # asks is whether THIS UNIT's subject is long enough that a sibling
+        # unit could share its built title, and a subject that fails that
+        # test fails it whichever string ends up on the issue. Refusing
+        # adoption there is the conservative direction: an extra issue is
+        # untidy, closing another unit's is a defect.
+        dup_issue, _dup_url = find_duplicate_issue(
+            workdir, title=issue_title, identity=title_identity(unit_type, subject),
+        )
+        if dup_issue is not None:
+            issue_num, issue_reason = dup_issue, "issue already open"
+        else:
+            issue_num, issue_reason = create_issue(workdir, title=issue_title, body=issue_body)
         if issue_num is None:
             return GhPrResult(passed=False, reason=issue_reason)
         if plan_name:

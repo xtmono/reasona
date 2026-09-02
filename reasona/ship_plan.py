@@ -1044,7 +1044,18 @@ def run_ship_plan(
     if known_issue is not None:
         issue_num = known_issue
     else:
-        issue_num, issue_reason = gh_pr_mod.create_issue(workdir, title=body.issue_title, body=body.issue_body)
+        # `--restart` drops the ledger, which is the only record that an
+        # issue exists -- so without this check restarting a run whose PR
+        # guard correctly re-adopts its own PR still opens a SECOND issue,
+        # and the re-adopted PR's body is rewritten to close that new one.
+        dup_issue, _dup_url = gh_pr_mod.find_duplicate_issue(
+            workdir, title=body.issue_title,
+            identity=gh_pr_mod.title_identity("docs", context.subject),
+        )
+        if dup_issue is not None:
+            issue_num, issue_reason = dup_issue, "issue already open"
+        else:
+            issue_num, issue_reason = gh_pr_mod.create_issue(workdir, title=body.issue_title, body=body.issue_body)
         if issue_num is None:
             return _terminal(_fail(issue_reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch))
         ledger.mark_issue_created(workdir, plan_name, STAGE_NAME, issue_num)

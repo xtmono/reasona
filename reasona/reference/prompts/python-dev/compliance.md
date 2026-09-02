@@ -54,5 +54,13 @@ where the line number and symbol are optional. Write the symbol as a bare
 name, NOT wrapped in brackets, and separate an ADVISORY description with a
 plain ASCII `--`. Severity is one of CRITICAL, HIGH, MEDIUM, LOW.
 
+ONE FINDING PER LOCATION. When a finding's contract is an invariant STATED
+IN MORE THAN ONE PLACE -- a relation between config values, a documented
+timeout/grace guarantee, a default and the docs, comments and runbooks that
+quote it -- find EVERY location that states it and report each as its own
+item with its own path. Naming one and writing "and related docs" costs a
+whole cycle per unnamed location: the fix reaches only the paths your
+findings name, so the rest come back as new findings next cycle.
+
 Last line (parsing anchor only -- the MUST_FIX/ADVISORY sections above are
 authoritative, not this line): VERDICT: PASS or VERDICT: FAIL

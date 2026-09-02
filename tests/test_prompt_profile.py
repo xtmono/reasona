@@ -193,3 +193,24 @@ def test_resolve_prompt_never_falls_back_to_a_different_profile(tmp_path):
     workdir = tmp_path / "target-repo"
     workdir.mkdir()
     assert resolve_prompt("review", profile="nonexistent-profile", workdir=workdir) is None
+
+
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ["review", "compliance", "bugbot", "recheck", "final_audit"])
+def test_every_reviewer_shaped_prompt_demands_one_finding_per_location(profile, role):
+    """A fix dispatch can only reach the paths its findings name --
+    `pr_cycle._finding_files()` is `{f.path for f in findings}`, and
+    `cycle_gate.recheck_route()` routes anything outside that set to FULL.
+    So a reviewer that knows an invariant is stated in four places and
+    names one costs a full cycle per unnamed place, which is what plan 52
+    PR-9's final audit did across cycles 2-4 (three MEDIUM findings, each
+    a different doc quoting the same superseded inequality).
+
+    Widening the DEV's sweep instead is the option this rejects: those
+    edits land outside `finding_files` by construction, so every
+    successful one routes FULL and feeds the `scope_exceeded` escalation
+    trigger.
+    """
+    text = resolve_prompt(role, profile=profile)
+    assert text is not None
+    assert "ONE FINDING PER LOCATION" in text

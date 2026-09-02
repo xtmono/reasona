@@ -313,3 +313,35 @@ def test_every_role_prompt_receives_the_fenced_rule(tmp_path, headline, definiti
     ]
     for p in rendered:
         assert definition in p
+
+
+#: The RESULT templates and `orchestrate._parse_finding` are one contract:
+#: the template tells the reviewer what shape to write, the parser turns it
+#: into the recurrence/escalation key. Nothing bound the two, so 0.1.45
+#: changed the templates to `path + symbol (line optional)` and the suite
+#: stayed green while `_LINE_REF`'s `\S+` backtracked onto a hyphen INSIDE
+#: the path -- yielding a truncated, fabricated ref rather than no ref at
+#: all. `crates/target-audit/src/lib.rs ReasonVolumeAxis` became `crates/project-e`,
+#: collapsing every finding under `crates/target-*` onto one key.
+_RESULT_TEMPLATE_PROMPTS = ["review.md", "final_review.md"]
+
+
+@pytest.mark.parametrize("template", _RESULT_TEMPLATE_PROMPTS)
+def test_result_template_asks_for_the_ref_shape_the_parser_reads(template):
+    text = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", template)
+        .read_text(encoding="utf-8")
+    )
+    assert "<plan-or-repo file:line>" in text
+    assert "<file:line>" in text
+
+
+def test_a_ref_with_an_internal_space_yields_no_ref_not_a_truncated_one():
+    from reasona.plan.orchestrate import _parse_finding
+
+    good = _parse_finding("crates/target-audit/src/lib.rs:142 — X — fix", 0)
+    assert good.ref == "crates/target-audit/src/lib.rs:142"
+
+    spaced = _parse_finding("crates/target-audit/src/lib.rs ReasonVolumeAxis — X — fix", 0)
+    assert spaced.ref is None, "a ref the parser cannot read must be dropped, never truncated"

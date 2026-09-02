@@ -6570,8 +6570,47 @@ four tool paths inherited from the old dev-ralf plugin layout were repaired agai
 this repository, dropped. The `.py` docstrings that say "port of `dev-ralf/tools/...`" are provenance, not
 paths to run, and stay.
 
-**Left for a separate change:** `rust-dev` and `python-dev` are twins -- five prompt pairs whose entire
-difference is two example paths per file (`src/session.rs:142 rotate_token` vs
-`reasona/squash.py:142 guard`), with no language-specific content in either. Collapsing them to one
-profile plus example substitution touches `prompt_profile.py`'s resolution chain and the CLI surface, which
-is a different rollback unit from a text-consolidation pass.
+**Deliberately kept separate:** `rust-dev` and `python-dev` are, today, twins -- five prompt pairs whose
+entire difference is two example paths per file (`src/session.rs:142 rotate_token` vs
+`reasona/squash.py:142 guard`), with no language-specific content in either. That similarity is a
+snapshot, not the design. `prompt_profile.py`'s own docstring gives the reason profiles are pluggable at
+all: "a Rust monorepo's are Rust-aware (`agent/rust-rules.md`, cargo-specific bug classes) ... a Python
+monorepo, a Go service needs different prompts". The two packaged defaults simply have not diverged yet.
+Collapsing them to one profile plus example substitution would remove the seam that divergence needs, so
+the duplication is accepted here and each profile is edited on its own. What this leaves open is filling in
+each profile's real language-specific content -- not consolidating them.
+
+## 3.79 The reviewer RESULT template and `_parse_finding` are one contract
+
+3.78 also changed both reviewer RESULT templates from `<plan-or-repo file:line>` to
+`<plan-or-repo path + symbol (line optional)>`, on the reasoning that `plan-format.md`'s drift discipline
+bans `path:line`. **That reasoning was wrong, and the change was live for one release.**
+
+Drift discipline governs what the PLAN pins, not how a reviewer points at a location. `finding_key.py`'s
+own docstring draws that boundary: "Compute the key at MERGE time, before DEV_FIX edits the plan -- a plan
+`:line` is resolved against the file as it is on disk NOW." A reviewer's coordinate is consumed in the same
+cycle it is written, so it never survives to be falsified by somebody else's merge.
+
+The cost was not merely a stylistic mismatch. `orchestrate._LINE_REF` reads the ref as one whitespace-free
+token, and with `\s*` around the separator its `\S+` **backtracks onto a hyphen inside the path**:
+
+```
+crates/target-audit/src/lib.rs:142 — X — fix           ->  ref='crates/target-audit/src/lib.rs:142'
+crates/target-audit/src/lib.rs ReasonVolumeAxis — X    ->  ref='crates/project-e'          <- fabricated
+```
+
+The failure is not `ref=None`; it is a truncated path that still looks like one. Every finding under
+`crates/target-*` collapses onto the single key `crates/project-e`, so `finding_key.make_key()` reports unrelated
+findings as the same finding, convergence policy A reads that as recurrence and escalates early, the
+escalation-drop string-matches a key nothing owns, and no `PR-<n>|signature` bucket is built because there
+is no line.
+
+Two fixes, one root cause each. The templates are restored to `file:line`. And `_LINE_REF` now requires
+whitespace on BOTH sides of the separator (`\s+[—-]\s+`), so a ref it cannot read falls through to
+`ref=None` -- plan-level, which is correct and harmless -- instead of to a fabricated path. The one input
+this gives up is an unspaced separator (`foo.py:1—desc`), which no template shows and which is genuinely
+ambiguous against a path containing a dash.
+
+**Why 1952 tests passed over it:** nothing bound the prompt templates to the parser that reads their
+output. `tests/plan/test_roles.py` now asserts both halves -- that each RESULT template still asks for
+`file:line`, and that a ref carrying an internal space yields `ref is None` rather than a truncated one.

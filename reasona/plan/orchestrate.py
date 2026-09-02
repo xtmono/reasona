@@ -855,7 +855,14 @@ def dev_fix(
     return dr
 
 
-_LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s*[—-]\s*(?P<rest>.+)$")
+#: The separator needs whitespace on BOTH sides. With `\s*` the `\S+` can
+#: backtrack onto a hyphen INSIDE the ref, so a line the reviewer wrote as
+#: `crates/target-audit/src/lib.rs ReasonVolumeAxis — X` parses to the
+#: fabricated ref `crates/project-e` instead of failing -- and every finding under
+#: `crates/target-*` then shares one recurrence key, which escalates unrelated
+#: findings as if they had recurred. A ref this cannot read must fall
+#: through to `ref=None` (plan-level), never to a truncated path.
+_LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s+[—-]\s+(?P<rest>.+)$")
 
 
 def _parse_finding(line: str, reviewer_idx: int | None) -> Finding:

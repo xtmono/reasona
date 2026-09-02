@@ -74,10 +74,10 @@ End with this exact RESULT format:
 === plan-ralf-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
-- <plan-or-repo path + symbol (line optional)> — <what is wrong / missing> — <how to fix>
+- <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>
 - ... (empty if none)
 NON_BLOCKING:
-- <path + symbol (line optional)> — <suggestion>
+- <file:line> — <suggestion>
 - ... (empty if none)
 === END ===
 Write your result EXACTLY to this file (create it, overwrite if present): $result_path

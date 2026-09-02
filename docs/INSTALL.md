@@ -325,6 +325,7 @@ profiles is refused at compile time** — split it or set `profile:`.
 | `<repo>/.reasona/acceptance-<stage>.json` | `compile-plan` | the manifest's `acceptance:` |
 | `<repo>/.worktrees/<plan>/<stage>/` | `run-plan` | this PR unit's own git worktree (dev-0 through squash-merge/cleanup) |
 | `<repo>/.reasona/log/dev/<plan>/<stage>/main-c0-dev-prompt_<model>.txt` | `run-plan` (unless `--skip-dev`) | the exact prompt text dispatched for this unit's cycle-0 |
+| `<repo>/.reasona/log/dev/<plan>/<stage>/main-c0-dev-out_<model>.txt` | `run-plan` (unless `--skip-dev`) | this unit's cycle-0 answer, extracted from its log the same way every other dispatch's answer is |
 | `<repo>/.reasona/log/dev/<plan>/<stage>/main-c0-dev-log_<model>.log` | `run-plan` (unless `--skip-dev`) | the raw process stream from that dispatch |
 | `<repo>/.reasona/log/dev/<plan>/<stage>/ledger.json` | `run-plan` | this PR unit's dev-dispatched flag, review/scan progress, terminal outcome, and PR-url/issue-number hints (resume state) |
 | `<repo>/.reasona/log/dev/<plan>/<stage>/<phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-out_<model>.txt` | `run-plan` | raw per-role output — see README.md "Run-log naming" for the full grammar |

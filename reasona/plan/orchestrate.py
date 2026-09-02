@@ -621,7 +621,7 @@ def dispatch_role(
         # outcome anywhere. No parsed verdict is available yet at this
         # point (that happens below, from `result_path`), so `result`
         # carries only the dispatch's own COMPLETE/ERROR outcome -- the
-        # same filler shape `orchestrate.dispatch_unit_cycle0()`'s own
+        # same filler shape `gh_pr.generate_pr_summary()`'s own
         # `cycles_log` row uses for the identical reason.
         cycles_log.record_dispatch(
             workdir=dispatch_cwd, log_workdir=paths.workdir, plan_name=paths.plan_name,

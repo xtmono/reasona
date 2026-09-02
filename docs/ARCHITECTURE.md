@@ -7180,3 +7180,52 @@ contains a path separator, so it cannot appear in a file name at all, and `:` is
 as `/` under macOS Finder and as a host separator to `scp`/`rsync`. Applied once, inside `build_group()`/
 `warmup_log_path()`, never at a call site — a call site that assembled its own model string can no longer
 forget it.
+
+## 3.94 Cycle-0 gets the same artifacts every other dispatch has
+
+Every dispatch downstream of cycle-0 — a review/scan fix cycle, a `gh` fix, a `final` audit — goes through
+`pr_cycle.run_role()`, and since §3.66 its answer is extracted from the dispatch log rather than waited
+for as a role-written handoff file. `orchestrate.dispatch_unit_cycle0()`
+never made that switch: it called `agent.dispatch.run_role()` directly, wrote its own prompt file by hand,
+and returned ok/fail from the dispatch's bare exit code — so a unit's own FIRST dispatch, the largest
+single piece of work in it, was the one dispatch whose answer never reached disk.
+
+`dispatch_unit_cycle0()` now calls `pr_cycle.run_role(role="backend", ..., phase="main", cycle=0,
+plan_name=..., stage_name=..., repo_workdir=workdir)` — the same call shape `gh_pr.generate_pr_summary()`
+already makes for its own single, label-less dispatch. The bespoke prompt-file write is gone: `run_role()`
+passes `prompt_path` down to `agent.dispatch.run_role()`, whose `_prompt_for_argv()` already writes it
+unconditionally. The manual `resolve_unit_session()` call and the manual `dev_limits` resolution are gone
+too — both are things `run_role()` already does internally once `plan_name`/`stage_name`/`repo_workdir` are
+given, and duplicating them here was the second copy of "how does a dev dispatch resolve its session and
+its timeout" this project had.
+
+Cycle-0's own prompt switches from `role_prompt.build_dev_prompt()` (task body + preamble) to
+`role_prompt.dev_task()` (task body alone) — `run_role()`'s `_build_role_description()` applies the
+preamble itself, on every dispatch it makes, and calling the wrapped builder here would have applied it
+twice.
+
+Cycle-0 still has no findings to fix and no prior cycle to compare against, so it does not gain a
+`cycle_gate.evaluate()` call — `run_role()` runs exactly once here, with no retry budget and no verdict of
+its own to record. `dispatch_unit_cycle0()` is the only gate its result passes through, and it gates on
+whether `RoleRunResult.raw_output_path` holds a non-blank answer, not on `review_result.role_status`:
+an answer was extracted, whatever it says, is the only passing outcome, so a dispatch that produced no
+extractable answer — the exit code was clean but the log held nothing `provider.extract_result()` could
+read — is reported as a failure here exactly as `cycle_gate` would treat it anywhere else, never as a
+silent success. Gating on `role_status` instead would route dev's free-form prose through
+`finding_adapter.parse_role_output()` — a review-contract parser — and fail cycle-0 whenever that prose
+happens to carry a KV marker (`=== <name> RESULT ===`) without the JSON lines a review dispatch would
+supply, on content that has nothing wrong with it. A `ModelUnavailableAbort` (a marker match, or the session warmup itself failing) is caught
+and its own `reason` returned unchanged — the same message `dispatch_unit_cycle0()` built by hand before
+this PR, now built once, in `run_role()`, for every dev dispatch alike.
+
+`cycles_log.record_dispatch()` now runs on the `RoleRunResult` `run_role()` returns instead of a
+hand-assembled `ReviewResult`, so cycle-0's row carries the same `error_detail`/`session_id`/
+`duration_seconds`/`timed_out` fields every other stage's row already does. Both exit paths record:
+`run_pr_cycle()`'s own `except ModelUnavailableAbort` handler states the reason verbatim — "every raising site skipped its own `_log()`
+call on the way out" — so `dispatch_unit_cycle0()`'s `except` block records `exc.result`/`exc.model` the
+same way its ordinary success path records `result`/`resolved_dev`, rather than returning straight out of
+the `except` and leaving the unit's own first dispatch with no row at all on a hard blocker.
+
+Cycle-0's answer file (`main-c0-dev-out_<model>.txt`) is documented in `docs/INSTALL.md`'s
+auto-generated-artifact table alongside its prompt and log — an operator reading that table is the reason
+the file is worth writing at all.

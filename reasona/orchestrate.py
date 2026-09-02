@@ -46,13 +46,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, run_artifacts, session_store, worktree
+from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
-from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
-from reasona.agent import warmup
 from reasona.model_config import ResolvedModel, resolve
 from reasona.plan_compile import (
     PRUnit,
@@ -64,12 +62,12 @@ from reasona.plan_compile import (
 )
 from reasona.cycle_gate import FixBudget, RecurrenceTracker
 from reasona.final_phase import TailResult
-from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.pr_cycle import (
     CycleResult,
     ModelUnavailableAbort,
-    resolve_unit_session,
+    RoleRunResult,
     run_pr_cycle,
+    run_role,
     warm_unit_sessions,
 )
 from reasona.prompt_profile import (
@@ -592,16 +590,15 @@ def dispatch_unit_cycle0(
     plan_path: str | None = None,
 ) -> tuple[bool, str]:
     """Validate the plan down to this one PR unit (`only_index`) and
-    dispatch its cycle-0 directly into `worktree_path` -- this unit's own
-    worktree, not the top-level repo -- via this project's own agent
-    dispatcher (PR 6, docs/plans/01-native-agent-provider.md). No more
-    compiled `plan.yaml`: the cycle-0 prompt built by
-    `reasona.agent.role_prompt.build_dev_prompt()` is dispatched
-    directly, and that same prompt text -- not a compiled intermediate --
-    is what gets written under the top-level `workdir`'s log directory
-    (alongside this unit's other run artifacts), since that is what a real
-    reproduction or post-hoc diagnosis actually needs: the text the agent
-    received, not a build artifact of it.
+    dispatch its cycle-0 into `worktree_path` -- this unit's own worktree,
+    not the top-level repo -- via `pr_cycle.run_role()`, the same dispatcher
+    every LATER dispatch on this unit (a review/scan fix cycle) goes
+    through. No more compiled `plan.yaml`: the cycle-0 prompt built by
+    `reasona.agent.role_prompt.dev_task()` is dispatched directly, and
+    `run_role()` extracts its answer from the dispatch log the same way it
+    does for every other role -- so cycle-0 ends up with the same
+    prompt/answer/log triple every other dispatch has, instead of a
+    prompt and a log only.
 
     `policy_flags` is accepted for call-site compatibility and unused --
     it only ever fed the `legacy.yaml` `role_model_policy` sync this PR
@@ -615,13 +612,27 @@ def dispatch_unit_cycle0(
     caller that has no real path (a test, or a future non-file plan source)
     can omit it; the prompt then names the plan by `plan_name` instead.
 
-    `stage_name` (`_process_unit()`'s own `up.stage_name`) keys this
-    dispatch's session the same way `pr_cycle.run_role()` keys every LATER
-    dev dispatch (a review/scan fix cycle) -- this is the dev role's own
-    FIRST real dispatch, so it is also the one that either creates the
-    conversation (`claude`, never pre-warmed -- see
-    `pr_cycle._warmup_targets()`) or resumes the one
-    `warm_unit_sessions()` already established for every other tool.
+    `plan_name`/`stage_name` are passed straight through to `run_role()` as
+    its own session-store key -- this is the dev role's own FIRST real
+    dispatch, so it is also the one that either creates the conversation
+    (`claude`, never pre-warmed -- see `pr_cycle._warmup_targets()`) or
+    resumes the one `warm_unit_sessions()` already established for every
+    other tool.
+
+    Cycle-0 has no findings to fix and no prior cycle to compare against,
+    so unlike a review/scan fix cycle it never goes through
+    `cycle_gate.evaluate()` -- this function is the only gate its own
+    result passes through, and it gates on whether `run_role()` extracted
+    an answer at all, whatever it says: a non-blank `result.raw_output_path`
+    is the only passing outcome. Gating on `review_result.role_status`
+    instead would route dev's free-form prose through
+    `finding_adapter.parse_role_output()` -- a review-contract parser --
+    and fail cycle-0 whenever that prose happens to carry a KV marker
+    (`=== <name> RESULT ===`) without the JSON lines a review dispatch
+    would supply, on content that has nothing wrong with it. A dispatch
+    that produced no extractable answer is reported as a failure here
+    exactly as `cycle_gate` would treat it anywhere else, never as a
+    silent success.
 
     Returns `(ok, reason)`.
     """
@@ -664,7 +675,10 @@ def dispatch_unit_cycle0(
     else:
         plan_path_relative = plan_file_display
 
-    prompt = role_prompt.build_dev_prompt(
+    # The UNWRAPPED task body -- `run_role()`'s own `_build_role_description()`
+    # applies the invariant preamble once, on every dispatch it makes;
+    # calling `role_prompt.build_dev_prompt()` here would apply it twice.
+    prompt = role_prompt.dev_task(
         pr_index=only_index,
         pr_title=unit.title,
         plan_file=plan_file_display,
@@ -675,58 +689,39 @@ def dispatch_unit_cycle0(
 
     log_dir = ledger.unit_dir(workdir, plan_name, stage_name)
     log_dir.mkdir(parents=True, exist_ok=True)
-    cycle0_group = run_artifacts.build_group(
-        run_artifacts.DispatchDescriptor(
-            rundir=log_dir, phase="main", cycle="c0", kind="dev",
-            model=f"{resolved_dev.adapter}:{resolved_dev.model}:{resolved_dev.effort}",
-        ),
-    )
-    cycle0_group.prompt.write_text(prompt, encoding="utf-8")
 
-    resolution = resolve_unit_session(
-        model=resolved_dev, index=1, naming_index=1,
-        workdir=worktree_path, repo_workdir=workdir,
-        plan_name=plan_name, stage_name=stage_name, rundir=log_dir,
-    )
-    if isinstance(resolution, warmup.WarmupOutcome):
-        return False, (
-            f"session warmup failed for role {resolved_dev.role!r} "
-            f"({resolution.spec}): {resolution.reason}"
+    # Both exit paths below record through this helper: `run_pr_cycle()`'s
+    # own `except ModelUnavailableAbort` handler is the reason -- every
+    # raise site skips its own `_log()` call on the way out, so the
+    # catching caller is the only one left to do it.
+    def _record(result: RoleRunResult, model: ResolvedModel) -> None:
+        cycles_log.record_dispatch(
+            workdir=worktree_path, log_workdir=workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="cycle0", cycle=0,
+            role=result.role, model=model.model, adapter=model.adapter,
+            result=result.review_result, error_detail=result.error_detail,
+            session_id=result.session_id or None,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            timed_out=result.timed_out,
         )
 
-    # `workdir` here is already the top-level repo (see `repo_workdir=workdir`
-    # just above) -- `.reasona/reasona.yaml` inside `worktree_path` is only a
-    # synced COPY of it, not the source of truth.
-    dev_limits = config_file.resolve_limits(
-        config_file.RUN_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
-    )
-    dispatch = agent_dispatch.run_role(
-        role="backend", prompt=prompt, model=resolved_dev,
-        workdir=worktree_path, log_path=cycle0_group.log, prompt_path=cycle0_group.prompt,
-        limits=dev_limits,
-        session_id=resolution.session_id, new_session=resolution.new_session,
-    )
-    # No review verdict to parse -- cycle-0 is a pure implementation
-    # dispatch, not a review -- so `result` carries only the dispatch's own
-    # COMPLETE/ERROR outcome, the same filler shape a dev-fix's own
-    # `cycles_log` row uses elsewhere in this pipeline. Was never recorded
-    # to `cycles_log` at all before this: a real, pre-existing gap -- the
-    # unit's own FIRST dispatch, with only its raw `main-c0-dev-log_<model>.log`
-    # file to show for it.
-    cycles_log.record_dispatch(
-        workdir=worktree_path, log_workdir=workdir, plan_name=plan_name, stage_name=stage_name,
-        stage="cycle0", cycle=0,
-        role="backend", model=resolved_dev.model, adapter=resolved_dev.adapter,
-        result=ReviewResult(role_status=RoleStatus.COMPLETE if dispatch.returncode == 0 else RoleStatus.ERROR),
-        error_detail=None if dispatch.returncode == 0 else f"dispatch exit={dispatch.returncode}: {dispatch.stderr_tail[:200]!r}",
-        session_id=resolution.session_id or None,
-        returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-        timed_out=dispatch.timed_out,
-    )
-    if dispatch.returncode != 0:
-        return False, (
-            f"dev cycle-0 failed (dispatch exit {dispatch.returncode}): {dispatch.stderr_tail}"
+    try:
+        result = run_role(
+            workdir=worktree_path, role="backend", title=f"cycle0: {unit.title}",
+            prompt=prompt, model=resolved_dev, rundir=log_dir, cycle=0, phase="main",
+            plan_name=plan_name, stage_name=stage_name, repo_workdir=workdir,
         )
+    except ModelUnavailableAbort as exc:
+        _record(exc.result, exc.model)
+        return False, exc.reason
+
+    _record(result, resolved_dev)
+    answer = (
+        result.raw_output_path.read_text(encoding="utf-8")
+        if result.raw_output_path.is_file() else ""
+    )
+    if not answer.strip():
+        return False, f"dev cycle-0 failed: {result.error_detail}"
     return True, "ok"
 
 

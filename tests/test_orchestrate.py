@@ -13,7 +13,9 @@ from reasona.orchestrate import (
 )
 from reasona.plan_compile import PRUnit, PlanError
 from reasona.pr_cycle import CycleResult
+from reasona import pr_cycle
 from reasona.ship_gate import GateOutcome, ShipDecision
+from tests.conftest import write_result_log
 
 _RESOLVED = {
     "dev": ResolvedModel("dev", "sonnet", "claude", "high", "default"),
@@ -1950,20 +1952,28 @@ def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
     assert stored["session_id"] == "kept-session-id"
 
 
-def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, monkeypatch):
-    from reasona.agent import dispatch as agent_dispatch
+_CYCLE0_ANSWER_TEXT = "Implemented PR 1: added the thing.\n"
 
-    repo = _repo(tmp_path)
-    plan = (
+
+def _cycle0_plan():
+    return (
         "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
         "## PR 1: x\n\n- [ ] do it\n"
     )
 
+
+def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         captured["session_id"] = session_id
         captured["new_session"] = new_session
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1981,7 +1991,7 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
     resolved_dev = resolve(
         "dev", project_cfg=config_file.load_project(repo), global_cfg=config_file.load_global(),
     )
-    resolution = orchestrate.resolve_unit_session(
+    resolution = pr_cycle.resolve_unit_session(
         model=resolved_dev, index=1, naming_index=1, workdir=repo, repo_workdir=repo,
         plan_name="testplan", stage_name="pr-1", rundir=tmp_path / "later-run",
     )
@@ -1990,20 +2000,17 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
 
 
 def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
-    """The pre-existing gap this closes: cycle-0 -- a unit's own FIRST
-    dispatch, before review even starts -- was never recorded to
-    `cycles_log` at all; only its raw `main-c0-dev-log_<model>.log` file
-    existed."""
+    """Cycle-0 -- a unit's own FIRST dispatch, before review even starts --
+    reaches `cycles_log` with the dispatch's own `duration_seconds`, not a
+    row assembled from its bare exit code."""
     from reasona import cycles_log
     from reasona.agent import dispatch as agent_dispatch
 
     repo = _repo(tmp_path)
-    plan = (
-        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
-        "## PR 1: x\n\n- [ ] do it\n"
-    )
+    plan = _cycle0_plan()
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(
             returncode=0, stderr_tail="", duration_seconds=1.5, timed_out=False,
         )
@@ -2017,6 +2024,44 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
     assert ok, reason
     rows = cycles_log.read_records(repo)
     assert any(r["stage"] == "cycle0" and r["duration_seconds"] == 1.5 for r in rows)
+
+
+def test_dispatch_unit_cycle0_writes_all_three_artifacts_with_the_logs_own_answer(tmp_path, monkeypatch):
+    """Positive case (docs/plans/03-run-log-naming.md PR 3): cycle-0 gets the
+    same prompt/answer/log triple every other dispatch has, and the answer
+    file carries exactly what the log's own `type: "result"` event carried
+    -- not a bespoke, hand-written prompt file and a log with nothing else
+    to show for the dispatch."""
+    from reasona import ledger
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        # Mirrors `agent.dispatch.run_role()`'s own `_prompt_for_argv()`,
+        # which writes `prompt_path` unconditionally -- the mock replaces
+        # the whole function, so that write has to happen here instead.
+        prompt_path.write_text(prompt, encoding="utf-8")
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+
+    stage_dir = ledger.unit_dir(repo, "testplan", "pr-1")
+    prompt_path = stage_dir / "main-c0-dev-prompt_claude_sonnet_high.txt"
+    assert prompt_path.exists()
+    assert "- [ ] do it" in prompt_path.read_text(encoding="utf-8")
+    assert (stage_dir / "main-c0-dev-log_claude_sonnet_high.log").exists()
+    out_path = stage_dir / "main-c0-dev-out_claude_sonnet_high.txt"
+    assert out_path.exists()
+    assert out_path.read_text(encoding="utf-8") == _CYCLE0_ANSWER_TEXT.strip()
 
 
 def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_worktree(tmp_path, monkeypatch):
@@ -2047,15 +2092,13 @@ def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_workt
     worktree = tmp_path / "worktree-with-no-reasona-dir"
     worktree.mkdir()
 
-    plan = (
-        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
-        "## PR 1: x\n\n- [ ] do it\n"
-    )
+    plan = _cycle0_plan()
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         captured["model"] = model
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2083,15 +2126,13 @@ def test_dispatch_unit_cycle0_reads_dev_dispatch_timeout_from_the_repo(tmp_path,
     worktree = tmp_path / "worktree-with-no-reasona-dir"
     worktree.mkdir()
 
-    plan = (
-        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
-        "## PR 1: x\n\n- [ ] do it\n"
-    )
+    plan = _cycle0_plan()
 
     captured = {}
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         captured["limits"] = limits
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2115,12 +2156,11 @@ def test_dispatch_unit_cycle0_writes_its_log_under_the_stage_name_directory(tmp_
     from reasona.agent import dispatch as agent_dispatch
 
     repo = _repo(tmp_path)
-    plan = (
-        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
-        "## PR 1: x\n\n- [ ] do it\n"
-    )
+    plan = _cycle0_plan()
 
-    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, session_id="", new_session=False, prompt_path=None):
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        prompt_path.write_text(prompt, encoding="utf-8")
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2143,10 +2183,7 @@ def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatchi
     from reasona.agent import warmup
 
     repo = _repo(tmp_path)
-    plan = (
-        "---\npr_units:\n  - index: 1\n    title: x\n    files: [crates/a.rs]\n---\n\n"
-        "## PR 1: x\n\n- [ ] do it\n"
-    )
+    plan = _cycle0_plan()
 
     dispatched = []
 
@@ -2159,7 +2196,7 @@ def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatchi
     def fake_resolve_unit_session(**kw):
         return warmup.WarmupOutcome(ok=False, tool="claude", spec="claude:sonnet:high", reason="warmup exited 1")
 
-    monkeypatch.setattr(orchestrate, "resolve_unit_session", fake_resolve_unit_session)
+    monkeypatch.setattr(pr_cycle, "resolve_unit_session", fake_resolve_unit_session)
 
     ok, reason = orchestrate.dispatch_unit_cycle0(
         workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
@@ -2169,6 +2206,186 @@ def test_dispatch_unit_cycle0_reports_a_session_warmup_failure_without_dispatchi
     assert "dev" in reason
     assert "claude:sonnet:high" in reason
     assert dispatched == []
+
+
+def test_dispatch_unit_cycle0_logs_to_cycles_log_on_model_unavailable(tmp_path, monkeypatch):
+    """MUST_FIX (review on PR 3): a caller that catches `ModelUnavailableAbort`
+    must record the aborted `RoleRunResult` itself -- `pr_cycle.run_pr_cycle()`'s
+    own handler states this verbatim ("every raising site skipped its own
+    `_log()` call on the way out"). Before this fix, `dispatch_unit_cycle0()`
+    returned `(False, exc.reason)` straight out of the `except` block and
+    never reached its own `cycles_log.record_dispatch()` call below it, so
+    the unit's first dispatch -- a marker-matched, model-unavailable one --
+    left no row in `cycles.jsonl` at all."""
+    from reasona import cycles_log
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        # A `DispatchKind.MODEL_UNAVAILABLE` classification (a marker
+        # match) is what makes `pr_cycle.run_role()` raise
+        # `ModelUnavailableAbort` instead of returning a plain result.
+        classification = agent_dispatch.DispatchClassification(
+            kind=agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="quota exceeded",
+        )
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="", classification=classification,
+            duration_seconds=2.5, timed_out=False,
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert not ok
+    assert "quota exceeded" in reason
+
+    rows = cycles_log.read_records(repo)
+    row = next(r for r in rows if r["stage"] == "cycle0")
+    assert row["role_status"] == "ERROR"
+    assert row["duration_seconds"] == 2.5
+
+
+def test_dispatch_unit_cycle0_reports_an_unextractable_answer_as_failure_not_a_silent_success(tmp_path, monkeypatch):
+    """Negative case (docs/plans/03-run-log-naming.md PR 3): a cycle-0
+    dispatch that exits clean but leaves no extractable answer behind (the
+    log itself is missing -- the same "completed a full turn, wrote
+    nothing `run_role()` could extract" shape any other role's empty
+    dispatch already gets reported as) must be reported as a failure here
+    too, not treated as ok because the process exit code alone looked
+    clean."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        # No log written -- the dispatch produced nothing `run_role()` can
+        # extract an answer from, despite a clean exit code.
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert not ok
+    assert "cycle-0" in reason
+
+
+def test_dispatch_unit_cycle0_reports_an_empty_answer_as_failure_not_a_silent_success(tmp_path, monkeypatch):
+    """Sibling of the missing-log case above: a log IS present, but its own
+    `result` event carries nothing `provider.extract_result()` can turn into
+    an answer -- the exact case docs/ARCHITECTURE.md §3.94 names ("the exit
+    code was clean but the log held nothing extractable"). This lands on
+    `_collect_extracted_text_result()`'s empty-text branch (`RoleStatus.
+    INCONCLUSIVE` on a clean exit) rather than the missing-log branch
+    (`RoleStatus.ERROR`) the sibling test pins -- both must still be
+    reported as a failure here, never as ok."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, "")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert not ok
+    assert "cycle-0" in reason
+
+
+def test_dispatch_unit_cycle0_passes_regardless_of_what_the_answer_says(tmp_path, monkeypatch):
+    """Negative case (docs/plans/03-run-log-naming.md PR 3): cycle-0 has no
+    findings to fix and no prior cycle to compare against, so it must never
+    reach `cycle_gate.evaluate()` -- even dev's own free-form account
+    accidentally containing text that LOOKS like a review contract
+    (`MUST_FIX`/`VERDICT: FAIL`, or a KV block's own `=== <name> RESULT ===`
+    header with no `BLOCKING_JSON=`/`NON_BLOCKING_JSON=` line) must not fail
+    the dispatch, since cycle-0 is gated on whether an answer was extracted
+    at all, never on what it says -- and never on which of
+    `finding_adapter.parse_role_output()`'s two branches
+    (`parse_text_contract()`/`parse_kv_contract()`) its content happens to
+    route through, since the KV branch reports a missing block as
+    `role_status=ERROR` and the text branch always reports `COMPLETE`.
+    `must_fix_count`/`gate` on the recorded row still reflect what was
+    parsed out of that text (diagnostics `memory.derive()` reads the same as
+    any other `dev` row, pre-existing and unrelated to this PR) -- the claim
+    this test pins is that no `cycles_log.record_decision()` row for
+    `stage == "cycle0"` is ever written, i.e. no budget spend, no verdict,
+    no escalation."""
+    from reasona import cycles_log
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan()
+    review_shaped_text = (
+        "Implemented the feature.\n\n"
+        "MUST_FIX:\n- [HIGH] src/a.rs:10 foo\n\nVERDICT: FAIL\n"
+    )
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, review_shaped_text)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+
+    rows = cycles_log.read_records(repo)
+    dispatch_row = next(r for r in rows if r["stage"] == "cycle0" and r.get("kind") != "decision")
+    assert dispatch_row["role_status"] == "COMPLETE"
+    assert not any(r["stage"] == "cycle0" and r.get("kind") == "decision" for r in rows)
+
+    # Same claim, the KV branch: an answer whose text happens to carry a
+    # `=== <name> RESULT === ` header (finding_adapter._KV_MARKER_RE) with
+    # no `BLOCKING_JSON=`/`NON_BLOCKING_JSON=` line routes through
+    # `parse_kv_contract()`, which reports that as `role_status=ERROR` --
+    # "missing block -> cycle FAIL", the rule an external review skill's
+    # malformed output should trip. Cycle-0's own dev answer is prose, not
+    # a review contract, so that ERROR must still not fail the dispatch.
+    kv_shaped_text = (
+        "Implemented the feature, quoting the external skill's own header "
+        "while describing it:\n\n=== ext-bugbot RESULT ===\nVERDICT: PASS\n=== END ===\n"
+    )
+
+    def fake_run_role_kv(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, kv_shaped_text)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role_kv)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-2",
+        plan_text=plan, only_index="1",
+    )
+    assert ok, reason
+
+    rows = cycles_log.read_records(repo)
+    kv_dispatch_row = next(
+        r for r in rows
+        if r["stage"] == "cycle0" and r.get("stage_name") == "pr-2" and r.get("kind") != "decision"
+    )
+    assert kv_dispatch_row["role_status"] == "ERROR"
+    assert not any(
+        r["stage"] == "cycle0" and r.get("stage_name") == "pr-2" and r.get("kind") == "decision"
+        for r in rows
+    )
 
 
 def test_a_sibling_tools_merged_pr_is_recognized_under_a_truncated_title():

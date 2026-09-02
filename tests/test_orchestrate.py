@@ -1923,14 +1923,14 @@ def test_restart_clears_a_units_stored_session_before_it_runs_again(tmp_path):
 
     repo = _repo(tmp_path)
     session_store.save_session(
-        repo, "testplan", "pr-1", "review", 1, "stale-session-id",
+        repo, "testplan", "pr-1", "main", "review", 1, "stale-session-id",
         tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
     )
 
     cycle_fn, ship_fn = _recorder()
     _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=False)
 
-    assert session_store.load_session(repo, "testplan", "pr-1", "review", 1) is None
+    assert session_store.load_session(repo, "testplan", "pr-1", "main", "review", 1) is None
 
 
 def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
@@ -1940,14 +1940,14 @@ def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
 
     repo = _repo(tmp_path)
     session_store.save_session(
-        repo, "testplan", "pr-1", "review", 1, "kept-session-id",
+        repo, "testplan", "pr-1", "main", "review", 1, "kept-session-id",
         tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
     )
 
     cycle_fn, ship_fn = _recorder()
     _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=True)
 
-    stored = session_store.load_session(repo, "testplan", "pr-1", "review", 1)
+    stored = session_store.load_session(repo, "testplan", "pr-1", "main", "review", 1)
     assert stored is not None
     assert stored["session_id"] == "kept-session-id"
 
@@ -1992,7 +1992,7 @@ def test_dispatch_unit_cycle0_resolves_and_threads_the_dev_session(tmp_path, mon
         "dev", project_cfg=config_file.load_project(repo), global_cfg=config_file.load_global(),
     )
     resolution = pr_cycle.resolve_unit_session(
-        model=resolved_dev, index=1, naming_index=1, workdir=repo, repo_workdir=repo,
+        model=resolved_dev, phase="main", index=1, naming_index=1, workdir=repo, repo_workdir=repo,
         plan_name="testplan", stage_name="pr-1", rundir=tmp_path / "later-run",
     )
     assert resolution.new_session is False

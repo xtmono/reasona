@@ -70,7 +70,7 @@ def test_a_converged_run_reports_the_consolidation_summary(tmp_path, monkeypatch
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             return """=== plan-ralf-dev RESULT ===
 RESULT: PASS
@@ -96,7 +96,7 @@ def test_a_reported_non_blocking_closure_is_named_under_the_unaddressed_section(
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             return """=== plan-ralf-dev RESULT ===
 RESULT: PASS
@@ -132,7 +132,7 @@ def test_no_closure_line_when_every_cycle_reported_none(tmp_path, monkeypatch):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
             return """=== plan-ralf-review RESULT ===
 VERDICT: FAIL
@@ -155,7 +155,7 @@ def test_an_incomplete_run_reports_remaining_blocking_and_a_rerun_command_with_f
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label == "final":
             return review_fail("still missing something")
         if role == "plan_reviewer":

@@ -33,28 +33,36 @@ reviewer among several) rather than to the unit's own progress. The plan
 half has its own `state.py` and no ledger at all, and both halves need a
 session store, which is what settles it as its own module.
 
-**The key is `(plan_name, stage_name, role, index)`, not
-`(plan_name, stage_name, role)`.** Several reviewers can run one role
+**The key is `(plan_name, stage_name, phase, role, index)`, not
+`(plan_name, stage_name, role, index)`.** Several reviewers can run one role
 (`review`, `recheck`) at once, each its own conversation -- the sources
 give each of them "its own session id and tmpfile namespace" -- so the
 index is part of the key from the start rather than bolted on once a
-second reviewer shows up.
+second reviewer shows up. `phase` (docs/plans/03-run-log-naming.md's own
+naming scheme, `main`/`bugbot`/`compliance`/...) joined the key later
+(docs/plans/03-run-log-naming.md PR 5): a fix dispatch `run_role()` makes
+resolves `role == "dev"` regardless of which phase asked for it, so without
+`phase` in the key a `main` fix and the scan stage's `bugbot` fix on the
+SAME unit would both resume one conversation -- and `review`/`recheck`
+share one `kind` (`review`) but are two keys under the OLD naming scheme's
+own `role`, which would collide the moment both joined this key without
+`phase` to keep them apart.
 
 **One file per key, not one shared `sessions.json` for the whole unit.**
-PR 5 warms every reviewer/recheck index of a unit concurrently (the
-existing fan-out already runs them in one process,
-`reasona/pr_cycle.py`'s `ThreadPoolExecutor`), so `save_session()` for
-two different keys of the same unit can run at the same instant. A single
-shared file would need a read-modify-write per save, and two concurrent
-read-modify-writes on the same file race: each reads before the other's
-write lands, so the last `write_text()` wins and silently drops every
-other saver's entry -- reproduced directly with four concurrent indices
-losing three of their four ids. Splitting storage to
-`<stage_name>/sessions/<role>-<index>.json` removes the shared state
-entirely: two different keys are two different files, so two concurrent
-savers never touch the same inode and there is nothing left to race.
-(Two saves of the *same* key racing is not a case this store needs to
-arbitrate -- one role/index pair has exactly one warmup per unit.)
+PR 5 (docs/plans/01-2-session-reuse.md) warms every reviewer/recheck index
+of a unit concurrently (the existing fan-out already runs them in one
+process, `reasona/pr_cycle.py`'s `ThreadPoolExecutor`), so
+`save_session()` for two different keys of the same unit can run at the
+same instant. A single shared file would need a read-modify-write per
+save, and two concurrent read-modify-writes on the same file race: each
+reads before the other's write lands, so the last `write_text()` wins and
+silently drops every other saver's entry -- reproduced directly with four
+concurrent indices losing three of their four ids. Splitting storage to
+`<stage_name>/sessions/<phase>-<role>-<index>.json` removes the shared
+state entirely: two different keys are two different files, so two
+concurrent savers never touch the same inode and there is nothing left to
+race. (Two saves of the *same* key racing is not a case this store needs
+to arbitrate -- one role/index pair has exactly one warmup per unit.)
 
 **Each entry file is written atomically.** `_write_entry()` writes to a
 temp file in the same directory and `os.replace()`s it over the real
@@ -130,15 +138,16 @@ def session_dir(workdir: str | Path, plan_name: str, stage_name: str, *, half: s
     """`<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/sessions/` --
     alongside that unit's `ledger.json` for the dev half, so `ls` on a
     unit's directory still shows everything that happened in it. One file
-    per `(role, index)` key lives under here; see the module docstring for
-    why."""
+    per `(phase, role, index)` key lives under here; see the module
+    docstring for why."""
     return _unit_dir(workdir, plan_name, stage_name, half=half) / "sessions"
 
 
 def session_entry_path(
-    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int, *, half: str = "dev",
+    workdir: str | Path, plan_name: str, stage_name: str, phase: str, role: str, index: int,
+    *, half: str = "dev",
 ) -> Path:
-    return session_dir(workdir, plan_name, stage_name, half=half) / f"{role}-{index}.json"
+    return session_dir(workdir, plan_name, stage_name, half=half) / f"{phase}-{role}-{index}.json"
 
 
 def _read_entry(path: Path) -> dict | None:
@@ -173,6 +182,7 @@ def save_session(
     workdir: str | Path,
     plan_name: str,
     stage_name: str,
+    phase: str,
     role: str,
     index: int,
     session_id: str,
@@ -182,13 +192,13 @@ def save_session(
     warmed_at: str,
     half: str = "dev",
 ) -> None:
-    """Record the session id warmed for `(role, index)` in this unit,
+    """Record the session id warmed for `(phase, role, index)` in this unit,
     overwriting any earlier entry for the same key -- a fresh warmup after
     an explicit `clear()` is expected to replace, not merge with, whatever
     was there before. Writes only the one file this key owns, so a
-    concurrent `save_session()` for a different `(role, index)` in the
-    same unit never contends with this one."""
-    path = session_entry_path(workdir, plan_name, stage_name, role, index, half=half)
+    concurrent `save_session()` for a different `(phase, role, index)` in
+    the same unit never contends with this one."""
+    path = session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half)
     _write_entry(path, {
         "session_id": session_id,
         "tool": tool,
@@ -198,14 +208,15 @@ def save_session(
 
 
 def load_session(
-    workdir: str | Path, plan_name: str, stage_name: str, role: str, index: int, *, half: str = "dev",
+    workdir: str | Path, plan_name: str, stage_name: str, phase: str, role: str, index: int,
+    *, half: str = "dev",
 ) -> dict | None:
-    """The stored entry for `(role, index)` in this unit, or `None` when
-    there is none yet, the file is missing, or the file is unreadable or
-    corrupt in any way -- undecodable bytes, invalid JSON, JSON that is
+    """The stored entry for `(phase, role, index)` in this unit, or `None`
+    when there is none yet, the file is missing, or the file is unreadable
+    or corrupt in any way -- undecodable bytes, invalid JSON, JSON that is
     not an object, and an object with no usable `session_id` alike. Every
     one of those is "warm fresh", never a caller-visible error."""
-    return _read_entry(session_entry_path(workdir, plan_name, stage_name, role, index, half=half))
+    return _read_entry(session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half))
 
 
 def clear(workdir: str | Path, plan_name: str, stage_names: list[str], *, half: str = "dev") -> None:

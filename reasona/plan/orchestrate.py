@@ -113,14 +113,18 @@ DEV_SESSION_ROLE = "dev"
 REVIEW_SESSION_ROLE = "review"
 
 #: Where a `dispatch_role()` warmup's log lands, keyed by `session_role` --
-#: `(phase, kind, scope)`. `make-plan`'s `final` phase has no round
-#: coordinate of its own (docs/plans/03-run-log-naming.md's own note: "one
-#: audit per pass, and one fix after it -- so its pass number IS its
+#: `(kind, scope)`. `phase` is NOT here: unlike `kind`/`scope`, it varies by
+#: WHICH dispatch a role's session serves (`DEV_SESSION_ROLE` backs both a
+#: `main`-phase and a `final`-phase fix), so `dispatch_role()`'s own caller
+#: names it -- this map would only ever be wrong for one of the two if it
+#: tried to fix a single phase per role. `make-plan`'s `final` phase has no
+#: round coordinate of its own (docs/plans/03-run-log-naming.md's own note:
+#: "one audit per pass, and one fix after it -- so its pass number IS its
 #: cycle"), so its warmup carries no `scope` either.
-_WARMUP_NAMING: dict[str, tuple[str, str, str | None]] = {
-    DEV_SESSION_ROLE: ("main", "dev", None),
-    REVIEW_SESSION_ROLE: ("main", "review", None),
-    agent_dispatch.FINAL_AUDIT_ROLE: ("final", "review", None),
+_WARMUP_NAMING: dict[str, tuple[str, str | None]] = {
+    DEV_SESSION_ROLE: ("dev", None),
+    REVIEW_SESSION_ROLE: ("review", None),
+    agent_dispatch.FINAL_AUDIT_ROLE: ("review", None),
 }
 
 
@@ -455,7 +459,7 @@ def _parsed_ok(role: str, text: str) -> bool:
 
 def dispatch_role(
     *, role: str, label: str, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
-    paths: RunPaths, cycle: int,
+    paths: RunPaths, cycle: int, phase: str,
     cwd: Path | None = None, session_role: str = "", session_index: int = 1,
 ) -> str:
     """Real dispatch via `reasona.agent.dispatch` (PR 7,
@@ -471,16 +475,30 @@ def dispatch_role(
     has created one, or `paths.repo_root` itself on a non-git target
     (`nongit-fallback`, decided (i)).
 
+    `phase` is this dispatch's own -- the caller's, never derived here (the
+    same rule `agent_dispatch.resolve_session()`'s own docstring states: "the
+    caller names its own phase; this function never derives one"). It names
+    this call's warmup log (with `_WARMUP_NAMING[session_role]`'s `kind`/
+    `scope`) and, when `session_role` is given, the session-store key too --
+    the SAME value both times, so the two can never name two different
+    phases for one dispatch. Required unconditionally, not only when
+    `session_role` is given: `DEV_SESSION_ROLE` backs both a `main`-phase
+    fix and a `final`-phase one (`dev_fix(from_final_review=True)`), so a
+    default here would silently misfile one of the two the moment a caller
+    forgot to override it -- the exact defect this parameter exists to rule
+    out (docs/ARCHITECTURE.md §3.96).
+
     `session_role`/`session_index` (`docs/plans/01-2-session-reuse.md`
     PR 6) resolve this dispatch's session through `agent_dispatch.
     resolve_session()` before the retry loop below -- warming once per
-    `(session_role, session_index)` for the life of this run (PR 3's store,
-    under `SESSION_HALF`/`SESSION_STAGE`) and reusing the stored id on
-    every later call, including across a driver restart. The warmup
-    dispatch itself runs in THIS call's own `dispatch_cwd` (a reviewer's
-    own worktree under concurrent review), while the session's on-disk
-    record stays anchored under `paths.workdir`, the run's persistent root.
-    Empty `session_role` (the default) skips session resolution entirely --
+    `(phase, session_role, session_index)` for the life of this run (PR 3's
+    store; docs/plans/03-run-log-naming.md PR 5 adds `phase`), under
+    `SESSION_HALF`/`SESSION_STAGE`, and reusing the stored id on every later
+    call, including across a driver restart. The warmup dispatch itself
+    runs in THIS call's own `dispatch_cwd` (a reviewer's own worktree under
+    concurrent review), while the session's on-disk record stays anchored
+    under `paths.workdir`, the run's persistent root. Empty `session_role`
+    (the default) skips session resolution entirely --
     no store read, no warmup, no session id in the dispatch's argv --
     matching every dispatch before this parameter existed; the low-level
     retry tests below exercise exactly that path. `role == agent_dispatch.
@@ -576,14 +594,14 @@ def dispatch_role(
     session_id = ""
     new_session = False
     if session_role:
-        phase, kind, name_scope = _WARMUP_NAMING[session_role]
+        kind, name_scope = _WARMUP_NAMING[session_role]
         warmup_log = run_artifacts.warmup_log_path(
             paths.logdir, phase=phase, scope=name_scope, kind=kind,
             index=(session_index if kind == "review" else None),
             model=f"{model.adapter}:{model.model}:{model.effort}",
         )
         resolution = agent_dispatch.resolve_session(
-            model=model, role=session_role, workdir=paths.workdir, plan_name=paths.plan_name,
+            model=model, role=session_role, phase=phase, workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
             half=SESSION_HALF, warm_cwd=dispatch_cwd,
         )
@@ -881,12 +899,12 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         ),
     )
     prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir)
-    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
+    text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     if dr.result != "PASS":
         # SKILL.md "Errors": consolidation RESULT FAIL -- re-dispatch once, same as any dev-fix failure.
-        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, session_role=DEV_SESSION_ROLE)
+        text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, "make-plan: consolidation pass")
@@ -923,7 +941,7 @@ def dev_fix(
         blocking=blocking, result_path=str(group.out), workdir=paths.workdir, from_final_review=from_final_review,
         non_blocking=non_blocking,
     )
-    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, session_role=DEV_SESSION_ROLE)
+    text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
@@ -1008,7 +1026,8 @@ def review_all(
         try:
             text = dispatch_role(
                 role="plan_reviewer", label=f"review-{i}", prompt=prompt, model=model, group=group,
-                paths=paths, cycle=cycle, cwd=wt, session_role=REVIEW_SESSION_ROLE, session_index=i + 1,
+                paths=paths, cycle=cycle, phase="main", cwd=wt,
+                session_role=REVIEW_SESSION_ROLE, session_index=i + 1,
             )
         finally:
             if wt is not None:
@@ -1169,7 +1188,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         try:
             text = dispatch_role(
                 role="plan_reviewer", label="final", prompt=prompt, model=final_model, group=group,
-                paths=paths, cycle=pass_number, session_role=agent_dispatch.FINAL_AUDIT_ROLE,
+                paths=paths, cycle=pass_number, phase="final", session_role=agent_dispatch.FINAL_AUDIT_ROLE,
             )
         finally:
             guard_result = _guard_enforce(paths, guard_before)

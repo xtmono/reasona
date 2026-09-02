@@ -1134,7 +1134,7 @@ def _outcome(*, session_id="sess-1", tool="codex", model="opus", effort="high", 
 def test_resolve_session_warms_once_and_stores_the_id(tmp_path):
     warm = _warm_stub([_outcome(session_id="sess-1")])
     result = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
@@ -1142,7 +1142,7 @@ def test_resolve_session_warms_once_and_stores_the_id(tmp_path):
     assert result.session_id == "sess-1"
     assert result.new_session is False
     assert len(warm.calls) == 1
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1)
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
     assert stored["session_id"] == "sess-1"
     assert stored["tool"] == "codex"
 
@@ -1150,12 +1150,12 @@ def test_resolve_session_warms_once_and_stores_the_id(tmp_path):
 def test_resolve_session_reuses_a_stored_id_with_no_warmup(tmp_path):
     warm = _warm_stub([_outcome(session_id="sess-1")])
     first = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
@@ -1174,19 +1174,19 @@ def test_resolve_session_warms_fresh_when_the_stored_entry_is_a_different_tool(t
     same-tool reuse produces."""
     warm = _warm_stub([_outcome(tool="codex", session_id="sess-codex"), _outcome(tool="claude", session_id="sess-claude")])
     first = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="claude"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
     assert first.session_id == "sess-codex"
     assert second.session_id == "sess-claude"
     assert len(warm.calls) == 2  # a mismatched entry warms fresh instead of resuming
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1)
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
     assert stored["session_id"] == "sess-claude"
     assert stored["tool"] == "claude"
 
@@ -1199,12 +1199,12 @@ def test_resolve_session_keeps_the_conversation_when_only_the_model_changed(tmp_
     tried, instead of starting from a blank turn."""
     warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
     first = dispatch.resolve_session(
-        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", workdir=tmp_path,
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="claude", model="opus", effort="high"), role="dev", workdir=tmp_path,
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
@@ -1222,11 +1222,11 @@ def test_resolve_session_records_the_model_it_is_now_resuming_under(tmp_path):
     warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
     for spec_model, now in (("sonnet", "2026-08-25T00:00:00Z"), ("opus", "2026-08-25T09:99:99Z")):
         dispatch.resolve_session(
-            model=_model(adapter="claude", model=spec_model, effort="high"), role="dev", workdir=tmp_path,
+            model=_model(adapter="claude", model=spec_model, effort="high"), role="dev", phase="main", workdir=tmp_path,
             plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
             warm_fn=warm, now_fn=lambda now=now: now,
         )
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "dev", 1)
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
     assert stored["model"] == "claude:opus:high"
     assert stored["session_id"] == "sess-1"
     assert stored["tool"] == "claude"
@@ -1243,12 +1243,12 @@ def test_resolve_session_warms_fresh_on_a_model_change_for_a_non_swappable_provi
         _outcome(tool="codex", model="sonnet", session_id="sess-sonnet"),
     ])
     dispatch.resolve_session(
-        model=_model(adapter="codex", model="opus", effort="high"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex", model="opus", effort="high"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="codex", model="sonnet", effort="high"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex", model="sonnet", effort="high"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
@@ -1265,12 +1265,12 @@ def test_resolve_session_never_swaps_across_tools_even_when_swappable(tmp_path):
         _outcome(tool="omp", model="deepseek_v4_pro", session_id="sess-omp"),
     ])
     dispatch.resolve_session(
-        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", workdir=tmp_path,
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="omp", model="deepseek_v4_pro", effort="high"), role="dev", workdir=tmp_path,
+        model=_model(adapter="omp", model="deepseek_v4_pro", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
@@ -1281,12 +1281,12 @@ def test_resolve_session_never_swaps_across_tools_even_when_swappable(tmp_path):
 def test_resolve_session_second_reviewer_index_warms_its_own(tmp_path):
     warm = _warm_stub([_outcome(session_id="sess-1"), _outcome(session_id="sess-2")])
     first = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "w1.log", index=1,
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "w2.log", index=2,
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
     )
@@ -1297,22 +1297,22 @@ def test_resolve_session_second_reviewer_index_warms_its_own(tmp_path):
 
 def test_resolve_session_claude_generates_locally_with_no_warmup_dispatch(tmp_path):
     result = dispatch.resolve_session(
-        model=_model(adapter="claude"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
     )
     assert result.session_id
     assert result.new_session is True
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1)
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
     assert stored["session_id"] == result.session_id
 
 
 def test_resolve_session_claude_creates_on_first_dispatch_then_continues(tmp_path):
     first = dispatch.resolve_session(
-        model=_model(adapter="claude"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
     )
     second = dispatch.resolve_session(
-        model=_model(adapter="claude"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
     )
     assert first.new_session is True
@@ -1322,7 +1322,7 @@ def test_resolve_session_claude_creates_on_first_dispatch_then_continues(tmp_pat
 
 def test_resolve_session_ocr_gets_no_session_and_never_touches_the_store(tmp_path):
     result = dispatch.resolve_session(
-        model=_model(adapter="ocr"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="ocr"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
     )
     assert result.session_id == ""
@@ -1336,11 +1336,11 @@ def test_resolve_session_final_audit_never_reads_or_writes_the_store(tmp_path):
     # overlaps -- a real read here would silently turn "always fresh" into
     # "resumes whatever a prior warmup happened to leave behind".
     session_store.save_session(
-        tmp_path, "plan", "pr-1", dispatch.FINAL_AUDIT_ROLE, 1, "pre-existing",
+        tmp_path, "plan", "pr-1", "main", dispatch.FINAL_AUDIT_ROLE, 1, "pre-existing",
         tool="claude", model="claude:m:high", warmed_at="2026-08-25T00:00:00Z",
     )
     result = dispatch.resolve_session(
-        model=_model(adapter="claude"), role=dispatch.FINAL_AUDIT_ROLE, workdir=tmp_path,
+        model=_model(adapter="claude"), role=dispatch.FINAL_AUDIT_ROLE, phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
     )
     assert result.session_id == ""
@@ -1354,14 +1354,14 @@ def test_resolve_session_surfaces_a_warmup_failure_unchanged(tmp_path):
     failure = _outcome(ok=False, session_id="", reason="warmup exited 1", raw_tail="boom")
     warm = _warm_stub([failure])
     result = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm,
     )
     assert result is failure
     assert isinstance(result, warmup.WarmupOutcome)
     assert not isinstance(result, dispatch.SessionResolution)
-    assert session_store.load_session(tmp_path, "plan", "pr-1", "reviewer", 1) is None
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
 
 
 def test_resolve_session_half_routes_the_plan_half_under_its_own_root(tmp_path):
@@ -1372,14 +1372,14 @@ def test_resolve_session_half_routes_the_plan_half_under_its_own_root(tmp_path):
     `.reasona/log/dev/...` root."""
     warm = _warm_stub([_outcome(session_id="sess-1")])
     result = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="review", workdir=tmp_path,
+        model=_model(adapter="codex"), role="review", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z", half="plan",
     )
     assert result.session_id == "sess-1"
-    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="plan")["session_id"] == "sess-1"
-    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="dev") is None
-    expected = tmp_path / ".reasona" / "log" / "plan" / "plan" / "sessions" / "review-1.json"
+    assert session_store.load_session(tmp_path, "plan", "", "main", "review", 1, half="plan")["session_id"] == "sess-1"
+    assert session_store.load_session(tmp_path, "plan", "", "main", "review", 1, half="dev") is None
+    expected = tmp_path / ".reasona" / "log" / "plan" / "plan" / "sessions" / "main-review-1.json"
     assert expected.is_file()
 
 
@@ -1392,13 +1392,13 @@ def test_resolve_session_warm_cwd_dispatches_the_warmup_in_a_different_directory
     reviewer_worktree.mkdir()
     warm = _warm_stub([_outcome(session_id="sess-1")])
     dispatch.resolve_session(
-        model=_model(adapter="codex"), role="review", workdir=tmp_path,
+        model=_model(adapter="codex"), role="review", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="", log_path=tmp_path / "warmup.log",
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z", half="plan", warm_cwd=reviewer_worktree,
     )
     assert warm.calls[0]["workdir"] == reviewer_worktree
     # the store entry is still anchored under the persistent `workdir`, not the worktree
-    assert session_store.load_session(tmp_path, "plan", "", "review", 1, half="plan")["session_id"] == "sess-1"
+    assert session_store.load_session(tmp_path, "plan", "", "main", "review", 1, half="plan")["session_id"] == "sess-1"
     assert not (reviewer_worktree / ".reasona").exists()
 
 
@@ -1407,15 +1407,62 @@ def test_resolve_session_after_a_driver_restart_reuses_the_stored_id_rather_than
     # warmed and saved, with no in-memory state carried over -- only the
     # store on disk.
     session_store.save_session(
-        tmp_path, "plan", "pr-1", "reviewer", 1, "sess-from-before-restart",
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-from-before-restart",
         tool="codex", model="codex:opus:high", warmed_at="2026-08-25T00:00:00Z",
     )
     warm = _warm_stub([])  # must never be called
     result = dispatch.resolve_session(
-        model=_model(adapter="codex"), role="reviewer", workdir=tmp_path,
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         warm_fn=warm,
     )
     assert result.session_id == "sess-from-before-restart"
     assert result.new_session is False
     assert warm.calls == []
+
+
+# ---- resolve_session(): `phase` (docs/plans/03-run-log-naming.md PR 5) -------
+
+
+def test_resolve_session_two_phases_of_the_same_role_and_index_keep_separate_ids(tmp_path):
+    """Every fix dispatch `pr_cycle.run_pr_cycle()` makes resolves
+    `role == "dev"` regardless of which phase asked for it -- a `main` fix
+    and a `bugbot` fix on the same unit must warm and keep two independent
+    conversations rather than colliding on one."""
+    warm = _warm_stub([_outcome(session_id="sess-main"), _outcome(session_id="sess-bugbot")])
+    main_resolution = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    bugbot_resolution = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="dev", phase="bugbot", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    assert main_resolution.session_id == "sess-main"
+    assert bugbot_resolution.session_id == "sess-bugbot"
+    assert len(warm.calls) == 2  # each phase warms its own -- neither reuses the other's
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)["session_id"] == "sess-main"
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "bugbot", "dev", 1)["session_id"] == "sess-bugbot"
+    names = {p.name for p in session_store.session_dir(tmp_path, "plan", "pr-1").iterdir()}
+    assert names == {"main-dev-1.json", "bugbot-dev-1.json"}
+
+
+def test_resolve_session_a_later_dispatch_in_a_different_phase_never_reads_this_phases_entry(tmp_path):
+    """The negative of the above, from the other phase's own call: warming
+    `main` first must not let a LATER `compliance` dispatch of the same
+    role/index resolve as a reuse of `main`'s conversation."""
+    warm = _warm_stub([_outcome(session_id="sess-main"), _outcome(session_id="sess-compliance")])
+    dispatch.resolve_session(
+        model=_model(adapter="codex"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    compliance_resolution = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="dev", phase="compliance", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    assert compliance_resolution.session_id == "sess-compliance"  # a fresh warmup, not "sess-main"
+    assert len(warm.calls) == 2

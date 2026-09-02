@@ -160,7 +160,7 @@ def test_converges_with_zero_cycles_when_everything_passes_immediately(tmp_path,
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -179,7 +179,7 @@ def test_run_reports_progress_to_the_console_as_state_changes(tmp_path, monkeypa
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -204,7 +204,7 @@ def test_run_writes_a_run_meta_file_with_this_processs_pid_and_paths(tmp_path, m
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -226,7 +226,7 @@ def test_run_never_touches_legacy_yaml(tmp_path, monkeypatch):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -241,7 +241,7 @@ def test_a_reviewer_failure_triggers_one_dev_fix_cycle_then_converges(tmp_path, 
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -266,7 +266,7 @@ def test_a_review_verdict_is_checkpointed_before_dev_fix_starts(tmp_path, monkey
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def crash_before_dev(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def crash_before_dev(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer":
             return review_fail("missing a negative test", ref=f"{plan}:9")
         if label == "consolidate":
@@ -288,7 +288,7 @@ def test_a_review_verdict_is_checkpointed_before_dev_fix_starts(tmp_path, monkey
 
     review_calls = []
 
-    def resume(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def resume(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer":
             review_calls.append((label, cycle))
             return REVIEW_PASS
@@ -308,7 +308,7 @@ def test_incomplete_when_max_cycles_exhausted_with_a_persistent_finding(tmp_path
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return DEV_PASS
@@ -343,7 +343,7 @@ def test_a_structurally_broken_draft_gets_one_dev_fix_before_consolidation(tmp_p
     _no_lint(monkeypatch)
     seen = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         seen.append((role, label))
         if role == "dev" and label == "dev":
             paths.plan_file.write_text(VALID_PLAN, encoding="utf-8")
@@ -362,7 +362,7 @@ def test_consolidation_runs_exactly_once_even_across_a_resumed_run(tmp_path, mon
     _no_lint(monkeypatch)
     consolidate_calls = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             consolidate_calls.append(1)
             return DEV_PASS
@@ -387,7 +387,7 @@ def test_consolidate_result_fail_is_retried_once_before_abort(tmp_path, monkeypa
     _no_lint(monkeypatch)
     consolidate_calls = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             consolidate_calls.append(1)
             return DEV_FAIL
@@ -406,7 +406,7 @@ def test_a_persistently_failing_format_only_dev_fix_aborts_after_one_retry(tmp_p
     _no_lint(monkeypatch)
     dev_calls = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "dev":
             dev_calls.append(1)
             return DEV_FAIL  # never actually fixes the plan
@@ -430,7 +430,7 @@ def test_an_escalated_key_is_dropped_on_the_next_review_cycle(tmp_path, monkeypa
     desc = "a recurring format nit that never actually gets fixed"
     key = finding_key.make_key(str(plan), None, desc)["key"]
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail(desc)
         if role == "plan_reviewer" and label == "final":
@@ -497,7 +497,7 @@ def test_final_review_logs_findings_with_their_repo_ref_so_oscillation_can_be_de
     desc = "the plan claims X but the code contradicts it"
     ref = "crates/target-core/src/verdict.rs:88"
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return review_fail(desc, ref=ref)
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -517,7 +517,7 @@ def test_review_all_logs_demoted_repo_scope_findings_so_codedepth_can_reach_the_
     reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         return review_fail(f"a fresh code-level nit #{calls['n']}", ref=f"src/fresh_{calls['n']}.py:1")
 
@@ -551,7 +551,7 @@ def test_codedepth_boundary_dispatches_one_deferral_entry_to_dev_and_only_once(t
     _no_lint(monkeypatch)
     dev_prompts = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             return DEV_PASS
         if role == "plan_reviewer":
@@ -586,7 +586,7 @@ def test_advisories_are_threaded_into_the_dev_fix_prompt(tmp_path, monkeypatch):
     _no_lint(monkeypatch)
     seen_prompts = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             seen_prompts.append(prompt)
             paths.plan_file.write_text(VALID_PLAN, encoding="utf-8")
@@ -608,7 +608,7 @@ def test_unaddressed_non_blocking_accumulates_across_review_cycles(tmp_path, mon
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             if cycle == 0:
                 return """=== plan-ralf-review RESULT ===
@@ -646,7 +646,7 @@ def test_this_cycles_non_blocking_is_threaded_into_the_dev_fix_prompt_not_the_ba
     _no_lint(monkeypatch)
     dev_prompts_by_cycle = {}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             dev_prompts_by_cycle[cycle] = prompt
             return DEV_PASS
@@ -682,7 +682,7 @@ def test_dev_fix_prompt_carries_no_non_blocking_block_when_the_cycle_raised_none
     _no_lint(monkeypatch)
     dev_prompts = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             dev_prompts.append(prompt)
             return DEV_PASS
@@ -702,7 +702,7 @@ def test_non_blocking_closed_is_recorded_on_the_result_and_named_in_the_report(t
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             return """=== plan-ralf-dev RESULT ===
 RESULT: PASS
@@ -749,7 +749,7 @@ def test_non_blocking_closed_survives_a_resumed_run_after_max_cycles(tmp_path, m
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             return """=== plan-ralf-dev RESULT ===
 RESULT: PASS
@@ -793,7 +793,7 @@ def test_a_restart_clears_the_non_blocking_closed_log_too(tmp_path, monkeypatch)
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             return """=== plan-ralf-dev RESULT ===
 RESULT: PASS
@@ -839,7 +839,7 @@ SCOPE: n/a
 NON_BLOCKING_CLOSED: folded suggestion A into PR 1
 === END ==="""
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
             dev_calls.append(1)
             return fail_with_non_blocking_closed
@@ -864,7 +864,7 @@ def test_an_unkeyable_finding_surfaces_a_warning_in_the_run_result(tmp_path, mon
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
             return review_fail("a a a")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -896,6 +896,7 @@ def test_dispatch_role_retries_up_to_three_attempts_total_with_the_model_untouch
 
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
     text = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "never-written"),
         paths=paths, cycle=0,
     )
@@ -931,6 +932,7 @@ def test_dispatch_role_logs_to_cycles_log(tmp_path, monkeypatch):
 
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "never-written"),
         paths=paths, cycle=0,
     )
@@ -961,6 +963,7 @@ def test_dispatch_role_uses_the_review_timeout_for_plan_reviewer(tmp_path, monke
     group = _group(paths.logdir, "never-written")
     result_path = group.out
     orchestrate.dispatch_role(
+        phase="main",
         role="plan_reviewer", label="review-1", prompt="p", model=model, group=group,
         paths=paths, cycle=0,
     )
@@ -997,6 +1000,7 @@ def test_dispatch_role_reads_dev_dispatch_timeout_from_reasona_yaml(tmp_path, mo
     group = _group(paths.logdir, "never-written")
     result_path = group.out
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
 
@@ -1026,6 +1030,7 @@ def test_dispatch_role_succeeds_on_a_later_attempt_and_the_cycle_continues_norma
 
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
     text = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
 
@@ -1069,6 +1074,7 @@ NON_BLOCKING:
 
     model = ResolvedModel(role="plan_reviewer", model="opus", adapter="claude", effort="high", source="default")
     text = orchestrate.dispatch_role(
+        phase="main",
         role="plan_reviewer", label="review-0", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
 
@@ -1101,6 +1107,7 @@ def test_a_stale_result_path_from_an_earlier_attempt_never_masks_a_failed_retry(
 
     monkeypatch.setattr(agent_dispatch, "run_role", first_call)
     text1 = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="consolidate", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
     assert roles.parse_dev_result(text1).result == "PASS"
@@ -1111,6 +1118,7 @@ def test_a_stale_result_path_from_an_earlier_attempt_never_masks_a_failed_retry(
 
     monkeypatch.setattr(agent_dispatch, "run_role", second_call_never_writes)
     text2 = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="consolidate", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
 
@@ -1154,6 +1162,7 @@ SCOPE: substantive
 
     model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
     text = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=group, paths=paths, cycle=0,
     )
 
@@ -1199,6 +1208,7 @@ def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_
     model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
     try:
         orchestrate.dispatch_role(
+            phase="main",
             role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "never-written"),
             paths=paths, cycle=0,
         )
@@ -1238,6 +1248,7 @@ def test_a_second_consecutive_empty_dispatch_halts_the_same_way_with_no_marker(t
     model = ResolvedModel(role="plan_reviewer", model="sonnet", adapter="claude", effort="medium", source="default")
     try:
         orchestrate.dispatch_role(
+            phase="main",
             role="plan_reviewer", label="review-0", prompt="p", model=model,
             group=_group(paths.logdir, "never-written"), paths=paths, cycle=0,
         )
@@ -1261,7 +1272,7 @@ def test_a_reviewer_with_no_artifact_is_classified_inconclusive_and_dev_is_never
     _no_lint(monkeypatch)
     dev_calls = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev":
             if label == "dev":  # the actual fix-cycle dispatch, not consolidation
                 dev_calls.append(1)
@@ -1292,7 +1303,7 @@ def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_pa
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label == "review-0":
             return "the agent produced nothing readable"
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -1312,7 +1323,7 @@ def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_pa
     plan2 = tmp_path / "plan2.md"
     plan2.write_text(VALID_PLAN, encoding="utf-8")
 
-    def fake_full(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake_full(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake_full)
@@ -1331,7 +1342,7 @@ def test_all_reviewers_inconclusive_aborts_with_the_resolved_specs_named(tmp_pat
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer":
             return "nothing readable"
         return DEV_PASS
@@ -1357,7 +1368,7 @@ def test_concurrent_reviewers_each_get_their_own_git_worktree(tmp_path, monkeypa
     _no_lint(monkeypatch)
     seen_cwds = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             seen_cwds.append(cwd)
             assert cwd is not None and cwd.is_dir() and cwd != paths.repo_root
@@ -1408,7 +1419,7 @@ def test_a_non_git_repo_falls_back_to_sequential_review_dispatch(tmp_path, monke
     _no_lint(monkeypatch)
     seen_cwds = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             seen_cwds.append(cwd)
             return REVIEW_PASS
@@ -1427,7 +1438,7 @@ def test_restart_clears_state_and_reruns_from_scratch(tmp_path, monkeypatch):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -1487,10 +1498,12 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
     model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
 
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"), paths=paths, cycle=0,
         session_role=orchestrate.DEV_SESSION_ROLE,
     )
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c1"), paths=paths, cycle=1,
         session_role=orchestrate.DEV_SESSION_ROLE,
     )
@@ -1499,7 +1512,7 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
     assert run_role_calls[0]["session_id"] == "sess-dev"
     assert run_role_calls[1]["session_id"] == "sess-dev"  # resumed, not re-warmed
     assert session_store.load_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
     )["session_id"] == "sess-dev"
     # dispatch_role() never mutates the prompt it was given, session or not --
     # the confirm+regression restatement (reasona/plan/roles.py, untouched
@@ -1560,6 +1573,7 @@ SCOPE: n/a
 
     model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
     text = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"), paths=paths, cycle=0,
         session_role=orchestrate.DEV_SESSION_ROLE,
     )
@@ -1614,6 +1628,7 @@ def test_dispatch_role_does_not_flip_to_resume_when_the_first_attempt_shows_no_e
 
     model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"), paths=paths, cycle=0,
         session_role=orchestrate.DEV_SESSION_ROLE,
     )
@@ -1671,10 +1686,10 @@ def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_
     assert paths.repo_root not in warm_cwds
 
     entry_1 = session_store.load_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.REVIEW_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.REVIEW_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
     )
     entry_2 = session_store.load_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.REVIEW_SESSION_ROLE, 2, half=orchestrate.SESSION_HALF,
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.REVIEW_SESSION_ROLE, 2, half=orchestrate.SESSION_HALF,
     )
     assert entry_1["session_id"] != entry_2["session_id"]  # a reviewer never resumes another reviewer's session
 
@@ -1709,7 +1724,7 @@ def test_final_review_dispatches_with_no_session_and_never_touches_the_store(tmp
     # Pre-seed an entry under the exact key `final_audit` would collide with
     # if it ever read the store, so a real read here would be caught.
     session_store.save_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, agent_dispatch.FINAL_AUDIT_ROLE, 1, "pre-existing",
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "final", agent_dispatch.FINAL_AUDIT_ROLE, 1, "pre-existing",
         tool="claude", model="claude:m:high", warmed_at="2026-08-25T00:00:00Z", half=orchestrate.SESSION_HALF,
     )
 
@@ -1760,6 +1775,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
     paths1 = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths1)
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths1.logdir, "dev-c0"),
         paths=paths1, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
     )
@@ -1768,6 +1784,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
     paths2 = orchestrate.paths_for(str(plan), tmp_path)
     orchestrate.setup(paths2)
     text2 = orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model, group=_group(paths2.logdir, "dev-c1"),
         paths=paths2, cycle=1, session_role=orchestrate.DEV_SESSION_ROLE,
     )
@@ -1783,14 +1800,14 @@ def test_restart_clears_plan_half_session_ids_alongside_other_run_state(tmp_path
     orchestrate.setup(paths)
 
     session_store.save_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, "sess-dev",
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1, "sess-dev",
         tool="codex", model="codex:m:high", warmed_at="2026-08-25T00:00:00Z", half=orchestrate.SESSION_HALF,
     )
 
     orchestrate.clear_run(paths)
 
     assert session_store.load_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
     ) is None
     assert not paths.state_path.exists()
     assert not paths.cycles_path.exists()
@@ -1817,6 +1834,7 @@ def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_p
     model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
     try:
         orchestrate.dispatch_role(
+            phase="main",
             role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "never-written"),
             paths=paths, cycle=0,
             session_role=orchestrate.DEV_SESSION_ROLE,
@@ -1830,7 +1848,7 @@ def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_p
     assert "codex:m:high" in reason  # the resolved spec
     assert "warmup exited 1" in reason
     assert session_store.load_session(
-        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1, half=orchestrate.SESSION_HALF,
     ) is None
 
 
@@ -1916,7 +1934,7 @@ def test_the_rerun_hint_names_the_operators_own_file_not_the_worktree_copy(tmp_p
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("a persistent nit", ref=f"{plan}:9")
         return DEV_PASS
@@ -1949,7 +1967,7 @@ def test_a_zero_commit_git_repo_falls_back_to_running_in_place_instead_of_crashi
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -1975,7 +1993,7 @@ def test_a_leftover_worktree_branch_falls_back_to_running_in_place_instead_of_cr
     assert not run_worktree.is_dir()
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -1998,7 +2016,7 @@ def test_a_hand_edit_between_resumed_runs_is_warned_about_and_backed_up_not_sile
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake_incomplete(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake_incomplete(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("a persistent nit", ref=f"{plan}:9")
         return DEV_PASS
@@ -2010,7 +2028,7 @@ def test_a_hand_edit_between_resumed_runs_is_warned_about_and_backed_up_not_sile
     hand_edit = plan.read_text() + "\n<!-- operator's own hand edit between runs -->\n"
     plan.write_text(hand_edit, encoding="utf-8")
 
-    def fake_pass(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake_pass(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake_pass)
@@ -2048,7 +2066,7 @@ def test_a_draft_too_empty_abort_never_creates_a_worktree_so_a_later_fix_reseeds
     plan.write_text(VALID_PLAN, encoding="utf-8")  # the operator fixes their OWN file
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -2114,6 +2132,46 @@ def test_dev_fix_from_final_review_requires_a_pass_number(tmp_path):
         orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[], from_final_review=True)
 
 
+def test_dev_fix_main_and_final_phases_resolve_two_different_sessions(tmp_path, monkeypatch):
+    """PR 5 Tests, plan-half positive/negative pair: "two phases dispatching
+    the same role/index resolve two distinct entries and two distinct ids,
+    in each half" / "the two halves never read each other's, whatever the
+    phase." Before `dispatch_role()` took `phase` as a required argument
+    forwarded from its caller, both a `main`-phase review fix and a
+    `final`-phase one resolved through `_WARMUP_NAMING[DEV_SESSION_ROLE][0]
+    == "main"` regardless of which one actually dispatched, so the SECOND
+    call below would have resumed the FIRST call's session instead of
+    minting its own."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        log_path = Path(kw["log_path"])
+        result_path = out_for_log(log_path)
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=1, blocking=[])
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[], from_final_review=True, pass_number=1)
+
+    main_entry = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    final_entry = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "final", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    assert main_entry is not None
+    assert final_entry is not None
+    assert main_entry["session_id"] != final_entry["session_id"]
+
+
 def test_a_single_reviewer_dispatches_in_the_run_worktree_not_the_checkout(tmp_path, monkeypatch):
     repo, plan = _git_repo_with_plan(tmp_path)
     paths = orchestrate.paths_for(str(plan), repo)
@@ -2156,7 +2214,7 @@ def test_concurrent_reviewer_worktrees_are_branched_off_the_run_worktree_not_the
 
     seen_cwds = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             seen_cwds.append(cwd)
             assert cwd is not None and (cwd / "run-only.txt").is_file()
@@ -2178,7 +2236,7 @@ def test_a_commit_lands_in_the_worktree_after_every_dev_authored_write(tmp_path,
     paths = orchestrate.paths_for(str(plan), repo)
     orchestrate.setup(paths)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
         return DEV_PASS
 
@@ -2201,7 +2259,7 @@ def test_the_run_worktree_is_removed_after_a_converged_copy_back(tmp_path, monke
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev":
             paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -2227,7 +2285,7 @@ def test_a_delivery_failure_on_convergence_aborts_cleanly_instead_of_crashing(tm
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
@@ -2252,7 +2310,7 @@ def test_the_run_worktree_is_kept_on_incomplete_and_the_report_names_its_path(tm
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("a persistent nit", ref=f"{plan}:9")
         return DEV_PASS
@@ -2274,7 +2332,7 @@ def test_the_run_worktree_is_kept_on_abort_and_the_checkouts_own_copy_stays_byte
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
             return "garbage, no RESULT block at all"
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
@@ -2301,7 +2359,7 @@ def test_operators_checkout_stays_untouched_mid_run_even_with_a_single_reviewer(
     original = plan.read_text()
     checkpoints = []
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev":
             paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- mid-run edit -->\n")
         checkpoints.append(plan.read_text())
@@ -2340,7 +2398,7 @@ def test_restart_removes_the_existing_run_worktree_before_recreating_it(tmp_path
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("a persistent nit", ref=f"{plan}:9")
         return DEV_PASS
@@ -2414,7 +2472,7 @@ def test_review_step_guard_trip_reverts_a_tracked_file_edit_and_retries_clean(tm
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             tracked.write_text(tracked.read_text() + "\n<!-- a reviewer's own edit -->\n")
@@ -2456,7 +2514,7 @@ def test_review_step_guard_trip_never_reverts_the_devs_own_uncommitted_edit(tmp_
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             tracked.write_text(tracked.read_text() + "\n<!-- a reviewer's own stray edit -->\n")
@@ -2491,7 +2549,7 @@ def test_review_step_guard_trip_reverts_a_rogue_commit(tmp_path, monkeypatch):
     head_before = _head()
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             (paths.worktree / "rogue.txt").write_text("committed by a read-only role\n")
@@ -2520,7 +2578,7 @@ def test_review_step_guard_trip_removes_a_file_a_reviewer_created(tmp_path, monk
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             created.write_text("a reviewer is not supposed to create files either\n")
@@ -2548,7 +2606,7 @@ def test_review_step_guard_revert_leaves_a_gitignored_path_alone(tmp_path, monke
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             (paths.worktree / "rogue.txt").write_text("tripped it\n")
@@ -2568,7 +2626,7 @@ def test_review_step_guard_trip_retries_then_aborts_after_three_attempts(tmp_pat
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         (paths.worktree / "rogue.txt").write_text("still writing\n")
         return REVIEW_PASS
@@ -2618,7 +2676,7 @@ def test_final_review_step_gets_its_own_guard_pair_and_reverts_a_trip(tmp_path, 
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             (paths.worktree / "rogue.txt").write_text("a final-audit role should not write either\n")
@@ -2650,7 +2708,7 @@ def test_dev_role_edits_and_commits_are_never_guarded(tmp_path, monkeypatch):
 
     monkeypatch.setattr(orchestrate, "_guard_capture", _counting_capture)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- dev edit -->\n")
         return DEV_PASS
 
@@ -2677,7 +2735,7 @@ def test_nongit_target_guard_hashes_the_plan_document_and_restores_it_on_a_misma
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- a reviewer's own edit -->\n")
@@ -2715,7 +2773,7 @@ def test_nongit_target_guard_never_touches_git_at_all(tmp_path, monkeypatch):
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- edit -->\n")
@@ -2772,7 +2830,7 @@ def test_worktree_creation_failure_fallback_guard_never_resets_the_operator_chec
 
     calls = {"n": 0}
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         calls["n"] += 1
         if calls["n"] == 1:
             paths.plan_file.write_text(paths.plan_file.read_text() + "\n<!-- a reviewer's own edit -->\n")
@@ -2809,7 +2867,7 @@ def test_cycles_from_reasona_yaml_caps_the_loop(tmp_path, monkeypatch):
     _no_lint(monkeypatch)
     _write_limits(tmp_path, cycles=2)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             return review_fail("missing a negative test", ref=f"{plan}:9")
         return DEV_PASS
@@ -2832,7 +2890,7 @@ def test_raising_cycles_mid_run_keeps_the_loop_going(tmp_path, monkeypatch):
     _no_lint(monkeypatch)
     _write_limits(tmp_path, cycles=2)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             # Cycle 1 is where a run capped at 2 would have been its last.
             if cycle == 1:
@@ -2856,7 +2914,7 @@ def test_an_explicit_max_cycles_pins_the_run_against_the_config(tmp_path, monkey
     _no_lint(monkeypatch)
     _write_limits(tmp_path, cycles=8)
 
-    def fake(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             _write_limits(tmp_path, cycles=8)
             return review_fail("missing a negative test", ref=f"{plan}:9")
@@ -2954,6 +3012,7 @@ def test_dispatch_attempt_budget_comes_from_reasona_yaml(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
     model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
     orchestrate.dispatch_role(
+        phase="main",
         role="dev", label="dev", prompt="p", model=model,
         group=_group(paths.logdir, "never-written"), paths=paths, cycle=0,
     )

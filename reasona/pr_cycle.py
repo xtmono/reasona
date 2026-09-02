@@ -473,12 +473,19 @@ _WARMUP_NAMING: dict[str, tuple[str, str, tuple[str, ...]]] = {
 }
 
 
-def _warmup_log_path_for(rundir: Path, *, model: ResolvedModel, naming_index: int) -> Path:
+def _warmup_log_path_for(rundir: Path, *, phase: str, model: ResolvedModel, naming_index: int) -> Path:
     """Where one warmup dispatch's log lands. `naming_index` is the FILE
     NAME's index field -- the target's position in its fan-out, from 1 --
     never the session index the store is keyed by; see
-    `resolve_unit_session()`'s own docstring for why the two differ."""
-    phase, kind, suffix = _WARMUP_NAMING[model.role]
+    `resolve_unit_session()`'s own docstring for why the two differ.
+
+    `phase` is the caller's own -- `resolve_unit_session()` forwards
+    whatever it was given, never re-derived here. `kind`/`suffix` stay a
+    `model.role` lookup: unlike `phase`, they never vary by WHICH dispatch
+    a role's session serves (a `dev` fix is always `kind="dev"`, a
+    `bugbot`/`compliance` fix always `kind="review"`), so there is nothing
+    for a caller to disagree with `_WARMUP_NAMING` about there."""
+    _phase, kind, suffix = _WARMUP_NAMING[model.role]
     return run_artifacts.warmup_log_path(
         rundir, phase=phase, kind=kind, index=(naming_index if kind == "review" else None),
         suffix=suffix, model=f"{model.adapter}:{model.model}:{model.effort}",
@@ -488,6 +495,7 @@ def _warmup_log_path_for(rundir: Path, *, model: ResolvedModel, naming_index: in
 def resolve_unit_session(
     *,
     model: ResolvedModel,
+    phase: str,
     index: int,
     naming_index: int,
     workdir: Path,
@@ -538,6 +546,21 @@ def resolve_unit_session(
     number to the store instead is the older incident
     `_number_reviewer_elements()`'s own docstring records. Roles that never
     fan out (`dev`, `bugbot`, `compliance`) pass 1 for both.
+
+    `phase` -- the session-store key's other half
+    (docs/plans/03-run-log-naming.md PR 5) -- is the CALLER's own, never
+    derived here: `agent.dispatch.resolve_session()`'s own contract is "the
+    caller names its own phase; this function never derives one," and this
+    function is one of its callers. `warm_unit_sessions()` has no dispatch
+    phase of its own (it warms ahead of cycle 0), so it supplies
+    `_WARMUP_NAMING[model.role][0]` -- the same value `_warmup_log_path_for()`
+    would otherwise fall back to. `run_role()` supplies the real dispatch's
+    own `phase` argument instead, which disagrees with that lookup for every
+    fix dispatch outside the `main` phase (the scan stage's `bugbot` fix
+    resolves `model.role == "dev"`, whose lookup entry is `"main"`). The SAME
+    `phase` value this function receives is threaded into
+    `_warmup_log_path_for()` too, so a lazily warmed session's warmup log and
+    its store entry always name the one phase this call was actually given.
     """
     dispatch_workdir = Path(workdir)
 
@@ -546,9 +569,9 @@ def resolve_unit_session(
         return warmup.warm(model=model, workdir=dispatch_workdir, log_path=log_path)
 
     return resolve_session_fn(
-        model=model, role=model.role, workdir=Path(repo_workdir),
+        model=model, role=model.role, phase=phase, workdir=Path(repo_workdir),
         plan_name=plan_name, stage_name=stage_name,
-        log_path=_warmup_log_path_for(rundir, model=model, naming_index=naming_index),
+        log_path=_warmup_log_path_for(rundir, phase=phase, model=model, naming_index=naming_index),
         index=index, warm_fn=_warm_in_unit_worktree,
     )
 
@@ -652,8 +675,12 @@ def warm_unit_sessions(
 
     def _warm_one(entry: tuple[int, int, ResolvedModel]):
         naming_index, index, model = entry
+        # This batch warms ahead of cycle 0, before any real dispatch names
+        # its own phase -- `_WARMUP_NAMING[model.role][0]` is the one
+        # authority for what phase a PRE-warmed role's session lands under.
+        phase, _kind, _suffix = _WARMUP_NAMING[model.role]
         return resolve_unit_session(
-            model=model, index=index, naming_index=naming_index,
+            model=model, phase=phase, index=index, naming_index=naming_index,
             workdir=workdir, repo_workdir=repo_workdir,
             plan_name=plan_name, stage_name=stage_name, rundir=rundir,
             resolve_session_fn=resolve_session_fn,
@@ -798,14 +825,21 @@ def run_role(
     here (the default) falls back to `file_key`, unchanged for every other
     caller.
 
-    `phase`/`name_scope`/`index`/`suffix` are the phase-first naming
-    scheme's own fields (docs/plans/03-run-log-naming.md), NAMING inputs
-    only -- `file_key` (`label or role`) stays the identity `cycles_log`,
+    `name_scope`/`index`/`suffix` are the phase-first naming scheme's own
+    fields (docs/plans/03-run-log-naming.md), NAMING inputs only --
+    `file_key` (`label or role`) stays the identity `cycles_log`,
     `RoleRunResult.role` and the `DispatchTracker` streak key all use,
-    unaffected by any of them. `kind` is not one of these parameters: it
-    is derived from `role` via `role_preamble.role_kind()`, the same
-    dev-vs-review split the timeout/preamble selection already makes, so a
-    call site never has to spell it redundantly. `index` is required by
+    unaffected by any of them. `phase` is that same scheme's fourth field
+    AND the session-store key's own segment: it is the value forwarded to
+    `resolve_unit_session()` below (docs/ARCHITECTURE.md §3.96), so two
+    dispatches of one role/index under two phases resolve two independent
+    conversations. Picking it is never cosmetic -- re-phasing a dispatch
+    because another value reads better in a file listing abandons that
+    dispatch's stored conversation for a fresh one. `kind` is not one of
+    these parameters: it is derived from `role` via
+    `role_preamble.role_kind()`, the same dev-vs-review split the
+    timeout/preamble selection already makes, so a call site never has to
+    spell it redundantly. `index` is required by
     `DispatchDescriptor` whenever `kind == "review"` (every reviewer/
     recheck/bugbot/compliance dispatch) and forbidden when `kind ==
     "dev"` -- the field table's own rule.
@@ -841,12 +875,17 @@ def run_role(
     # `final_phase.py`'s own callers (`sync`/`ship-fix`/`final_audit`) never
     # pass either, so this stays a no-op there and every dispatch keeps
     # today's exact behavior (no session flag reaches the provider at all).
-    # `resolve_unit_session()` warms almost never in practice here -- the
-    # dedicated pre-cycle-0 batch (`warm_unit_sessions()`) already warmed
-    # every role this project pre-warms, so this call ordinarily just finds
-    # the stored entry. It still HANDLES a fresh warmup itself (a role this
-    # project deliberately never pre-warms, `claude`/`ocr`, or a caller with
-    # no warmup phase of its own) rather than assuming one already ran.
+    # `resolve_unit_session()` warms rarely here -- the dedicated
+    # pre-cycle-0 batch (`warm_unit_sessions()`) already warmed every role
+    # this project pre-warms, so a `main`-phase dispatch ordinarily just
+    # finds the stored entry. It still HANDLES a fresh warmup itself, and
+    # since the store key gained `phase` (docs/ARCHITECTURE.md §3.96) that
+    # is a routine cost rather than an edge case: the batch warms `dev`
+    # under `main` only (`_WARMUP_NAMING["dev"]`), so every unit's FIRST
+    # `phase="bugbot"` scan fix misses the store and pays a warmup dispatch
+    # inline -- the runtime consequence §3.96 records as accepted. The
+    # remaining cases are a role this project deliberately never pre-warms
+    # (`claude`/`ocr`) and a caller with no warmup phase of its own.
     # An explicit `session_id` means the CALLER owns this conversation and
     # the store has nothing to say about it -- `final_phase.run_final_audit()`
     # keeps its audit's session across its own cycles without ever putting a
@@ -856,7 +895,7 @@ def run_role(
         pass
     elif plan_name and stage_name:
         resolution = resolve_unit_session(
-            model=model, index=session_index,
+            model=model, phase=phase, index=session_index,
             # This dispatch's own naming index, the one its `(prompt, out,
             # log)` group above already carries -- so a warmup this call
             # does have to run lands beside them, not under some other

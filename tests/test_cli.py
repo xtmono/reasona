@@ -552,7 +552,7 @@ SCOPE: n/a
 === END ==="""
 
 
-def _make_plan_fake_dispatch(*, role, label, prompt, model, group, paths, cycle, cwd=None, session_role=None, session_index=1):
+def _make_plan_fake_dispatch(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
     return _MAKE_PLAN_REVIEW_PASS if role == "plan_reviewer" else _MAKE_PLAN_DEV_PASS
 
 

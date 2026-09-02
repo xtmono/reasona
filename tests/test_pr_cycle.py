@@ -1755,29 +1755,52 @@ def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_workt
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
 
     resolution = resolve_unit_session(
-        model=model, index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        model=model, phase="main", index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id
     assert resolution.new_session is True
-    stored = session_store.load_session(repo_workdir, "plan", "pr-1", "dev", 1)
+    stored = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)
     assert stored is not None
     assert stored["session_id"] == resolution.session_id
     # never written under the unit's own worktree -- that gets deleted on ship
     assert not (unit_workdir / ".reasona").exists()
 
     second = resolve_unit_session(
-        model=model, index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
+        model=model, phase="main", index=1, naming_index=1, workdir=unit_workdir, repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert second.session_id == resolution.session_id
     assert second.new_session is False
 
 
+def test_resolve_unit_session_two_phases_of_the_same_dev_role_keep_separate_entries(tmp_path):
+    """The CRITICAL defect this regresses: `resolve_unit_session()` used to
+    derive `phase` from `_WARMUP_NAMING[model.role]` instead of taking the
+    caller's own -- every fix dispatch resolves `model.role == "dev"`
+    regardless of phase, so a `main` fix and a `bugbot` fix collapsed onto
+    one entry, `sessions/main-dev-1.json`, no matter which phase asked."""
+    repo_workdir = tmp_path / "repo"
+    repo_workdir.mkdir()
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+
+    main_resolution = resolve_unit_session(
+        model=model, phase="main", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    bugbot_resolution = resolve_unit_session(
+        model=model, phase="bugbot", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    assert main_resolution.session_id != bugbot_resolution.session_id
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)["session_id"] == main_resolution.session_id
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "bugbot", "dev", 1)["session_id"] == bugbot_resolution.session_id
+
+
 def test_resolve_unit_session_final_audit_never_touches_the_store(tmp_path):
     model = ResolvedModel("final_audit", "opus", "claude", "high", "default")
     resolution = resolve_unit_session(
-        model=model, index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        model=model, phase="final", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id == ""
@@ -1787,7 +1810,7 @@ def test_resolve_unit_session_final_audit_never_touches_the_store(tmp_path):
 def test_resolve_unit_session_ocr_never_touches_the_store(tmp_path):
     model = ResolvedModel("review", "n/a", "ocr", "high", "default")
     resolution = resolve_unit_session(
-        model=model, index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
+        model=model, phase="main", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo",
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
     assert resolution.session_id == ""
@@ -1892,7 +1915,7 @@ def test_warmup_targets_names_by_fan_out_position_not_by_session_index():
         "codex": dispatch_positions["codex"], "opencode": dispatch_positions["opencode"],
     }
 
-    names = [_warmup_log_path_for(Path("/run"), model=m, naming_index=n).name for n, _i, m in targets]
+    names = [_warmup_log_path_for(Path("/run"), phase="main", model=m, naming_index=n).name for n, _i, m in targets]
     assert names == [
         "main-warmup-review2-log_codex_m_high.log",
         "main-warmup-review3-log_opencode_m_high.log",
@@ -1939,7 +1962,7 @@ def test_warm_unit_sessions_warms_every_target_concurrently(tmp_path):
     barrier = threading.Barrier(len(targets), timeout=5)
     calls = []
 
-    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
         calls.append((role, index))
         barrier.wait()
         return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
@@ -1956,7 +1979,7 @@ def test_warm_unit_sessions_warms_every_target_concurrently(tmp_path):
 def test_warm_unit_sessions_names_the_failing_role_and_resolved_spec(tmp_path):
     resolved = _resolved_for_warmup()
 
-    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
         if role == "review":
             return warmup.WarmupOutcome(
                 ok=False, tool="codex", spec="codex:m:high", reason="warmup exited 1",
@@ -1982,7 +2005,7 @@ def test_warm_unit_sessions_reports_a_raised_exception_as_a_blocked_result(tmp_p
     `(False, reason)` failure."""
     resolved = _resolved_for_warmup()
 
-    def fake_resolve_session_fn(*, model, role, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
         if role == "review":
             raise RuntimeError("boom")
         return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
@@ -1995,6 +2018,67 @@ def test_warm_unit_sessions_reports_a_raised_exception_as_a_blocked_result(tmp_p
     assert not ok
     assert "review" in reason
     assert "boom" in reason
+
+
+def test_warm_unit_sessions_still_warms_the_dev_target_under_the_main_phase(tmp_path):
+    """Negative half of PR 5 Tests, at the pre-cycle-0 warmup batch:
+    `warm_unit_sessions()` has no dispatch phase of its own, so it must
+    keep resolving `dev`'s session under `main` (`_WARMUP_NAMING["dev"][0]`)
+    -- unaffected by `resolve_unit_session()` now taking `phase` as the
+    caller's own rather than deriving it from `model.role`. `dev` is
+    overridden to `codex` -- the fixture's own default `claude` has
+    `warmup_required = False` and is filtered out of this batch entirely
+    (`test_warmup_targets_excludes_dev_claude_and_ocr_reviewers`), which
+    would make this test vacuously true for the one role it exists to
+    check."""
+    resolved = _resolved_for_warmup(dev=ResolvedModel("dev", "m", "codex", "high", "default"))
+    recorded = {}
+
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        recorded[role] = phase
+        return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
+
+    ok, reason = warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=resolved, rundir=tmp_path / "run",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+    assert ok, reason
+    assert recorded["dev"] == "main"
+    assert recorded["review"] == "main"
+    assert recorded["bugbot"] == "bugbot"
+    assert recorded["compliance"] == "compliance"
+
+
+def test_run_role_resolves_two_phases_of_a_dev_fix_to_two_different_entries(tmp_path, monkeypatch):
+    """Positive half of PR 5 Tests -- "two phases dispatching the same
+    role/index resolve two distinct entries and two distinct ids" -- driven
+    through the REAL `pr_cycle.run_role()`, not `resolve_unit_session()`
+    called by hand. This is the gap the CRITICAL findings identified: every
+    prior test exercising this asserted against a hand-written `phase=`,
+    never against what a real fix dispatch's own `phase` argument produces."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    recorded_phases = []
+
+    def recording_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        recorded_phases.append(phase)
+        return agent_dispatch.SessionResolution(session_id=f"sess-{phase}", new_session=False)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
+        resolve_session_fn=recording_resolve_session_fn,
+    )
+    run_role(cycle=1, phase="main", **common)
+    run_role(cycle=1, phase="bugbot", **common)
+
+    assert recorded_phases == ["main", "bugbot"]
 
 
 def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, monkeypatch):

@@ -695,12 +695,12 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, ro
     finding, so having the model still remember what it found is the
     whole point.
 
-    Not stored: `session_store` is keyed by `(plan_name, stage_name, role,
-    index)` and `plan_name` is `None` outside `--resume`, so this
-    conversation lives in a local for the length of this call and nowhere
-    else. `""` on any failure -- a warmup that could not produce an id is
-    a reason to fall back to today's fresh-session-per-cycle behaviour,
-    never a reason to block a PR at its last gate.
+    Not stored: `session_store` is keyed by `(plan_name, stage_name,
+    phase, role, index)` and `plan_name` is `None` outside `--resume`, so
+    this conversation lives in a local for the length of this call and
+    nowhere else. `""` on any failure -- a warmup that could not produce an
+    id is a reason to fall back to today's fresh-session-per-cycle
+    behaviour, never a reason to block a PR at its last gate.
 
     **This is a rule about the SESSION, not about whether the audit runs
     at all.** `run_final_phase()`'s own round loop separately checkpoints

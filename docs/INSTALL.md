@@ -271,11 +271,20 @@ failure with the shape `"{role}[{index}] warmup failed at {spec}: {detail}"` ins
 unit outcome — the same hard-abort, never-retried disposition, just a different message shape to
 match what an operator running `make-plan` actually sees.
 
-**Where session ids live.** Each `(role, index)` gets its own file:
-`<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/sessions/<role>-<index>.json` (`<half>` is
-`dev` for `run-plan`, `plan` for `make-plan`; `make-plan` has no PR-unit sublevel, so for it the path
-is one level shallower: `<workdir>/.reasona/log/plan/<plan_name>/sessions/<role>-<index>.json` --
-`reasona/plan/orchestrate.py`'s `SESSION_STAGE = ""`; `reasona/session_store.py`).
+**Where session ids live.** Each `(phase, role, index)` gets its own file:
+`<workdir>/.reasona/log/<half>/<plan_name>/<stage_name>/sessions/<phase>-<role>-<index>.json`
+(`<half>` is `dev` for `run-plan`, `plan` for `make-plan`; `make-plan` has no PR-unit sublevel, so
+for it the path is one level shallower:
+`<workdir>/.reasona/log/plan/<plan_name>/sessions/<phase>-<role>-<index>.json` --
+`reasona/plan/orchestrate.py`'s `SESSION_STAGE = ""`; `reasona/session_store.py`). `<phase>`
+is the same naming-scheme phase a dispatch's own run-log carries (`main`/`bugbot`/`compliance` for
+`run-plan`; `main`/`final` for `make-plan`) -- a `main`-phase review fix and the scan stage's
+`bugbot`-phase fix on the same unit now warm two independent conversations rather than sharing one,
+so resuming a `dev` session no longer mixes findings from unrelated phases into one conversation's
+context. `compliance` names a scanner's own session (`compliance-compliance-1.json`), never a dev
+fix's: the scan stage files its merged bugbot+compliance fix under `bugbot`. That is one extra warmup
+dispatch per additional phase a unit's fixes touch, over what a single shared `dev` session used to
+cost -- accepted, not a bug (`docs/ARCHITECTURE.md` §3.96).
 `--restart` clears this directory (`session_store.clear()`) alongside the ledger, so a plain re-run
 WITHOUT `--restart` resumes conversations that still remember the OLD plan revision — restart when
 the plan document itself changed, not for an ordinary retry.

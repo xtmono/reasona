@@ -487,6 +487,7 @@ def resolve_session(
     *,
     model: ResolvedModel,
     role: str,
+    phase: str,
     workdir: Path,
     plan_name: str,
     stage_name: str,
@@ -500,6 +501,17 @@ def resolve_session(
     """The one place that decides warm-or-reuse for one role's session, so
     neither half (PR 5, PR 6) can drift on it. `index` distinguishes several
     reviewers/rechecks of one role, matching `session_store`'s own key.
+
+    `phase` (docs/plans/03-run-log-naming.md's own naming scheme --
+    `main`/`bugbot`/`compliance`/...) is the other half of that key
+    (docs/plans/03-run-log-naming.md PR 5). Every fix dispatch
+    `pr_cycle.run_pr_cycle()` makes resolves `role == "dev"` regardless of
+    which phase asked for it -- a plain fix, an escalated fix, and the fix
+    the scan stage triggers off merged bugbot+compliance findings all do --
+    so without `phase` in the key a `main` fix and that scan-stage `bugbot`
+    fix on the same unit would resume ONE conversation instead of two
+    independent ones. The caller names its own phase; this function never
+    derives one.
 
     `half`, forwarded to `session_store` unchanged, is which caller's
     runtime root this session lives under -- `"dev"` (the default, so every
@@ -522,11 +534,11 @@ def resolve_session(
     the empty `SessionResolution` without touching the store at all.
 
     Every other role/tool resolves through `session_store`, keyed by
-    `(plan_name, stage_name, role, index)`: an existing entry is reused
-    (`new_session=False` -- the id already names an existing conversation,
-    including `claude`'s, whose own creating dispatch already happened the
-    one time it was warmed) when its stored `tool` still matches this
-    dispatch's own `model.adapter`.
+    `(plan_name, stage_name, phase, role, index)`: an existing entry is
+    reused (`new_session=False` -- the id already names an existing
+    conversation, including `claude`'s, whose own creating dispatch already
+    happened the one time it was warmed) when its stored `tool` still
+    matches this dispatch's own `model.adapter`.
 
     **The tool must match, always.** A caller that re-runs the same command
     with a different `--dev`/`--review`/etc. (a burned-out provider, an
@@ -575,7 +587,7 @@ def resolve_session(
     if role == FINAL_AUDIT_ROLE or not provider.supports_session:
         return SessionResolution()
 
-    existing = session_store.load_session(workdir, plan_name, stage_name, role, index, half=half)
+    existing = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
     if existing is not None and existing.get("tool") == model.adapter:
         stored_spec = existing.get("model")
         if stored_spec == _spec(model):
@@ -587,7 +599,7 @@ def resolve_session(
             # is using. The conversation itself is untouched, so `session_id`
             # and `warmed_at` (when it was CREATED) stay exactly as they were.
             session_store.save_session(
-                workdir, plan_name, stage_name, role, index, existing["session_id"],
+                workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
                 tool=existing["tool"], model=_spec(model),
                 warmed_at=existing.get("warmed_at", ""), half=half,
             )
@@ -600,7 +612,7 @@ def resolve_session(
 
     warmed_at = (now_fn or _default_now)()
     session_store.save_session(
-        workdir, plan_name, stage_name, role, index, outcome.session_id,
+        workdir, plan_name, stage_name, phase, role, index, outcome.session_id,
         tool=outcome.tool, model=outcome.spec, warmed_at=warmed_at, half=half,
     )
     return SessionResolution(session_id=outcome.session_id, new_session=not provider.warmup_required)

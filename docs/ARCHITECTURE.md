@@ -1716,7 +1716,7 @@ single module owning this layout:
 
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/plan.yaml     this unit's compiled cycle-0 plan
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/ledger.json   dev-dispatched flag + progress + terminal outcome + PR-url/issue-number hints
-    <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/<role>-<index>.json   one warmed session id per (role, index), reused across cycles
+    <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/sessions/<phase>-<role>-<index>.json   one warmed session id per (phase, role, index), reused across cycles (§3.96)
     <workdir>/.reasona/log/dev/<plan_name>/<stage_name>/<role>-c<cycle>.raw.txt  raw per-role output, same as before
 
 **Cycle-0 dispatch is tracked per unit, not once for the whole plan.** `dev_already_dispatched()`/
@@ -5057,11 +5057,10 @@ guessing.**
 
 2. *"Does changing the model mid-run lose the prior cycles' work, or break session resumption?"*
    Neither, and for a reason already built and already tested, not something this change had to
-   invent: `agent_dispatch.resolve_session()` (`reasona/agent/dispatch.py:505-507`) already
-   compares a stored session entry's `tool`/`model` against the CURRENTLY resolved model before
-   deciding to resume it --
+   invent: `agent_dispatch.resolve_session()` already compares a stored session entry's `tool`/`model`
+   against the CURRENTLY resolved model before deciding to resume it --
 
-       existing = session_store.load_session(workdir, plan_name, stage_name, role, index, half=half)
+       existing = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
        if existing is not None and existing.get("tool") == model.adapter and existing.get("model") == _spec(model):
            return SessionResolution(session_id=existing["session_id"], new_session=False)
 
@@ -6994,10 +6993,11 @@ session ID: ...` failures. The model half was inherited from that same guard wit
 behind it, and it cost more than it protected.
 
 **What it cost, observed.** In project-e `pr-9`, `dev` is `claude:sonnet:high` and `dev_escalation` is
-`claude:opus:high`. `sessions/dev-1.json` was re-warmed at 08:24 — the exact minute `backend-escalated-c2`
-dispatched. The escalation threw away two cycles of context and re-derived the PR from a blank turn, which
-is the opposite of what escalating is for: the stronger model should inherit everything the weaker one
-already tried and failed at.
+`claude:opus:high`. `sessions/dev-1.json` (the pre-§3.96 entry name; the same key is
+`sessions/main-dev-1.json` today) was re-warmed at 08:24 — the exact minute `backend-escalated-c2`
+dispatched. The escalation threw away two cycles of context and re-derived the PR from a blank turn,
+which is the opposite of what escalating is for: the stronger model should inherit everything the weaker
+one already tried and failed at.
 
 **The fix is a provider declaration, not a global relaxation.** `Provider.session_model_swappable` defaults
 to `False`; only `claude` sets it, where `--resume <id>` and `--model <m>` are independent entries in
@@ -7251,3 +7251,51 @@ open would silently collapse the whole assignment into a path a diff scanner has
 same dead end `--background-file` hit in `1b08b61`, reached from a different direction. `ocr`'s argv
 therefore still carries the whole prompt inline, at any length — the pointer offload never fires for it,
 long prompt or short.
+
+## 3.96 A session is keyed by phase, not just role
+
+`session_store`'s key was `(plan_name, stage_name, role, index)`. Every fix dispatch `pr_cycle.
+run_pr_cycle()` makes resolves `ResolvedModel.role == "dev"` at index 1 regardless of which phase asked for
+it — a plain fix and an escalated fix both do (escalation changes the model string, never the role), and so
+do the fix dispatches the bugbot and compliance scans trigger. One conversation therefore served all of
+them: cycle 0's own implementation dispatch, every `main`-phase review fix, and every `bugbot` fix, all
+sharing `sessions/dev-1.json`. A compliance finding is not a continuation of a review finding, and a
+bugbot finding is not a continuation of either — one conversation carrying all of them made each phase's
+context an accident of what ran before it, not a deliberate choice.
+
+**The fix widens the key to `(plan_name, stage_name, phase, role, index)`** and the entry file name to
+`<phase>-<role>-<index>.json`, matching the phase-first run-log naming scheme (§3.93) the entry sits beside.
+`agent.dispatch.resolve_session()` takes `phase` as a required keyword argument now — the caller names it,
+the function never derives one, so a call site cannot forget to and silently fall back to a shared
+conversation. Neither half's real dispatch reads `_WARMUP_NAMING` for this anymore, because a lookup keyed
+by `model.role`/`session_role` is constant per role and cannot vary by phase — the exact shape of the bug
+this section fixes. `pr_cycle.run_role()` forwards its own `phase` argument (`main`/`bugbot`/`compliance`)
+straight through `resolve_unit_session()`, and `plan.orchestrate.dev_fix()` forwards its own `main`/`final`
+value straight through `dispatch_role()`. `_WARMUP_NAMING` still supplies a phase, but only for the
+PRE-CYCLE-0 warmup batch (`pr_cycle.warm_unit_sessions()`), which warms every role ahead of any real
+dispatch and so has no dispatch phase of its own to forward -- there, `_WARMUP_NAMING[model.role][0]` is
+the one available answer, and it is the only place either half still reads that field for this. The same
+`phase` value always feeds both `_warmup_log_path_for()`/`warmup_log_path()` and the session-store key
+together, one call each, so the warmup log and the session-store entry can never name two different phases
+for the same dispatch.
+
+**`review` and `recheck` needed no new separation.** They already share one phase (`main`) and one naming
+`kind` (`review`) under the OLD scheme too, and stayed apart because they are two different session-store
+`role` strings — `phase` joins `role` in the key, it does not replace what `role` already did.
+
+**The final phase is deliberately untouched.** `final_phase.py` dispatches its fixes through
+`pr_cycle.run_role()` but passes no `(plan_name, stage_name)` pair, which `run_role()` requires before it
+consults the store at all — a final-phase fix, a conflict fix, a sync-CI fix, and a ship fix resolve no
+stored session before this change and still resolve none after it. `run_final_audit()`'s own session
+(`_warm_audit_session()`, held in a local and handed to `run_role()` as an explicit `session_id`) bypasses
+the store the same way it always has — `resolve_session()`'s `FINAL_AUDIT_ROLE` exemption returns before
+`phase` is ever read.
+
+**The cost is accepted, not overlooked.** Warmups now multiply by the number of store-backed phases that
+dispatch a fix (`main` and `bugbot`) — the scan stage files its merged bugbot+compliance fix under
+`bugbot` (`pr_cycle.py`'s own call-site comment), so `compliance` backs a scanner session but never a
+dev-fix conversation. An in-flight run does not find its old `sessions/<role>-<index>.json` entries after
+this ships, because the key changed shape — `--restart`'s `session_store.clear()` (unchanged: it still
+removes the whole `sessions/` directory per stage, whatever the key shape inside it is) is also what clears
+any leftover old-shape entry. `session_store.load_session()` already treats a missing entry as "warm
+fresh", so a repository upgraded mid-plan simply re-warms once per phase rather than failing.

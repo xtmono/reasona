@@ -223,7 +223,42 @@ def test_a_long_prompt_still_goes_whole_into_argv_for_a_tool_that_reads_no_paths
         prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert long_prompt in spy.calls[0]["cmd"]
-    assert not (tmp_path / "r-c0.prompt.txt").exists()
+
+
+def test_a_short_prompt_also_goes_whole_into_argv_for_a_tool_that_reads_no_paths(tmp_path):
+    """Same guarantee as above, at the other end of the length range --
+    the pointer offload never fires for `ocr` regardless of prompt
+    length, since the threshold check that would trigger it is gated on
+    `reads_paths` before it ever runs."""
+    spy = _Spy()
+    short_prompt = "review this diff"
+    prompt_path = tmp_path / "r-c0.prompt.txt"
+    dispatch.run_role(
+        role="ocr_reviewer", prompt=short_prompt, model=_model(adapter="ocr", model=""),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=prompt_path,
+    )
+    assert short_prompt in spy.calls[0]["cmd"]
+    assert not any(str(prompt_path) in arg for arg in spy.calls[0]["cmd"])
+
+
+def test_ocr_dispatch_writes_its_prompt_file_with_the_whole_prompt(tmp_path):
+    """`ocr` cannot open a path the driver names, so it is given its
+    prompt inline in argv -- but the sibling `.prompt.txt` is written for
+    it too, unconditionally, the same as for every other provider. The
+    file exists for a human reading the run afterwards; the pointer (never
+    offered to `ocr`, see the tests above) exists for the agent -- the two
+    are independent."""
+    spy = _Spy()
+    long_prompt = "x" * (dispatch.PROMPT_ARGV_THRESHOLD + 1)
+    dispatch.run_role(
+        role="ocr_reviewer", prompt=long_prompt, model=_model(adapter="ocr", model=""),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
+    )
+    prompt_file = tmp_path / "r-c0.prompt.txt"
+    assert prompt_file.is_file()
+    assert prompt_file.read_text() == long_prompt
 
 
 # ---- env filtering ------------------------------------------------------------

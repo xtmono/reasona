@@ -6001,13 +6001,14 @@ these MUST_FIX findings" text) went straight into argv and left no trace anywher
 exited. `log_path` only ever captures the CLI's own system/assistant/user stream events -- never the
 command line it was invoked with -- so that prompt was genuinely unrecoverable after the fact.
 
-**The fix.** `prompt_file.write_text(prompt, ...)` now runs unconditionally in `_prompt_for_argv()`,
-before the threshold check that still decides ONLY what argv itself carries (the prompt inline when
-short, a pointer at the file when long -- that split exists purely to avoid an OS argv-length limit,
-unrelated to logging). The `.prompt.txt` sidecar is now always there to read, whether or not argv
-also carried the prompt inline. Still scoped to `reads_paths = True` providers only -- `ocr` never
-calls this function at all (`run_role()`'s own `if provider.reads_paths` branch), so nothing changes
-for it.
+**The fix.** `prompt_path.write_text(prompt, ...)` now runs unconditionally in `_write_prompt_file()`,
+before the threshold check (in the separate `_prompt_for_argv()`) that decides ONLY what argv itself
+carries (the prompt inline when short, a pointer at the file when long -- that split exists purely to
+avoid an OS argv-length limit, unrelated to logging). The `.prompt.txt` sidecar is now always there to
+read, whether or not argv also carried the prompt inline. At the time this section was written, the
+write was still scoped to `reads_paths = True` providers only -- `ocr` never called it at all
+(`run_role()`'s own `if provider.reads_paths` branch also guarded the write, not just argv). **Superseded
+by §3.95: `ocr` is now written too; only the argv pointer stays conditional on `reads_paths`.**
 
 ## 3.66 Every role's output now comes from the dispatch log, never a role-written handoff file
 
@@ -7037,7 +7038,8 @@ number is the most recent; numbering the newest `.prev1` would mean renaming eve
 every rotation to no benefit, since nothing reads a generation by number. All three files of a dispatch
 rotate under ONE number, computed across the whole group: the prompt, the log it produced, and the answer
 extracted from it are read together, and per-file numbering would drift them out of step the first time the
-group is incomplete — `ocr` writes no prompt file — leaving `.prev2` of one file belonging to a different
+group is incomplete — a dispatch that times out, or whose log holds nothing `provider.extract_result()` can
+read, leaves a prompt and a log but no answer — leaving `.prev2` of one file belonging to a different
 dispatch than `.prev2` of another. The number goes in front of the LAST suffix (`x.log` -> `x.prev1.log`,
 `x.raw.txt` -> `x.raw.prev1.txt`) so editors, `less` syntax modes and `*.log` globs keep working.
 
@@ -7193,7 +7195,7 @@ single piece of work in it, was the one dispatch whose answer never reached disk
 `dispatch_unit_cycle0()` now calls `pr_cycle.run_role(role="backend", ..., phase="main", cycle=0,
 plan_name=..., stage_name=..., repo_workdir=workdir)` — the same call shape `gh_pr.generate_pr_summary()`
 already makes for its own single, label-less dispatch. The bespoke prompt-file write is gone: `run_role()`
-passes `prompt_path` down to `agent.dispatch.run_role()`, whose `_prompt_for_argv()` already writes it
+passes `prompt_path` down to `agent.dispatch.run_role()`, whose `_write_prompt_file()` already writes it
 unconditionally. The manual `resolve_unit_session()` call and the manual `dev_limits` resolution are gone
 too — both are things `run_role()` already does internally once `plan_name`/`stage_name`/`repo_workdir` are
 given, and duplicating them here was the second copy of "how does a dev dispatch resolve its session and
@@ -7229,3 +7231,23 @@ the `except` and leaving the unit's own first dispatch with no row at all on a h
 Cycle-0's answer file (`main-c0-dev-out_<model>.txt`) is documented in `docs/INSTALL.md`'s
 auto-generated-artifact table alongside its prompt and log — an operator reading that table is the reason
 the file is worth writing at all.
+
+## 3.95 The prompt file is written for `ocr` too
+
+§3.65 scoped `agent.dispatch`'s prompt-file write to `reads_paths = True` providers — `run_role()`'s own
+`if provider.reads_paths` branch guarded both the write and the argv decision together, so `ocr`
+(`reads_paths = False`) never got a `.prompt.txt` at all. `ocr` cannot open a path the driver names, so it
+is given its prompt inline in argv and — until this section — no prompt file on disk either. That left
+exactly one provider in the state §3.65's own incident describes: a dispatch whose actual prompt was
+unrecoverable once its process exited, `log_path` capturing only the CLI's stream events, never the
+command line.
+
+**The two decisions are independent.** The file exists for a human reading the run afterwards; the argv
+pointer exists for the agent, to read a prompt too large for one argv entry. `_write_prompt_file()` now
+writes `prompt_path` unconditionally, for every provider, before `run_role()` ever asks `provider.
+reads_paths`. `_prompt_for_argv()` still asks that question, but only to decide what argv itself carries —
+never whether the file gets written. The pointer stays conditional: handing `ocr` a filename it cannot
+open would silently collapse the whole assignment into a path a diff scanner has no way to follow, the
+same dead end `--background-file` hit in `1b08b61`, reached from a different direction. `ocr`'s argv
+therefore still carries the whole prompt inline, at any length — the pointer offload never fires for it,
+long prompt or short.

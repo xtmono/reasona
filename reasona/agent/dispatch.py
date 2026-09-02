@@ -409,27 +409,37 @@ class DispatchResult:
         return self.returncode == 0
 
 
-def _prompt_for_argv(prompt: str, prompt_path: Path) -> str:
-    """`prompt` unchanged in argv when short; otherwise replaced by a short
-    pointer at `prompt_path`, so a large fix-cycle prompt (a long MUST_FIX
-    findings list) never has to fit in one argv entry.
+def _write_prompt_file(prompt: str, prompt_path: Path) -> None:
+    """Write `prompt` to `prompt_path` UNCONDITIONALLY -- every provider,
+    `ocr` included, regardless of what `_prompt_for_argv()` below decides
+    to put in argv.
 
-    `prompt_path` is written UNCONDITIONALLY, regardless of which branch
-    below fires -- a real incident: a short follow-up prompt (a `--resume`
-    fix-cycle's own "keep fixing these MUST_FIX findings" text, well under
-    the threshold) reached argv directly and left no trace on disk once
-    the dispatch's process exited; `log_path` only ever captures the CLI's
-    own system/assistant/user stream events, never the command line it was
-    invoked with. Debugging that dispatch after the fact had no way to
-    recover what was actually asked. Writing the file every time costs one
-    small write per dispatch and means `prompt_path` is always there to
-    read, whether or not argv also carried the prompt inline.
+    Real incident: a short follow-up prompt (a `--resume` fix-cycle's own
+    "keep fixing these MUST_FIX findings" text, well under
+    `PROMPT_ARGV_THRESHOLD`) reached argv directly and left no trace on
+    disk once the dispatch's process exited; `log_path` only ever captures
+    the CLI's own system/assistant/user stream events, never the command
+    line it was invoked with. Debugging that dispatch after the fact had
+    no way to recover what was actually asked. Writing the file every time
+    costs one small write per dispatch and means `prompt_path` is always
+    there to read, whether or not argv also carried the prompt inline.
 
     `prompt_path` is the caller's own, not derived from `log_path` here --
     `run_role()`'s own docstring covers why a second, independent
     derivation of a dispatch's own file names is exactly the drift this
     project's naming scheme (`reasona.run_artifacts.build_group()`)
     exists to remove.
+    """
+    prompt_path.write_text(prompt, encoding="utf-8")
+
+
+def _prompt_for_argv(prompt: str, prompt_path: Path) -> str:
+    """`prompt` unchanged in argv when short; otherwise replaced by a short
+    pointer at `prompt_path`, so a large fix-cycle prompt (a long MUST_FIX
+    findings list) never has to fit in one argv entry.
+
+    Decides argv content only -- `prompt_path` is assumed already written
+    by `_write_prompt_file()` above.
 
     Only ever called for a provider with `reads_paths = True`. The pointer
     is worthless to one without it (`ocr`): a review prompt clears this
@@ -438,7 +448,6 @@ def _prompt_for_argv(prompt: str, prompt_path: Path) -> str:
     `--background-file` hit in `1b08b61`, reached from a different
     direction.
     """
-    prompt_path.write_text(prompt, encoding="utf-8")
     if len(prompt) <= PROMPT_ARGV_THRESHOLD:
         return prompt
     return f"Your full assignment is written to {prompt_path}. Read that file and follow it exactly."
@@ -621,11 +630,14 @@ def run_role(
     (the default) reaches the provider exactly as it did before this
     project had sessions at all: no session flag in argv.
 
-    `prompt_path` is where the prompt is written for a provider with
-    `reads_paths = True` (see `_prompt_for_argv()`) -- every caller sources
-    it from the same `reasona.run_artifacts.build_group()` call that
-    already named `log_path`, so the two never drift apart the way a
-    second, independent derivation could.
+    `prompt_path` is where the prompt is written -- unconditionally, for
+    every provider (see `_write_prompt_file()`); `_prompt_for_argv()`
+    separately decides whether argv itself carries the prompt inline or a
+    pointer at this same file, and only for a provider with
+    `reads_paths = True`. Every caller sources `prompt_path` from the same
+    `reasona.run_artifacts.build_group()` call that already named
+    `log_path`, so the two never drift apart the way a second, independent
+    derivation could.
 
     `run_process_fn`, when given, replaces `reasona.agent.runner.run` --
     tests use this the same way `pr_cycle`/`gh_pr` already accept a
@@ -647,6 +659,7 @@ def run_role(
     prompt_path = Path(prompt_path)
 
     effective_timeout = timeout if timeout is not None else role_dispatch_timeout(role, limits)
+    _write_prompt_file(prompt, prompt_path)
     argv_prompt = _prompt_for_argv(prompt, prompt_path) if provider.reads_paths else prompt
     cmd = provider.build_command(
         prompt=argv_prompt,

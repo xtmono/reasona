@@ -2039,7 +2039,7 @@ def test_dispatch_unit_cycle0_writes_all_three_artifacts_with_the_logs_own_answe
     plan = _cycle0_plan()
 
     def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
-        # Mirrors `agent.dispatch.run_role()`'s own `_prompt_for_argv()`,
+        # Mirrors `agent.dispatch.run_role()`'s own `_write_prompt_file()`,
         # which writes `prompt_path` unconditionally -- the mock replaces
         # the whole function, so that write has to happen here instead.
         prompt_path.write_text(prompt, encoding="utf-8")

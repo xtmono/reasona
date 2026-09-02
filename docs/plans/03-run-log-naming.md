@@ -102,12 +102,17 @@ pr_units:
     files:
       - reasona/agent/dispatch.py
       - reasona/pr_cycle.py
+      - reasona/run_artifacts.py
       - tests/agent/test_dispatch.py
       - tests/test_pr_cycle.py
+      - tests/test_orchestrate.py
+      - tests/test_run_artifacts.py
       - docs/ARCHITECTURE.md
+      - docs/INSTALL.md
+      - docs/plans/03-run-log-naming.md
     acceptance:
       - id: AC-4-1
-        cmd: "uv run pytest -q tests/agent/test_dispatch.py tests/test_pr_cycle.py"
+        cmd: "uv run pytest -q tests/agent/test_dispatch.py tests/test_pr_cycle.py tests/test_orchestrate.py tests/test_run_artifacts.py"
         expect: exit0
   - index: 5
     title: "Key a session by the phase that owns its conversation"
@@ -142,9 +147,9 @@ already knows the pipeline: `backend-c1`, `backend-escalated-c2`, `final-audit-r
 `backend-final-r1-c1`, `ocr_reviewer-c3`, `pr_body-c1`, `cycle0`.
 
 This plan replaces them with names that say which phase, which cycle, which role, which artifact and
-which model produced the file, and closes three gaps the current scheme leaves: cycle 0 writes no
-answer file, `ocr` writes no prompt file, and every store-backed phase's fix dispatches share one
-conversation.
+which model produced the file, and closes three gaps the original scheme left: cycle 0 wrote no
+answer file (closed by PR 3), `ocr` wrote no prompt file (closed by PR 4), and every store-backed
+phase's fix dispatches share one conversation (open until PR 5).
 
 ## The target scheme
 

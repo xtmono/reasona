@@ -281,8 +281,10 @@ def _next_generation(paths: tuple[Path, ...]) -> int:
     The three files of a dispatch -- the prompt, the log it produced, the
     answer extracted from it -- are read together. Numbering each
     independently would let them drift apart the first time the group is
-    incomplete (an `ocr` role writes no prompt file), and `.prev2` of one
-    would stop belonging to the same dispatch as `.prev2` of another.
+    incomplete (a dispatch that times out, or whose log holds nothing
+    `provider.extract_result()` can read, leaves a prompt and a log but no
+    answer), and `.prev2` of one would stop belonging to the same dispatch
+    as `.prev2` of another.
     """
     highest = 0
     for path in paths:

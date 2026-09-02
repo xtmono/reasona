@@ -57,14 +57,16 @@ def test_one_group_shares_one_generation_number(tmp_path):
     log = tmp_path / "backend-c1.log"
     raw = tmp_path / "backend-c1.raw.txt"
 
-    # First dispatch left no prompt (an `ocr` role writes none today).
-    run_artifacts.rotate(*(_write(p, "run-1") for p in (log, raw)))
+    # The first dispatch's answer was never extracted -- a timeout, or a log
+    # holding nothing `provider.extract_result()` can read, leaves a prompt
+    # and a log but no answer.
+    run_artifacts.rotate(*(_write(p, "run-1") for p in (prompt, log)))
     # The second wrote all three.
     run_artifacts.rotate(*(_write(p, "run-2") for p in (prompt, log, raw)))
 
+    assert (tmp_path / "backend-c1.prompt.prev1.txt").read_text() == "run-1"
     assert (tmp_path / "backend-c1.prev1.log").read_text() == "run-1"
-    assert (tmp_path / "backend-c1.raw.prev1.txt").read_text() == "run-1"
-    assert not (tmp_path / "backend-c1.prompt.prev1.txt").exists()
+    assert not (tmp_path / "backend-c1.raw.prev1.txt").exists()
 
     for rotated in ("backend-c1.prompt.prev2.txt", "backend-c1.prev2.log", "backend-c1.raw.prev2.txt"):
         assert (tmp_path / rotated).read_text() == "run-2", rotated

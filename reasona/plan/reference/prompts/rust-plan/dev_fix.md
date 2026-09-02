@@ -5,6 +5,10 @@ Touch ONLY $plan_file. Do not edit repo code, do not stage/commit, do not run gi
 
 $plan_format_block
 
+Output format note: you will end this pass with a `=== plan-ralf-dev RESULT ===` block carrying
+RESULT/CHANGES/CONFLICT/ESCALATED/SCOPE/NON_BLOCKING_CLOSED — exact shape repeated in full at the
+end of this prompt.
+
 Address ALL of these BLOCKING findings — resolve each, do not lose scope:
 $findings_block
 

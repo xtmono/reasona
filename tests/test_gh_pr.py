@@ -314,6 +314,17 @@ def test_parse_pr_summary_valid_without_a_title():
     assert "title" not in summary
 
 
+def test_pr_summary_prompt_states_the_section_shape_before_the_plan_section_too():
+    """§3.76: the TITLE/CHANGES/WHY/TEST shape used to be stated only after
+    the plan's `## PR <n>:` section text -- stated again up front now, same
+    convention as every other content-then-format prompt in this project."""
+    prompt = gh_pr._pr_summary_prompt(unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}))
+    front_idx = prompt.index("Before you start")
+    section_idx = prompt.index(UNIT.section.strip())
+    back_idx = prompt.index("Write exactly four labeled sections")
+    assert front_idx < section_idx < back_idx
+
+
 def test_generate_pr_summary_returns_none_on_dispatch_error(tmp_path):
     from reasona.finding_adapter import ReviewResult, RoleStatus
     from reasona.model_config import ResolvedModel

@@ -4,6 +4,9 @@ WHOLE draft plan IN PLACE at:
 Repo root (read sibling code/docs for accurate files/symbols/deps): $repo_root
 Touch ONLY $plan_file. Do not edit repo code, do not stage/commit, do not run git.
 
+Output format note: you will end this pass with a `=== plan-ralf-dev RESULT ===` block carrying
+RESULT/CHANGES/CONFLICT/ESCALATED — exact shape repeated in full at the end of this prompt.
+
 $plan_format_block
 
 Two goals, worked together in one pass over the WHOLE plan:

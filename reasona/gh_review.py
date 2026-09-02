@@ -428,6 +428,19 @@ _FIXED_BULLETS_INSTRUCTION = (
     "backlog for a later cycle to pick up."
 )
 
+# Prepended ahead of the same combined prompt `_FIXED_BULLETS_INSTRUCTION`
+# closes -- stating the FIXED:/DEFERRED: shape again before the findings, not
+# only after, on the same evidence `role_prompt.fix_task()`'s own front
+# notice acts on (§3.76: six consecutive `not fixed:` lines on a real
+# dispatch, all missing their required shape, on a prompt that stated the
+# shape only once, at the very end).
+_FIXED_BULLETS_FRONT_NOTICE = (
+    "Before anything else: after making the fix(es) below, you will end your output with one "
+    "`FIXED: <what you changed and why, one line>` line per distinct fix, and one `DEFERRED: "
+    "<item, one line>` line per non-blocking item you saw but did not close this cycle -- exact "
+    "wording repeated at the end."
+)
+
 
 def _parse_fixed_bullets(text: str) -> list[str]:
     """Extract `FIXED:` lines the fixing dispatch wrote per
@@ -944,11 +957,20 @@ def run_gh_review(
             if deferred_notes and cycle + 1 < max_cycles and remaining > floor:
                 cycle += 1
                 prompt = (
+                    # Leading sentence kept byte-exact -- `ship_plan.py`'s
+                    # `_BACKLOG_ONLY_PROMPT_PREFIX` string-matches this
+                    # exact prefix (`prompt.startswith(...)`) to tell a
+                    # backlog-only cycle apart from an actionable one; the
+                    # front notice below has to come AFTER it, never before.
                     "Every gating signal on this PR (CI, compliance, "
-                    "bugbot) has already passed. The following non-blocking "
-                    "items are also still open from an earlier cycle -- "
-                    "close what fits at the same low risk:\n\n"
-                    + "\n".join(f"- {n}" for n in deferred_notes)
+                    "bugbot) has already passed. "
+                    + (
+                        _FIXED_BULLETS_FRONT_NOTICE + "\n\n"
+                        "The following non-blocking items are also still open "
+                        "from an earlier cycle -- close what fits at the same "
+                        "low risk:\n\n"
+                        + "\n".join(f"- {n}" for n in deferred_notes)
+                    )
                 )
                 console.report(pr_title, f"gh-review cycle {cycle}: dispatching backlog cleanup fix")
                 dispatch_started_at = time.monotonic()
@@ -1036,7 +1058,7 @@ def run_gh_review(
             )
 
         cycle += 1
-        prompts = []
+        prompts = [_FIXED_BULLETS_FRONT_NOTICE]
         if deferred_notes:
             prompts.append(
                 "The following non-blocking items are also still open from "

@@ -1585,6 +1585,17 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     assert (work / "a.txt").read_text() == "resolved\n"
 
 
+def test_conflict_fix_prompt_states_the_conflict_kind_shape_before_the_file_list_too():
+    """§3.76: the `CONFLICT_KIND:` shape used to be stated only after the
+    conflicted-file list -- stated again up front now, same convention as
+    every other findings-then-format prompt in this project."""
+    prompt = final_phase._build_conflict_fix_prompt("origin/main", ["a.txt", "b.txt"])
+    front_idx = prompt.index("Before you start")
+    listed_idx = prompt.index("a.txt")
+    back_idx = prompt.index("When you are completely done")
+    assert front_idx < listed_idx < back_idx
+
+
 def test_sync_cycle_logs_its_conflict_fix_to_cycles_log_when_given_a_stage_name(tmp_path):
     """The pre-existing gap this closes: `_run_dev_fix()`'s own dispatches
     inside `run_final_audit()`/`run_ship_cycle()` were already recorded to

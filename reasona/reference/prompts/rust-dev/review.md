@@ -2,6 +2,9 @@ You are reviewing the PR unit named in [Current PR unit]/[Worktree] at the
 end of this prompt -- read ALL files from that worktree only; do NOT read
 the main repo.
 
+Output format note: report findings as MUST_FIX/ADVISORY items, closing with a VERDICT line --
+exact shape repeated in full at the end of this prompt.
+
 Evaluate PR unit completion:
 1) project rules (AGENTS.md / agent-guide.md, or this project's equivalent
    contributor conventions doc)

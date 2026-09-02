@@ -177,10 +177,12 @@ def test_fix_prompt_advisory_section_comes_after_the_must_fix_accounting_demand(
     """The accounting demand ("write ONE line per finding ABOVE") must stay
     scoped to the MUST_FIX findings block -- the ADVISORY block has to be
     printed AFTER it, never interleaved, or "above" becomes ambiguous
-    about whether it also covers the optional ADVISORY items."""
+    about whether it also covers the optional ADVISORY items. The front
+    notice may also name ADVISORY (it says the block exists further down),
+    so this checks the ADVISORY BLOCK itself, not the word's first mention."""
     advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.MEDIUM, note="n")]
     prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()], advisory=advisory)
-    assert prompt.index("per finding above") < prompt.index("ADVISORY")
+    assert prompt.index("per finding above") < prompt.index("reviewers also raised these ADVISORY")
 
 
 def test_fix_prompt_with_only_advisory_and_no_must_fix_still_renders_it():
@@ -323,6 +325,29 @@ def test_fix_prompt_addendum_appends_when_given():
     )
     assert "Extra rule." not in without
     assert "Extra rule." in with_addendum
+
+
+def test_fix_prompt_states_the_account_shape_before_the_findings_too():
+    """The format instruction used to sit only after the findings list --
+    measured to correlate with dev dropping it on long finding lists
+    (target-repo plan 52 PR-9: 6/6 `not fixed:` lines missing
+    `-- <why>`). Stating it again up front, before the list, is the fix."""
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    front_idx = prompt.index("Before you start")
+    findings_idx = prompt.index(_finding().path)
+    back_idx = prompt.index("Before you finish")
+    assert front_idx < findings_idx < back_idx
+
+
+def test_fix_prompt_front_notice_mentions_advisory_only_when_present():
+    without = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    front_without = without[: without.index("Before you finish")]
+    assert "ADVISORY" not in front_without
+
+    advisory = [_finding(disposition=Disposition.ADVISORY, severity=Severity.LOW, note="n")]
+    with_advisory = role_prompt.fix_task(pr_title="t", findings=[_finding()], advisory=advisory)
+    front_with = with_advisory[: with_advisory.index("Before you finish")]
+    assert "ADVISORY" in front_with
 
 
 def test_the_account_is_asked_for_as_a_block_not_a_sentence():

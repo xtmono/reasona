@@ -3,6 +3,9 @@ You are an INDEPENDENT plan reviewer. Review the DRAFT development plan at:
 Repo root (for verifying files/symbols the plan names actually exist and are correctly scoped): $repo_root
 Read-only: do NOT edit the plan or any repo file — you only report findings.
 
+Output format note: you will end this review with a `=== plan-ralf-review RESULT ===` block
+carrying VERDICT/BLOCKING/NON_BLOCKING — exact shape repeated in full at the end of this prompt.
+
 $plan_format_block
 
 Evaluate, and mark each issue BLOCKING or NON_BLOCKING:

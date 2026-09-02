@@ -1,3 +1,5 @@
+import pytest
+
 from reasona.plan import prompt_profile
 
 
@@ -59,3 +61,24 @@ def test_a_hyphenated_profile_name_resolves_via_the_packaged_default_too(tmp_pat
 def test_every_declared_role_resolves_to_something(tmp_path):
     for role in prompt_profile.ROLES:
         assert prompt_profile.resolve(role, workdir=tmp_path)
+
+
+_RESULT_BACK_ANCHOR = {
+    "review": "=== plan-ralf-review RESULT ===",
+    "consolidate": "=== plan-ralf-dev RESULT ===",
+    "dev_fix": "=== plan-ralf-dev RESULT ===",
+    "final_review": "=== plan-ralf-review RESULT ===",
+}
+
+
+@pytest.mark.parametrize("role", list(_RESULT_BACK_ANCHOR))
+def test_every_result_producing_role_states_the_output_shape_up_front_too(tmp_path, role):
+    """§3.76: the `=== plan-ralf-... RESULT ===` shape used to be stated only
+    at the very end of each of these prompts -- `dev_fix` worst of all, with
+    over 60 lines of standing rules between its findings and the format.
+    Stated again near the top now, same convention as run-plan's own
+    prompts."""
+    text = prompt_profile.resolve(role, workdir=tmp_path)
+    front_idx = text.index("Output format note")
+    back_idx = text.index(_RESULT_BACK_ANCHOR[role])
+    assert front_idx < back_idx

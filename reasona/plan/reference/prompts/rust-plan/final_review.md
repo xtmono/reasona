@@ -3,6 +3,9 @@ You are the FINAL holistic reviewer. Every incremental reviewer has PASSed the p
 Read-only. Your job is the last-line audit: find anything OMITTED or MIS-AUTHORED that per-cycle review
 missed.
 
+Output format note: you will end this review with a `=== plan-ralf-review RESULT ===` block
+carrying VERDICT/BLOCKING/NON_BLOCKING — exact shape repeated in full at the end of this prompt.
+
 $plan_format_block
 
 Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:

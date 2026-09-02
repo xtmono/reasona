@@ -2,6 +2,9 @@ You are RE-CHECKING a fix on the PR unit named in [Current PR unit]/
 [Worktree] at the end of this prompt -- read ALL files from that worktree
 only; do NOT read the main repo.
 
+Output format note: report findings as MUST_FIX/ADVISORY items, closing with a VERDICT line --
+exact shape repeated in full at the end of this prompt.
+
 This is a BOUNDED recheck, not a fresh review. The fix that just landed
 touched only files that were already named in the findings being confirmed,
 so a new omission hunt is out of scope here and would only re-litigate

@@ -240,6 +240,9 @@ def _build_conflict_fix_prompt(base: str, conflicted_files: list[str]) -> str:
             "not contradict, then stage the resolved files and run "
             "`git commit --no-edit` to conclude the merge. Do not touch any "
             "file not listed here.",
+            "Before you start: when done, you will end your output with `CONFLICT_KIND: "
+            "mechanical` or `CONFLICT_KIND: substantive` on its own final line -- exact rule "
+            "repeated after the file list below.",
             "",
             listed,
             "",

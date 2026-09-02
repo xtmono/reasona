@@ -505,6 +505,19 @@ def test_run_gh_review_terminal_with_backlog_dispatches_a_backlog_only_cycle(tmp
     assert result.deferred_notes == []
     assert len(result.fix_commits) == 2
 
+    # §3.76: the FIXED:/DEFERRED: shape is now stated once before the
+    # content (findings/backlog) and once after, on both the actionable
+    # cycle (prompts_seen[0]) and the backlog-only cycle (prompts_seen[1]) --
+    # the latter's front notice must still land AFTER
+    # `ship_plan._BACKLOG_ONLY_PROMPT_PREFIX`'s own leading sentence, never
+    # before it, or `ship_plan.py`'s `prompt.startswith(...)` classification
+    # breaks.
+    for prompt in prompts_seen:
+        front_idx = prompt.index("Before anything else")
+        back_idx = prompt.index("After making the fix(es) above")
+        assert front_idx < back_idx
+    assert prompts_seen[1].index("already passed") < prompts_seen[1].index("Before anything else")
+
 
 def test_run_gh_review_terminal_with_backlog_and_budget_exhausted_passes_with_deferred_notes(tmp_path, monkeypatch):
     """Budget exhaustion never turns a passing run into a failing one over

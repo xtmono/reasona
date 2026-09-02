@@ -319,12 +319,23 @@ def fix_task(
         if broaden_sweep
         else "every file this PR has already touched (git diff --name-only origin/main...HEAD)"
     )
+    account_notice = (
+        "Before you start: you will end this pass with one `- fixed: <path>` / "
+        "`- not fixed: <path> -- <why>` line per MUST_FIX finding below -- exact shape repeated "
+        "after the list."
+    )
+    if advisory:
+        account_notice += (
+            " The ADVISORY items further down get the same per-item account, minus the reason "
+            "on a `not fixed:` line."
+        )
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
         "this same pass -- every one, not just the most severe. Do not invent new issues unrelated "
         f"to these contracts, but for each finding's contract also sweep {sweep_scope} for sibling "
         "occurrences of the same pattern and fix them in this same pass — a finding that appears in "
         "two places with the same contract should not require two cycles.",
+        account_notice,
         # Only relevant once the search itself is repo-wide: the narrow,
         # touched-files sweep already bounds what dev can reach, but a
         # repo-wide search surfaces plenty that is NOT a sibling occurrence

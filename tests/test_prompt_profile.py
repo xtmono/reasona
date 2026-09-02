@@ -1,3 +1,5 @@
+import pytest
+
 from reasona.prompt_profile import available_profiles, resolve_profile_name, resolve_prompt
 
 
@@ -43,6 +45,20 @@ def test_this_repos_own_committed_profile_is_readable(tmp_path, rust_dev_prompts
     assert text is not None
     assert "MUST_FIX:" in text
     assert "VERDICT: PASS or VERDICT: FAIL" in text
+
+
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ["review", "compliance", "bugbot", "recheck", "final_audit"])
+def test_every_reviewer_shaped_prompt_states_the_output_shape_up_front_too(profile, role):
+    """The MUST_FIX/ADVISORY/VERDICT shape used to be stated only at the very
+    end of these prompts. Stated again near the top -- before the role's own
+    task instructions -- so the shape is not the only thing the model has
+    read least recently by the time it writes its answer."""
+    text = resolve_prompt(role, profile=profile)
+    assert text is not None
+    front_idx = text.index("Output format note")
+    back_idx = text.index("MUST_FIX:")
+    assert front_idx < back_idx
 
 
 def test_project_local_beats_global(tmp_path, monkeypatch):

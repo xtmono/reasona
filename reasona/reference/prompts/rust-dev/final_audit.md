@@ -3,6 +3,9 @@ You are performing a FRESH whole-PR audit of the worktree named in
 only; do NOT read the main repo. You have NOT seen any prior review/scan
 finding on this PR; do not assume anything already got caught.
 
+Output format note: report findings as MUST_FIX/ADVISORY items, closing with a VERDICT line --
+exact shape repeated in full at the end of this prompt.
+
 Audit the complete diff (`git diff origin/main...HEAD`) for: completeness,
 cross-file correctness, regression, backward compatibility, security,
 concurrency/transaction behavior, error handling, important missing

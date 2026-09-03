@@ -6,6 +6,6 @@ __pycache__/
 uv.lock
 
 .reasona/*
-!.reasona/reasona.yaml
+!.reasona/reasona.yaml.example
 
 .worktrees/

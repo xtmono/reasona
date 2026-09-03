@@ -5593,6 +5593,15 @@ not anticipate -- hits the identical failure the moment that file changes mid-ru
 what this repository names its own copy. `sync_main()` discarding its own synced config before every
 unit-worktree merge closes the failure at its actual source instead of at one instance of it.
 
+**This repository was renamed to `reasona.yaml.example` later anyway** (`0.1.66`), once
+`worktree.py`'s own docstring confirmed no live call site ever reads config relative to
+`workdir=<worktree>` -- the copy-into-worktree mechanism this section's incident depended on was
+removed at the root, not merely worked around, so the rename carries no risk of reopening it. The
+motivation that time was unrelated to this incident: separating a tracked template from a
+gitignored, per-repo config so a target repository's own tuned values (model choices, caps) never
+collide with this repository's example when both are cloned side by side -- the same shape project-e
+(`target-repo`) already used for its own untracked `.reasona/reasona.yaml`.
+
 ## 3.57 `ship-plan` -- why `run_gh_pr()` is not reused whole, the branch-rename hazard, and the terminal branch rule
 
 **Why this is a new driver, not `gh_pr.run_gh_pr()` called with a different unit.**

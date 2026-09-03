@@ -27,7 +27,7 @@ the two were merged.
 ```bash
 uv pip install -e .                                # this repo
 mkdir -p ~/.reasona
-cp    .reasona/reasona.yaml ~/.reasona/
+cp    .reasona/reasona.yaml.example ~/.reasona/reasona.yaml
 ```
 Prompts need no copying step -- `rust-dev`/`python-dev` ship packaged with
 the install; see *Prompt profiles* below for how to override one.
@@ -123,7 +123,7 @@ uv run --extra test pytest tests/
 ```
 docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its earlier-architecture history
 docs/INSTALL.md             setup, configuration, running
-.reasona/reasona.yaml        this repo's own model_config layer, under `dev-models:`
+.reasona/reasona.yaml.example  tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
 reasona/reference/prompts/python-dev/  packaged default prompt profile (also rust-dev)
 reasona/
   agent/                     self-implemented agent dispatch

@@ -124,7 +124,7 @@ uv run --extra test pytest tests/
 docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its earlier-architecture history
 docs/INSTALL.md             setup, configuration, running
 .reasona/reasona.yaml        this repo's own model_config layer, under `dev-models:`
-reasona/reference/prompts/rust-dev/  packaged default prompt profile (also python-dev)
+reasona/reference/prompts/python-dev/  packaged default prompt profile (also rust-dev)
 reasona/
   agent/                     self-implemented agent dispatch
     runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
@@ -293,7 +293,7 @@ dev-profile-map:
 ```
 
 Resolution order: unit's own `profile:` > `dev-profile-map:` glob match >
-`dev-profile:` > `"rust-dev"`. A unit whose files match two profiles is
+`dev-profile:` > `"python-dev"`. A unit whose files match two profiles is
 refused at compile time — split it or set `profile:` explicitly.
 
 ## Local CI gate (opt-in)
@@ -656,3 +656,7 @@ branch, the issue and the PR it already created). See
 reuse `gh_pr.run_gh_pr()` whole and what it deliberately leaves for a human
 (review/scan cycles, acceptance criteria -- `make-plan` and a person already
 own those).
+
+## License
+
+BSD 3-Clause. See `LICENSE`.

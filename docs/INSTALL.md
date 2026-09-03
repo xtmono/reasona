@@ -291,10 +291,10 @@ the plan document itself changed, not for an ordinary retry.
 
 ### 2.2 `prompts/<profile>/*.md` — role prompts
 
-No prompt is bundled in the package — missing at both layers means
-`resolve_prompt` returns `None` and the cycle aborts. The `rust-dev`
-profile needs 5 files: `review.md`, `recheck.md`, `bugbot.md`,
-`compliance.md`, `final_audit.md`.
+`python-dev` (the default) and `rust-dev` ship packaged; any other name
+missing from all three layers means `resolve_prompt` returns `None` and
+the cycle aborts. A profile needs 5 files: `review.md`, `recheck.md`,
+`bugbot.md`, `compliance.md`, `final_audit.md`.
 
 ```bash
 reasona prompts --workdir <repo>   # which profiles/roles resolve

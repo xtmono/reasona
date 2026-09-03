@@ -1,7 +1,9 @@
 [project]
 name = "reasona"
-version = "0.1.64"
+version = "0.1.65"
 description = "Deterministic plan-to-PR pipeline. Self-implemented agent dispatch + the reasona finding contract."
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "pyyaml>=6.0",

@@ -7482,3 +7482,22 @@ business knowing a CLI exists. `resolve_option()` falls back to `option_pin()` w
 `test_the_policy_is_read_fresh_on_every_poll_not_once_at_startup` replaces the test that pinned the old
 chain. It asserts the parameter is ABSENT from all seven signatures — the chain cannot rot back into
 existence — and that both entry points still set the pin.
+
+## 3.101 The default prompt profile is the language this tool is written in
+
+`prompt_profile.DEFAULT_PROFILE` was `rust-dev` for the reason every early default here was what it
+was: reasona's first target repository was a Rust monorepo, and the profile that existed was the one
+that got picked. Two profiles ship now, `rust-dev` and `python-dev`, identical in structure and
+differing only in the language their rulebooks assume. Neither is more correct in the abstract, so
+the tie goes to the language of the repository an operator is most likely to point this at first —
+reasona itself.
+
+The constant is the only place the name lives. `resolve_profile_name()` and `resolve_unit_profile()`
+both end at it, so the five-layer chain above it is untouched: a flag, `REASONA_DEV_PROFILE`, the
+project `dev-profile:`, the global one, and only then this. A Rust repository states
+`dev-profile: rust-dev` and is where it was.
+
+Both tests that named the old value now name the new one, spelled out as a literal rather than
+compared against `DEFAULT_PROFILE` — reading the constant back would assert nothing, and the constant
+is exactly what is being pinned. `plan/prompt_profile.py` keeps `rust-plan`: it is the only plan
+profile that ships, so changing it would name a directory that does not exist.

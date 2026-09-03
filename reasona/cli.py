@@ -703,7 +703,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
 _ENV_VAR_EPILOG = """\
 Environment variables (model override, by command):
 
-  run-plan / compile-plan (REASONA_DEV_*_MODEL):
+  run-plan / ship-plan (REASONA_DEV_*_MODEL -- ship-plan reads `dev` only):
     REASONA_DEV_DEV_MODEL             REASONA_DEV_COMPLIANCE_MODEL
     REASONA_DEV_REVIEW_MODEL          REASONA_DEV_FINAL_AUDIT_MODEL
     REASONA_DEV_RECHECK_MODEL         REASONA_DEV_DEV_ESCALATION_MODEL

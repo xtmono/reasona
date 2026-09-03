@@ -51,7 +51,7 @@ it costs nothing new):
     pr_unit's own `profile:`     explicit, wins outright
     dev-profile-map: glob match  declared once per repo
     dev-profile:                 repo-wide default
-    "rust-dev"                   built-in default name
+    "python-dev"                 built-in default name
 
     # <repo>/.reasona/reasona.yaml
     dev-profile: rust-dev
@@ -77,7 +77,11 @@ import os
 from importlib import resources
 from pathlib import Path
 
-DEFAULT_PROFILE = "rust-dev"
+#: `python-dev` rather than `rust-dev`: both ship, and neither is more
+#: correct in the abstract, so the tie goes to the language this tool is
+#: written in -- a repo that runs reasona on reasona gets a working
+#: profile without stating one. A Rust repo says `dev-profile: rust-dev`.
+DEFAULT_PROFILE = "python-dev"
 
 
 class ProfileConflict(ValueError):
@@ -219,7 +223,7 @@ def resolve_profile_name(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
 ) -> str:
-    """flag > REASONA_DEV_PROFILE env var > project `dev-profile:` > global > "rust-dev".
+    """flag > REASONA_DEV_PROFILE env var > project `dev-profile:` > global > "python-dev".
 
     `project_cfg`/`global_cfg` are the same loaded `reasona.yaml` dicts
     `reasona.model_config.resolve()` takes -- callers that already

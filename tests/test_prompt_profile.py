@@ -5,7 +5,9 @@ from reasona.prompt_profile import available_profiles, resolve_profile_name, res
 
 
 def test_default_profile_when_nothing_set():
-    assert resolve_profile_name(env={}) == "rust-dev"
+    """Spelled out rather than compared against `DEFAULT_PROFILE`: the
+    constant is what this pins, so reading it back would assert nothing."""
+    assert resolve_profile_name(env={}) == "python-dev"
 
 
 def test_project_cfg_beats_global_cfg():

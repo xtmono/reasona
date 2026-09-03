@@ -51,7 +51,7 @@ def test_no_match_at_all_falls_back_to_the_repo_default():
 
 
 def test_no_files_declared_falls_back():
-    assert resolve_unit_profile(files=[], unit_index="1", project_cfg=_CFG) == "rust-dev"
+    assert resolve_unit_profile(files=[], unit_index="1", project_cfg=_CFG) == "python-dev"
 
 
 def test_project_map_beats_global_map_wholesale():

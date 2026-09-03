@@ -26,7 +26,7 @@ parses either shape identically to a flag or env var):
       dev: claude:sonnet:high
       review: claude:opus:high
       recheck: claude:sonnet:high
-      bugbot: kilo:deepseek-v4-pro:high
+      bugbot: claude:opus:high
       compliance: claude:sonnet:high
       final_audit: claude:opus:high
       dev_escalation: claude:opus:high

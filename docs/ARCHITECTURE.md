@@ -241,7 +241,7 @@ plainly: "each row is self-contained ... there is no cross-role fallback anywher
 dev:            --dev            → REASONA_DEV_DEV_MODEL            → project cfg → global cfg → claude:sonnet:high
 review:         --review         → REASONA_DEV_REVIEW_MODEL         → project cfg → global cfg → claude:opus:high
 recheck:        --recheck        → REASONA_DEV_RECHECK_MODEL        → project cfg → global cfg → claude:sonnet:high
-bugbot:         --bugbot         → REASONA_DEV_BUGBOT_MODEL         → project cfg → global cfg → kilo:deepseek-v4-pro:high
+bugbot:         --bugbot         → REASONA_DEV_BUGBOT_MODEL         → project cfg → global cfg → claude:opus:high
 compliance:     --compliance     → REASONA_DEV_COMPLIANCE_MODEL     → project cfg → global cfg → claude:sonnet:high
 final audit:    --final-audit    → REASONA_DEV_FINAL_AUDIT_MODEL    → project cfg → global cfg → claude:opus:high
 dev_escalation: (no CLI flag)     → REASONA_DEV_DEV_ESCALATION_MODEL → project cfg → global cfg → claude:opus:high
@@ -7538,3 +7538,24 @@ at different work between merges, which is exactly the failure title agreement u
 everywhere else in this function. Files overlap is the independent signal this last-resort path needs
 in title's place. `workdir=None` (any caller not yet threading it) skips this pass entirely, so the
 one live `gh pr view` call it costs only happens on the rare path every other check already missed.
+
+## 3.103 `bugbot`'s hardcoded default named a provider this project never registered
+
+§3.5.0's "Actual rollout" account already found, once, that `bugbot`'s measured dev-ralf value is
+`claude:opus:high`, not `model_config.py`'s own hardcoded `("deepseek-v4-pro", "kilo", "high")` --
+and corrected `legacy.yaml`'s static `role_model_policy.bugbot.provider` to match. That fix
+targeted the wrong file: `legacy.yaml` was a generated artifact of a dependency this project has
+since removed outright (PR 9, `docs/plans/01-native-agent-provider.md`); `model_config._DEFAULTS`
+itself, the actual source `resolve()` reads a role's fallback from, kept the old value the whole
+time. `docs/INSTALL.md`'s own defaults table said as much in plain language: `bugbot |
+kilo:deepseek-v4-pro:high | kilo is not a registered provider -- set this explicitly` --
+`reasona/agent/providers/` never shipped a `kilo` module (only `claude`/`codex`/`cursor`/`agy`/
+`muse`/`ocr`/`omp`/`opencode` do), so a project that dispatched `bugbot` on nothing but this
+hardcoded default hit `UnknownProviderError` on the very first scan cycle, not a wrong-but-working
+model choice.
+
+`_DEFAULTS["bugbot"]` now reads `("opus", "claude", "high")`, matching every other caller of this
+value (`config_file.py`'s own docstring example, `docs/INSTALL.md`'s table, this section's own table
+above) and — coincidentally — the value `.reasona/reasona.yaml.example` already carried, which made
+that file's own "every value below is the default" header claim actually true for `bugbot` for the
+first time.

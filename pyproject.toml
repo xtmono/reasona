@@ -1,6 +1,6 @@
 [project]
 name = "reasona"
-version = "0.1.67"
+version = "0.1.68"
 description = "Deterministic plan-to-PR pipeline. Self-implemented agent dispatch + the reasona finding contract."
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]

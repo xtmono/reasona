@@ -68,7 +68,7 @@ def test_bugbot_does_not_consult_compliances_env_var():
     # SKILL.md: "no cross-role fallback anywhere in this table" -- a
     # COMPLIANCE_MODEL env var must never leak into bugbot's resolution.
     bugbot = resolve("bugbot", env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-strict"})
-    assert bugbot.model == "deepseek-v4-pro"  # bugbot's OWN default, untouched
+    assert bugbot.model == "opus"  # bugbot's OWN default, untouched
     assert bugbot.source == "default"
 
 
@@ -76,8 +76,8 @@ def test_bugbot_does_not_inherit_compliances_own_flag_either():
     compliance = resolve("compliance", flag="claude:whatever-compliance-flag-picked", env={})
     assert compliance.source == "flag"  # compliance itself resolved via its flag
     bugbot = resolve("bugbot", env={})  # no REASONA_DEV_COMPLIANCE_MODEL set
-    assert bugbot.model == "deepseek-v4-pro"  # bugbot's OWN default, not compliance's flag value
-    assert bugbot.adapter == "kilo"
+    assert bugbot.model == "opus"  # bugbot's OWN default, not compliance's flag value
+    assert bugbot.adapter == "claude"
     assert bugbot.source == "default"
 
 
@@ -90,8 +90,8 @@ def test_bugbot_own_env_var_wins_over_its_own_default():
 
 def test_bugbot_final_default_when_nothing_resolved():
     bugbot = resolve("bugbot", env={})
-    assert bugbot.model == "deepseek-v4-pro"
-    assert bugbot.adapter == "kilo"
+    assert bugbot.model == "opus"
+    assert bugbot.adapter == "claude"
     assert bugbot.source == "default"
 
 
@@ -166,7 +166,7 @@ def test_effort_segment_on_cursor_resolves_since_cursor_takes_it_as_a_model_suff
 def test_resolve_all_resolves_every_role_independently():
     resolved = resolve_all(load_config_files=False, env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:sonnet-v2"})
     assert resolved["compliance"].model == "sonnet-v2"
-    assert resolved["bugbot"].model == "deepseek-v4-pro"
+    assert resolved["bugbot"].model == "opus"
     assert resolved["final_audit"].model == "opus"
     assert resolved["recheck"].model == "sonnet"
     assert "dev_escalation" in resolved

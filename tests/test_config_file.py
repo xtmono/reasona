@@ -90,7 +90,7 @@ def test_bugbot_does_not_consult_compliances_config_slot():
     # config entry must never leak into bugbot's own resolution.
     project_cfg = {"dev-models": {"compliance": "sonnet-from-config"}}
     r = resolve("bugbot", env={}, project_cfg=project_cfg, global_cfg={})
-    assert r.model == "deepseek-v4-pro"  # bugbot's OWN default, untouched
+    assert r.model == "opus"  # bugbot's OWN default, untouched
     assert r.source == "default"
 
 

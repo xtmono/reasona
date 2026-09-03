@@ -19,7 +19,7 @@ it no longer does. Every role, including `recheck`, `bugbot` and
     dev:            --dev            -> REASONA_DEV_DEV_MODEL            -> project cfg -> global cfg -> claude:sonnet:high
     review:         --review         -> REASONA_DEV_REVIEW_MODEL         -> project cfg -> global cfg -> claude:opus:high
     recheck:        --recheck        -> REASONA_DEV_RECHECK_MODEL        -> project cfg -> global cfg -> claude:sonnet:high
-    bugbot:         --bugbot         -> REASONA_DEV_BUGBOT_MODEL         -> project cfg -> global cfg -> kilo:deepseek-v4-pro:high
+    bugbot:         --bugbot         -> REASONA_DEV_BUGBOT_MODEL         -> project cfg -> global cfg -> claude:opus:high
     compliance:     --compliance     -> REASONA_DEV_COMPLIANCE_MODEL     -> project cfg -> global cfg -> claude:sonnet:high
     final_audit:    --final-audit    -> REASONA_DEV_FINAL_AUDIT_MODEL    -> project cfg -> global cfg -> claude:opus:high
     dev_escalation: --dev-escalation -> REASONA_DEV_DEV_ESCALATION_MODEL -> project cfg -> global cfg -> claude:opus:high
@@ -66,7 +66,11 @@ _DEFAULTS: dict[str, tuple[str, str, str]] = {
     "dev": ("sonnet", "claude", "high"),
     "review": ("opus", "claude", "high"),
     "recheck": ("sonnet", "claude", "high"),
-    "bugbot": ("deepseek-v4-pro", "kilo", "high"),
+    # Was ("deepseek-v4-pro", "kilo", "high") -- docs/ARCHITECTURE.md §3.5.0
+    # already found this diverged from SKILL.md's own measured default
+    # (`claude:opus:high`) and corrected `legacy.yaml`'s static copy to
+    # match, but never this dict -- the actual drift outlived the former framework.
+    "bugbot": ("opus", "claude", "high"),
     "compliance": ("sonnet", "claude", "high"),
     "final_audit": ("opus", "claude", "high"),
     "dev_escalation": ("opus", "claude", "high"),

@@ -193,7 +193,7 @@ Runs without this file, but not recommended — defaults if absent:
 | `review` | `claude:opus:high` | |
 | `recheck` | `claude:sonnet:high` | its own default -- does not fall back to `review`'s resolved value |
 | `compliance` | `claude:sonnet:high` | |
-| `bugbot` | `kilo:deepseek-v4-pro:high` | `kilo` is not a registered provider -- set this explicitly |
+| `bugbot` | `claude:opus:high` | |
 | `final_audit` | `claude:opus:high` | |
 | `dev_escalation` | `claude:opus:high` | |
 

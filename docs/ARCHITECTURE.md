@@ -7501,3 +7501,31 @@ Both tests that named the old value now name the new one, spelled out as a liter
 compared against `DEFAULT_PROFILE` — reading the constant back would assert nothing, and the constant
 is exactly what is being pinned. `plan/prompt_profile.py` keeps `rust-plan`: it is the only plan
 profile that ships, so changing it would name a directory that does not exist.
+
+## 3.102 A merged PR's title is not this unit's identity
+
+`orchestrate._match_unit_pr()` used to require a title match before it would even look at a merged
+PR's body: `pr_titles` is keyed by each PR's own recorded title, and every candidate came from that
+key lookup. That broke on a live incident (target-repo plan 53 PR 4): `gh_pr.
+generate_pr_summary()` rewrites a PR's title from the actual diff, not from the plan's own `title:`,
+so a mid-review scope change can leave the merged PR's real title sharing no words at all with what
+`build_pr_title()` recomputes today. The PR carried an exact `plan_unit_reference()` line the whole
+time; the matching function never reached it, because the title-keyed lookup never produced the PR
+as a candidate to check the body of.
+
+A measured sweep of every plan in that repository (70 plans, 378 PR units, 681 merged PRs) found 24
+more units in the same shape — matched on GitHub, invisible to `_shipped_on_github()` — and, for
+every one of them, the plan unit's own `files:` overlapped what the merged PR actually touched. Zero
+false positives in that same sweep would have followed from trusting a reference match alone: this is
+what motivated corroborating with something other than title agreement, rather than only widening the
+title-keyed lookup itself.
+
+`_match_unit_pr()` gained a last-resort pass: after every title-gated path fails, it scans every
+remaining merged-PR entry (title irrelevant) for the exact `plan_unit_reference(plan_name,
+unit.index)` line, and trusts a hit only when `gh_pr.pr_changed_files()` shows this unit's own
+`files:` overlapping what that PR touched. The reference line alone names a POSITION
+(`plan_name`, `unit.index`), not this unit's CONTENT — a plan revised in place can repoint one index
+at different work between merges, which is exactly the failure title agreement used to rule out
+everywhere else in this function. Files overlap is the independent signal this last-resort path needs
+in title's place. `workdir=None` (any caller not yet threading it) skips this pass entirely, so the
+one live `gh pr view` call it costs only happens on the rare path every other check already missed.

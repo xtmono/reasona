@@ -638,6 +638,28 @@ def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     return any(line is not None and line.endswith(suffix) for line in canonical)
 
 
+def pr_changed_files(workdir: Path, pr_number: int) -> set[str]:
+    """`gh pr view <number> --json files` -- the paths a merged PR actually
+    touched, for `orchestrate._match_unit_pr()`'s body-reference fallback
+    (see that function's own docstring): a title rewritten from the
+    actual diff (`generate_pr_summary()`) can drift arbitrarily far from
+    `build_pr_title()`'s plan-derived recomputation, so a reference-only
+    match there corroborates against this instead of title agreement.
+    Empty set (never raises) on a `gh` failure or unparsable output -- the
+    caller then has no evidence to corroborate with and treats the
+    candidate as unconfirmed, never as a reason to error the whole run
+    over one fallback lookup.
+    """
+    code, out, _ = _shell.run(["gh", "pr", "view", str(pr_number), "--json", "files"], workdir, timeout=30, retries=2)
+    if code != 0 or not out.strip():
+        return set()
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return set()
+    return {f["path"] for f in data.get("files", []) if f.get("path")}
+
+
 def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict[str, str] | None = None) -> str:
     """The four sections this repository settled on, then the `Closes #N`
     line P4 checks for -- `## Changes`, `## Why we need this`, `## Test`,

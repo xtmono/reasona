@@ -307,6 +307,7 @@ def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
 
 def _match_unit_pr(
     pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+    *, workdir: Path | None = None, pr_changed_files_fn=gh_pr.pr_changed_files,
 ) -> tuple[int | None, str | None]:
     """Shared identity-matching core for `_shipped_on_github()` (against a
     MERGED listing) and `_open_pr_for_unit()` (against an OPEN one) --
@@ -348,6 +349,26 @@ def _match_unit_pr(
     `find_duplicate_pr()` does for open PRs. The body-identity checks below
     still run on every candidate this fallback turns up, so widening the
     title key never widens what counts as a match.
+
+    **Last resort: reference match with NO title agreement at all.**
+    `gh_pr.generate_pr_summary()` rewrites the PR title from the actual
+    diff, not from the plan's own `title:` -- a mid-review scope change (or
+    a PR merged by an older tool with its own title convention entirely,
+    the incident this branch closes) can leave `title` above sharing not
+    one word with the merged PR's real title, so `pr_titles` never even
+    keys this candidate in. Every remaining entry (regardless of its
+    title) is scanned for the exact `reference` line, and each hit is
+    corroborated against `gh_pr.pr_changed_files()` -- this unit's own
+    `files:` overlapping what that PR actually touched -- before being
+    trusted. The corroboration matters: `reference` names only
+    `(plan_name, unit.index)`, a POSITION, not this unit's CONTENT, and a
+    plan revised in place can repoint one index at different work between
+    merges; title agreement was the second signal ruling that out
+    everywhere else in this function, so this last-resort path needs an
+    independent one of its own. `workdir=None` (a caller not yet
+    threading it, or a test) skips this pass entirely -- returning the
+    same `(None, None)` this function has always returned when nothing
+    else matched, never a reason to fail differently.
     """
     unit_type, subject = gh_pr.resolve_type_subject(unit)
     title = gh_pr.build_pr_title(unit_type, subject)
@@ -387,11 +408,21 @@ def _match_unit_pr(
             body, reference, none_reference,
         ):
             return number, url
+    if workdir is not None and unit.files:
+        seen: set[int] = set()
+        for entries in pr_titles.values():
+            for number, url, body in entries:
+                if number in seen or not gh_pr.body_has_reference(body, reference):
+                    continue
+                seen.add(number)
+                if set(unit.files) & pr_changed_files_fn(workdir, number):
+                    return number, url
     return None, None
 
 
 def _shipped_on_github(
     merged_pr_titles: dict[str, list[tuple[int, str, str]]], unit: PRUnit, plan_name: str,
+    *, workdir: Path | None = None,
 ) -> tuple[int | None, str | None]:
     """B-4: a lightweight fallback for `ledger.unit_status()` -- when the
     local ledger does not know a unit shipped (lost, cleared by
@@ -400,9 +431,13 @@ def _shipped_on_github(
     `run_plan()` call, not per unit -- see that function's own docstring)
     already shows a MERGED PR with this unit's exact title before
     re-developing it from scratch. Pure dict lookup, no `gh` call of its
-    own, safe to call for every unit on every run. Matching rules:
-    `_match_unit_pr()`'s own docstring."""
-    return _match_unit_pr(merged_pr_titles, unit, plan_name)
+    own for every candidate but the last-resort one, safe to call for
+    every unit on every run. Matching rules: `_match_unit_pr()`'s own
+    docstring. `workdir`, when given, enables that function's last-resort
+    reference-only pass (its own `pr_changed_files()` corroboration call);
+    omitted (a caller not yet threading it, or a test), this degrades to
+    exactly the title-gated behavior this function has always had."""
+    return _match_unit_pr(merged_pr_titles, unit, plan_name, workdir=workdir)
 
 
 def _open_pr_for_unit(
@@ -1288,7 +1323,7 @@ def _run_units_concurrently(
             ))
             return True
         if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name)
+            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
             if gh_pr_num is not None:
                 _settle(up, UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
@@ -1616,7 +1651,7 @@ def run_plan(
             continue
 
         if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name)
+            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
             if gh_pr_num is not None:
                 outcome = UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",

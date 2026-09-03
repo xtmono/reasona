@@ -2436,3 +2436,68 @@ def test_a_merged_pr_whose_plan_name_differs_only_in_case_is_still_recognized():
     assert orchestrate._shipped_on_github(
         {title: [(5, "https://gh/pr/5", body)]}, unit, "testplan",
     ) == (5, "https://gh/pr/5")
+
+
+def test_a_reference_match_with_no_title_agreement_is_recognized_when_files_corroborate(tmp_path):
+    """`generate_pr_summary()` rewrites the PR title from the actual diff,
+    so a merged PR's real title can share no words at all with what
+    `build_pr_title()` recomputes from the plan's `title:` -- the
+    condition observed directly on target-repo plan 53 PR 4
+    (merged title "버퍼드 경로 콘텐츠 캡처 배선" vs. the plan's own
+    "버퍼드 경로가 검사 대상 본문을 캡처한다"). `pr_titles` never keys
+    such a PR under anything this run's `title` would find, so only the
+    last-resort reference+files pass (`workdir` given) can recognize it."""
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="4", title="dev fix cycle", files=["src/capture.rs"], depends_on=[])
+    reference = gh_pr.plan_unit_reference("53-audit-content-retention-plan", "4")
+    body = f"## Plan reference\n\nplan `53-audit-content-retention-plan` -- PR 4\n\n{reference}"
+    merged = {"refactor: an entirely unrelated wording": [(1406, "https://gh/pr/1406", body)]}
+
+    result = orchestrate._match_unit_pr(
+        merged, unit, "53-audit-content-retention-plan", workdir=tmp_path,
+        pr_changed_files_fn=lambda workdir, number: {"src/capture.rs", "src/other.rs"},
+    )
+    assert result == (1406, "https://gh/pr/1406")
+
+
+def test_a_reference_match_with_no_files_overlap_is_not_claimed(tmp_path):
+    """The reference line alone names a POSITION (`plan_name`, `index`),
+    not this unit's CONTENT -- a plan revised in place can repoint one
+    index at different work between merges. Without files overlap to
+    corroborate, a bare reference match must not be trusted."""
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="4", title="dev fix cycle", files=["src/capture.rs"], depends_on=[])
+    reference = gh_pr.plan_unit_reference("53-audit-content-retention-plan", "4")
+    body = f"## Plan reference\n\n{reference}"
+    merged = {"refactor: an entirely unrelated wording": [(1406, "https://gh/pr/1406", body)]}
+
+    result = orchestrate._match_unit_pr(
+        merged, unit, "53-audit-content-retention-plan", workdir=tmp_path,
+        pr_changed_files_fn=lambda workdir, number: {"src/unrelated.rs"},
+    )
+    assert result == (None, None)
+
+
+def test_the_reference_only_fallback_is_skipped_without_a_workdir():
+    """`workdir=None` (the default, matching every pre-existing caller) must
+    degrade to exactly the old title-gated behavior -- no `pr_changed_files`
+    call, no last-resort match, even for a body that WOULD satisfy it."""
+    from reasona import gh_pr
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="4", title="dev fix cycle", files=["src/capture.rs"], depends_on=[])
+    reference = gh_pr.plan_unit_reference("53-audit-content-retention-plan", "4")
+    body = f"## Plan reference\n\n{reference}"
+    merged = {"refactor: an entirely unrelated wording": [(1406, "https://gh/pr/1406", body)]}
+
+    def _boom(workdir, number):
+        raise AssertionError("pr_changed_files_fn must not be called without a workdir")
+
+    result = orchestrate._match_unit_pr(
+        merged, unit, "53-audit-content-retention-plan", pr_changed_files_fn=_boom,
+    )
+    assert result == (None, None)

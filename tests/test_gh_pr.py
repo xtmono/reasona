@@ -1281,6 +1281,25 @@ def test_list_open_pr_titles_returns_empty_on_gh_failure(tmp_path, monkeypatch):
     assert gh_pr.list_open_pr_titles(tmp_path) == {}
 
 
+def test_pr_changed_files_returns_the_paths_a_merged_pr_touched(tmp_path, monkeypatch):
+    def _fake_run(cmd, workdir, **kw):
+        assert cmd == ["gh", "pr", "view", "9", "--json", "files"]
+        return 0, '{"files": [{"path": "src/a.py"}, {"path": "src/b.py"}]}', ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    assert gh_pr.pr_changed_files(tmp_path, 9) == {"src/a.py", "src/b.py"}
+
+
+def test_pr_changed_files_returns_empty_on_gh_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
+    assert gh_pr.pr_changed_files(tmp_path, 9) == set()
+
+
+def test_pr_changed_files_returns_empty_on_malformed_json(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (0, "not json", ""))
+    assert gh_pr.pr_changed_files(tmp_path, 9) == set()
+
+
 # --- run_gh_pr composition -------------------------------------------------------
 
 def test_run_gh_pr_refuses_to_create_a_duplicate(tmp_path, monkeypatch):

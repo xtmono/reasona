@@ -161,7 +161,7 @@ def gh_available(workdir: Path) -> str | None:
     """
     if shutil.which("gh") is None:
         return "gh CLI is not on PATH"
-    code, _, err = _run(["gh", "auth", "status"], workdir, timeout=30)
+    code, _, err = _run(["gh", "auth", "status"], workdir, timeout=30, retries=2)
     if code != 0:
         return f"gh is not authenticated ({err.strip().splitlines()[0] if err.strip() else 'auth status failed'})"
     return None
@@ -197,7 +197,7 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     discard before this merge runs.
     """
     remote = base.split("/", 1)[0] if "/" in base else "origin"
-    code, _, err = _run(["git", "fetch", remote], workdir)
+    code, _, err = _run(["git", "fetch", remote], workdir, retries=2)
     if code != 0:
         return False, f"git fetch {remote} failed: {err.strip()[:200]}"
 
@@ -514,7 +514,7 @@ def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, st
     shape `sync_main()` already uses, `remote` derived the same way.
     """
     remote = base.split("/", 1)[0] if "/" in base else "origin"
-    code, _, err = _run(["git", "fetch", remote], workdir)
+    code, _, err = _run(["git", "fetch", remote], workdir, retries=2)
     if code != 0:
         return False, f"git fetch {remote} failed: {err.strip()[:200]}"
 
@@ -619,7 +619,7 @@ def create_pr(
     if known_pr_url:
         return known_pr_url, "reused PR recorded in the ledger (gh pr view did not see it)"
 
-    code, _, err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180)
+    code, _, err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
         return None, f"git push failed: {err.strip()[:200]}"
 

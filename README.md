@@ -158,6 +158,7 @@ reasona/
   ledger.py                         per-plan, per-unit resume state
   session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
   run_artifacts.py                names a dispatch's (prompt, out, log) files (see "Run-log naming" below) and frees them by rotating the previous occupant to .prev<N>
+  _shell.py                       the one subprocess helper; decides once whether a gh/git failure was the network (retryable) or the repository (not)
   plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
@@ -338,6 +339,63 @@ fits neither.
 
 `reasona/config_file.py`'s `RUN_PLAN_DEFAULTS` / `MAKE_PLAN_DEFAULTS` /
 `SHIP_PLAN_DEFAULTS` are the full key lists and each one's default.
+
+### When a GitHub check never answers
+
+A check can fail without ever judging the PR — an action that crashed on
+GitHub's own infrastructure, or one hung by an upstream bug. Those are
+re-dispatched rather than handed to a dev agent, and two keys say how far
+that goes:
+
+```yaml
+run_plan:
+  gh_rerun_attempts: 2      # re-dispatches per check before it is unresolved
+  gh_rerun_interval_s: 300  # how long to let one run before re-dispatching again
+  gh_unresolved: stop       # stop | skip -- what an unresolved check means
+ship_plan:
+  gh_rerun_attempts: 2
+  gh_rerun_interval_s: 300
+  gh_unresolved: stop
+```
+
+### Which GitHub gates a run waits on
+
+A workflow this tool gates on declares itself by starting its `name:` with
+`Reasona -`:
+
+```yaml
+# .github/workflows/bugbot.yaml
+name: Reasona - Bugbot Analysis
+# .github/workflows/review.yaml
+name: Reasona - Compliance Review
+```
+
+Before its first poll, `gh-review` asks GitHub
+(`gh api repos/<owner>/<repo>/actions/workflows`) which of those are
+`active`, and reports the answer:
+
+```text
+gh-review: GitHub gates active -- compliance, bugbot
+```
+
+A gate absent from that list, or disabled, is not waited on — an operator
+who disabled a workflow is telling the run not to. The repository's own
+`.github/workflows/` is never read for this: `gh workflow disable` leaves
+the file exactly where it was, so only GitHub can say. If the query itself
+cannot be answered the run stops rather than proceeding with no gates.
+
+`stop` (the default) ends the watch and names the unresolved checks. `skip`
+proceeds without them and names them in the result. Unlike every other
+option, this one is re-read at every poll, so flipping it in `reasona.yaml`
+reaches a watch already stalled rather than only the next run.
+
+The `gh_` prefix is load-bearing: `gh_*` settings are about GitHub, `ci_*`
+about this repository's own `ci:` commands. `ci_fast_timeout_s` bounds a
+local `ci.fast` run; `gh_rerun_attempts` bounds re-dispatches of a GitHub
+Actions check. Reach for `skip` only
+when a check is broken by something outside this repository, where no rerun
+and no fix can change the outcome — the alternative in that situation is a
+human merging past every gate at once, which skips strictly more.
 
 Each key resolves through the same five layers every role model uses:
 

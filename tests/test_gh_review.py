@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from reasona import gh_review, gh_review_watch as watch
 from reasona.cycle_gate import GH_REVIEW_MAX_CYCLE, FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus
@@ -27,6 +29,20 @@ def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=
     return RoleRunResult(role=role, cycle=cycle,
                          review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                          raw_output_path=Path("/dev/null"))
+
+
+@pytest.fixture(autouse=True)
+def _both_gates_active(monkeypatch):
+    """Every test here is about the watch loop, not about gate discovery --
+    which has its own suite (`tests/test_workflow_state.py`). Both gates
+    active is what this file has always assumed; before `active_gates()`
+    existed, the tree scan's own default said the same thing. A test that
+    wants otherwise passes `configured_gates=`, which short-circuits
+    before the query."""
+    monkeypatch.setattr(
+        watch, "active_gates",
+        lambda owner, name, work_dir, **kw: {"compliance": True, "bugbot": True},
+    )
 
 
 def _shell_run_landing_commits(*, push_ok=True):
@@ -96,7 +112,7 @@ def test_parse_deferred_bullets_empty_when_none_present():
 
 def test_ci_fix_prompt_carries_the_sweep_instruction(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_review._shell, "run", lambda cmd, workdir, **kw: (1, "", ""))
-    prompt = gh_review._ci_fix_prompt(tmp_path, ["lint"])
+    prompt = gh_review.plan_ci_response(tmp_path, [{"name": "lint", "conclusion": "FAILURE"}]).fix_prompt
     assert "git diff --name-only origin/main...HEAD" in prompt
     assert "sweep this PR's own changed files" in prompt
 
@@ -123,7 +139,9 @@ def test_fix_prompts_sweep_against_a_non_default_base_when_threaded_in(tmp_path,
     (or shrinks) the diff range the fixing dispatch is told to sweep."""
     monkeypatch.setattr(gh_review._shell, "run", lambda cmd, workdir, **kw: (1, "", ""))
     custom_base = "origin/release-2026.09"
-    ci_prompt = gh_review._ci_fix_prompt(tmp_path, ["lint"], base=custom_base)
+    ci_prompt = gh_review.plan_ci_response(
+        tmp_path, [{"name": "lint", "conclusion": "FAILURE"}], base=custom_base,
+    ).fix_prompt
     compliance_prompt = gh_review._compliance_fix_prompt("body text", base=custom_base)
     bugbot_prompt = gh_review._bugbot_fix_prompt("body text", base=custom_base)
     for prompt in (ci_prompt, compliance_prompt, bugbot_prompt):
@@ -161,16 +179,32 @@ def test_run_gh_review_terminal_when_an_unconfigured_gates_missing_artefact_is_i
     assert "compliance" in result.reason and "skipped" in result.reason
 
 
-def test_run_gh_review_detects_configured_gates_from_the_workdirs_own_workflows(tmp_path, monkeypatch):
-    """No `configured_gates` override -- `run_gh_review()` reads
-    `.github/workflows/` under `workdir` itself, matching a real unit's
-    own worktree checkout."""
-    workflows = tmp_path / ".github" / "workflows"
-    workflows.mkdir(parents=True)
-    (workflows / "bugbot.yml").write_text("name: Claude BugBot Analysis\non: pull_request\n")
-    # No compliance-review workflow present -- compliance stays unconfigured.
+def test_run_gh_review_asks_github_which_gates_it_must_wait_on(tmp_path, monkeypatch):
+    """No `configured_gates` override -- `run_gh_review()` asks GitHub. A
+    gate GitHub will not run is not waited on, so a `missing` compliance
+    artefact reaches a terminal verdict instead of stalling forever.
+
+    Replaces a test that pinned a scan of `.github/workflows/` under
+    `workdir`. A file on disk never meant GitHub would run it."""
+    monkeypatch.setattr(
+        watch, "active_gates",
+        lambda owner, name, work_dir, **kw: {"compliance": False, "bugbot": True},
+    )
     result = _run(tmp_path, monkeypatch, [_snap(compliance="missing")])
     assert result.passed
+
+
+def test_run_gh_review_stops_when_github_cannot_say_which_gates_exist(tmp_path, monkeypatch):
+    """`run_gh` already retried a transient failure. One that survives it
+    means GitHub is unreachable, and reading that as "no gates" would pass
+    the PR by claiming checks nobody could ask about do not apply."""
+    def _boom(owner, name, work_dir, **kw):
+        raise watch.FetchError(f"could not list workflows for {owner}/{name}: rc=1")
+
+    monkeypatch.setattr(watch, "active_gates", _boom)
+    result = _run(tmp_path, monkeypatch, [_snap()])
+    assert not result.passed
+    assert "could not list workflows" in result.reason
 
 
 def test_run_gh_review_reports_a_bad_pr_url_without_polling(tmp_path, monkeypatch):

@@ -460,3 +460,158 @@ def test_a_pinned_ci_command_outranks_env_and_both_files():
 def test_pinning_an_unknown_ci_kind_is_refused():
     with pytest.raises(config_file.ConfigError):
         config_file.pin_ci_commands({"slow": "make slow"})
+
+
+# --- the unresolved-external-check policy ---------------------------
+
+def test_both_pipelines_that_watch_github_carry_the_ci_rerun_cap():
+    """run-plan and ship-plan each open a PR and wait on the same external
+    checks, so each needs its own number -- a document PR's flaky action is
+    not a code PR's."""
+    for scope in (config_file.RUN_PLAN, config_file.SHIP_PLAN):
+        assert scope.defaults["gh_rerun_attempts"] == 2
+        assert scope.options["gh_unresolved"] == "stop"
+    assert "gh_rerun_attempts" not in config_file.MAKE_PLAN.defaults
+    assert "gh_unresolved" not in config_file.MAKE_PLAN.options
+
+
+def test_the_rerun_cap_is_a_cap_so_raising_it_reaches_a_running_watch():
+    """A cap is re-resolved at every judgment. An operator watching a run
+    stall on a flaky action can raise this in `reasona.yaml` and have the
+    very next poll see it."""
+    cfg = {"run_plan": {"gh_rerun_attempts": 5}}
+    assert config_file.resolve_limit(
+        config_file.RUN_PLAN, "gh_rerun_attempts", project_cfg=cfg, env={}) == 5
+
+
+def test_the_policy_applies_all_five_layers_in_order():
+    project = {"run_plan": {"gh_unresolved": "skip"}}
+    global_ = {"run_plan": {"gh_unresolved": "stop"}}
+    env = {"REASONA_RUN_PLAN_GH_UNRESOLVED": "skip"}
+    r = config_file.resolve_option
+
+    assert r(config_file.RUN_PLAN, "gh_unresolved", flag="stop", project_cfg=project, global_cfg=global_, env=env) == "stop"
+    assert r(config_file.RUN_PLAN, "gh_unresolved", project_cfg=project, global_cfg=global_, env=env) == "skip"
+    assert r(config_file.RUN_PLAN, "gh_unresolved", project_cfg=project, global_cfg=global_, env={}) == "skip"
+    assert r(config_file.RUN_PLAN, "gh_unresolved", project_cfg={}, global_cfg=global_, env={}) == "stop"
+    assert r(config_file.RUN_PLAN, "gh_unresolved", env={}) == "stop"
+
+
+def test_an_unknown_policy_value_is_refused_at_every_layer_that_can_carry_it():
+    """A typo that read as "stop" would look like it worked while the
+    operator believes skipping is in force -- the exact silent
+    substitution this module refuses everywhere else. A flag, an env var
+    and either file are equally capable of carrying one, so the rule sits
+    where all five layers pass through rather than at any one of them."""
+    r = config_file.resolve_option
+    for bad in ("Skip", "ignore", "true", "  "):
+        for kwargs in (
+            {"flag": bad, "env": {}},
+            {"project_cfg": {"run_plan": {"gh_unresolved": bad}}, "env": {}},
+            {"global_cfg": {"run_plan": {"gh_unresolved": bad}}, "env": {}},
+        ):
+            with pytest.raises(config_file.ConfigError) as e:
+                r(config_file.RUN_PLAN, "gh_unresolved", **kwargs)
+            assert "gh_unresolved" in str(e.value)
+    for bad in ("Skip", "ignore", "true"):
+        with pytest.raises(config_file.ConfigError):
+            r(config_file.RUN_PLAN, "gh_unresolved", env={"REASONA_RUN_PLAN_GH_UNRESOLVED": bad})
+
+
+def test_a_blank_env_var_reads_as_unset_the_way_every_other_setting_reads_it():
+    """Exporting an empty (or whitespace-only) variable is how a shell
+    clears one, not how an operator asks for a policy. The env layer has
+    always read it that way; the choice check must not turn a cleared
+    variable into an error."""
+    for blank in ("", "   "):
+        assert config_file.resolve_option(
+            config_file.RUN_PLAN, "gh_unresolved",
+            env={"REASONA_RUN_PLAN_GH_UNRESOLVED": blank}) == "stop"
+
+
+def test_the_policy_error_names_the_two_choices_and_the_layer_it_came_from():
+    with pytest.raises(config_file.ConfigError) as e:
+        config_file.resolve_option(
+            config_file.RUN_PLAN, "gh_unresolved", env={"REASONA_RUN_PLAN_GH_UNRESOLVED": "nope"})
+    msg = str(e.value)
+    assert "stop" in msg and "skip" in msg
+    assert "REASONA_RUN_PLAN_GH_UNRESOLVED" in msg
+
+
+# --- the gh_ prefix means GitHub; ci_ means this repo's own commands -------------
+
+def test_a_github_setting_is_named_gh_not_ci():
+    """`ci_` was doing two unrelated jobs. `ci_fast_timeout_s` bounds a
+    LOCAL `ci.fast` run (`ci_gate.run_fast`); `ci_rerun_attempts` bounded
+    re-dispatches of a GitHub Actions check. Reading a key called `ci_*`
+    told you nothing about which. `gh_*` was already the prefix for the
+    remote (`gh_timeout_s`, `gh_review_max_cycle`), so the three GitHub
+    ones join it."""
+    for scope in (config_file.RUN_PLAN, config_file.SHIP_PLAN):
+        assert scope.defaults["gh_rerun_attempts"] == 2
+        assert scope.defaults["gh_rerun_interval_s"] == 300
+        assert scope.options["gh_unresolved"] == "stop"
+        for retired in ("ci_rerun_attempts", "ci_rerun_interval_s", "ci_unresolved"):
+            assert retired not in scope.defaults and retired not in scope.options
+
+    # The local ones keep their name -- they really are about `ci:`.
+    assert config_file.RUN_PLAN.defaults["ci_fast_timeout_s"] == 300
+    assert config_file.RUN_PLAN.defaults["ci_full_timeout_s"] == 1200
+
+
+def test_a_config_still_carrying_a_retired_key_is_reported_not_ignored(tmp_path):
+    """A key silently unread is a setting the operator believes is in
+    force and is not -- the same reason `check_retired_sections()` exists
+    for a whole section."""
+    cfg = tmp_path / ".reasona"
+    cfg.mkdir()
+    (cfg / "reasona.yaml").write_text("run_plan:\n  ci_rerun_attempts: 5\n")
+    with pytest.raises(config_file.ConfigError) as e:
+        config_file.load_project(tmp_path)
+    msg = str(e.value)
+    assert "ci_rerun_attempts" in msg and "gh_rerun_attempts" in msg
+
+
+def test_the_retired_key_report_names_every_one_it_found(tmp_path):
+    cfg = tmp_path / ".reasona"
+    cfg.mkdir()
+    (cfg / "reasona.yaml").write_text(
+        "run_plan:\n  ci_unresolved: skip\nship_plan:\n  ci_rerun_interval_s: 60\n")
+    with pytest.raises(config_file.ConfigError) as e:
+        config_file.load_project(tmp_path)
+    msg = str(e.value)
+    assert "ci_unresolved" in msg and "ci_rerun_interval_s" in msg
+
+
+# --- an option pinned by a flag, resolved live ----------------------------------
+
+def test_a_pinned_option_outranks_every_other_layer():
+    """`gh_unresolved` is re-resolved at every poll so an operator can flip
+    it on a stalled watch. That only works if the flag reaches the same
+    resolution -- a caps-style pin, since the flag is fixed for the process
+    while the file layers below it are not."""
+    config_file.pin_options(config_file.RUN_PLAN, {"gh_unresolved": "skip"})
+    got = config_file.resolve_option(
+        config_file.RUN_PLAN, "gh_unresolved",
+        project_cfg={"run_plan": {"gh_unresolved": "stop"}},
+        env={"REASONA_RUN_PLAN_GH_UNRESOLVED": "stop"},
+    )
+    assert got == "skip"
+
+
+def test_an_unpinned_option_still_reads_the_layers_below():
+    config_file.pin_options(config_file.RUN_PLAN, {"gh_unresolved": None})
+    assert config_file.resolve_option(
+        config_file.RUN_PLAN, "gh_unresolved",
+        project_cfg={"run_plan": {"gh_unresolved": "skip"}}, env={}) == "skip"
+
+
+def test_pinning_a_bad_option_value_fails_at_startup_not_mid_run():
+    with pytest.raises(config_file.ConfigError) as e:
+        config_file.pin_options(config_file.RUN_PLAN, {"gh_unresolved": "Skip"})
+    assert "gh_unresolved" in str(e.value)
+
+
+def test_one_commands_option_pin_never_reaches_another():
+    config_file.pin_options(config_file.RUN_PLAN, {"gh_unresolved": "skip"})
+    assert config_file.resolve_option(config_file.SHIP_PLAN, "gh_unresolved", env={}) == "stop"

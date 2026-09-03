@@ -261,35 +261,6 @@ def test_classify_a_configured_gates_real_verdict_still_governs_even_when_unconf
     assert watch.classify(_snap(compliance="fail", bugbot="missing"), configured=configured) == "actionable"
 
 
-# --- detect_configured_gates() (reads the target repo's own workflows) -----------
-
-def test_detect_configured_gates_both_present(tmp_path):
-    workflows = tmp_path / ".github" / "workflows"
-    workflows.mkdir(parents=True)
-    (workflows / "claude-review.yaml").write_text("name: project-e PR Compliance Review\non: pull_request\n")
-    (workflows / "bugbot.yml").write_text("name: Claude BugBot Analysis\non: pull_request\n")
-    gates = watch.detect_configured_gates(tmp_path)
-    assert gates == {"compliance": True, "bugbot": True}
-
-
-def test_detect_configured_gates_neither_present(tmp_path):
-    gates = watch.detect_configured_gates(tmp_path)
-    assert gates == {"compliance": False, "bugbot": False}
-
-
-def test_detect_configured_gates_no_workflows_directory_at_all(tmp_path):
-    assert watch.detect_configured_gates(tmp_path / "nonexistent-repo") == {"compliance": False, "bugbot": False}
-
-
-def test_detect_configured_gates_only_one_present(tmp_path):
-    workflows = tmp_path / ".github" / "workflows"
-    workflows.mkdir(parents=True)
-    (workflows / "ci.yml").write_text("name: build\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n")
-    (workflows / "review.yaml").write_text("name: compliance review\non: pull_request\n")
-    gates = watch.detect_configured_gates(tmp_path)
-    assert gates == {"compliance": True, "bugbot": False}
-
-
 # --- take_snapshot / fetch_snapshot_raw (mocked gh) -------------------------------
 
 def test_take_snapshot_raises_on_a_closed_pr(tmp_path, monkeypatch):

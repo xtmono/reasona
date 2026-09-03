@@ -99,7 +99,7 @@ def _create_worktree_or_raise(workdir: Path, path: Path, branch: str, base: str,
     # authenticated remote this fetch alone can cost up to its own 180s
     # timeout, every `setup()` call, for a ref it was never going to use.
     if "/" in base:
-        _shell.run(["git", "fetch", base.split("/", 1)[0]], workdir, timeout=180)
+        _shell.run(["git", "fetch", base.split("/", 1)[0]], workdir, timeout=180, retries=2)
     with _WORKTREE_ADD_LOCK:
         code, out, err = _shell.run(
             ["git", "worktree", "add", "-b", branch, str(path), base], workdir, timeout=180,

@@ -389,7 +389,7 @@ def _head_sha(workdir: Path) -> str:
 
 
 def _pr_head_branch(workdir: Path, pr_url: str) -> tuple[str | None, str]:
-    code, out, err = _shell.run(["gh", "pr", "view", pr_url, "--json", "headRefName"], workdir, timeout=30)
+    code, out, err = _shell.run(["gh", "pr", "view", pr_url, "--json", "headRefName"], workdir, timeout=30, retries=2)
     if code != 0:
         return None, f"gh pr view failed: {err.strip()[:200]}"
     try:
@@ -411,7 +411,7 @@ def _merge_commit_sha(workdir: Path, pr_url: str) -> str | None:
     `None` when the read fails: the merge has already happened by the time
     this runs, so an unreadable SHA leaves the field empty and never turns
     a merged run into a failed one."""
-    code, out, _ = _shell.run(["gh", "pr", "view", pr_url, "--json", "mergeCommit"], workdir, timeout=30)
+    code, out, _ = _shell.run(["gh", "pr", "view", pr_url, "--json", "mergeCommit"], workdir, timeout=30, retries=2)
     if code != 0:
         return None
     try:
@@ -438,7 +438,7 @@ def _take_over_branch(workdir: Path, head: str) -> tuple[bool, str]:
     correct even though it leaves nothing to resume from automatically; the
     divergence needs a human decision, not a silent overwrite.
     """
-    code, out, err = _shell.run(["git", "fetch", "origin", f"{head}:{head}"], workdir, timeout=120)
+    code, out, err = _shell.run(["git", "fetch", "origin", f"{head}:{head}"], workdir, timeout=120, retries=2)
     if code != 0:
         reason = f"git fetch origin {head}:{head} failed: {(err or out).strip()[:200]}"
         if _branch_exists_locally(workdir, head):
@@ -483,7 +483,7 @@ def _fetch_base(workdir: Path, base: str) -> tuple[bool, str]:
     again before merging.
     """
     remote = base.split("/", 1)[0] if "/" in base else "origin"
-    code, out, err = _shell.run(["git", "fetch", remote], workdir, timeout=120)
+    code, out, err = _shell.run(["git", "fetch", remote], workdir, timeout=120, retries=2)
     if code != 0:
         return False, f"git fetch {remote} failed: {(err or out).strip()[:200]}"
     return True, "fetched"
@@ -503,7 +503,7 @@ def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     here, right after the commit and before `create_pr()` is ever called,
     closes that gap regardless of which path `create_pr()` takes.
     """
-    code, out, err = _shell.run(["git", "push", "-u", "origin", f"HEAD:{branch}"], workdir, timeout=180)
+    code, out, err = _shell.run(["git", "push", "-u", "origin", f"HEAD:{branch}"], workdir, timeout=180, retries=2)
     if code != 0:
         return False, f"git push failed: {(err or out).strip()[:200]}"
     return True, "pushed"
@@ -524,13 +524,13 @@ def _cleanup_after_merge(workdir: Path, *, base_branch: str, ship_branch: str) -
     code, out, err = _shell.run(["git", "checkout", base_branch], workdir, timeout=30)
     if code != 0:
         return False, False, f"git checkout {base_branch} failed: {(err or out).strip()[:200]}"
-    code, out, err = _shell.run(["git", "pull", "-p", "--ff-only"], workdir, timeout=120)
+    code, out, err = _shell.run(["git", "pull", "-p", "--ff-only"], workdir, timeout=120, retries=2)
     if code != 0:
         return False, False, f"git pull --ff-only failed: {(err or out).strip()[:200]}"
     _shell.run(["git", "push", "origin", "--delete", ship_branch], workdir, timeout=60)
     code, out, err = _shell.run(["git", "branch", "-D", ship_branch], workdir, timeout=30)
     branch_deleted = code == 0
-    _shell.run(["git", "fetch", "--prune"], workdir, timeout=60)
+    _shell.run(["git", "fetch", "--prune"], workdir, timeout=60, retries=2)
     if not branch_deleted:
         return True, False, f"git branch -D {ship_branch} failed: {(err or out).strip()[:200]}"
     return True, True, "cleaned up"

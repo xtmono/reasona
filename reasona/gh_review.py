@@ -6,10 +6,10 @@ re-poll -- bounded by both a wall-clock budget and a cycle-count budget.
 
 **Not every target repo has all three signals wired up.** CI's own
 `gh_review_watch.parse_ci()` already treats "no CI configured" as passing;
-`watch.detect_configured_gates()` (a reasona-only extension, read once
-per call from `workdir`'s `.github/workflows/`) does the same for
-compliance/bugbot -- a gate with no workflow that could ever post an
-artefact is not waited on, so a repo missing either or both integrations
+`watch.active_gates()` (a reasona-only extension, asked of GitHub once
+per call) does the same for compliance/bugbot -- a gate whose workflow
+GitHub will not run cannot post an artefact and is not waited on, so a repo
+missing either or both integrations
 still reaches `terminal` on CI green alone, instead of stalling on
 `missing` for the full wall-clock budget every single run.
 
@@ -331,6 +331,11 @@ class GhReviewResult:
     # below: budget exhaustion rides these out unresolved, exactly like any
     # other backlog this pipeline defers rather than fails on.
     deferred_notes: list[str] = field(default_factory=list)
+    # External checks that never produced a verdict about this PR and were
+    # proceeded past under `gh_unresolved: skip`. Always empty
+    # under the default `stop`. Recorded because a check that stops counting
+    # without saying so is how a gate quietly disappears.
+    skipped_checks: list[str] = field(default_factory=list)
 
 
 def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
@@ -370,30 +375,184 @@ def _sweep_instruction(base: str) -> str:
     )
 
 
-def _ci_fix_prompt(workdir: Path, failing_checks: list[str], *, base: str = "origin/main") -> str:
+#: The FALLBACK only. Every caller passes `gh_rerun_attempts` from its own
+#: resolved limits, so an operator raising it mid-run reaches the very next
+#: poll rather than only the next process. Past the cap a check is reported
+#: unresolved -- and still never becomes a fix prompt, because a crashed job
+#: is still not a code defect however many times it crashes.
+MAX_GH_RERUNS = config_file.RUN_PLAN_DEFAULTS["gh_rerun_attempts"]
+
+#: The FALLBACK only, like `MAX_GH_RERUNS`. Callers pass the resolved
+#: `gh_rerun_interval_s`.
+GH_RERUN_INTERVAL_S = config_file.RUN_PLAN_DEFAULTS["gh_rerun_interval_s"]
+
+#: A failing check's log, capped. Context economy -- matches the original
+#: skill's own note.
+_CI_LOG_LINES = 300
+
+#: How many failing checks one prompt carries. Same reason.
+_CI_CHECKS_IN_PROMPT = 5
+
+
+@dataclass(frozen=True)
+class CiResponse:
+    """What this cycle should do about CI, decided per failing check.
+
+    Three outcomes, and they are not alternatives to each other: one cycle
+    can legitimately rerun a crashed job AND dispatch a fix for a genuinely
+    failing one AND report a third that has crashed too often.
+    """
+
+    #: Checks whose job was re-dispatched. These cost no fix cycle.
+    rerun: list[str]
+    #: The dev-agent assignment for the checks that really failed, or
+    #: `None` when none did -- which is what keeps a pure infra storm from
+    #: reaching an agent at all.
+    fix_prompt: str | None
+    #: Checks that kept crashing past `MAX_GH_RERUNS`. Surfaced to a human
+    #: rather than to an agent.
+    unresolved: list[str]
+
+
+def apply_skips(snap: dict, skipped: list[str]) -> dict:
+    """A CI state with every visible failing check already skipped reads as
+    passing, so `classify()` can reach a terminal verdict.
+
+    Without this, `gh_unresolved: skip` does not terminate: the same check
+    fails on every poll, gets skipped again, and resets the stall clock --
+    a loop with no exit. Skipping has to REMOVE the check from the gate,
+    not merely forgive it once.
+
+    **This overrides `rollup.state`, which `parse_ci()` documents as
+    authoritative because GitHub aggregates ALL contexts, not just the
+    first-100 window this snapshot can see.** So a failing check outside
+    that window is masked here. That is the price of the escape hatch and
+    it is bounded on purpose: the override applies only when every failing
+    check the snapshot DOES see was explicitly named and skipped, never on
+    a bare rollup failure with no visible context. A run using this is
+    already one where a human would otherwise merge past every gate by
+    hand, which masks strictly more.
+    """
+    ci = snap.get("ci") or {}
+    if not skipped or ci.get("state") != "failing":
+        return snap
+    visible = ci.get("failing_checks") or []
+    if not visible or any(name not in skipped for name in visible):
+        # Something is still failing that nobody agreed to skip. The gate
+        # holds, and the skipped names simply stop being re-dispatched.
+        return snap
+    forced = dict(snap)
+    forced["ci"] = {**ci, "state": "passing", "skipped": list(visible)}
+    return forced
+
+
+def _failing_details(ci: dict) -> list[dict]:
+    """`failing_details` when the snapshot carries it, otherwise the bare
+    `failing_checks` names with no conclusion.
+
+    A snapshot that predates `parse_ci()` growing the field -- a stored
+    one, a hand-built double -- must not lose its fix cycle: an unknown
+    conclusion classifies as CODE, which is exactly the behaviour that
+    existed before any of this. Reading only `failing_details` would turn
+    a failing CI into a silent skip, which is worse than the misdiagnosis
+    this whole change is about.
+    """
+    details = ci.get("failing_details")
+    if details:
+        return list(details)
+    return [{"name": n, "conclusion": ""} for n in (ci.get("failing_checks") or [])]
+
+
+def _resolve_run_id(workdir: Path, branch: str, name: str) -> str | None:
+    code, out, _ = _shell.run(
+        ["gh", "run", "list", "--branch", branch, "--json", "databaseId,name",
+         "--jq", f'.[] | select(.name == "{name}") | .databaseId'],
+        workdir, timeout=30, retries=2,
+    )
+    return out.strip().splitlines()[0] if code == 0 and out.strip() else None
+
+
+def plan_ci_response(
+    workdir: Path,
+    failing_details: list[dict],
+    *,
+    base: str = "origin/main",
+    rerun_counts: dict[str, int] | None = None,
+    rerun_at: dict[str, float] | None = None,
+    max_reruns: int = MAX_GH_RERUNS,
+    rerun_interval_s: int = GH_RERUN_INTERVAL_S,
+    now_fn=time.monotonic,
+) -> CiResponse:
+    """Decide, per failing check, between re-dispatching the job and asking
+    a dev agent to fix the code.
+
+    Issue #79 is what this exists for. Every failing check used to become
+    a fix prompt carrying `gh run view --log-failed` verbatim, so a
+    `bugbot` action that took a 502 from `api.github.com` while posting
+    its first comment reached the dev agent as "CI is failing, apply the
+    smallest targeted fix". There was no code to fix, so three cycles
+    changed nothing and the run stopped on `fix budget exhausted` -- while
+    a plain `gh run rerun --failed` made the same job pass immediately.
+
+    `rerun_counts` is the caller's own per-check tally, mutated in place so
+    the cap survives across the watch loop's cycles. Omitted, each call
+    starts from zero, which is right for a one-shot caller and wrong for a
+    loop -- so `run_gh_review()` owns one dict for the whole watch.
+    """
+    counts = rerun_counts if rerun_counts is not None else {}
+    last_rerun = rerun_at if rerun_at is not None else {}
+    now = now_fn()
     branch = _current_branch(workdir) or "HEAD"
-    excerpts = []
-    for name in failing_checks[:5]:  # cap -- context economy, matches the original skill's own note
-        code, out, err = _shell.run(
-            ["gh", "run", "list", "--branch", branch, "--json", "databaseId,name",
-             "--jq", f'.[] | select(.name == "{name}") | .databaseId'],
-            workdir, timeout=30,
-        )
-        run_id = out.strip().splitlines()[0] if code == 0 and out.strip() else None
+    rerun: list[str] = []
+    unresolved: list[str] = []
+    excerpts: list[str] = []
+
+    for detail in failing_details[:_CI_CHECKS_IN_PROMPT]:
+        name = detail.get("name") or "<unnamed>"
+        conclusion = detail.get("conclusion") or ""
+
+        run_id = _resolve_run_id(workdir, branch, name)
+
         if run_id is None:
+            # Nothing to rerun and no log to classify. The unknown case is
+            # CODE, so it surfaces in one cycle instead of never.
             excerpts.append(f"- {name}: could not resolve a run id via `gh run list`")
             continue
-        _, log_out, _ = _shell.run(["gh", "run", "view", run_id, "--log-failed"], workdir, timeout=60)
-        head = "\n".join(log_out.splitlines()[:300])
-        excerpts.append(f"### {name}\n```\n{head}\n```")
-    return "\n\n".join(
-        [
-            "CI is failing on the following checks. Apply the smallest "
-            "targeted fix for each and reproduce locally where possible. "
-            "Do not touch anything unrelated to these failures." + _sweep_instruction(base),
-            *excerpts,
-        ]
-    )
+
+        _, log_out, _ = _shell.run(
+            ["gh", "run", "view", run_id, "--log-failed"], workdir, timeout=60, retries=2,
+        )
+        if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
+            head = "\n".join(log_out.splitlines()[:_CI_LOG_LINES])
+            excerpts.append(f"### {name}\n```\n{head}\n```")
+            continue
+
+        if counts.get(name, 0) >= max_reruns:
+            unresolved.append(name)
+            continue
+
+        since = now - last_rerun.get(name, float("-inf"))
+        if since < rerun_interval_s:
+            # Still running, most likely. Neither rerun nor unresolved --
+            # waiting is not a verdict, and it costs no budget.
+            continue
+
+        _shell.run(["gh", "run", "rerun", run_id, "--failed"], workdir, timeout=60, retries=2)
+        counts[name] = counts.get(name, 0) + 1
+        last_rerun[name] = now
+        rerun.append(name)
+
+    prompt = None
+    if excerpts:
+        prompt = "\n\n".join(
+            [
+                "CI is failing on the following checks. Apply the smallest "
+                "targeted fix for each and reproduce locally where possible. "
+                "Do not touch anything unrelated to these failures." + _sweep_instruction(base),
+                *excerpts,
+            ]
+        )
+    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved)
 
 
 def _compliance_fix_prompt(body: str, *, base: str = "origin/main") -> str:
@@ -640,7 +799,7 @@ def _dispatch_fix_and_push(
     fixed_bullets = _parse_fixed_bullets(text)
     deferred_bullets = _parse_deferred_bullets(text) if has_account else None
 
-    code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180)
+    code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
         return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]
 
@@ -682,7 +841,7 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     concluded without conflict.
     """
     remote = base.split("/", 1)[0] if "/" in base else "origin"
-    code, _, err = _shell.run(["git", "fetch", remote, "--quiet"], workdir, timeout=60)
+    code, _, err = _shell.run(["git", "fetch", remote, "--quiet"], workdir, timeout=60, retries=2)
     if code != 0:
         return f"dev agent error: git fetch {remote} failed: {err.strip()[:200]}"
 
@@ -778,7 +937,37 @@ def run_gh_review(
     # mid-run. `configured_gates`, when given, overrides detection --
     # tests inject it directly rather than writing `.github/workflows/`
     # fixtures for every scenario.
-    configured = configured_gates if configured_gates is not None else watch.detect_configured_gates(workdir)
+    # Asked ONCE, here, not per poll: enabling or disabling a workflow is an
+    # operator action taken between runs, not a signal that moves while a
+    # watch is in flight -- and it is a whole extra `gh` round trip per poll
+    # for an answer that does not change. A query that cannot be answered
+    # raises out of here rather than reading as "no gates", which would pass
+    # the PR by claiming checks nobody could ask about do not apply.
+    if configured_gates is not None:
+        configured = configured_gates
+    else:
+        try:
+            configured = watch.active_gates(owner_repo[0], owner_repo[1], workdir, timeout=watch.GH_TIMEOUT)
+        except watch.FetchError as exc:
+            return GhReviewResult(passed=False, reason=f"gh-review: {exc}")
+
+    # Named so an operator can see which gates this run is holding itself
+    # to -- a gate silently absent (a workflow never renamed to the
+    # `Reasona -` contract, or disabled) is otherwise invisible until the
+    # PR merges without it.
+    live = [g for g in watch.GATES if configured.get(g)]
+    console.report(
+        pr_title,
+        "gh-review: GitHub gates active -- " + (", ".join(live) if live else "none"),
+    )
+
+    # No attempt is made to match a FAILING CI check to a disabled workflow.
+    # A check run's name is its JOB's name, which the workflow list does not
+    # give, so any mapping here would be a guess. It costs little: a disabled
+    # workflow produces no new check at all, so the only case is a stale
+    # failure from before it was disabled -- and that already resolves
+    # correctly, just `gh_rerun_attempts` polls later, through the same
+    # unresolved path everything else takes.
 
     # `limits`/`max_cycles`/`wait_budget` are resolved fresh on every
     # poll iteration below, not here, from `log_workdir` -- see its own
@@ -787,6 +976,13 @@ def run_gh_review(
     last_progress = start
     last_signature = None
     watcher_calls = 0
+    # One tally for the whole watch, not per cycle: the cap on re-dispatching
+    # a crashed CI job only means anything if it survives the loop.
+    gh_rerun_counts: dict[str, int] = {}
+    #: When each check was last re-dispatched, so `gh_rerun_interval_s` is
+    #: measured across polls rather than within one.
+    gh_rerun_at: dict[str, float] = {}
+    skipped_checks: list[str] = []
     dispatches: list[RoleRunResult] = []
     fix_commits: list[str] = []
     cycle = 0
@@ -851,6 +1047,16 @@ def run_gh_review(
         # slow CI queue is exactly when an operator raises this, and a
         # budget read once at entry could only ever help the NEXT run.
         wait_budget = max_wait_seconds if max_wait_seconds is not None else limits["gh_review_max_wait_s"]
+        # Re-resolved every poll, like the caps beside it: an operator
+        # watching a run stall on a check that will never answer can flip
+        # this in `reasona.yaml` and have the very next poll see it. The
+        # `--gh-unresolved` flag still wins, through `config_file`'s option
+        # pin -- a flag is fixed for the process, which is what pins it.
+        gh_unresolved = config_file.resolve_option(
+            scope, "gh_unresolved",
+            project_cfg=config_file.load_project(log_workdir),
+            global_cfg=config_file.load_global(),
+        )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         now = time.monotonic()
         elapsed = now - start
@@ -863,12 +1069,12 @@ def run_gh_review(
                     "(backlog cleanup still in flight when max_wait_seconds elapsed)",
                     ci_green=True, bots_approved=2, fix_commits=fix_commits,
                     watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                    deferred_notes=deferred_notes,
+                    deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
                 )
             return GhReviewResult(
                 passed=False, reason=f"timeout: no progress for {wait_budget}s (pending state)",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
-                dispatches=dispatches, deferred_notes=deferred_notes,
+                dispatches=dispatches, deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
             )
 
         watcher_calls += 1
@@ -882,11 +1088,12 @@ def run_gh_review(
                 return GhReviewResult(
                     passed=False, reason=msg, fix_commits=fix_commits,
                     watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                    deferred_notes=deferred_notes,
+                    deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
                 )
             time.sleep(poll_interval_seconds)
             continue
 
+        snap = apply_skips(snap, skipped_checks)
         signature = _progress_signature(snap)
         if signature != last_signature:
             last_progress = time.monotonic()
@@ -1038,7 +1245,7 @@ def run_gh_review(
                         reason=f"{reason} (backlog cleanup push failed: {push_err})",
                         ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                         watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start,
-                        dispatches=dispatches, deferred_notes=deferred_notes,
+                        dispatches=dispatches, deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
                     )
                 if landed_new_commit:
                     fix_commits.append(post_sha)
@@ -1071,7 +1278,7 @@ def run_gh_review(
                 passed=True, reason=reason,
                 ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                deferred_notes=deferred_notes,
+                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
             )
 
         if status == "continue":
@@ -1079,12 +1286,74 @@ def run_gh_review(
             continue
 
         # status == "actionable"
+        # CI first, and BEFORE the fix budget is consulted: a check that
+        # crashed on GitHub's own infrastructure is re-dispatched rather
+        # than handed to a dev agent, and costs no cycle.
+        ci_response = None
+        if snap["ci"]["state"] == "failing":
+            ci_response = plan_ci_response(
+                workdir, _failing_details(snap["ci"]),
+                base=base, rerun_counts=gh_rerun_counts, rerun_at=gh_rerun_at,
+                max_reruns=limits["gh_rerun_attempts"],
+                rerun_interval_s=limits["gh_rerun_interval_s"],
+            )
+            if ci_response.rerun:
+                console.report(
+                    pr_title,
+                    "gh-review: re-dispatching CI job(s) that crashed rather than failed -- "
+                    + ", ".join(ci_response.rerun),
+                )
+            other_work = (
+                snap["compliance"]["state"] == "fail" or snap["bugbot"]["state"] == "found"
+            )
+            if ci_response.fix_prompt is None and not other_work:
+                if ci_response.unresolved:
+                    # Rerunning stopped helping. There is nothing for an
+                    # agent to do -- the job is still not failing on this
+                    # PR's code -- so this never becomes a fix cycle and
+                    # never rides out a silently expiring stall budget.
+                    # What it becomes instead is the operator's choice.
+                    names = ", ".join(ci_response.unresolved)
+                    attempts = limits["gh_rerun_attempts"]
+                    if gh_unresolved == "skip":
+                        for name in ci_response.unresolved:
+                            if name not in skipped_checks:
+                                skipped_checks.append(name)
+                        console.report(
+                            pr_title,
+                            f"gh-review: proceeding without {names} -- unresolved after "
+                            f"{attempts} re-dispatches (gh_unresolved: skip)",
+                        )
+                        # No `last_progress` reset: `apply_skips()` takes
+                        # these out of the CI state on the NEXT poll, so the
+                        # loop reaches a terminal verdict instead of
+                        # forgiving the same check forever.
+                        time.sleep(poll_interval_seconds)
+                        continue
+                    return GhReviewResult(
+                        passed=False,
+                        reason=(
+                            f"CI infrastructure keeps crashing on {names} after "
+                            f"{attempts} re-dispatches -- no code defect was reported. "
+                            "Re-run once GitHub is healthy, or set `gh_unresolved: skip` "
+                            "to proceed without these checks."
+                        ),
+                        fix_commits=fix_commits, watcher_calls=watcher_calls,
+                        elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                        deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                    )
+                # A rerun IS progress, so the stall budget restarts rather
+                # than counting the wait for the re-dispatched job.
+                last_progress = time.monotonic()
+                time.sleep(poll_interval_seconds)
+                continue
+
         sync_failure = _sync_with_origin_main(workdir, base=base)
         if sync_failure is not None:
             return GhReviewResult(
                 passed=False, reason=sync_failure, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                deferred_notes=deferred_notes,
+                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
             )
 
         if cycle >= max_cycles:
@@ -1094,7 +1363,7 @@ def run_gh_review(
                 passed=False, reason=f"fix budget exhausted ({max_cycles} cycles)",
                 ci_green=snap["ci"]["state"] == "passing", bots_approved=approved, bots_unfixable=unfixable,
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                deferred_notes=deferred_notes,
+                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
             )
 
         cycle += 1
@@ -1105,8 +1374,8 @@ def run_gh_review(
                 "an earlier cycle -- close what fits at the same low "
                 "risk:\n\n" + "\n".join(f"- {n}" for n in deferred_notes)
             )
-        if snap["ci"]["state"] == "failing":
-            prompts.append(_ci_fix_prompt(workdir, snap["ci"]["failing_checks"], base=base))
+        if ci_response is not None and ci_response.fix_prompt is not None:
+            prompts.append(ci_response.fix_prompt)
         if snap["compliance"]["state"] == "fail":
             prompts.append(_compliance_fix_prompt(snap["compliance"]["body"], base=base))
         if snap["bugbot"]["state"] == "found":
@@ -1134,7 +1403,7 @@ def run_gh_review(
                 passed=False, reason=f"dev agent error: git push failed: {push_err}",
                 fix_commits=fix_commits, watcher_calls=watcher_calls,
                 elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                deferred_notes=deferred_notes,
+                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
             )
         if landed_new_commit:
             fix_commits.append(post_sha)

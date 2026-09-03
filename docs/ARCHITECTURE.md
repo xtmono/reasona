@@ -7299,3 +7299,186 @@ this ships, because the key changed shape — `--restart`'s `session_store.clear
 removes the whole `sessions/` directory per stage, whatever the key shape inside it is) is also what clears
 any leftover old-shape entry. `session_store.load_session()` already treats a missing entry as "warm
 fresh", so a repository upgraded mid-plan simply re-warms once per phase rather than failing.
+
+## 3.95 A transient external failure is not a verdict about the code
+
+Every `gh` and network `git` call this package makes can fail for two unrelated reasons: the repository said
+no (a rejected push, a PR that does not exist, a missing binary), or the network did (a 502 from
+`api.github.com`, a reset connection, a secondary rate limit). Nothing distinguished them. Two consequences,
+one of them expensive.
+
+**The expensive one.** `parse_ci()` collapsed every failing conclusion into `state="failing"`,
+and every failing check became a fix prompt carrying `gh run view --log-failed` verbatim. In project-e, a `bugbot`
+action took a 502 from `api.github.com` while posting its first comment and crashed. Its octokit stack trace
+reached the dev agent as "CI is failing, apply the smallest targeted fix". There was no code to fix, so
+three cycles changed nothing and the run stopped on `fix budget exhausted` — while a plain
+`gh run rerun --failed` made the same job pass immediately.
+
+**`_shell.is_transient()` is the one place that judgment lives.** Putting it in each of the ~30 call sites
+is how they drift apart. It reads the FAILURE channel and the exit code, never `stdout` — a suite whose own
+output mentions a 502, or a `gh api` response body quoting one, is not this process failing to reach GitHub,
+and matching the payload would retry a perfectly conclusive failure.
+
+**Retrying is opt-in.** `run(retries=N)` defaults to 0, which is exactly the single-shot behaviour every
+caller had. Half of them mutate: a `gh pr create` that timed out may well have created the PR, and a
+retried `gh api -X POST .../comments` double-posts. Reads and the idempotent fetch/push/pull calls opt in;
+`create`, `edit`, `merge`, the comment POST and `git push --delete` deliberately do not. The three
+duplicate-detection reads in `gh_pr` (`gh pr list` ×2, `gh issue list`) are worth calling out — their
+failure mode is `return None, None`, meaning "no duplicate", which CREATES a second issue.
+
+**`classify_ci_failure()` decides who is asked to do something.** The conclusion is consulted first and can
+settle it alone: `STARTUP_FAILURE` and `CANCELLED` mean the job never judged the code, so reading its log
+would only invite a false `CODE` from whatever the runner printed on its way down. `TIMED_OUT` stays `CODE`
+— a suite that outgrew its limit is a real finding — and so does `ACTION_REQUIRED`, which needs a human and
+which no rerun resolves. Only then is the log consulted, against a pattern narrow enough not to fire on a
+suite testing its own HTTP handling. An unreadable or unrecognised log resolves to `CODE`: that is the
+deliberately expensive default, because a wrong `INFRA` reruns forever and tells nobody while a wrong `CODE`
+costs one cycle and surfaces immediately.
+
+**`plan_ci_response()` decides per check, and the three outcomes are not alternatives.** One cycle can rerun
+a crashed job, dispatch a fix for a genuinely failing one, and report a third that has crashed past
+`MAX_GH_RERUNS` — which ends the watch as a report rather than as a fix cycle or a silently expiring stall
+budget. The rerun tally is one dict for the whole watch, because a cap that resets every cycle is not a cap.
+A rerun counts as progress, so `last_progress` restarts rather than the stall budget counting the wait for
+the re-dispatched job.
+
+`_failing_details()` exists for one reason worth stating: reading only the new `failing_details` field would
+turn a snapshot that predates it — a stored one, a hand-built double — into a SILENT SKIP of the whole fix
+path. That is worse than the misdiagnosis this change is about, so a missing field falls back to the bare
+names with no conclusion, which classify as `CODE` — exactly the behaviour that existed before.
+
+One mechanical note. `_INFRA_LOG_RE` is `re.VERBOSE`, where `#` starts a comment: an alternative written
+`| ##[error]...` silently became an empty branch that matched every string, classifying real test failures
+as infrastructure. `tests/test_ci_infra_failure.py::test_a_test_that_actually_failed_is_code` caught it, and
+is the regression guard.
+
+## 3.96 An external check that never answers, and who decides what that means
+
+§3.95 stopped a crashed CI job from reaching a dev agent as a code defect. It did not answer the next
+question: what happens when re-dispatching stops helping. Issue #84 is that case, and it is not
+hypothetical — `anthropics/claude-code-action#1386` hangs the action after init on GitHub-hosted runners
+under OAuth, so `bugbot` and `claude-review` died identically on every rerun and on every key. No number of
+reruns and no fix could change the outcome, and the run could not converge. What actually happened was a
+human running `gh pr merge --squash` by hand, which skips every gate at once.
+
+**Two settings, both on the five-layer chain.** `gh_rerun_attempts` is a cap (int, re-resolved at every
+poll, so raising it reaches a watch already stalled). `gh_unresolved` is an option (`stop` | `skip`, read
+once at startup, threaded from the CLI exactly as `base` is). Both exist for `run_plan:` and `ship_plan:`
+and for neither `make_plan:`, which opens no PR.
+
+**`stop` is the default, and that is the whole design.** A check that silently stops counting is how a gate
+stops being a gate. `skip` is the escape hatch for a check broken outside this repository, and it is
+narrower than what it replaces: skipping one named check is strictly less than a human merging past all of
+them.
+
+**`OPTION_CHOICES` is checked inside `_coerce_option()`, not after the layers are walked.** A flag, an env
+var and either config file are equally capable of carrying `Skip` instead of `skip`, and validating at one
+of them leaves the rest silently defaulting — which for this setting means either blocking a run that
+should proceed or proceeding past a gate that should have blocked it. A blank env var still reads as unset,
+the way every other setting reads it: exporting an empty variable is how a shell clears one.
+
+**`apply_skips()` is what makes `skip` terminate, and it was a real bug before it existed.** Recording the
+skip and continuing is not enough: the same check fails on the next poll, gets skipped again, and resets the
+stall clock — a loop with no exit, which is exactly what the first implementation did until the test hung.
+Skipping has to REMOVE the check from the gate. That means overriding `rollup.state`, which `parse_ci()`
+documents as authoritative precisely because GitHub aggregates contexts beyond the first-100 window this
+snapshot sees. The override is therefore bounded: it applies only when every failing check the snapshot DOES
+see was explicitly named and skipped, never on a bare rollup failure with no visible context.
+
+**The threading is pinned by a test.** `gh_unresolved` passes through five signatures for run-plan
+(`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->
+`run_gh_review`) and two for ship-plan. A hop that forgets it does not fail — the parameter defaults to
+`"stop"` and the operator's `skip` silently never arrives. That happened twice while writing this: once at
+`_run_units_concurrently`, whose `job>1` path had its own call site, and once at the sequential path's
+identical-looking call. `test_the_policy_reaches_gh_review_through_every_hop_of_both_schedulers` asserts the
+chain by signature so the next missed hop is a failing test rather than a setting that quietly does nothing.
+
+## 3.97 A gate declares itself, and GitHub says whether it will run
+
+`detect_configured_gates()` read `.github/workflows/` and matched `(?i)bugbot` / `(?i)compliance` against
+each file's name and body. It could not answer either half of the question it was asked.
+
+**It could not tell installed from disabled.** `gh workflow disable` leaves the file exactly where it was,
+and 60 days of inactivity moves a scheduled workflow to `disabled_inactivity` on its own. A file on disk
+never meant GitHub would run it, so reasona waited out its whole stall budget for an artefact that was
+never coming.
+
+**And it guessed at the gate's identity.** Measured on project-e: its compliance workflow is named
+`Claude Code Review`, which `(?i)compliance` matches only if the word happens to appear somewhere in the
+body. The match was an accident, not a contract.
+
+Both are replaced by one source and one contract. A workflow this project gates on declares itself by
+STARTING its `name:` with `Reasona -`; `active_gates()` asks
+`gh api repos/{owner}/{name}/actions/workflows` which of those GitHub will actually run. The target repo's
+`.github/workflows/` is never read: "will GitHub produce this artefact" is a question about the REMOTE, and
+only the remote can answer it. Keeping a local proxy beside the real answer is the same
+two-definitions-of-one-fact this repository's own SINGLE AUTHORITY rule forbids.
+
+`gate_for_workflow()` is tolerant about case and the spacing around the dash — those are typing accidents —
+and strict about everything else. A workflow merely called `Compliance Review` names no gate: the old
+scan's willingness to claim those is exactly what made detection guesswork.
+
+**A query that cannot be answered raises.** `run_gh` already retries a transient failure (§3.95), so one
+that survives that means GitHub is unreachable — and every poll of this watch goes through the same
+`gh api`, so there is no version of this run that works. Reading the failure as "no gates configured" would
+pass a PR by claiming that checks nobody could ask about do not apply, which is the one outcome worse than
+stopping. Asked once per watch, not per poll: enabling a workflow is an action taken between runs.
+
+**The resolved gate set is reported to the console.** A gate silently absent — a workflow never renamed to
+the contract, or disabled — is otherwise invisible until the PR merges without it.
+
+One thing deliberately NOT done: matching a FAILING CI check to a disabled workflow. A check run's name is
+its JOB's name, which the workflow list does not give, so any mapping would be a guess. It costs little —
+a disabled workflow produces no new check at all, so the only case is a stale failure from before it was
+disabled, and that already resolves through the same unresolved path as everything else, just
+`gh_rerun_attempts` polls later.
+
+## 3.98 A rerun needs time to run
+
+`gh_rerun_attempts` bounded how many times a check may be re-dispatched; nothing bounded how FAST. The
+watch polls on its own interval, so all of the budget could be spent inside a minute, each attempt reading
+the same crash from a job that had not finished starting.
+
+`gh_rerun_interval_s` (default 300) is the minimum gap between two re-dispatches of the SAME check, tracked
+in a per-check timestamp map that lives for the whole watch — measuring it within one call would make it
+meaningless. A check inside its interval is neither `rerun` nor `unresolved`: waiting is not a verdict, it
+costs no budget, and it never becomes a fix prompt, because nothing about the code changed while waiting.
+
+## 3.99 `gh_` is GitHub, `ci_` is this repository
+
+`ci_` was doing two unrelated jobs. `ci_fast_timeout_s` and `ci_full_timeout_s` bound a LOCAL command run
+(`ci_gate.run_fast`/`run_full`, timing whatever `ci:` declares). `ci_rerun_attempts`, `ci_rerun_interval_s`
+and `ci_unresolved` were about GitHub Actions check runs. Reading a key called `ci_*` told you nothing about
+which, and a settings table that grouped them was wrong in a way nobody could catch by reading it.
+
+`gh_` was already the prefix for the remote — `gh_timeout_s`, `gh_review_max_cycle`, `gh_review_max_wait_s` —
+so the three GitHub ones joined it: `gh_rerun_attempts`, `gh_rerun_interval_s`, `gh_unresolved`. The two
+local ones keep their name, because they really are about `ci:`.
+
+`RETIRED_KEYS` reports a config still carrying an old spelling, at `_load_yaml()`, beside
+`RETIRED_SECTIONS`. Renaming without it would leave a key silently unread — a setting the operator believes
+is in force and is not, which is the failure this module refuses everywhere else.
+
+## 3.100 One option that is read live, and what that costs
+
+Every option before this was read once at startup, which is right for almost all of them: `base` naming a
+different branch halfway through a run would not be a tuning change, it would be a different run.
+`gh_unresolved` is the exception. It answers "this check is never going to answer — stop, or proceed?", and
+that is exactly the judgment an operator wants to change on a run that is ALREADY stuck, without discarding
+an hour of work to restart it.
+
+Making it live meant deleting how it used to arrive. It was threaded by hand through five signatures for
+run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->
+`run_gh_review`) and two for ship-plan, and a hop that forgot it did not fail — the parameter defaulted to
+`"stop"` and the operator's `skip` silently never arrived, which happened twice while writing 0.1.61. All
+seven parameters are gone; `gh_review` resolves the value beside the caps, from the same live config read.
+
+The flag needed somewhere else to live. `config_file._OPTION_PINS` mirrors `_FLAG_PINS` exactly, for the
+identical reason (§3.85): a flag IS a property of the process, and the module doing the resolving has no
+business knowing a CLI exists. `resolve_option()` falls back to `option_pin()` when no `flag` is passed, so
+`--gh-unresolved` still outranks both files and the env var — and is validated at startup by
+`pin_options()`, naming the flag, rather than thirty minutes into a run.
+
+`test_the_policy_is_read_fresh_on_every_poll_not_once_at_startup` replaces the test that pinned the old
+chain. It asserts the parameter is ABSENT from all seven signatures — the chain cannot rot back into
+existence — and that both entry points still set the pin.

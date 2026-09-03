@@ -97,6 +97,10 @@ _OPTION_HELP: dict[str, str] = {
                       "next port rather than failing the run.",
     "quiet": "Suppress the per-unit progress lines this prints to stderr as each unit's state changes. "
              "Off by default -- a plan can otherwise run for a long time with nothing on the console.",
+    "gh_unresolved": "What to do with a GitHub check that never produced a verdict about this PR, once "
+                     "--gh-rerun-attempts re-dispatches are spent: 'stop' reports it and blocks, 'skip' "
+                     "proceeds without that check and names it in the result. Use 'skip' only for a check "
+                     "broken outside this repository, where no rerun and no fix can change the outcome.",
 }
 
 
@@ -128,10 +132,25 @@ def _add_option_flags(parser: argparse.ArgumentParser, scope) -> None:
             parser.add_argument(flag, metavar="VALUE", **common)
 
 
+def _pin_option_flags(args: argparse.Namespace, scope) -> None:
+    """Record this command's `--<option>` overrides process-wide.
+
+    Most options are consumed right here by `_resolved_options()` and never
+    need a pin. `gh_unresolved` does: it is re-resolved at every poll, deep
+    in `gh_review`, so its flag has to reach a resolution `cli.py` cannot
+    pass a parameter to -- the same reason the caps have `pin_flags()`."""
+    from reasona import config_file
+
+    config_file.pin_options(
+        scope, {name: getattr(args, f"opt_{name}", None) for name in scope.options},
+    )
+
+
 def _resolved_options(args: argparse.Namespace, scope, workdir) -> dict:
     """This command's run options, through all five layers. Resolved once,
     here -- unlike a cap, an option read again mid-run would not be a tuning
-    change but a different run (`config_file.RUN_PLAN_OPTIONS`)."""
+    change but a different run (`config_file.RUN_PLAN_OPTIONS`). The one
+    exception is `gh_unresolved`; see `_pin_option_flags()`."""
     from reasona import config_file
 
     return config_file.resolve_options(
@@ -403,6 +422,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona.plan_compile import PlanError
 
     _pin_limit_flags(args, config_file.RUN_PLAN)
+    _pin_option_flags(args, config_file.RUN_PLAN)
     _pin_ci_flags(args)
     _pin_profile_map(args)
     opts = _resolved_options(args, config_file.RUN_PLAN, _workdir(args))
@@ -455,7 +475,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
             job=opts["job"],
             base=opts["base"],
-            head=opts["head"],
+                head=opts["head"],
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
             until_pr=until_pr,
@@ -617,6 +637,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
     _pin_limit_flags(args, config_file.MAKE_PLAN)
+    _pin_option_flags(args, config_file.MAKE_PLAN)
     workdir = _workdir(args)
     opts = _resolved_options(args, config_file.MAKE_PLAN, workdir)
     console.set_enabled(not opts["quiet"])
@@ -646,6 +667,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     from reasona.model_config import resolve_all
 
     _pin_limit_flags(args, config_file.SHIP_PLAN)
+    _pin_option_flags(args, config_file.SHIP_PLAN)
     workdir = _workdir(args)
     opts = _resolved_options(args, config_file.SHIP_PLAN, workdir)
     # `_workdir()` always returns an absolute path; `args.plan_file` does

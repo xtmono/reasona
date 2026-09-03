@@ -986,7 +986,7 @@ def find_duplicate_pr(
     code, out, _ = _shell.run(
         ["gh", "pr", "list", "--state", "open", "--search", f"{title} in:title",
          "--json", "number,title,url,body"],
-        workdir, timeout=60,
+        workdir, timeout=60, retries=2,
     )
     if code != 0 or not out.strip():
         return None, None
@@ -1065,7 +1065,7 @@ def _list_pr_titles_by_state(
     """
     code, out, _ = _shell.run(
         ["gh", "pr", "list", "--state", state, "--limit", str(limit), "--json", "number,title,url,body"],
-        workdir, timeout=60,
+        workdir, timeout=60, retries=2,
     )
     if code != 0 or not out.strip():
         return {}
@@ -1162,7 +1162,7 @@ def find_duplicate_issue(
     code, out, _ = _shell.run(
         ["gh", "issue", "list", "--state", "open", "--search", f"{title} in:title",
          "--json", "number,title,url"],
-        workdir, timeout=60,
+        workdir, timeout=60, retries=2,
     )
     if code != 0 or not out.strip():
         return None, None
@@ -1229,7 +1229,7 @@ def _view_meta(workdir: Path, *, kind: str, ref: str) -> tuple[str, str, str]:
     attempt after the first is dead weight. Returns `("", "", <reason>)` on
     a `gh` failure or unparsable JSON -- the caller treats that as "could not
     confirm the repair," not as a clean result."""
-    code, out, err = _shell.run(["gh", kind, "view", ref, "--json", "title,body"], workdir, timeout=30)
+    code, out, err = _shell.run(["gh", kind, "view", ref, "--json", "title,body"], workdir, timeout=30, retries=2)
     if code != 0:
         return "", "", f"gh {kind} view failed: {err.strip()[:200]}"
     try:

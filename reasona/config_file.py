@@ -105,6 +105,7 @@ def _load_yaml(path: Path) -> dict:
     # that does it reports success. Loud once, at the first read, is the
     # only outcome that reaches the operator.
     check_retired_sections(data, str(path))
+    check_retired_keys(data, str(path))
     return data
 
 
@@ -330,6 +331,16 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,
+    # How many times ONE external check may be re-dispatched after crashing
+    # on GitHub's own infrastructure before it stops being treated as a
+    # passing storm (`gh_review.plan_ci_response()`). A cap, so raising it
+    # reaches a watch already stalled on a flaky action rather than only
+    # the next run. What happens once it is spent is `gh_unresolved`.
+    "gh_rerun_attempts": 2,
+    # Seconds before the SAME check may be re-dispatched again. A rerun
+    # needs time to actually run; without this the whole rerun budget is
+    # spent inside one minute, each attempt re-reading the same crash.
+    "gh_rerun_interval_s": 300,
     # `gh_review.run_gh_review()`'s STALL budget -- how long the CI/bot
     # watch loop may see NO progress before giving up, reset by any
     # progress, never a cumulative total. Re-read on every poll, so raising
@@ -390,6 +401,8 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
     "gh_review_max_wait_s": 1200,
     "final_phase_rounds": 16,
     "pr_repair_attempts": 3,
+    "gh_rerun_attempts": 2,
+    "gh_rerun_interval_s": 300,
     "gh_timeout_s": 30,
     # The fix-role dispatch `gh-review`'s watch loop makes -- dispatched as
     # the `doc` kind, edit-shaped, so it takes the dev-side budget.
@@ -413,6 +426,7 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 #: `--no-merge`, `--until-pr`. Those are instructions, not settings, and a
 #: standing `restart: true` in a config file is a footgun with no use case.
 RUN_PLAN_OPTIONS: dict[str, object] = {
+    "gh_unresolved": "stop",
     "job": 4,
     "base": "origin/main",
     "head": "HEAD",
@@ -430,6 +444,7 @@ MAKE_PLAN_OPTIONS: dict[str, object] = {
 
 SHIP_PLAN_OPTIONS: dict[str, object] = {
     "base": "origin/main",
+    "gh_unresolved": "stop",
 }
 
 
@@ -492,6 +507,39 @@ def _coerce(value, *, where: str, key: str) -> int:
     if value <= 0:
         raise LimitError(f"{where}: {key} must be a positive integer, got {value}")
     return value
+
+
+#: Keys renamed in place, and what replaced them. A key silently unread is
+#: a setting the operator believes is in force and is not -- the same
+#: reason `RETIRED_SECTIONS` exists one level up.
+#:
+#: `ci_` was doing two unrelated jobs: `ci_fast_timeout_s` bounds a LOCAL
+#: `ci.fast` run, while these three were about GitHub Actions checks.
+#: `gh_` was already the prefix for the remote, so they joined it.
+RETIRED_KEYS: dict[str, str] = {
+    "ci_rerun_attempts": "gh_rerun_attempts",
+    "ci_rerun_interval_s": "gh_rerun_interval_s",
+    "ci_unresolved": "gh_unresolved",
+}
+
+
+def check_retired_keys(cfg: dict, source: str) -> None:
+    found = []
+    for section in ("run_plan", "make_plan", "ship_plan"):
+        entries = cfg.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for old in entries:
+            if old in RETIRED_KEYS:
+                found.append(f"{section}: {old} -> {RETIRED_KEYS[old]}")
+    if not found:
+        return
+    raise LimitError(
+        f"{source}: these keys were renamed and are no longer read -- "
+        + "; ".join(found)
+        + ". `ci_` now means only this repository's own `ci:` commands; a "
+        "GitHub Actions setting is `gh_`."
+    )
 
 
 def check_retired_sections(cfg: dict, source: str) -> None:
@@ -558,6 +606,36 @@ def pin_flags(scope: LimitScope, flags: dict[str, int]) -> None:
     _FLAG_PINS[scope.section] = pinned
 
 
+#: This process's `--<option>` overrides, by section. Mirrors `_FLAG_PINS`
+#: and exists for the same reason: an option resolved LIVE (re-read at every
+#: judgment, so an operator can change it on a stalled run) cannot receive
+#: its flag as a parameter threaded down from `cli.py` -- the flag is a
+#: property of the process, and the modules doing the resolving have no
+#: business knowing a CLI exists.
+_OPTION_PINS: dict[str, dict[str, object]] = {}
+
+
+def pin_options(scope: LimitScope, options: dict) -> None:
+    """Record this process's `--<option>` overrides for `scope`. Validated
+    here rather than at first use, so a bad value fails at startup naming
+    the flag, not thirty minutes into a run."""
+    pinned: dict[str, object] = {}
+    for name, value in options.items():
+        if value is None:
+            continue
+        if name not in scope.options:
+            raise ConfigError(f"{scope.command}: unknown option {name!r}")
+        pinned[name] = _coerce_option(
+            value, where=f"{scope.command} --{name.replace('_', '-')}",
+            key=name, default=scope.options[name],
+        )
+    _OPTION_PINS[scope.section] = pinned
+
+
+def option_pin(scope: LimitScope, name: str):
+    return _OPTION_PINS.get(scope.section, {}).get(name)
+
+
 def flag_pin(scope: LimitScope, name: str) -> int | None:
     return _FLAG_PINS.get(scope.section, {}).get(name)
 
@@ -566,6 +644,7 @@ def clear_flag_pins() -> None:
     """Drop every pin, caps and ci alike. For tests -- one test's command
     line must not be the next one's."""
     _FLAG_PINS.clear()
+    _OPTION_PINS.clear()
     _CI_PINS.clear()
     _PROFILE_MAP_PIN.clear()
 
@@ -635,7 +714,19 @@ def _coerce_option(value, *, where: str, key: str, default):
             return int(str(value).strip())
         except ValueError:
             raise ConfigError(f"{where}: {key} must be a number, got {value!r}") from None
-    return str(value).strip()
+    text = str(value).strip()
+    # Checked HERE rather than after the layers have been walked, so a flag,
+    # an env var and either config file are all held to the same rule. Each
+    # is equally capable of carrying a typo, and a value read as the default
+    # looks like it worked while the operator believes theirs is in force --
+    # which for `gh_unresolved` means either blocking a run that should
+    # proceed or proceeding past a gate that should have blocked it.
+    choices = OPTION_CHOICES.get(key)
+    if choices is not None and text not in choices:
+        raise ConfigError(
+            f"{where}: {key} must be one of {' or '.join(choices)}, got {value!r}"
+        )
+    return text
 
 
 def resolve_option(
@@ -649,15 +740,24 @@ def resolve_option(
 
         flag > env var > project reasona.yaml > global reasona.yaml > default
 
-    Read ONCE at startup, unlike a cap -- see `RUN_PLAN_OPTIONS`. Options
-    share their command's `reasona.yaml` section and env prefix, so
+    Options share their command's `reasona.yaml` section and env prefix, so
     `run_plan: base` is `REASONA_RUN_PLAN_BASE`, next to `run_plan:
     review_cycles` and `REASONA_RUN_PLAN_REVIEW_CYCLES`.
+
+    **Most options are read once at startup** -- `base` naming a different
+    branch halfway through a run would not be a tuning change, it would be
+    a different run. `gh_unresolved` is the exception and is re-resolved at
+    every poll, so an operator can flip a watch already stalled on a broken
+    external check. That is why `flag` falls back to `option_pin()`: a live
+    resolution happens deep in `gh_review`, where a flag threaded down from
+    `cli.py` cannot reach, exactly as `flag_pin()` serves the caps.
     """
     defaults = scope.options
     if name not in defaults:
         raise ConfigError(f"{scope.command}: unknown option {name!r}")
     default = defaults[name]
+    if flag is None:
+        flag = option_pin(scope, name)
     if flag is not None:
         return _coerce_option(flag, where=f"{scope.command} flag", key=name, default=default)
 
@@ -673,6 +773,30 @@ def resolve_option(
                 section[name], where=f"{source}: {scope.section}", key=name, default=default,
             )
     return default
+
+
+#: What `gh_unresolved` may say, and what each choice means once
+#: `gh_rerun_attempts` is spent on an external check that never produced a
+#: verdict about this PR:
+#:
+#: - `stop` -- end the watch and report which checks were unresolved. The
+#:   default, because a check silently not counting is how a gate stops
+#:   being a gate.
+#: - `skip` -- proceed without that check, naming it in the result. For a
+#:   check broken by something outside this repository (a hung upstream
+#:   action, a GitHub issue) where no number of reruns and no fix can change the
+#:   outcome, and the alternative is a human merging past every gate by
+#:   hand -- which skips far more than one check.
+GH_UNRESOLVED_ACTIONS = ("stop", "skip")
+
+
+#: Options whose value is one of a fixed set. Checked inside
+#: `resolve_option()` so the SAME rule applies to all five layers -- a flag,
+#: an env var and either config file are equally capable of carrying a typo,
+#: and validating at only one of them leaves the others silently defaulting.
+OPTION_CHOICES: dict[str, tuple[str, ...]] = {
+    "gh_unresolved": GH_UNRESOLVED_ACTIONS,
+}
 
 
 def resolve_options(

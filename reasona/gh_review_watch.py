@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import re
+from enum import Enum
 from pathlib import Path
 
 from reasona import _shell
@@ -116,7 +117,13 @@ class FetchError(Exception):
 
 
 def run_gh(args: list[str], work_dir: str | Path, *, timeout: int = GH_TIMEOUT) -> tuple[int, str, str]:
-    return _shell.run(["gh", *args], Path(work_dir), timeout=timeout)
+    """Every `gh` call the watcher makes is a READ -- a GraphQL query, a
+    pagination follow-up -- so a transient failure is safe to re-attempt
+    here rather than costing the caller a whole re-poll. The watch loop
+    still absorbs a hard failure by sleeping and fetching again; these
+    retries just stop a single 502 from throwing away a full snapshot,
+    including the pages already fetched."""
+    return _shell.run(["gh", *args], Path(work_dir), timeout=timeout, retries=2)
 
 
 def normalize_bot(login: str) -> str:
@@ -317,8 +324,75 @@ CI_FAIL_CONCLUSIONS = {
 }
 
 
+class CiFailure(str, Enum):
+    """Why a check failed, which decides who is asked to do something.
+
+    `CODE` reaches a dev agent as something to fix. `INFRA` never does:
+    the job crashed before it judged anything, so its log holds no verdict
+    about this PR and handing it over asks an agent to fix a stack trace
+    from someone else's runner (a GitHub issue -- three cycles and an exhausted
+    fix budget on a `bugbot` action that took a 502 while posting its
+    first comment).
+    """
+
+    CODE = "code"
+    INFRA = "infra"
+
+
+#: Conclusions where the job never reached the code at all. The log is not
+#: even consulted for these -- whatever it happens to contain, nothing in
+#: it is a judgment about this PR.
+#:
+#: `TIMED_OUT` is deliberately NOT here. A suite that outgrew its limit is
+#: a real finding and belongs in a fix cycle. `ACTION_REQUIRED` is not
+#: here either: it means a human must approve something, which no rerun
+#: resolves, so it goes to the fix path where it becomes visible.
+_INFRA_CONCLUSIONS = frozenset({"STARTUP_FAILURE", "CANCELLED"})
+
+#: Matched against a failed job's log when the conclusion alone does not
+#: settle it. Narrow on purpose: it must not fire on a suite that merely
+#: PRINTS one of these while testing its own HTTP handling, so each
+#: alternative pins the shape of a runner-side crash rather than the words
+#: "502" or "error" appearing anywhere.
+_INFRA_LOG_RE = re.compile(
+    r"""(
+        HttpError:\s*(Server\ Error|Bad\ Gateway|Service\ Unavailable)
+      | \bstatus:\s*5\d\d\b.*\n.*\bat\s.*/_actions/          # octokit throw inside an action bundle
+      | \#\#\[error\](Server\ Error|Bad\ Gateway|The\ operation\ was\ canceled)
+      | \bThe\ self-hosted\ runner.*lost\ communication\b
+      | \bThe\ runner\ has\ received\ a\ shutdown\ signal\b
+      | \bunable\ to\ (resolve|connect\ to)\ .*api\.github\.com\b
+    )""",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def classify_ci_failure(conclusion: str, log: str) -> CiFailure:
+    """Whether this failing check is a defect in the PR or a crashed job.
+
+    The conclusion is consulted first and can settle it alone -- a job
+    that never started reported nothing about the code, so reading its
+    log would only invite a false `CODE` from whatever the runner printed
+    on its way down.
+
+    An unreadable, empty or unrecognised log resolves to `CODE`. That is
+    the deliberately expensive default: a wrong `INFRA` reruns forever and
+    tells nobody, while a wrong `CODE` costs one fix cycle and surfaces
+    immediately.
+    """
+    if (conclusion or "").upper() in _INFRA_CONCLUSIONS:
+        return CiFailure.INFRA
+    return CiFailure.INFRA if _INFRA_LOG_RE.search(log or "") else CiFailure.CODE
+
+
 def parse_ci(pr_data: dict) -> dict:
-    """Return {state, failing_checks, pending_checks, head_sha}.
+    """Return {state, failing_checks, failing_details, pending_checks, head_sha}.
+
+    `failing_details` carries each failing check's CONCLUSION beside its
+    name. `failing_checks` alone -- bare strings -- made the
+    infra-vs-code call impossible downstream: by the time anything could
+    act on a failure, the one field saying whether the job had even run
+    was already thrown away.
 
     `rollup.state` is authoritative -- GitHub aggregates ALL contexts, not
     just the first-100 window. Per-context iteration only enriches the
@@ -334,6 +408,7 @@ def parse_ci(pr_data: dict) -> dict:
     contexts = (rollup.get("contexts") or {}).get("nodes") or []
 
     failing = []
+    failing_details = []
     pending = []
     for c in contexts:
         tn = c.get("__typename")
@@ -345,11 +420,16 @@ def parse_ci(pr_data: dict) -> dict:
                 pending.append(name)
             elif conclusion in CI_FAIL_CONCLUSIONS:
                 failing.append(name)
+                failing_details.append({"name": name, "conclusion": conclusion})
         elif tn == "StatusContext":
             name = c.get("context") or "<unnamed>"
             ctx_state = c.get("state") or ""
             if ctx_state in ("FAILURE", "ERROR"):
                 failing.append(name)
+                # A `StatusContext` has no `conclusion`; its `state` is the
+                # nearest equivalent, and neither value is one
+                # `_INFRA_CONCLUSIONS` recognises, so it resolves by log.
+                failing_details.append({"name": name, "conclusion": ctx_state})
             elif ctx_state in ("PENDING", "EXPECTED"):
                 pending.append(name)
 
@@ -359,6 +439,7 @@ def parse_ci(pr_data: dict) -> dict:
         state = "failing"
         if not failing:
             failing = [f"<rollup={rollup_state}>"]
+            failing_details = [{"name": failing[0], "conclusion": rollup_state}]
     elif rollup_state in ("PENDING", "EXPECTED"):
         state = "pending"
     elif rollup_state is None and not contexts:
@@ -368,7 +449,10 @@ def parse_ci(pr_data: dict) -> dict:
     else:
         state = "unknown"
 
-    return {"state": state, "failing_checks": failing, "pending_checks": pending, "head_sha": head_sha}
+    return {
+        "state": state, "failing_checks": failing, "failing_details": failing_details,
+        "pending_checks": pending, "head_sha": head_sha,
+    }
 
 
 def _compliance_verdict(body: str) -> str | None:
@@ -594,8 +678,8 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
     rollup and would otherwise wait on it forever. The compliance/bugbot
     artefacts have the exact same failure mode with no equivalent
     fallback: a target repo with no compliance-review or BugBot workflow
-    installed (`detect_configured_gates()` reads `.github/workflows/` to
-    tell) can never post one, so its state stays `missing` across every
+    that GitHub will run (`active_gates()` asks GitHub, by the `Reasona -`
+    naming contract) can never post one, so its state stays `missing` across every
     poll, and the original tree's `missing -> continue` waits on it
     forever -- confirmed directly against a real repo with neither
     workflow, where `gh_review.run_gh_review()`'s stall clock (itself
@@ -637,35 +721,94 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
 #: label varies the same way), so this reads as "does ANY workflow in this
 #: repo look like it produces this artefact" rather than pinning one exact
 #: name a real installation might not use.
-_COMPLIANCE_WORKFLOW_RE = re.compile(r"(?i)compliance")
-_BUGBOT_WORKFLOW_RE = re.compile(r"(?i)bugbot")
+#: The naming contract. A workflow this project gates on declares itself by
+#: STARTING its `name:` with `Reasona -`; the rest of the name says which
+#: gate it serves. Tolerant about case and the spacing around the dash,
+#: because those are typing accidents rather than intent -- and strict about
+#: everything else, because the prefix is a declaration.
+#:
+#: Replaces a scan of `.github/workflows/` for `(?i)bugbot`/`(?i)compliance`
+#: in a file's name or body. That could not answer the question it was
+#: asked -- a file on disk never meant GitHub would run it, since
+#: `gh workflow disable` leaves the file untouched -- and it guessed at the
+#: gate's identity: project-e's compliance workflow is called `Claude Code
+#: Review`, which the old pattern matched only when the word happened to
+#: appear somewhere in the body.
+_REASONA_WORKFLOW_RE = re.compile(r"^\s*reasona\s*-\s*(?P<rest>.+)$", re.IGNORECASE)
+
+#: Which gate a `Reasona -` workflow serves, by a keyword in what follows
+#: the prefix. Order is irrelevant -- no name matches two.
+_GATE_KEYWORDS = (("bugbot", "bugbot"), ("compliance", "compliance"))
+
+#: A workflow GitHub will actually run. `gh workflow disable` moves one to
+#: `disabled_manually`, and 60 days of inactivity on a scheduled workflow
+#: moves it to `disabled_inactivity`.
+_WORKFLOW_ACTIVE = "active"
+
+#: Every gate this project knows how to wait on.
+GATES = ("compliance", "bugbot")
 
 
-def detect_configured_gates(workdir: str | Path) -> dict:
-    """Which of the two bot signals (`compliance`, `bugbot`) this TARGET
-    repo actually has a workflow that could ever produce -- read from
-    `.github/workflows/*.yml`/`*.yaml`, the same directory CI's own
-    `parse_ci()` effectively already trusts (a repo with none of either
-    file present cannot run a workflow that posts the artefact `classify()`
-    would otherwise wait on forever). Matches on file NAME or CONTENT
-    (`_COMPLIANCE_WORKFLOW_RE`/`_BUGBOT_WORKFLOW_RE`) rather than requiring
-    one exact filename, since the artefact-producing workflow's own name
-    varies by installation.
+def gate_for_workflow(name: str) -> str | None:
+    """Which gate this workflow's `name:` declares, or `None`.
 
-    A missing `.github/workflows/` directory (no CI at all, matching
-    `parse_ci()`'s own "no CI configured" case) reads as neither gate
-    configured, not an error -- there is nothing to detect, so the safe
-    default is the same one `classify()`'s `configured` falls through to.
+    `None` for every name without the prefix, including ones that mention
+    a gate's own word: a workflow merely called `Compliance Review` is
+    somebody else's, and the old scan's willingness to claim those is what
+    made gate detection guesswork.
     """
-    workflows_dir = Path(workdir) / ".github" / "workflows"
-    combined = ""
-    if workflows_dir.is_dir():
-        for path in sorted(workflows_dir.glob("*.yml")) + sorted(workflows_dir.glob("*.yaml")):
-            try:
-                combined += path.name + "\n" + path.read_text(encoding="utf-8", errors="ignore") + "\n"
-            except OSError:
-                continue
-    return {
-        "compliance": bool(_COMPLIANCE_WORKFLOW_RE.search(combined)),
-        "bugbot": bool(_BUGBOT_WORKFLOW_RE.search(combined)),
-    }
+    match = _REASONA_WORKFLOW_RE.match(name or "")
+    if not match:
+        return None
+    rest = match.group("rest").lower()
+    for keyword, gate in _GATE_KEYWORDS:
+        if keyword in rest:
+            return gate
+    return None
+
+
+def active_gates(owner: str, name: str, work_dir: str | Path, *, timeout: int = GH_TIMEOUT) -> dict:
+    """Which gates GitHub will actually run for this repository.
+
+    One `gh api repos/{owner}/{name}/actions/workflows` call. The target
+    repo's own `.github/workflows/` is never read: "will GitHub produce
+    this artefact" is a question about the REMOTE, and only the remote can
+    answer it.
+
+    A gate absent from the list, or present but not `active`, reads as
+    deliberately excluded -- an operator who disabled a workflow, or never
+    installed it, is telling this run not to wait for it.
+
+    **A query that cannot be answered raises.** `run_gh` already retries a
+    transient failure (`_shell.is_transient`), so one that survives that
+    means GitHub is unreachable -- and every poll of this watch goes
+    through the same `gh api`, so there is no version of this run that
+    works. Reading the failure as "no gates configured" would pass a PR by
+    claiming that checks nobody could ask about do not apply, which is the
+    one outcome worse than stopping.
+    """
+    rc, out, err = run_gh(
+        ["api", f"repos/{owner}/{name}/actions/workflows", "--paginate",
+         "--jq", "{workflows: [.workflows[] | {name, state}]}"],
+        work_dir, timeout=timeout,
+    )
+    if rc != 0:
+        raise FetchError(
+            f"could not list workflows for {owner}/{name}: rc={rc} {err.strip()[:200]}"
+        )
+    try:
+        data = json.loads(out or "{}")
+    except json.JSONDecodeError as exc:
+        raise FetchError(f"could not parse the workflow list for {owner}/{name}: {exc}") from None
+    entries = data.get("workflows") if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise FetchError(f"unexpected workflow list shape for {owner}/{name}")
+
+    gates = dict.fromkeys(GATES, False)
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        gate = gate_for_workflow(str(entry.get("name") or ""))
+        if gate and str(entry.get("state") or "") == _WORKFLOW_ACTIVE:
+            gates[gate] = True
+    return gates

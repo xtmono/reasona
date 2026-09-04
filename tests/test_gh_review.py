@@ -165,6 +165,35 @@ def test_run_gh_review_passes_immediately_when_terminal(tmp_path, monkeypatch):
     assert result.deferred_notes == []  # no backlog -- unchanged from before this PR
 
 
+def test_run_gh_review_without_initial_head_sha_never_settles_a_first_poll(tmp_path, monkeypatch):
+    """Unchanged prior behavior when the caller gives no `initial_head_sha`
+    (every pre-existing caller): a `passing` first poll on a KNOWN head is
+    still accepted immediately, ambiguous-green settle window aside --
+    there is nothing to hold it against without a seed."""
+    result = _run(tmp_path, monkeypatch, [_snap(head_sha="abc1234def5678")])
+    assert result.passed
+    assert result.watcher_calls == 1
+
+
+def test_run_gh_review_holds_a_passing_first_poll_within_the_settle_window_given_initial_head_sha(tmp_path, monkeypatch):
+    """The PR-creating push happens before `run_gh_review()` is ever
+    called, so its settle window would otherwise never cover it --
+    `initial_head_sha` (see its own docstring on `run_gh_review()`) closes
+    that gap by seeding `last_pushed_sha` from the push the caller already
+    knows it just made. A `passing` snapshot on that exact head, with
+    nothing else to signal a genuine SUCCESS, must be held for the settle
+    window rather than accepted on the very first poll -- the same
+    ambiguous-green protection an ACTIONABLE cycle's own push already
+    gets."""
+    result = _run(
+        tmp_path, monkeypatch,
+        [_snap(head_sha="abc1234def5678"), _snap(head_sha="abc1234def5678")],
+        initial_head_sha="abc1234",
+    )
+    assert result.passed
+    assert result.watcher_calls == 2  # held one extra poll by the settle window
+
+
 def test_run_gh_review_terminal_when_an_unconfigured_gates_missing_artefact_is_ignored(tmp_path, monkeypatch):
     """A target repo with no compliance-review workflow leaves compliance
     stuck at `missing` forever -- without gate detection this would never

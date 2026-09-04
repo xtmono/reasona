@@ -912,6 +912,21 @@ def run_gh_review(
     resolve_models_fn=None,
     stage_name: str | None = None,
     plan_name: str | None = None,
+    #: The short sha this call's OWN caller already knows it just pushed --
+    #: `create_pr()`'s/`gh_pr.run_gh_pr()`'s callers, and `ship_plan.py`'s
+    #: own `_push_branch()`, all read it back from their own push already,
+    #: so this asks for that value rather than re-deriving it with a fresh
+    #: `git rev-parse` here (workdir could have moved on by the time this
+    #: runs, and a caller-supplied value is what was ACTUALLY pushed
+    #: regardless). Seeds `last_pushed_sha` below so the settle window
+    #: (see the module docstring's "Matching the SHA is necessary but not
+    #: sufficient" section) also covers the push that CREATED this PR --
+    #: the one made before `run_gh_review()` was ever called, which every
+    #: pre-existing caller left uncovered. `None` (every pre-existing
+    #: caller) keeps `last_pushed_sha` starting empty, unchanged prior
+    #: behavior: a run whose first poll is already `terminal` classifies
+    #: exactly as it did before this parameter existed.
+    initial_head_sha: str | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -993,12 +1008,12 @@ def run_gh_review(
     deferred_notes: list[str] = []
     # Short sha of the most recent push that actually landed a commit --
     # what `_snapshot_predates_push()` pins every later verdict against.
-    # Empty until the first fix lands, which is why a run whose first poll
-    # is already `terminal` classifies exactly as it did before this
-    # existed. Updated from BOTH push sites (ordinary actionable cycle and
+    # Updated from BOTH push sites (ordinary actionable cycle and
     # backlog-only cycle) -- the staleness window is a property of pushing,
-    # not of what kind of finding prompted the push.
-    last_pushed_sha = ""
+    # not of what kind of finding prompted the push. Seeded from
+    # `initial_head_sha` (see its own parameter docstring) rather than left
+    # empty, when the caller has one to give.
+    last_pushed_sha = initial_head_sha or ""
     # How many CONSECUTIVE polls have seen `head_sha == last_pushed_sha`.
     # Only the no-cadence caller (`poll_interval_seconds <= 0`, which never
     # sleeps and so accrues no real time) settles on this -- see

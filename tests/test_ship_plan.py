@@ -401,6 +401,72 @@ def test_merge_true_reaches_the_merge(repo, monkeypatch):
     assert calls[-1] == "squash_merge"
 
 
+# --- merge-race retry -----------------------------------------------------------
+
+
+def test_squash_merge_with_race_retry_succeeds_after_a_transient_race(monkeypatch):
+    """A `gh pr merge` rejection that classifies as a race (GitHub's own
+    required-check propagation lagging behind the rollup `run_gh_review()`
+    already read as green -- `final_phase.is_merge_race_failure()`) is
+    retried rather than failed outright. `final_phase.py`'s own PR-unit
+    driver retries the identical text by re-entering its round loop;
+    `run_ship_plan()` has no round loop of its own, so the retry lives in
+    this helper instead."""
+    attempts: list[int] = []
+
+    def _squash_merge(workdir, msg):
+        attempts.append(1)
+        if len(attempts) < 2:
+            return False, "Pull request #1 is not mergeable: the base branch policy prohibits the merge."
+        return True, "squash-merged"
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+    sleeps: list[float] = []
+    merged, reason = ship_plan._squash_merge_with_race_retry(
+        Path("/x"), SquashMessage(title="t", body=""), sleep_fn=sleeps.append,
+    )
+    assert (merged, reason) == (True, "squash-merged")
+    assert len(attempts) == 2
+    assert sleeps == [ship_plan._MERGE_RACE_RETRY_DELAY_SECONDS]
+
+
+def test_squash_merge_with_race_retry_gives_up_after_the_attempt_cap(monkeypatch):
+    """Bounded, not open-ended: the classifier is best-effort (`final_phase.
+    is_merge_race_failure()`'s own docstring), so a misclassified permanent
+    rejection must still fail within a few tries rather than retry
+    forever."""
+    attempts: list[int] = []
+
+    def _squash_merge(workdir, msg):
+        attempts.append(1)
+        return False, "Pull request #1 is not mergeable: the base branch policy prohibits the merge."
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+    merged, reason = ship_plan._squash_merge_with_race_retry(
+        Path("/x"), SquashMessage(title="t", body=""), sleep_fn=lambda s: None,
+    )
+    assert merged is False
+    assert len(attempts) == ship_plan._MERGE_RACE_RETRY_ATTEMPTS
+
+
+def test_squash_merge_with_race_retry_does_not_retry_a_non_race_failure(monkeypatch):
+    """A rejection outside the classifier's marker list (auth/permission,
+    PR state) blocks immediately -- exactly as before this retry existed,
+    never held for a race it never was."""
+    attempts: list[int] = []
+
+    def _squash_merge(workdir, msg):
+        attempts.append(1)
+        return False, "permission denied"
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+    merged, reason = ship_plan._squash_merge_with_race_retry(
+        Path("/x"), SquashMessage(title="t", body=""), sleep_fn=lambda s: pytest.fail("must not retry"),
+    )
+    assert (merged, reason) == (False, "permission denied")
+    assert len(attempts) == 1
+
+
 def test_non_ascii_plan_name_survives_the_post_commit_scope_check(repo, monkeypatch):
     """`git show --name-only` C-quotes a non-ASCII path the same way `git
     status --porcelain`/`git diff --name-only` do -- `_committed_file_names()`

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,6 +53,7 @@ from reasona.cycle_gate import FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult
+from reasona.squash import SquashMessage
 
 #: The `(plan_name, stage_name)` pair `ledger.py` keys every resume marker
 #: by. Unlike `run-plan`, which has one stage per PR unit (`f"pr-{index}"`),
@@ -507,6 +509,43 @@ def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     if code != 0:
         return False, f"git push failed: {(err or out).strip()[:200]}"
     return True, "pushed"
+
+
+# Bounded retry for a `gh pr merge` rejection `final_phase.
+# is_merge_race_failure()` recognizes as a GitHub-side propagation race --
+# a required check still finishing when the merge was attempted, even
+# though `run_gh_review()`'s own poll already reported CI green -- rather
+# than a real block. `final_phase.py`'s own PR-unit driver retries the
+# identical text by re-entering its round loop (re-sync, re-audit,
+# re-merge); `run_ship_plan()` has no round loop of its own to re-enter
+# (a single-shot tail, not `final_phase.run_final_stage()`'s multi-round
+# one), so it retries the merge call itself instead.
+_MERGE_RACE_RETRY_ATTEMPTS = 3
+_MERGE_RACE_RETRY_DELAY_SECONDS = 20
+
+
+def _squash_merge_with_race_retry(
+    workdir: Path, msg: SquashMessage, *, sleep_fn=time.sleep,
+) -> tuple[bool, str]:
+    """`final_phase.squash_merge()`, retried while the failure classifies
+    as a merge race -- see `_MERGE_RACE_RETRY_ATTEMPTS`'s own comment for
+    why a retry loop, not a round re-entry.
+
+    Bounded at `_MERGE_RACE_RETRY_ATTEMPTS`: the classifier is best-effort
+    (`final_phase.is_merge_race_failure()`'s own docstring), so a
+    misclassified permanent rejection must still fail within a few tries
+    rather than retry forever.
+    """
+    merged, reason = final_phase_mod.squash_merge(workdir, msg)
+    attempt = 1
+    while (
+        not merged and final_phase_mod.is_merge_race_failure(reason)
+        and attempt < _MERGE_RACE_RETRY_ATTEMPTS
+    ):
+        sleep_fn(_MERGE_RACE_RETRY_DELAY_SECONDS)
+        merged, reason = final_phase_mod.squash_merge(workdir, msg)
+        attempt += 1
+    return merged, reason
 
 
 def _cleanup_after_merge(workdir: Path, *, base_branch: str, ship_branch: str) -> tuple[bool, bool, str]:
@@ -1194,6 +1233,10 @@ def run_ship_plan(
             resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
             budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
             scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+            # The PR-creating push above landed this sha -- see
+            # `run_gh_review()`'s own `initial_head_sha` docstring for why
+            # its settle window needs it rather than starting blind.
+            initial_head_sha=_head_sha(workdir),
         )
     except FixHalted as exc:
         return _terminal(_fail(
@@ -1285,6 +1328,9 @@ def run_ship_plan(
                     resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
                     budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
                     scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+                    # The sync-merge push just above landed this sha -- same
+                    # reasoning as the first `run_gh_review()` call above.
+                    initial_head_sha=_head_sha(workdir),
                 )
             except FixHalted as exc:
                 base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
@@ -1344,7 +1390,7 @@ def run_ship_plan(
         base_outcome.passed, base_outcome.reason = False, push_reason
         return _terminal(base_outcome)
 
-    merged, merge_reason = final_phase_mod.squash_merge(workdir, msg)
+    merged, merge_reason = _squash_merge_with_race_retry(workdir, msg)
     base_outcome.merge_reason = merge_reason
     if not merged:
         base_outcome.passed = False

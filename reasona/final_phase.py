@@ -660,7 +660,13 @@ def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
 # classifier, not a guarantee -- a misclassified race still blocks
 # immediately rather than silently retrying forever, which is the safe
 # direction for this to be wrong in.
-_MERGE_RACE_MARKERS = ("not mergeable", "base branch was modified", "not up to date", "conflict")
+#
+# Public (no leading underscore): `ship_plan.py`'s own single-shot merge
+# call has no round loop of its own to re-enter, but the same GitHub-side
+# race (a required check still finishing its propagation when `gh pr
+# merge` is called) produces the identical text there, so it reuses this
+# classifier rather than duplicating the marker list.
+MERGE_RACE_MARKERS = ("not mergeable", "base branch was modified", "not up to date", "conflict")
 
 
 def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[str]:
@@ -677,9 +683,9 @@ def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[s
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _is_merge_race_failure(reason: str) -> bool:
+def is_merge_race_failure(reason: str) -> bool:
     lowered = reason.lower()
-    return any(marker in lowered for marker in _MERGE_RACE_MARKERS)
+    return any(marker in lowered for marker in MERGE_RACE_MARKERS)
 
 
 # --- final audit ------------------------------------------------------------
@@ -1642,6 +1648,10 @@ def run_final_stage(
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
         base=base, resolve_models_fn=resolve_models_fn,
         stage_name=stage_name, plan_name=plan_name,
+        # `run_gh_pr()` just above is what pushed this unit's head -- see
+        # `run_gh_review()`'s own `initial_head_sha` docstring for why its
+        # settle window needs it rather than starting blind.
+        initial_head_sha=_head_sha(workdir),
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:
@@ -1752,7 +1762,7 @@ def run_final_stage(
 
         merged, merge_reason = squash_merge(workdir, msg)
         if not merged:
-            if _is_merge_race_failure(merge_reason) and outer_round < outer_rounds_cap:
+            if is_merge_race_failure(merge_reason) and outer_round < outer_rounds_cap:
                 continue  # re-enter the final phase round loop at round+1
             return _blocked(merge_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)

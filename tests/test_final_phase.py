@@ -1109,6 +1109,23 @@ def test_gh_review_receives_the_units_own_base_not_a_hardcoded_default(tmp_path,
     assert captured["base"] == "origin/release-2026.09"
 
 
+def test_gh_review_receives_the_units_pushed_head_sha(tmp_path, monkeypatch):
+    """`gh_pr.run_gh_pr()` just above is what pushed this unit's head --
+    `run_gh_review()`'s own `initial_head_sha` docstring is why its settle
+    window needs it rather than starting blind on the push that created
+    the PR, the one push `run_gh_review()` never observes on its own."""
+    _stub(monkeypatch)
+    captured = {}
+
+    def _capture_head(**kw):
+        captured["initial_head_sha"] = kw.get("initial_head_sha")
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _capture_head)
+    _tail(tmp_path)
+    assert captured["initial_head_sha"] == final_phase._head_sha(tmp_path)
+
+
 def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monkeypatch, rust_dev_prompts):
     """The actual defect this reorder fixes: gh-review's own fix commit
     (a CI failure / compliance fail / bugbot found repair) used to reach

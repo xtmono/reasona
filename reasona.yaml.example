@@ -1,0 +1,106 @@
+# reasona settings for this repository.
+#
+# Every key resolves through the same five layers:
+#   --flag  >  REASONA_<COMMAND>_<KEY>  >  this file  >  ~/.reasona/reasona.yaml  >  default
+#
+# Caps are re-read at every judgment, so editing one reaches a run already in
+# flight. Options are read once at startup -- `gh_unresolved` is the single
+# exception and is live too. Every value below is the default; they are spelled
+# out so the tunable surface is visible in one place.
+#
+# Prefixes: `ci_` is this repository's own commands (below), `gh_` is GitHub.
+
+# ---------------------------------------------------------------------------
+# Which model runs each role
+#
+# Models and caps are grouped on DIFFERENT axes, and the two do not nest:
+#   models     by HALF     -- which set of agents        (`dev-` / `plan-`)
+#   caps, opts by COMMAND  -- which entry point          (`run_plan:` / ...)
+# The dev half is shared: run-plan and ship-plan both read `dev-models:`,
+# so it cannot sit under either command's section. `dev` names both the
+# half and one role inside it -- `dev-models: dev:` is not a typo.
+# ---------------------------------------------------------------------------
+
+dev-models:                        # run-plan (all 7) + ship-plan (`dev` only)
+  dev: claude:sonnet:high          # writes the code, and every fix after review
+  review: claude:opus:high         # reads the diff against the plan; comma-separate to fan out
+  recheck: claude:sonnet:high      # the bounded re-review of a narrowed scope
+  bugbot: claude:opus:high         # local scan cycle -- defect hunt
+  compliance: claude:sonnet:high   # local scan cycle -- repo rule conformance
+  final_audit: claude:opus:high    # reads the whole PR fresh, with no prior context
+  dev_escalation: claude:opus:high # replaces `dev` when a finding survives a fix
+
+plan-models:                       # make-plan
+  dev: claude:opus:high            # authors and revises the plan document
+  review: codex:gpt-5.6-sol:high   # reads it against the codebase
+  final_audit: claude:opus:high    # the closing pass over the converged document
+
+dev-profile: python-dev            # which prompt profile the roles get (default: python-dev)
+
+# ---------------------------------------------------------------------------
+# LOCAL -- commands this repository runs on its own machine
+# ---------------------------------------------------------------------------
+
+ci:
+  fast: "uv run python -m compileall -q reasona"   # after every dev fix
+  full: "uv run pytest -q"                             # once, before the PR opens
+  doc: "npx --yes markdownlint-cli2 '**/*.md'"         # replaces both for a markdown-only unit
+
+run_plan:                        # models: `dev-models:` above, all 7 roles
+  # --- how many cycles each stage may spend ------------------------------
+  review_cycles: 8               # dev <-> review rounds per unit
+  scan_cycles: 8                 # bugbot/compliance rounds after review passes
+  final_cycles: 6                # audit <-> fix rounds inside one final round
+  sync_cycles: 3                 # merge-conflict resolutions against base
+  ship_cycles: 3                 # ship-gate failures a unit may fix
+  total_fix_cycles: 16           # shared ceiling over all of the above
+  final_phase_rounds: 16         # backstop against a non-terminating final loop
+
+  # --- when a stage decides it is not converging --------------------------
+  convergence_window: 5          # cycles of no shrinking finding count = diverging
+  final_convergence_window: 3    # the same judgment inside the final phase
+  escalations: 3                 # times dev_escalation may replace dev
+  inconclusive_attempts: 3       # retries when a role answers nothing readable
+
+  # --- how long one local step may run ------------------------------------
+  dev_dispatch_timeout_s: 3600   # one dev/fix agent dispatch
+  review_dispatch_timeout_s: 1800  # one review/scan/audit agent dispatch
+  ci_fast_timeout_s: 300         # the `ci: fast` command above
+  ci_full_timeout_s: 1200        # the `ci: full` command above
+  acceptance_timeout_s: 600      # one acceptance criterion from the plan manifest
+
+  # --- REMOTE -- GitHub ----------------------------------------------------
+  gh_timeout_s: 30               # one `gh` call
+  gh_review_max_wait_s: 1200     # stall budget: no progress for this long ends the watch
+  gh_review_max_cycle: 3         # fix cycles after the PR is open
+  pr_repair_attempts: 3          # retries when PR title/body fails a repo rule
+  gh_rerun_attempts: 2           # re-dispatches of a check that crashed on GitHub's side
+  gh_rerun_interval_s: 300       # minimum gap before re-dispatching the same check
+  gh_unresolved: stop            # once those are spent: stop (report) | skip (proceed)
+
+  # --- how the run is laid out --------------------------------------------
+  base: origin/main              # branch every unit diverges from
+  job: 4                         # PR units in flight at once
+
+make_plan:                       # models: `plan-models:` above
+  cycles: 8                      # dev <-> review rounds over the document
+  format_fixes: 3                # retries when the format gate rejects it
+  inconclusive_attempts: 3       # retries when a role answers nothing readable
+  dev_dispatch_timeout_s: 3600   # one authoring dispatch
+  review_dispatch_timeout_s: 1800  # one review/audit dispatch
+
+ship_plan:                       # models: `dev-models:` above, `dev` role only
+  # --- local ---------------------------------------------------------------
+  total_fix_cycles: 16           # shared ceiling for this document's fixes
+  final_phase_rounds: 16         # backstop against a non-terminating final loop
+  dev_dispatch_timeout_s: 3600   # one doc-fix dispatch
+  review_dispatch_timeout_s: 1800  # one review dispatch
+
+  # --- remote --------------------------------------------------------------
+  gh_timeout_s: 30
+  gh_review_max_wait_s: 1200
+  gh_review_max_cycle: 3
+  pr_repair_attempts: 3
+  gh_rerun_attempts: 2
+  gh_rerun_interval_s: 300
+  gh_unresolved: stop

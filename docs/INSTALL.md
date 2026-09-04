@@ -119,7 +119,7 @@ splits three ways:
 
 ```bash
 mkdir -p ~/.reasona
-cp    <reasona-repo>/.reasona/reasona.yaml.example ~/.reasona/reasona.yaml
+cp    <reasona-repo>/reasona.yaml.example ~/.reasona/reasona.yaml
 ```
 No prompts copy step -- `rust-dev`/`python-dev` ship packaged with the
 install (`reasona/reference/prompts/`). Copy one profile's `.md` files

@@ -3,23 +3,17 @@
 Deterministic plan-to-PR pipeline. Agent dispatch runs on a self-implemented
 provider layer (`reasona/agent/`) that shells out to each CLI tool
 (`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`) directly -- see
-`docs/ARCHITECTURE.md` for the full design and its history (this project ran
-on the former framework, an external orchestration substrate, through PR 8 of
-`docs/plans/01-native-agent-provider.md`; PR 9 removed that dependency).
-The differentiated layer built here is the finding contract:
+`docs/ARCHITECTURE.md` for the full design and its history. The
+differentiated layer built here is the finding contract:
 disposition/severity separation, an INCONCLUSIVE channel distinct from code
 findings, evidence-carrying MUST_FIX findings, deterministic recheck
 routing, and one bounded model-escalation attempt before a PR fails on a
 recurring defect.
 
-`reasona` is the successor to `dev-ralf` (Claude Code skill, LLM
-scheduler). `reasona make-plan` -- formerly a separate project,
-`reasona-plan` (`plan-ralf` successor), merged into this one -- is the
-upstream PRD/plan-authoring layer `run-plan` consumes: it turns a
-human-authored DRAFT plan document into a finished, `reference/
-plan-format.md`-compliant PRD via a dev↔review(s)↔final-audit loop, before
-`run-plan` ever touches it. See `docs/ARCHITECTURE.md` Appendix A for why/how
-the two were merged.
+`reasona make-plan` is the upstream PRD/plan-authoring layer `run-plan`
+consumes: it turns a human-authored DRAFT plan document into a finished,
+`reference/plan-format.md`-compliant PRD via a dev↔review(s)↔final-audit
+loop, before `run-plan` ever touches it.
 
 ## Quick start (use reasona on a new target repo)
 
@@ -27,7 +21,7 @@ the two were merged.
 ```bash
 uv pip install -e .                                # this repo
 mkdir -p ~/.reasona
-cp    .reasona/reasona.yaml.example ~/.reasona/reasona.yaml
+cp    reasona.yaml.example ~/.reasona/reasona.yaml
 ```
 Prompts need no copying step -- `rust-dev`/`python-dev` ship packaged with
 the install; see *Prompt profiles* below for how to override one.
@@ -36,7 +30,15 @@ the install; see *Prompt profiles* below for how to override one.
 required before the first dispatch. Each CLI tool a role's `.reasona/
 reasona.yaml` (or `~/.reasona/reasona.yaml`) resolves to must itself be
 installed and authenticated (`claude`, `codex`, etc.), the same as running
-it by hand.
+it by hand. To override a value for one repo only, copy the same template
+into it instead:
+```bash
+mkdir -p .reasona
+cp    <reasona-repo>/reasona.yaml.example .reasona/reasona.yaml
+```
+`.reasona/reasona.yaml` is per-repo and gitignored by default (see
+`~/.gitignore_global`) -- track it in a target repo's own git history only
+if that repo wants its tuned values committed.
 
 **Run a plan** (per unit: its own worktree → cycle-0 → review → scan →
 ship_gate verdict → PR → CI/bot watch → squash-merge):
@@ -47,8 +49,8 @@ reasona run-plan docs/plans/<plan>.md --workdir .
 **PR creation and merge run by default.** Shipping a passing plan the whole
 way to a merged PR is run-plan's own point: it opens a real PR (issue
 creation, structural title/body validation+repair, then CI/bot watching
-with an auto-fix loop -- ports of dev-ralf's `/gh-pr`/`/gh-review`, see
-`docs/ARCHITECTURE.md` §3.12/§3.13) and squash-merges it once that settles
+with an auto-fix loop -- see `docs/ARCHITECTURE.md` §3.12/§3.13) and
+squash-merges it once that settles
 -- both outward-facing, hard-to-undo actions on the target repo's real
 GitHub state, so opt OUT explicitly when that is not what you want:
 ```bash
@@ -121,9 +123,9 @@ uv run --extra test pytest tests/
 ## Layout
 
 ```
-docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its earlier-architecture history
+docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its history
 docs/INSTALL.md             setup, configuration, running
-.reasona/reasona.yaml.example  tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
+reasona.yaml.example        tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
 reasona/reference/prompts/python-dev/  packaged default prompt profile (also rust-dev)
 reasona/
   agent/                     self-implemented agent dispatch
@@ -159,7 +161,7 @@ reasona/
   session_store.py                per-plan, per-unit, per-role, per-index warmed session ids, resumed across cycles
   run_artifacts.py                names a dispatch's (prompt, out, log) files (see "Run-log naming" below) and frees them by rotating the previous occupant to .prev<N>
   _shell.py                       the one subprocess helper; decides once whether a gh/git failure was the network (retryable) or the repository (not)
-  plan/                       the former reasona-plan, merged in whole -- `reasona make-plan`
+  plan/                       the plan-authoring layer -- `reasona make-plan`
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
     model_config.py                   plan's own dev/review[]/final_audit resolver, separate defaults/env namespace
@@ -257,9 +259,8 @@ to run multiple independent reviewers, merged via `finding_adapter.merge()`;
 a comma inside one of them (e.g. `--review claude:opus:high,ocr`) splits
 into a second reviewer spec the same way -- `ocr` here is an ordinary
 agent name, ordered second in the list, not a special marker. `run-plan
---job K` (default 4, matching dev-ralf's own default) runs up to `K`
-independent PR units concurrently; `--job 1` forces the original
-strictly-sequential behavior.
+--job K` (default 4) runs up to `K` independent PR units concurrently;
+`--job 1` forces the original strictly-sequential behavior.
 
 ## Prompt profiles
 
@@ -493,7 +494,7 @@ is a map nobody wrote.
 
 ## Open decisions
 
-A plan's `## Open decisions (human)` section (plan-ralf's own output format) must have every entry
+A plan's `## Open decisions (human)` section must have every entry
 marked `decided: <choice>` before `run-plan` dispatches a single agent — even choosing the printed
 default is a decision that must be recorded. `run-plan` refuses to start, listing every undecided
 entry, otherwise.

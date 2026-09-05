@@ -428,8 +428,26 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     opts = _resolved_options(args, config_file.RUN_PLAN, _workdir(args))
     console.set_enabled(not opts["quiet"])
     workdir = _workdir(args)
+    # `_workdir()` always returns an absolute path; `args.plan_file` does
+    # not get the same treatment by default. Fixed here once, the same way
+    # `_cmd_ship_plan()` already does it: every downstream reader of this
+    # value below (`dispatch_unit_cycle0`'s display string,
+    # `plan_upstream_warning()`) otherwise calls `Path(...).resolve()` on a
+    # relative path, which falls back to `os.getcwd()` -- and this
+    # long-running multi-hour, multi-worktree process's OWN cwd is whatever
+    # directory the invoking shell happened to be in, not necessarily
+    # `workdir`. A shell that launched `run-plan` from inside a PR unit's
+    # own worktree, then had that exact worktree removed mid-run by that
+    # unit's own ship cleanup, crashed every other unit's thread the moment
+    # it next resolved a relative path -- the process cwd inode was gone,
+    # not the value passed here. Resolving against `workdir` (already
+    # absolute, so this never touches cwd -- see `_cmd_ship_plan()`'s own
+    # comment) closes that off regardless of the invoking shell's cwd.
+    plan_file = args.plan_file
+    if not Path(plan_file).is_absolute():
+        plan_file = str((workdir / plan_file).resolve())
     try:
-        plan_text = _read_plan_file(args.plan_file)
+        plan_text = _read_plan_file(plan_file)
     except PlanFileNotFoundError as exc:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
@@ -449,10 +467,10 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         # (ARCHITECTURE.md §3.46/§3.47).
         return resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
 
-    plan_name = Path(args.plan_file).stem
+    plan_name = Path(plan_file).stem
     _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
 
-    upstream_warning = orchestrate.plan_upstream_warning(workdir, args.plan_file, base=opts["base"])
+    upstream_warning = orchestrate.plan_upstream_warning(workdir, plan_file, base=opts["base"])
     if upstream_warning:
         print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
 
@@ -484,7 +502,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             dev_flag=flags.get("dev"),
             policy_flags=flags,
             gh_review_max_wait_seconds=args.gh_review_max_wait,
-            plan_path=args.plan_file,
+            plan_path=plan_file,
             resolve_models_fn=_resolve_models_fn,
         )
     except PlanError as exc:
@@ -503,12 +521,12 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     # scoring scope/completeness against the stale in-memory copy would flag
     # a self-correction the run itself already recorded as a violation.
     try:
-        units = orchestrate.resolve_plan_units(_read_plan_file(args.plan_file), workdir)
+        units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
     except (PlanError, PlanFileNotFoundError):
         units = []
     print(
         plan_report.build(
-            workdir, [u.unit for u in units], result.outcomes, plan_path=args.plan_file,
+            workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
         ),
         file=sys.stderr,
     )

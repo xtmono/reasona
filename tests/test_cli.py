@@ -80,6 +80,43 @@ def test_run_plan_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, c
     assert "does/not/exist.md" in capsys.readouterr().err
 
 
+def test_run_plan_normalizes_a_relative_plan_file_against_workdir(tmp_path, monkeypatch):
+    """Real incident (target-repo, 55-part-input-window-plan): a
+    long-running `run-plan` process inherits its OS-level CWD from whatever
+    shell invoked it -- not necessarily `workdir`. When that shell's CWD was
+    itself a PR unit's own worktree, and that exact worktree was removed by
+    the unit's own post-ship cleanup mid-run, the process's CWD inode
+    vanished and every OTHER unit's thread crashed the next time it called
+    `Path(<relative plan_path>).resolve()` (which falls back to
+    `os.getcwd()`) -- `dispatch_unit_cycle0`'s own display-string build.
+    A relative `plan_file` must resolve against `workdir` once, up front
+    (mirroring `_cmd_ship_plan`'s identical fix), so no downstream `.resolve()`
+    call ever depends on the invoking shell's CWD staying valid."""
+    from reasona import orchestrate
+
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    workdir = tmp_path / "target-repo"
+    (workdir / "docs" / "plans").mkdir(parents=True)
+    plan_rel = "docs/plans/09-sample.md"
+    (workdir / plan_rel).write_text("## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n")
+
+    seen = {}
+
+    def _fake_run_plan(*, plan_path, **kw):
+        seen["plan_path"] = plan_path
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", plan_rel, "--workdir", str(workdir)])
+
+    assert rc == 0
+    assert seen["plan_path"] == str((workdir / plan_rel).resolve())
+
+
 def test_dashboard_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
     workdir = tmp_path / "target-repo"
     workdir.mkdir()

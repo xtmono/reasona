@@ -120,6 +120,36 @@ def test_spawn_fix_first_occurrence():
     assert d.action == "spawn_fix"
 
 
+def test_unchanged_since_last_fix_fails_immediately_without_spending_an_escalation():
+    """Real incident (target-repo PR #1454): a fix cycle that
+    landed no new commit on the surface a caller re-checks (`final_phase.
+    py`'s `run_final_audit()`: no push happened) left every LATER cycle
+    reporting the identical MUST_FIX, and burned all `MAX_ESCALATIONS`
+    before failing -- `observed_recurrence` never fired, since a fresh
+    escalated dispatch that changes nothing is not the same shape as one
+    MODEL repeating its own wording. A caller that already knows the
+    previous fix landed no observable change must fail on THIS verdict,
+    not spend another escalation finding out the same way."""
+    tracker = RecurrenceTracker()
+    budget = FixBudget()
+    d = evaluate(
+        _result_with([_mf()]), budget, "review", tracker, 0,
+        unchanged_since_last_fix=True,
+    )
+    assert d.action == "fail"
+    assert "no new commit reached the remote" in d.reason
+
+
+def test_unchanged_since_last_fix_does_not_affect_a_clean_result():
+    """The flag is a FIX_REQUIRED-only axis -- it must never turn a
+    genuinely clean verdict into a failure."""
+    d = evaluate(
+        _result_with([]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+    )
+    assert d.action == "pass"
+
+
 def test_recurring_key_escalates_up_to_max_escalations_then_fails():
     """`MAX_ESCALATIONS`: a key that survives an escalated fix earns
     ANOTHER escalated attempt rather than failing immediately, up to the

@@ -960,6 +960,11 @@ def run_final_audit(
     prev_must: list = []
     guard_inconclusive = 0
     final_inconclusive = 0
+    # See `cycle_gate.evaluate()`'s own `unchanged_since_last_fix` docstring.
+    # No prior cycle to have failed on cycle 1, so this starts True (nothing
+    # to report) and only flips to False right after a fix dispatch that
+    # produced no new commit -- read by the NEXT cycle's `evaluate()` call.
+    last_fix_landed = True
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -1073,6 +1078,7 @@ def run_final_audit(
             convergence=convergence,
             convergence_window=dev_limits["final_convergence_window"],
             limits=dev_limits,
+            unchanged_since_last_fix=not last_fix_landed,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1147,6 +1153,37 @@ def run_final_audit(
             returncode=fix.returncode, duration_seconds=fix.duration_seconds,
             timed_out=fix.timed_out,
         )
+
+        # Real incident (target-repo PR #1454): `_run_dev_fix()`
+        # never pushes -- correct for review/scan (pre-PR, where
+        # `gh_pr.create_pr()` is documented as the ONE place a unit's
+        # commits ever reach `origin`), wrong here, since the PR this audit
+        # re-reads every cycle already exists on GitHub. Without this, a
+        # local-only fix commit leaves next cycle's audit staring at the
+        # SAME `headRefOid` it just saw -- indistinguishable from "nothing
+        # was fixed" -- and burns the full escalation budget reporting a
+        # problem that was actually a push that never happened. Skipped
+        # when `_run_dev_fix()` made no local commit at all (a CI-fast
+        # revert already restored `pre_fix_head`, or the dispatch was
+        # empty) -- nothing to push, and pushing HEAD again would be a
+        # silent no-op that hides that distinction from the caller.
+        post_fix_head = _head_sha(workdir)
+        # `_head_sha()` returns `None` when it cannot even determine HEAD
+        # (own docstring) -- "cannot verify," never "definitely unchanged."
+        # `last_fix_landed` is left at its previous value in that case,
+        # rather than asserting a negative this call did not actually
+        # observe.
+        if post_fix_head is not None:
+            last_fix_landed = post_fix_head != pre_fix_head
+            if last_fix_landed:
+                push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
+                if push_code != 0:
+                    reason = f"final_audit: fix committed locally but push to origin failed: {push_err.strip()[:200]}"
+                    cycles_log.record_decision(
+                        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                        stage="final", cycle=cycle, action="abort", reason=reason,
+                    )
+                    return False, reason, dispatches
 
 
 # --- ship_gate: bounded dev-fix loop for a failing acceptance criterion ----

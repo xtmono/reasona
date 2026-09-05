@@ -565,6 +565,7 @@ def evaluate(
     route_full: bool = False,
     dev_model: str | None = None,
     limits: dict | None = None,
+    unchanged_since_last_fix: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -611,6 +612,25 @@ def evaluate(
     e.g. `final_phase.py`'s `FINAL_CONVERGENCE_WINDOW`, keeps meaning
     exactly that); leaving it `None` falls through to
     `limits["convergence_window"]`, then this module's own default.
+
+    `unchanged_since_last_fix`, when True, is a caller-supplied fact --
+    THIS cycle's own `FIX_REQUIRED` verdict follows a PREVIOUS cycle's fix
+    dispatch that produced no new commit `HEAD` the caller could observe
+    (`final_phase.py`'s `run_final_audit()`: `pre_fix_head == post_fix_head`
+    after `_run_dev_fix()` returned, or its own push of that commit failed).
+    Real incident (target-repo PR #1454): three escalated fix
+    cycles ran to completion, each reporting the identical MUST_FIX, because
+    the fix that supposedly addressed cycle 1's finding never reached the
+    remote the audit re-reads every cycle -- `observed_recurrence` (the
+    tracker's own repeat-finding signal, from wording similarity) never
+    fired, since dispatching a FRESH escalated fix cycle that changes
+    nothing is not the same shape as one MODEL repeating itself. This is a
+    strictly higher-priority signal than any of `escalation_decision()`'s
+    triggers below: those all reason about whether the FIX itself was
+    effective, which presupposes the fix reached the surface being
+    re-checked. Defaults False, so a caller that has no such fact to give
+    (review/scan, which never re-reads a remote surface per cycle) is
+    unaffected.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -648,6 +668,20 @@ def evaluate(
     if not budget.can_spend(stage, limits=limits):
         total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
         return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{total_cap})")
+
+    # See this function's own docstring for `unchanged_since_last_fix`.
+    # Checked before spending another cycle on it: the previous fix already
+    # ran and already failed to change what this verdict is re-checking, so
+    # dispatching an identical retry would only repeat that failure at the
+    # cost of the stage's remaining escalation budget.
+    if unchanged_since_last_fix:
+        return GateDecision(
+            "fail",
+            "the previous fix cycle produced no observable change on the "
+            "surface this verdict re-checks (no new commit reached the "
+            "remote) -- dispatching another fix would repeat the same "
+            "no-op",
+        )
 
     # Recorded here so the window always reflects THIS cycle's count, but
     # CHECKED below, after recurrence -- the two rules are independent

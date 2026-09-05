@@ -284,6 +284,118 @@ def test_final_audit_logs_its_dev_fix_dispatch_to_cycles_log(tmp_path, rust_dev_
     assert any(r["stage"] == "final" and r.get("role", "").startswith("backend") for r in rows)
 
 
+def _add_origin(workdir: Path) -> Path:
+    """A local bare repo wired as `origin` -- `git push` needs a real
+    remote to push TO, and a local path works identically to a real
+    GitHub remote for `git push`'s own purposes, with no network. Placed
+    as a SIBLING of `workdir` (not inside it): `workdir` is a git working
+    tree its own fake fix cycle runs `git add -A` in, which would other-
+    wise pick up the bare repo as an untracked directory."""
+    bare = workdir.parent / f"{workdir.name}-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, capture_output=True, text=True)
+    _run_git("git", "remote", "add", "origin", str(bare), cwd=workdir)
+    return bare
+
+
+def _commits_on_remote(bare: Path) -> list[str]:
+    result = subprocess.run(
+        ["git", "log", "--format=%H", "refs/heads/main"], cwd=str(bare),
+        capture_output=True, text=True,
+    )
+    return result.stdout.splitlines()
+
+
+def test_final_audit_pushes_a_landed_fix_commit_to_origin(tmp_path, rust_dev_prompts):
+    """Real incident (target-repo PR #1454): `_run_dev_fix()`
+    never pushes -- correct pre-PR, wrong once the PR the audit re-reads
+    every cycle already exists on GitHub. A fix commit that lands locally
+    must reach `origin` before the next cycle re-checks it."""
+    _init_repo(tmp_path)
+    bare = _add_origin(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    local_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), capture_output=True, text=True,
+    ).stdout.strip()
+    assert local_head in _commits_on_remote(bare)
+
+
+def test_final_audit_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_path, rust_dev_prompts):
+    """A fix that commits locally but cannot reach `origin` (dead/missing
+    remote here, standing in for any real push failure) must block --
+    letting the next cycle re-check a PR the fix never actually reached
+    is exactly the incident this closes."""
+    _init_repo(tmp_path)
+    _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is False
+    assert "push to origin failed" in reason
+
+
+def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_dev_prompts):
+    """Real incident (target-repo PR #1454): a fix cycle that
+    lands no new commit (dev decided there was nothing to change, or its
+    commit never happened) leaves the NEXT cycle staring at the identical
+    PR the previous cycle already reported -- re-dispatching yet another
+    fix cycle only repeats the same no-op. This must fail on the very next
+    FIX_REQUIRED verdict, not after burning the full escalation budget on
+    identical repeats."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        # Dev "fixes" without ever touching git -- no commit lands.
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is False
+    assert "no new commit reached the remote" in reason
+    # Cycle 1's audit + fix, cycle 2's audit -- blocked on cycle 2's own
+    # verdict, never dispatching a THIRD fix cycle over the same no-op.
+    audit_dispatches = [d for d in dispatches if d.is_final_audit]
+    assert len(audit_dispatches) == 2
+
+
 def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` -- the driver's own
     progress channel -- carried nothing for `final_audit`'s own cycle loop,

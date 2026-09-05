@@ -101,7 +101,7 @@ from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _head_sha, _missing_prompt_reason, _run_dev_fix, run_role
 from reasona.prompt_profile import resolve_prompt
-from reasona.ship_gate import ShipDecision
+from reasona.ship_gate import GateOutcome, ShipDecision
 from reasona.squash import SquashMessage
 
 MERGED = "merged"
@@ -424,6 +424,7 @@ def run_sync_cycle(
         console.report(
             pr_title, f"sync: conflict in {len(conflicted)} file(s), dispatching fix cycle {cycle}",
         )
+        pre_conflict_head = _head_sha(workdir)
         fix_result = _run_conflict_fix(
             workdir=workdir, pr_title=pr_title, base=base, conflicted_files=conflicted,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -495,6 +496,30 @@ def run_sync_cycle(
             ci_ok, ci_tail = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
             )
+
+        # Real incident class (target-repo PR #1444, final_audit's
+        # own equivalent gap -- see `run_final_audit()`'s own comment on its
+        # push step): this loop's conflict-resolution commit (and any CI-fix
+        # commit stacked on it above) never reached `origin` on its own.
+        # The NEXT iteration's `sync_main()` call succeeds trivially once
+        # this commit exists locally, returns "ok", and the caller proceeds
+        # straight to `final_audit`/`ship_gate`/`squash_merge()` -- none of
+        # which re-touches this commit -- so an unpushed conflict resolution
+        # here would ship silently missing from the eventual squash-merge,
+        # exactly like the confirmed incident. Pushed once per resolved
+        # conflict, after CI passes on it, never mid-CI-fix-retry -- and
+        # only when HEAD actually moved: a dispatch that never concluded the
+        # merge with a commit (still mid-merge, or aborted) has nothing to
+        # push, and attempting one anyway can only fail (this branch's HEAD
+        # still predates the very origin tip it diverged from).
+        post_conflict_head = _head_sha(workdir)
+        if post_conflict_head is not None and post_conflict_head != pre_conflict_head:
+            push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
+            if push_code != 0:
+                return (
+                    "blocked", f"sync: conflict resolved locally but push to origin failed: {push_err.strip()[:200]}",
+                    dispatches, changed, substantive,
+                )
 
 
 def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
@@ -1292,6 +1317,7 @@ def run_ship_cycle(
             stage_name,
             f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle}",
         )
+        pre_fix_head = _head_sha(workdir)
         ship_fix_result = _run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -1308,6 +1334,21 @@ def run_ship_cycle(
             timed_out=ship_fix_result.timed_out,
         )
         changed = True
+
+        # Same incident class as `run_final_audit()`'s own push step (see
+        # its comment) and `run_sync_cycle()`'s: this is the LAST fix loop
+        # before `squash_merge()`, so a landed-but-unpushed commit here has
+        # no later step to catch it -- `gh pr merge` ships whatever `origin`
+        # already has, silently dropping this fix.
+        post_fix_head = _head_sha(workdir)
+        if post_fix_head is not None and post_fix_head != pre_fix_head:
+            push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
+            if push_code != 0:
+                reason = f"ship gate: fix committed locally but push to origin failed: {push_err.strip()[:200]}"
+                return (
+                    ShipDecision(stage_name, False, [GateOutcome(name="push", passed=False, detail=reason)]),
+                    changed, dispatches,
+                )
 
 
 # --- final phase: sync -> final_audit -> ship_gate, re-verified as a whole -

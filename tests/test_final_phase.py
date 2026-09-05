@@ -877,6 +877,65 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     assert len(dispatches) == 1 and budget.ship_cycles == 1
 
 
+def test_run_ship_cycle_pushes_a_landed_fix_commit_to_origin(tmp_path):
+    """Real incident class (target-repo PR #1444): `run_ship_cycle()`
+    is the LAST fix loop before `squash_merge()` -- a fix commit that lands
+    locally here but never reaches `origin` has no later step to catch it,
+    and `gh pr merge` ships whatever `origin` already has."""
+    _init_repo(tmp_path)
+    bare = _add_origin(tmp_path)
+    calls = {"n": 0}
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+        calls["n"] += 1
+        return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "ship fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    decision, changed, dispatches = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn,
+    )
+    assert decision.passed, decision.reason
+    local_head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), capture_output=True, text=True,
+    ).stdout.strip()
+    assert local_head in _commits_on_remote(bare)
+
+
+def test_run_ship_cycle_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_path):
+    """A fix that commits locally but cannot reach `origin` must block the
+    ship gate -- proceeding to squash-merge on a stale remote is exactly
+    the incident this closes."""
+    _init_repo(tmp_path)
+    _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "ship fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    decision, changed, dispatches = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=_ship_fn(passed=False, reason="AC-1 failed"), run_role_fn=_fn,
+    )
+    assert decision.passed is False
+    assert "push to origin failed" in decision.reason
+
+
 def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_path, monkeypatch):
     """Collision this closes: `_run_ship_fix()` used to dispatch under the
     bare `role="backend"`, no label -- colliding with sync's conflict-fix
@@ -1725,6 +1784,68 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     assert budget.sync_cycles == 1
     assert len(dispatches) == 1
     assert (work / "a.txt").read_text() == "resolved\n"
+
+
+def test_sync_cycle_pushes_a_resolved_conflict_to_origin(tmp_path):
+    """Real incident class (target-repo PR #1444, the same gap
+    `run_final_audit()`'s own push step closes): a conflict-resolution
+    commit that lands locally but never reaches `origin` has no later step
+    in the pipeline that pushes it -- `squash_merge()` ships whatever
+    `origin` already has, silently dropping this resolution."""
+    work = _repo_with_conflicting_origin(tmp_path)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    status, reason, dispatches, changed, substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+    assert status == "ok", reason
+    local_head = subprocess.run(
+        ["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True,
+    ).stdout.strip()
+    remote_head = subprocess.run(
+        ["git", "-C", str(work), "ls-remote", "origin", "main"], capture_output=True, text=True,
+    ).stdout.split()[0]
+    assert local_head == remote_head
+
+
+def test_sync_cycle_blocks_when_a_resolved_conflict_cannot_be_pushed(tmp_path, monkeypatch):
+    """A conflict resolved locally but unable to reach `origin` (the push
+    call fails here, standing in for any real push failure) must block --
+    letting the pipeline proceed straight to squash-merge on a stale
+    remote is exactly the incident this closes."""
+    work = _repo_with_conflicting_origin(tmp_path)
+
+    real_run = final_phase._run
+
+    def _run_but_fail_push(cmd, *args, **kwargs):
+        if cmd[:2] == ["git", "push"]:
+            return 1, "", "simulated push failure"
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(final_phase, "_run", _run_but_fail_push)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    status, reason, dispatches, changed, substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+    assert status == "blocked"
+    assert "push to origin failed" in reason
 
 
 def test_conflict_fix_prompt_states_the_conflict_kind_shape_before_the_file_list_too():

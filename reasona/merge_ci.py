@@ -1,0 +1,207 @@
+"""Post-merge CI verdicts for a finished `run-plan`.
+
+A unit's PR checks and the base branch's checks are two runs of the same
+workflow -- `pull_request` against the PR's head, `push` against the squash
+commit the merge creates -- and only the second one grades the code as it
+actually landed. A test that fails intermittently can pass the first and
+fail the second. Nothing else in this pipeline reads the second, so that
+failure stays unobserved until someone goes looking at the base branch;
+the incident this module exists for ran four merges over two and a half
+hours onto a base branch that was red three of those four times, with a
+human watching every PR's own checks the whole while.
+
+This REPORTS, it never gates. Every merge has already happened by the time
+anything here runs, so there is nothing left to block -- the same standing
+`plan_report.py` has, and for the same reason. What a reader needs at the
+end of an unattended run is one line per merged unit saying whether the
+base branch stayed green.
+
+Only the LAST merge is waited for. Every earlier unit's `push` run started
+while the units after it were still being developed and has long since
+finished, so reading its verdict costs one `gh` call and no waiting. The
+last unit has no successor to hide behind, which is the one place a wait
+buys anything.
+
+That wait is budgeted by `gh_review_max_wait_s` rather than a key of its
+own: `gh_review.run_gh_review()` already spends that number waiting on
+this same project's same GitHub CI, and a project whose CI got slow enough
+to need one raised needs the other raised with it.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from reasona import _shell
+
+#: `gh run list` conclusions that mean this commit has no green run.
+#: `cancelled`/`startup_failure` are GitHub's own infrastructure giving up
+#: rather than a verdict about the code -- kept here anyway because the
+#: question this answers is "did the base branch stay green", and it did
+#: not. `gh_review_watch.classify_ci_failure()` splits those two apart for
+#: a different question (is this worth re-dispatching), which is why that
+#: vocabulary is not reused here.
+_FAILING = frozenset(
+    {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
+)
+
+SUCCESS = "success"
+FAILURE = "failure"
+#: A run exists but has not finished. Terminal only once the wait expires.
+PENDING = "pending"
+#: No run is attached to the commit yet, `gh` could not answer, or the
+#: repository runs no workflow on pushes to the base branch. Indistinguishable
+#: from here, and reported as the absence it is rather than as a green.
+UNKNOWN = "unknown"
+
+_GH_TIMEOUT = 60
+_POLL_SECONDS = 15
+
+
+@dataclass(frozen=True)
+class MergeCiVerdict:
+    stage_name: str
+    merge_sha: str
+    state: str
+    #: Names of the runs that failed. Empty unless `state` is `FAILURE`.
+    failed: tuple[str, ...] = ()
+    url: str | None = None
+
+    @property
+    def green(self) -> bool:
+        return self.state == SUCCESS
+
+
+def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> list[dict] | None:
+    """This commit's workflow runs, or `None` when `gh` could not answer.
+
+    `None` and `[]` are different answers -- "we do not know" versus "there
+    are none" -- but both render as `UNKNOWN`, so the distinction only
+    matters to the wait loop, which keeps polling through either.
+    """
+    code, out, _ = run_fn(
+        [
+            "gh", "run", "list", "--commit", sha, "--limit", "20",
+            "--json", "name,status,conclusion,url",
+        ],
+        workdir,
+        timeout=timeout,
+    )
+    if code != 0 or not out.strip():
+        return None
+    try:
+        parsed = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    return parsed if isinstance(parsed, list) else None
+
+
+def _state(rows: list[dict] | None) -> tuple[str, tuple[str, ...], str | None]:
+    if not rows:
+        return UNKNOWN, (), None
+
+    url = rows[0].get("url")
+    failed = tuple(
+        row.get("name") or "?"
+        for row in rows
+        if (row.get("conclusion") or "").lower() in _FAILING
+    )
+    if failed:
+        return FAILURE, failed, url
+
+    # A failure already seen wins over a sibling still running: the commit
+    # is red whatever the stragglers conclude, and waiting for them would
+    # only delay a verdict that cannot change.
+    if any((row.get("status") or "").lower() != "completed" for row in rows):
+        return PENDING, (), url
+
+    return SUCCESS, (), url
+
+
+def verdict(
+    workdir: Path,
+    stage_name: str,
+    merge_sha: str,
+    *,
+    wait_s: float = 0.0,
+    poll_s: float = _POLL_SECONDS,
+    gh_timeout: int = _GH_TIMEOUT,
+    run_fn=None,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+) -> MergeCiVerdict:
+    """One commit's post-merge verdict, waiting up to `wait_s` for one.
+
+    `wait_s=0` reads once and reports whatever is there -- including
+    `PENDING`, which is an honest answer for a run still going rather than
+    something to be resolved.
+    """
+    run_fn = run_fn or _shell.run
+    deadline = monotonic_fn() + max(0.0, wait_s)
+    while True:
+        state, failed, url = _state(
+            _rows(workdir, merge_sha, run_fn=run_fn, timeout=gh_timeout)
+        )
+        if state in (SUCCESS, FAILURE) or monotonic_fn() >= deadline:
+            return MergeCiVerdict(stage_name, merge_sha, state, failed, url)
+        sleep_fn(min(poll_s, max(0.0, deadline - monotonic_fn())))
+
+
+def collect(workdir: Path, outcomes, *, wait_s: float, **kwargs) -> list[MergeCiVerdict]:
+    """One verdict per merged unit, in the order the units merged.
+
+    `wait_s` is spent on the LAST merge only -- see this module's own
+    docstring for why the earlier ones need none.
+    """
+    merged = [
+        outcome
+        for outcome in outcomes
+        if getattr(outcome, "tail", None) is not None
+        and getattr(outcome.tail, "merge_sha", None)
+    ]
+    return [
+        verdict(
+            workdir,
+            outcome.tail.stage_name,
+            outcome.tail.merge_sha,
+            wait_s=wait_s if index == len(merged) - 1 else 0.0,
+            **kwargs,
+        )
+        for index, outcome in enumerate(merged)
+    ]
+
+
+def render(verdicts: list[MergeCiVerdict]) -> str:
+    """One compact block for the end of a run. Never raises."""
+    if not verdicts:
+        return "post-merge CI: no unit recorded a merge commit -- nothing to read"
+
+    lines = [
+        "post-merge CI (base branch, reporting only -- the merges already happened):"
+    ]
+    for item in verdicts:
+        short = item.merge_sha[:8]
+        if item.green:
+            lines.append(f"  {item.stage_name}: green  {short}")
+        elif item.state == FAILURE:
+            names = ", ".join(item.failed) if item.failed else "unnamed run"
+            tail = f"  {item.url}" if item.url else ""
+            lines.append(f"  {item.stage_name}: FAILED ({names})  {short}{tail}")
+        elif item.state == PENDING:
+            tail = f"  {item.url}" if item.url else ""
+            lines.append(f"  {item.stage_name}: still running  {short}{tail}")
+        else:
+            lines.append(f"  {item.stage_name}: no run found  {short}")
+    return "\n".join(lines)
+
+
+def build(workdir: str | Path, outcomes, *, wait_s: float, **kwargs) -> str:
+    """`collect` + `render`. Never raises -- a teardown report that dies
+    takes the run's exit code with it, and every fact here is advisory."""
+    try:
+        return render(collect(Path(workdir), outcomes, wait_s=wait_s, **kwargs))
+    except Exception as exc:  # noqa: BLE001 -- advisory report, never fatal
+        return f"post-merge CI: could not be read ({exc})"

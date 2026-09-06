@@ -417,7 +417,7 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
-    from reasona import config_file, console, ledger, orchestrate, plan_report
+    from reasona import config_file, console, ledger, merge_ci, orchestrate, plan_report
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
 
@@ -527,6 +527,20 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     print(
         plan_report.build(
             workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
+        ),
+        file=sys.stderr,
+    )
+    # Last, because it is the only part of the teardown that can WAIT: the
+    # base branch's own CI on the final merge is still running when the run
+    # ends. Everything above is already on screen by the time this blocks.
+    print(
+        merge_ci.build(
+            workdir, result.outcomes,
+            wait_s=config_file.resolve_limit(
+                config_file.RUN_PLAN, "gh_review_max_wait_s",
+                project_cfg=config_file.load_project(workdir),
+                global_cfg=config_file.load_global(),
+            ),
         ),
         file=sys.stderr,
     )

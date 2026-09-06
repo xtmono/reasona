@@ -346,6 +346,12 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # progress, never a cumulative total. Re-read on every poll, so raising
     # it rescues a watch already running against a slow CI queue instead of
     # only the next one.
+    #
+    # `reasona.merge_ci` spends this same number waiting for the base
+    # branch's verdict on the run's LAST merge. Deliberately not a second
+    # key: both are "how long may we wait on THIS project's GitHub CI to
+    # answer", and a project that raises one because its CI got slower
+    # means the other too.
     "gh_review_max_wait_s": 1200,
     "ci_fast_timeout_s": 300,
     "ci_full_timeout_s": 1200,

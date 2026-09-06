@@ -137,6 +137,12 @@ class TailResult:
     # `plan_report.scope_divergence()`; empty when the capture failed or
     # the unit never reached the merge step.
     changed_files: list[str] = field(default_factory=list)
+    # The squash commit this unit put on the base branch, when the merge
+    # succeeded and `gh` could name it (`merge_commit_sha()`). Feeds
+    # `reasona.merge_ci`, which reads the BASE BRANCH's own CI verdict for
+    # it once the run is over -- a different workflow run from the PR's own
+    # checks, and the only one that grades the code as it actually landed.
+    merge_sha: str | None = None
 
     @property
     def blocked(self) -> bool:
@@ -694,6 +700,26 @@ def existing_pr_url(workdir: Path) -> str | None:
         ["gh", "pr", "view", "--json", "url", "--jq", ".url"], workdir, timeout=60
     )
     return out.strip() if code == 0 and out.strip() else None
+
+
+def merge_commit_sha(workdir: Path, pr_num: int | str) -> str | None:
+    """The commit `squash_merge()` put on the base branch.
+
+    Addressed by PR NUMBER rather than by the worktree's branch, unlike
+    `existing_pr_url()` above: this runs after the merge, and a merged PR's
+    head branch is frequently gone by then (any repo that deletes on merge)
+    -- exactly the case a branch-scoped `gh pr view` stops resolving.
+
+    `None` when `gh` cannot answer. The caller reports a merge without a
+    post-merge verdict rather than failing a merge that already succeeded.
+    """
+    code, out, _ = _run(
+        ["gh", "pr", "view", str(pr_num), "--json", "mergeCommit",
+         "--jq", ".mergeCommit.oid"],
+        workdir, timeout=60,
+    )
+    sha = out.strip()
+    return sha if code == 0 and sha else None
 
 
 def create_pr(
@@ -2011,6 +2037,11 @@ def run_final_stage(
             stage_name=stage_name, status=MERGED, reason=merge_reason, pr_url=url,
             squash_message=msg, final_audit=audit, role_results=dispatches,
             ship_decision=decision, changed_files=changed_files,
+            # Read here, while the worktree still exists and the PR number
+            # is still in hand -- `orchestrate.py` removes the worktree as
+            # soon as this returns, the same constraint `changed_files`
+            # above is captured under.
+            merge_sha=merge_commit_sha(workdir, gh_pr_result.pr_num),
         )
     # Unreachable: every iteration above either `continue`s (only when
     # `outer_round < outer_rounds_cap`, guaranteeing a next

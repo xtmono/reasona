@@ -1,5 +1,6 @@
 import ast
 import inspect
+import itertools
 import subprocess
 from pathlib import Path
 
@@ -801,10 +802,19 @@ def test_up_to_date_gate_exhaustion_fails_without_merging(repo, monkeypatch):
     assert "squash_merge" not in calls
 
 
+_commit_on_top_seq = itertools.count(1)
+
+
 def _commit_on_top(repo: Path, text: str) -> None:
     """A commit that moves `HEAD` the way `final_phase.sync_main()` moves it
-    when it really does merge the base branch in."""
-    (repo / "README.md").write_text(text, encoding="utf-8")
+    when it really does merge the base branch in.
+
+    The body carries a per-call counter so repeated calls each produce a
+    REAL commit: `run_ship_plan()` syncs twice on the merge path (once
+    before the PR-creating push, once at the pre-merge gate), and a fake
+    that writes identical content the second time would fail `git commit`
+    on an empty diff rather than move `HEAD` as the real one does."""
+    (repo / "README.md").write_text(f"{text}{next(_commit_on_top_seq)}\n", encoding="utf-8")
     subprocess.run(["git", "commit", "-am", "chore: sync base in"], cwd=repo, check=True, capture_output=True)
 
 
@@ -1084,7 +1094,12 @@ def test_identity_mismatch_before_the_re_watch_fails_without_merging(repo, monke
     def _sync_main(workdir, **k):
         calls.append("sync_main")
         _commit_on_top(Path(workdir), "synced from base\n")
-        drifted["yet"] = True  # something moves the checkout while the sync runs
+        # Drifts on the PRE-MERGE sync only, not the pre-PR one: this test
+        # pins the identity check that guards the RE-WATCH, and drifting on
+        # the first sync would trip the earlier check that guards the first
+        # `run_gh_review()` instead -- a different guard with its own test.
+        if calls.count("sync_main") > 1:
+            drifted["yet"] = True  # something moves the checkout while the sync runs
         return True, "merged origin/main in"
 
     monkeypatch.setattr(final_phase, "sync_main", _sync_main)
@@ -1969,8 +1984,11 @@ def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(rep
 
     assert result.passed is False
     # One round, the lowered bound -- not the 16 the file held when the
-    # driver first resolved its limits.
-    assert calls.count("sync_main") == 1
+    # driver first resolved its limits. Counted from AFTER the watch: the
+    # driver also syncs once before the PR-creating push (so the PR does
+    # not open on a stale base), and that one is not a gate round.
+    gate_rounds = calls[calls.index("run_gh_review") + 1:]
+    assert gate_rounds.count("sync_main") == 1
 
 
 # --- branch naming, restart, and the halt message -------------------------------

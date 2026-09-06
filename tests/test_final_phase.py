@@ -305,11 +305,13 @@ def _commits_on_remote(bare: Path) -> list[str]:
     return result.stdout.splitlines()
 
 
-def test_final_audit_pushes_a_landed_fix_commit_to_origin(tmp_path, rust_dev_prompts):
-    """Real incident (target-repo PR #1454): `_run_dev_fix()`
-    never pushes -- correct pre-PR, wrong once the PR the audit re-reads
-    every cycle already exists on GitHub. A fix commit that lands locally
-    must reach `origin` before the next cycle re-checks it."""
+def test_final_audit_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path, rust_dev_prompts):
+    """Real incident (target-repo): a fix that exists only inside
+    a worktree dies with it -- 269 such commits had to be recovered by
+    `git fsck`. This phase no longer pushes to the PR branch per fix (that
+    woke `bugbot`/`compliance` on a state nothing reads); it mirrors to a
+    ref outside `refs/heads/`, which survives worktree removal and `git
+    gc` while raising no `pull_request` event."""
     _init_repo(tmp_path)
     bare = _add_origin(tmp_path)
 
@@ -333,14 +335,21 @@ def test_final_audit_pushes_a_landed_fix_commit_to_origin(tmp_path, rust_dev_pro
     local_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), capture_output=True, text=True,
     ).stdout.strip()
-    assert local_head in _commits_on_remote(bare)
+    # Reachable from the backup ref -- and NOT from any branch, so no
+    # `pull_request` event and no bot wakeup.
+    mirrored = subprocess.run(
+        ["git", "rev-parse", final_phase.backup_ref_for(None, "pr-1")], cwd=str(bare),
+        capture_output=True, text=True,
+    ).stdout.strip()
+    assert mirrored == local_head
+    assert local_head not in _commits_on_remote(bare)
 
 
-def test_final_audit_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_path, rust_dev_prompts):
-    """A fix that commits locally but cannot reach `origin` (dead/missing
-    remote here, standing in for any real push failure) must block --
-    letting the next cycle re-check a PR the fix never actually reached
-    is exactly the incident this closes."""
+def test_final_audit_does_not_block_when_the_backup_mirror_fails(tmp_path, rust_dev_prompts):
+    """The mirror is durability, not correctness -- correctness is enforced
+    once, at `run_final_stage()`'s pre-merge push gate. A failed mirror
+    costs the safety net for that window and must not fail an otherwise
+    clean audit."""
     _init_repo(tmp_path)
     _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
 
@@ -360,8 +369,7 @@ def test_final_audit_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_path, 
         profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
         budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
     )
-    assert passed is False
-    assert "push to origin failed" in reason
+    assert passed is True, reason
 
 
 def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_dev_prompts):
@@ -794,6 +802,13 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
     monkeypatch.setattr(final_phase, "sync_main", lambda w, *, base: sync)
     monkeypatch.setattr(final_phase, "is_up_to_date", lambda w, *, base: up)
     monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: merged)
+    # The pre-merge push gate reads `origin`'s own sha for this branch.
+    # These fixtures have no remote, so it is stubbed to "already in sync"
+    # -- the gate's own behaviour has its own tests below.
+    monkeypatch.setattr(
+        final_phase, "remote_head",
+        lambda w: (final_phase._head_sha(w) or "stub-head", "issue/1-x"),
+    )
     monkeypatch.setattr(
         gh_pr, "run_gh_pr",
         lambda **kw: gh_pr.GhPrResult(
@@ -877,11 +892,12 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     assert len(dispatches) == 1 and budget.ship_cycles == 1
 
 
-def test_run_ship_cycle_pushes_a_landed_fix_commit_to_origin(tmp_path):
-    """Real incident class (target-repo PR #1444): `run_ship_cycle()`
-    is the LAST fix loop before `squash_merge()` -- a fix commit that lands
-    locally here but never reaches `origin` has no later step to catch it,
-    and `gh pr merge` ships whatever `origin` already has."""
+def test_run_ship_cycle_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path):
+    """This loop re-checks its own verdict by running the plan's acceptance
+    criteria LOCALLY, so it needs no PR-branch push to see its own fix --
+    and one per fix would only wake the review bots on a state nothing
+    reads. It mirrors instead; `run_final_stage()`'s pre-merge gate is what
+    puts these commits on the PR branch."""
     _init_repo(tmp_path)
     bare = _add_origin(tmp_path)
     calls = {"n": 0}
@@ -909,13 +925,18 @@ def test_run_ship_cycle_pushes_a_landed_fix_commit_to_origin(tmp_path):
     local_head = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=str(tmp_path), capture_output=True, text=True,
     ).stdout.strip()
-    assert local_head in _commits_on_remote(bare)
+    mirrored = subprocess.run(
+        ["git", "rev-parse", final_phase.backup_ref_for(None, "pr-1")], cwd=str(bare),
+        capture_output=True, text=True,
+    ).stdout.strip()
+    assert mirrored == local_head
+    assert local_head not in _commits_on_remote(bare)
 
 
-def test_run_ship_cycle_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_path):
-    """A fix that commits locally but cannot reach `origin` must block the
-    ship gate -- proceeding to squash-merge on a stale remote is exactly
-    the incident this closes."""
+def test_run_ship_cycle_does_not_block_when_the_backup_mirror_fails(tmp_path):
+    """The mirror is durability, not correctness -- a failed one must not
+    fail an otherwise passing ship gate. `run_final_stage()`'s pre-merge
+    gate is where a missing commit is actually caught."""
     _init_repo(tmp_path)
     _run_git("git", "remote", "add", "origin", str(tmp_path.parent / "does-not-exist.git"), cwd=tmp_path)
 
@@ -927,13 +948,20 @@ def test_run_ship_cycle_blocks_when_a_landed_fix_commit_cannot_be_pushed(tmp_pat
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 
+    calls = {"n": 0}
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+        calls["n"] += 1
+        return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
     decision, changed, dispatches = final_phase.run_ship_cycle(
         workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
         rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
-        ship_gate_fn=_ship_fn(passed=False, reason="AC-1 failed"), run_role_fn=_fn,
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn,
     )
-    assert decision.passed is False
-    assert "push to origin failed" in decision.reason
+    assert decision.passed is True, decision.reason
 
 
 def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_path, monkeypatch):
@@ -1786,12 +1814,12 @@ def test_sync_cycle_resolves_a_real_conflict_via_dev(tmp_path):
     assert (work / "a.txt").read_text() == "resolved\n"
 
 
-def test_sync_cycle_pushes_a_resolved_conflict_to_origin(tmp_path):
-    """Real incident class (target-repo PR #1444, the same gap
-    `run_final_audit()`'s own push step closes): a conflict-resolution
-    commit that lands locally but never reaches `origin` has no later step
-    in the pipeline that pushes it -- `squash_merge()` ships whatever
-    `origin` already has, silently dropping this resolution."""
+def test_sync_cycle_mirrors_a_resolved_conflict_to_its_backup_ref(tmp_path):
+    """A conflict resolution that exists only inside a worktree dies with
+    it. Mirrored to a ref outside `refs/heads/` so it survives, without
+    raising the `pull_request` event a PR-branch push would -- the PR
+    branch gets these commits once, at `run_final_stage()`'s pre-merge
+    gate."""
     work = _repo_with_conflicting_origin(tmp_path)
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
@@ -1810,17 +1838,22 @@ def test_sync_cycle_pushes_a_resolved_conflict_to_origin(tmp_path):
     local_head = subprocess.run(
         ["git", "-C", str(work), "rev-parse", "HEAD"], capture_output=True, text=True,
     ).stdout.strip()
-    remote_head = subprocess.run(
+    mirrored = subprocess.run(
+        ["git", "-C", str(work), "ls-remote", "origin", final_phase.backup_ref_for(None, None)],
+        capture_output=True, text=True,
+    ).stdout.split()[0]
+    assert mirrored == local_head
+    # The branch itself is untouched -- no `pull_request` event, no bots.
+    branch_head = subprocess.run(
         ["git", "-C", str(work), "ls-remote", "origin", "main"], capture_output=True, text=True,
     ).stdout.split()[0]
-    assert local_head == remote_head
+    assert branch_head != local_head
 
 
-def test_sync_cycle_blocks_when_a_resolved_conflict_cannot_be_pushed(tmp_path, monkeypatch):
-    """A conflict resolved locally but unable to reach `origin` (the push
-    call fails here, standing in for any real push failure) must block --
-    letting the pipeline proceed straight to squash-merge on a stale
-    remote is exactly the incident this closes."""
+def test_sync_cycle_does_not_block_when_the_backup_mirror_fails(tmp_path, monkeypatch):
+    """The mirror is durability, not correctness -- a failed one must not
+    turn a resolved conflict into a blocked sync. `run_final_stage()`'s
+    pre-merge gate is where an unpushed commit is actually caught."""
     work = _repo_with_conflicting_origin(tmp_path)
 
     real_run = final_phase._run
@@ -1844,8 +1877,9 @@ def test_sync_cycle_blocks_when_a_resolved_conflict_cannot_be_pushed(tmp_path, m
         workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
         budget=FixBudget(), run_role_fn=_resolve,
     )
-    assert status == "blocked"
-    assert "push to origin failed" in reason
+    assert status == "ok", reason
+    assert changed is True
+    assert (work / "a.txt").read_text() == "resolved\n"
 
 
 def test_conflict_fix_prompt_states_the_conflict_kind_shape_before_the_file_list_too():

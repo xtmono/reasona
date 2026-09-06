@@ -511,6 +511,20 @@ def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     return True, "pushed"
 
 
+def _remote_branch_head(workdir: Path, branch: str) -> str | None:
+    """`origin`'s own sha for `branch`, or `None` when it cannot be read.
+
+    Read live from `git ls-remote`, never from a remote-tracking ref: the
+    caller asks this to tell an "Everything up-to-date" push apart from one
+    that actually moved the remote (and so raised a `pull_request` event),
+    and a stale `refs/remotes/origin/*` answers the wrong question.
+    """
+    code, out, _ = _shell.run(["git", "ls-remote", "origin", branch], workdir, timeout=60, retries=2)
+    if code != 0 or not out.strip():
+        return None
+    return out.split()[0]
+
+
 # Bounded retry for a `gh pr merge` rejection `final_phase.
 # is_merge_race_failure()` recognizes as a GitHub-side propagation race --
 # a required check still finishing when the merge was attempted, even
@@ -1147,6 +1161,26 @@ def run_ship_plan(
             reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num,
         ))
+    # Base merged in BEFORE the PR-creating push, the same order
+    # `run_final_stage()` uses (its pre-ship `run_sync_cycle()` runs ahead of
+    # `run_gh_pr()`). Every push to this branch is a `pull_request` event that
+    # wakes the review bots, so a PR opened on a stale base costs a whole
+    # extra round of them: the pre-merge gate below would find base moved,
+    # sync, push again, and re-watch. Syncing first folds that merge commit
+    # into the one push this branch was going to make anyway. Base can still
+    # move during the watch that follows -- that is what the pre-merge gate
+    # stays for -- but it no longer moves for free before the PR even exists.
+    #
+    # A conflict here surfaces before the PR is created rather than after,
+    # which is also the better place to fail: no PR is left open on a state
+    # this driver could not resolve.
+    sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base)
+    if not sync_ok:
+        return _terminal(_fail(
+            f"could not merge {base} in before opening the PR: {sync_reason}",
+            state=doc_state, branch=branch, branch_created=branch_created,
+            ship_branch=branch, issue_num=issue_num,
+        ))
     push_ok, push_reason = _push_branch(workdir, branch)
     if not push_ok:
         return _terminal(_fail(
@@ -1385,10 +1419,64 @@ def run_ship_plan(
     # ships the remote's stale head and silently drops that fix. A push here
     # is an "Everything up-to-date" no-op whenever the earlier ones already
     # landed, and the only thing that closes the gap when they did not.
+    pre_merge_head = _head_sha(workdir)
+    # Read BEFORE the push: afterwards the remote necessarily equals the
+    # local head, so a comparison made then could never tell an
+    # "Everything up-to-date" no-op from a push that actually moved
+    # `origin` (and so raised the `pull_request` event the watch below
+    # exists to read).
+    remote_before_push = _remote_branch_head(workdir, branch)
     push_ok, push_reason = _push_branch(workdir, branch)
     if not push_ok:
         base_outcome.passed, base_outcome.reason = False, push_reason
         return _terminal(base_outcome)
+
+    # That push is a `pull_request` synchronize event whenever it actually
+    # moved the remote head, so it wakes the review bots on a state no watch
+    # has read -- the last `run_gh_review()` above ran before it. Reading
+    # their verdict is the only thing that makes the wakeup worth its cost,
+    # so one more bounded watch runs over it, the same pairing
+    # `run_final_stage()` uses for its own pre-merge push and the same one
+    # dev-ralf states ("Push the fix… Re-run /gh-review").
+    #
+    # Skipped when the push was an "Everything up-to-date" no-op: no event
+    # was raised, so there is no new verdict to read and a watch would only
+    # re-confirm what the previous one already passed.
+    if pre_merge_head is not None and remote_before_push != pre_merge_head:
+        watch_pass += 1
+        adapter = _build_fix_role_adapter(
+            plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+        )
+        try:
+            post_push_review = gh_review.run_gh_review(
+                workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+                resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+                budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+                scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+                initial_head_sha=pre_merge_head,
+            )
+        except FixHalted as exc:
+            base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
+            return _terminal(base_outcome)
+        except RuntimeError as exc:
+            base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
+            return _terminal(base_outcome)
+        if not post_push_review.passed:
+            base_outcome.passed = False
+            base_outcome.reason = _with_recovery_hint(post_push_review.reason)
+            return _terminal(base_outcome)
+        # `run_gh_review()` normally pushes its own fix, but its
+        # backlog-cleanup branch treats a failed push as non-fatal and
+        # returns green anyway (the same hole the push above exists to
+        # close). Re-asserted here so the invariant this whole block sits
+        # under -- `origin` holds what the merge is about to squash -- is
+        # true AFTER the watch too, not just before it. An
+        # "Everything up-to-date" no-op whenever the watch changed nothing,
+        # which is the ordinary case.
+        push_ok, push_reason = _push_branch(workdir, branch)
+        if not push_ok:
+            base_outcome.passed, base_outcome.reason = False, push_reason
+            return _terminal(base_outcome)
 
     merged, merge_reason = _squash_merge_with_race_retry(workdir, msg)
     base_outcome.merge_reason = merge_reason

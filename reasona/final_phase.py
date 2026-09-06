@@ -497,29 +497,89 @@ def run_sync_cycle(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
             )
 
-        # Real incident class (target-repo PR #1444, final_audit's
-        # own equivalent gap -- see `run_final_audit()`'s own comment on its
-        # push step): this loop's conflict-resolution commit (and any CI-fix
-        # commit stacked on it above) never reached `origin` on its own.
-        # The NEXT iteration's `sync_main()` call succeeds trivially once
-        # this commit exists locally, returns "ok", and the caller proceeds
-        # straight to `final_audit`/`ship_gate`/`squash_merge()` -- none of
-        # which re-touches this commit -- so an unpushed conflict resolution
-        # here would ship silently missing from the eventual squash-merge,
-        # exactly like the confirmed incident. Pushed once per resolved
-        # conflict, after CI passes on it, never mid-CI-fix-retry -- and
-        # only when HEAD actually moved: a dispatch that never concluded the
-        # merge with a commit (still mid-merge, or aborted) has nothing to
-        # push, and attempting one anyway can only fail (this branch's HEAD
-        # still predates the very origin tip it diverged from).
+        # Mirrored, not pushed to the PR branch: see `push_backup()`'s own
+        # docstring for why the final phase batches its PR-branch push to
+        # one pre-merge call (`run_final_stage()`) and mirrors in the
+        # meantime. Only when HEAD actually moved -- a dispatch that never
+        # concluded the merge with a commit (still mid-merge, or aborted)
+        # has nothing to mirror.
         post_conflict_head = _head_sha(workdir)
         if post_conflict_head is not None and post_conflict_head != pre_conflict_head:
-            push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
-            if push_code != 0:
-                return (
-                    "blocked", f"sync: conflict resolved locally but push to origin failed: {push_err.strip()[:200]}",
-                    dispatches, changed, substantive,
-                )
+            push_backup(
+                workdir, plan_name=plan_name, stage_name=stage_name,
+                label=f"{label} conflict fix cycle {cycle}",
+            )
+
+
+def backup_ref_for(plan_name: str | None, stage_name: str | None) -> str:
+    """Where this unit's in-progress final-phase commits are mirrored.
+
+    A ref OUTSIDE `refs/heads/`, so pushing to it creates no `pull_request`
+    event and therefore wakes none of the PR-triggered review bots
+    (`bugbot`, `compliance`) -- the whole reason the final phase stopped
+    pushing its fix commits to the PR branch (see `push_backup()`).
+    """
+    scope = "/".join(p for p in (plan_name, stage_name) if p) or "unscoped"
+    return f"refs/wip/{scope}"
+
+
+def push_backup(
+    workdir: Path, *, plan_name: str | None, stage_name: str | None, label: str,
+) -> tuple[bool, str]:
+    """Mirror this unit's local HEAD to its backup ref. Best effort.
+
+    **Durability, not correctness.** The final phase no longer pushes its
+    fix commits to the PR branch as it makes them -- one push per fix woke
+    `bugbot`/`compliance` on a state nothing would read, since
+    `run_gh_review()` has already finished by the time this phase runs.
+    Batching them to one pre-merge push (`run_final_stage()`) fixes that
+    cost, but widens the window in which a fix exists ONLY inside a
+    worktree from one fix cycle to the whole final phase -- hours, across
+    several rounds. `.worktrees/` is gitignored and reads as disposable, so
+    a stop, a `--restart`, a `git worktree prune`, or a crash in that
+    window strands those commits exactly as the target-repo
+    incident stranded 269 of them (recoverable only by `git fsck`, and only
+    until `git gc` runs).
+
+    Mirroring to a ref makes them reachable from the repository itself, so
+    they survive worktree removal AND `git gc`. Forced: `--restart` re-cuts
+    the unit's branch from `base`, so the next run's HEAD is not a
+    descendant of what this ref already holds, and a backup that refuses to
+    move is not a backup.
+
+    Never blocks the caller. A failed mirror costs the safety net for that
+    window and nothing else -- correctness is enforced once, at the
+    pre-merge push (`run_final_stage()`), which DOES block.
+    """
+    ref = backup_ref_for(plan_name, stage_name)
+    code, _, err = _run(
+        ["git", "push", "--force", "origin", f"HEAD:{ref}"], workdir, timeout=180, retries=2,
+    )
+    if code != 0:
+        detail = f"backup mirror to {ref} failed after {label}: {err.strip()[:160]}"
+        console.report(stage_name or "final", detail)
+        return False, detail
+    return True, f"mirrored to {ref}"
+
+
+def remote_head(workdir: Path) -> tuple[str | None, str]:
+    """`origin`'s own sha for the branch checked out here, or `None`.
+
+    Read from `git ls-remote`, never from a remote-tracking ref: the whole
+    point of the caller's check (`run_final_stage()`'s pre-merge push) is
+    to catch a local commit `origin` has NOT seen, and a stale
+    `refs/remotes/origin/*` is exactly what would hide one.
+    """
+    code, branch, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
+    branch = branch.strip()
+    if code != 0 or not branch or branch == "HEAD":
+        return None, "could not resolve this worktree's branch name"
+    code, out, err = _run(["git", "ls-remote", "origin", branch], workdir, timeout=60, retries=2)
+    if code != 0:
+        return None, f"git ls-remote failed: {err.strip()[:160]}"
+    if not out.strip():
+        return None, f"origin has no branch {branch}"
+    return out.split()[0], branch
 
 
 def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
@@ -1179,36 +1239,27 @@ def run_final_audit(
             timed_out=fix.timed_out,
         )
 
-        # Real incident (target-repo PR #1454): `_run_dev_fix()`
-        # never pushes -- correct for review/scan (pre-PR, where
-        # `gh_pr.create_pr()` is documented as the ONE place a unit's
-        # commits ever reach `origin`), wrong here, since the PR this audit
-        # re-reads every cycle already exists on GitHub. Without this, a
-        # local-only fix commit leaves next cycle's audit staring at the
-        # SAME `headRefOid` it just saw -- indistinguishable from "nothing
-        # was fixed" -- and burns the full escalation budget reporting a
-        # problem that was actually a push that never happened. Skipped
-        # when `_run_dev_fix()` made no local commit at all (a CI-fast
-        # revert already restored `pre_fix_head`, or the dispatch was
-        # empty) -- nothing to push, and pushing HEAD again would be a
-        # silent no-op that hides that distinction from the caller.
         post_fix_head = _head_sha(workdir)
         # `_head_sha()` returns `None` when it cannot even determine HEAD
         # (own docstring) -- "cannot verify," never "definitely unchanged."
         # `last_fix_landed` is left at its previous value in that case,
         # rather than asserting a negative this call did not actually
         # observe.
+        #
+        # A landed fix is MIRRORED, not pushed to the PR branch -- see
+        # `push_backup()`'s docstring. This audit reads `git diff
+        # origin/main...HEAD` (its own prompt), so the next cycle sees this
+        # fix from the worktree without any push; and `run_gh_review()` has
+        # already finished by the time this phase runs, so a PR-branch push
+        # here would only wake `bugbot`/`compliance` on a state nothing
+        # consumes. The PR branch gets one push, right before the merge.
         if post_fix_head is not None:
             last_fix_landed = post_fix_head != pre_fix_head
             if last_fix_landed:
-                push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
-                if push_code != 0:
-                    reason = f"final_audit: fix committed locally but push to origin failed: {push_err.strip()[:200]}"
-                    cycles_log.record_decision(
-                        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
-                        stage="final", cycle=cycle, action="abort", reason=reason,
-                    )
-                    return False, reason, dispatches
+                push_backup(
+                    workdir, plan_name=plan_name, stage_name=stage_name,
+                    label=f"final_audit fix cycle {cycle}",
+                )
 
 
 # --- ship_gate: bounded dev-fix loop for a failing acceptance criterion ----
@@ -1335,20 +1386,17 @@ def run_ship_cycle(
         )
         changed = True
 
-        # Same incident class as `run_final_audit()`'s own push step (see
-        # its comment) and `run_sync_cycle()`'s: this is the LAST fix loop
-        # before `squash_merge()`, so a landed-but-unpushed commit here has
-        # no later step to catch it -- `gh pr merge` ships whatever `origin`
-        # already has, silently dropping this fix.
+        # Mirrored, not pushed to the PR branch -- see `push_backup()`.
+        # This loop re-checks its own verdict by running the plan's
+        # acceptance criteria locally, so it needs no push to see its own
+        # fix; the PR branch gets one push right before the merge, where
+        # `run_final_stage()` enforces it as a hard gate.
         post_fix_head = _head_sha(workdir)
         if post_fix_head is not None and post_fix_head != pre_fix_head:
-            push_code, _, push_err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
-            if push_code != 0:
-                reason = f"ship gate: fix committed locally but push to origin failed: {push_err.strip()[:200]}"
-                return (
-                    ShipDecision(stage_name, False, [GateOutcome(name="push", passed=False, detail=reason)]),
-                    changed, dispatches,
-                )
+            push_backup(
+                workdir, plan_name=plan_name, stage_name=stage_name,
+                label=f"ship gate fix cycle {cycle}",
+            )
 
 
 # --- final phase: sync -> final_audit -> ship_gate, re-verified as a whole -
@@ -1831,6 +1879,66 @@ def run_final_stage(
                 continue  # re-enter the final phase round loop at round+1
             return _blocked(gate_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
+
+        # The final phase's ONE push to the PR branch, and the only place
+        # that enforces "everything local is on the remote before the
+        # merge". `squash_merge()` is `gh pr merge`, which squashes what
+        # `origin` holds -- a local-only commit is not merged, it is
+        # silently dropped (target-repo PR #1444: a fix
+        # `final_audit` itself verified never reached main). Every earlier
+        # step in this phase only MIRRORS (`push_backup()`), so this is
+        # where those commits become the PR's own.
+        #
+        # Enforced by comparing against `origin`'s real sha rather than by
+        # trusting each fix site to have pushed: a future path that commits
+        # without mirroring still gets caught here, which is the point of
+        # having one gate instead of N remembered obligations.
+        origin_sha, branch_or_reason = remote_head(workdir)
+        local_sha = _head_sha(workdir)
+        pushed_now = False
+        if origin_sha is None:
+            return _blocked(
+                f"pre-merge push gate: {branch_or_reason}", pr_url=url, squash_message=msg,
+                final_audit=audit, role_results=dispatches, ship_decision=decision,
+            )
+        if local_sha is not None and local_sha != origin_sha:
+            code, _, err = _run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
+            if code != 0:
+                return _blocked(
+                    f"pre-merge push failed -- refusing to merge a stale remote: {err.strip()[:200]}",
+                    pr_url=url, squash_message=msg, final_audit=audit,
+                    role_results=dispatches, ship_decision=decision,
+                )
+            pushed_now = True
+            console.report(stage_name, "pre-merge push: final-phase commits sent to the PR branch")
+
+        # That push is a `pull_request` synchronize event, so it wakes the
+        # review bots (`bugbot`/`compliance`) on a state no one has read
+        # yet -- `run_gh_review()` ran before this phase started. Reading
+        # their verdict is the whole reason the push is worth its cost, so
+        # run one more bounded watch over it. dev-ralf pairs its own
+        # equivalent push with exactly this ("Push the fix… Re-run
+        # /gh-review"); the port dropped the re-run, which is how a pushed
+        # state could reach the merge with its bot findings unread.
+        #
+        # A fix that watch makes is pushed by `run_gh_review()` itself and
+        # is code `final_audit`/`ship_gate` have never seen, so the round
+        # re-enters rather than merging it unverified -- bounded by
+        # `outer_rounds_cap` like every other re-entry here.
+        if pushed_now:
+            post_push_review = gh_review_mod.run_gh_review(
+                workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num,
+                pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
+                max_wait_seconds=gh_review_max_wait_seconds, base=base,
+                resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
+                initial_head_sha=_head_sha(workdir),
+            )
+            dispatches = dispatches + post_push_review.dispatches
+            if not post_push_review.passed:
+                return _blocked(post_push_review.reason, pr_url=url, squash_message=msg,
+                                final_audit=audit, role_results=dispatches, ship_decision=decision)
+            if _head_sha(workdir) != local_sha and outer_round < outer_rounds_cap:
+                continue  # gh-review committed a fix -- re-verify it, then merge
 
         # BEFORE the merge: `orchestrate.py` removes a merged unit's
         # worktree immediately after this returns, and the branch's own

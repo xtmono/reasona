@@ -303,7 +303,11 @@ def test_stop_requested_mid_review_stops_before_the_next_cycle(tmp_path, rust_de
     assert result.stage == "review"
     assert result.review_cycles == 1
     assert calls["n"] == 2  # review c1 + its dev fix only -- review c2 never dispatched
-    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+    # No longer cleared here -- `orchestrate.run_plan()` is the one place
+    # that clears it now, once every unit in the run has settled, so it
+    # stays visible to any other in-flight or not-yet-ready unit that
+    # still needs to see it this run.
+    assert ledger.stop_requested(tmp_path, "plan") is not None
 
 
 def test_stop_requested_mid_scan_stops_before_the_next_cycle(tmp_path, rust_dev_prompts):

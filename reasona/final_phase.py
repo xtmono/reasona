@@ -417,7 +417,6 @@ def run_sync_cycle(
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
         if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
-            ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 pr_title,
                 f"stop honored -- stopping before sync conflict-fix cycle {cycle + 1} (after {cycle} completed)",
@@ -1112,7 +1111,6 @@ def run_final_audit(
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
         if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
-            ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 stage_name,
                 f"stop honored -- stopping before final_audit cycle {cycle} (after {cycle - 1} completed)",
@@ -1432,7 +1430,6 @@ def run_ship_cycle(
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
         if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
-            ledger.clear_stop(log_workdir, plan_name)  # one-shot
             console.report(
                 stage_name,
                 f"stop honored -- stopping before ship-gate fix cycle {cycle + 1} (after {cycle} completed)",

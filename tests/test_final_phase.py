@@ -135,7 +135,11 @@ def test_run_final_audit_stops_before_its_own_dispatch_when_a_stop_is_pending(tm
             plan_name="plan",
         )
     assert exc_info.value.dispatches == []
-    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+    # No longer cleared here -- `orchestrate.run_plan()` is the one place
+    # that clears it now, once every unit in the run has settled, so it
+    # stays visible to any other in-flight or not-yet-ready unit that
+    # still needs to see it this run.
+    assert ledger.stop_requested(tmp_path, "plan") is not None
 
 
 def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
@@ -1117,7 +1121,11 @@ def test_run_ship_cycle_stops_before_its_own_fix_dispatch_when_a_stop_is_pending
             plan_name="plan",
         )
     assert exc_info.value.dispatches == []
-    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+    # No longer cleared here -- `orchestrate.run_plan()` is the one place
+    # that clears it now, once every unit in the run has settled, so it
+    # stays visible to any other in-flight or not-yet-ready unit that
+    # still needs to see it this run.
+    assert ledger.stop_requested(tmp_path, "plan") is not None
 
 
 def test_run_sync_cycle_stops_before_the_conflict_fix_dispatch_when_a_stop_is_pending(tmp_path):
@@ -1140,7 +1148,11 @@ def test_run_sync_cycle_stops_before_the_conflict_fix_dispatch_when_a_stop_is_pe
     )
     assert status == "stopped"
     assert dispatches == [] and changed is False
-    assert ledger.stop_requested(work, "plan") is None  # one-shot
+    # No longer cleared here -- `orchestrate.run_plan()` is the one place
+    # that clears it now, once every unit in the run has settled, so it
+    # stays visible to any other in-flight or not-yet-ready unit that
+    # still needs to see it this run.
+    assert ledger.stop_requested(work, "plan") is not None
 
 
 def test_a_substantive_pre_ship_sync_stops_before_gh_pr_or_gh_review_run(tmp_path, monkeypatch):
@@ -1691,7 +1703,11 @@ def test_run_final_phase_reports_stopped_not_blocked_when_final_audit_honors_a_s
 
     assert status == "stopped"
     assert decision is None
-    assert ledger.stop_requested(tmp_path, "plan") is None  # one-shot
+    # No longer cleared here -- `orchestrate.run_plan()` is the one place
+    # that clears it now, once every unit in the run has settled, so it
+    # stays visible to any other in-flight or not-yet-ready unit that
+    # still needs to see it this run.
+    assert ledger.stop_requested(tmp_path, "plan") is not None
 
 
 # --- git helpers against a real repo ----------------------------------------

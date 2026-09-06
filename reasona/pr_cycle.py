@@ -2393,7 +2393,6 @@ def run_pr_cycle(
             # knows whether THIS unit is inside that closure, so a scoped
             # request is left untouched here for that check to consume.
             if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
-                ledger.clear_stop(log_workdir, plan_name)  # one-shot
                 console.report(
                     stage_name or pr_title,
                     f"stop honored -- stopping before review cycle {cycle} (after {cycle - 1} completed)",
@@ -2695,7 +2694,6 @@ def run_pr_cycle(
             # knows whether THIS unit is inside that closure, so a scoped
             # request is left untouched here for that check to consume.
             if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
-                ledger.clear_stop(log_workdir, plan_name)  # one-shot
                 console.report(
                     stage_name or pr_title,
                     f"stop honored -- stopping before scan cycle {cycle} (after {cycle - 1} completed)",

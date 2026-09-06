@@ -262,6 +262,21 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
 # existing resume machinery picks it back up on a plain re-run -- no new
 # resume logic, this piggybacks on the checkpointing every one of those
 # loops already does for interruption recovery.
+#
+# Every one of those checks only READS `stop_requested()` -- none of them
+# clears it. `orchestrate.run_plan()` is the one place that does, once,
+# after every unit in THIS run has settled. An earlier version had each
+# consumer clear it the moment it saw one (a genuine one-shot marker), which
+# raced the moment more than one consumer could see it: whichever unit's
+# cycle-boundary check ran first erased the marker before any OTHER
+# in-flight unit's own check, or the scheduler's own not-yet-ready-unit
+# check, ever read it. A unit that only became ready later in the same run
+# (a dependency shipping after the marker was already consumed elsewhere)
+# then found no request at all and started fresh (project-e
+# `54-1-recovered-review-fixes-plan`, 2026-09-06 -- see `run_plan()`'s own
+# comment for the incident). Centralizing the clear in the one function
+# that knows the whole run has actually finished is what makes the marker
+# visible to every consumer for the run's entire lifetime.
 
 def _stop_path(workdir: str | Path, plan_name: str) -> Path:
     return run_dir(workdir, plan_name) / "stop.json"
@@ -271,9 +286,10 @@ def request_stop(
     workdir: str | Path, plan_name: str, *, reason: str | None = None,
     targets: list[str] | None = None,
 ) -> None:
-    """`reasona stop <plan>`'s own primitive. One-shot: `honor_stop()`
-    clears it the moment a loop actually stops for it, so a later run of the
-    same plan does not stop again for no reason.
+    """`reasona stop <plan>`'s own primitive. `orchestrate.run_plan()`
+    clears it once, after every unit in that run has settled, so a later
+    run of the same plan does not stop again for no reason -- see this
+    section's own module comment for why no other consumer clears it.
 
     `targets`, when given (`reasona stop <plan> --after-pr <index>...`),
     scopes the request to everything OUTSIDE those units' own `depends_on`
@@ -302,6 +318,7 @@ def stop_requested(workdir: str | Path, plan_name: str) -> dict | None:
 
 def clear_stop(workdir: str | Path, plan_name: str) -> None:
     """Cancels a pending request (`reasona stop <plan> --clear`), and is
-    also what a loop that just honored one calls on itself -- see this
-    section's own module comment."""
+    also what `orchestrate.run_plan()` calls once a run that honored one
+    has fully settled -- see this section's own module comment for why no
+    other caller does."""
     _stop_path(workdir, plan_name).unlink(missing_ok=True)

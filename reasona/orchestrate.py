@@ -1272,7 +1272,6 @@ def _run_units_concurrently(
         if stop_state["reason"] is None and stop_state["closure"] is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
-                ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
                 targets = stop.get("targets") or []
                 if targets:
@@ -1586,6 +1585,10 @@ def run_plan(
             merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
             resolve_models_fn=resolve_models_fn,
         )
+        # The one place this run clears a stop request -- see the comment
+        # on the sequential loop's own `return result` below for why every
+        # consumer upstream of this point only READS `stop_requested()` now.
+        ledger.clear_stop(workdir, plan_name)
         return result
 
     by_index: dict[str, UnitOutcome] = {}
@@ -1595,7 +1598,6 @@ def run_plan(
         if stop_reason is None and stop_closure is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
-                ledger.clear_stop(workdir, plan_name)  # one-shot -- honored now
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
                 targets = stop.get("targets") or []
                 if targets:
@@ -1680,4 +1682,22 @@ def run_plan(
         )
         result.outcomes.append(outcome)
         by_index[up.index] = outcome
+    # A `reasona stop` marker used to be cleared by whichever consumer saw
+    # it first (an in-flight unit's own cycle-boundary check, or this
+    # scheduling loop's own unit-boundary check) -- the FIRST one to read it
+    # was also the LAST one to know it existed, since `clear_stop()` right
+    # there erased it before any other concurrent consumer (another
+    # in-flight unit, or a not-yet-ready unit whose dependency ships later
+    # in this same run) ever got a chance to check. A unit that became
+    # ready only after the marker was already consumed elsewhere then saw
+    # no request at all and started fresh (project-e `54-1-recovered-review-
+    # fixes-plan`, 2026-09-06: `pr-10` consumed the marker mid-scan; `pr-7`,
+    # unblocked minutes later when `pr-5` shipped, read `stop_requested()`
+    # as `None` and was dispatched into a brand-new cycle-0 despite the
+    # still-intended stop). Every consumer above now only READS the
+    # marker -- it stays visible to all of them for this run's entire
+    # lifetime -- and this is the one place that clears it, once, after
+    # every unit has settled (shipped, blocked, failed, or stopped) and a
+    # later resume needs a clean slate.
+    ledger.clear_stop(workdir, plan_name)
     return result

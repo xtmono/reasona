@@ -375,8 +375,9 @@ def record_ci_event(
 
     Neither is a defect. Both are the pipeline deciding a check does not
     have to grade this code, and a decision like that has to leave a
-    record -- `GhReviewResult.skipped_checks` was carrying half of this
-    fact to no reader at all before this row existed.
+    record. It has to be a DURABLE one: the question these answer -- was
+    this PR's green a real green -- is asked long after the watch that
+    made the decision returned, so a field on its result cannot carry it.
 
     `workdir` vs `log_workdir`, `plan_name`: see `record_dispatch()`'s own
     docstring -- identical split, identical reason.

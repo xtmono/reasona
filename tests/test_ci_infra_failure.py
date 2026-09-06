@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import gh_review, gh_review_watch as watch
+from reasona import cycles_log, gh_review, gh_review_watch as watch
 
 
 OCTOKIT_CRASH = """
@@ -271,12 +271,27 @@ def test_stop_is_the_default_so_a_gate_never_silently_stops_being_one(tmp_path, 
 
 def test_skip_proceeds_and_names_what_it_skipped(tmp_path, monkeypatch):
     """The escape hatch for a check broken outside this repository. It must
-    still be visible in the result -- a check that stops counting without
-    saying so is how a gate quietly disappears."""
+    still be visible -- a check that stops counting without saying so is
+    how a gate quietly disappears.
+
+    Visible in the cycles log rather than in the returned result: the run
+    that has to answer "was this PR's green a real green" happens long
+    after this call returned, so the durable row is the one that has to
+    carry it. `GhReviewResult` used to carry a copy that no caller ever
+    read, which is what left the fact unobservable in practice."""
+    import json
+
     result = _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="skip")
     assert result.passed is True
-    assert result.skipped_checks == ["bugbot"]
     assert "bugbot" in result.reason
+
+    rows = [
+        json.loads(line)
+        for line in cycles_log.cycles_path(tmp_path).read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    skips = [r for r in rows if r.get("kind") == "ci_event" and r["event"] == "skipped"]
+    assert [r["check"] for r in skips] == ["bugbot"]
 
 
 class _Dispatched(Exception):

@@ -331,11 +331,6 @@ class GhReviewResult:
     # below: budget exhaustion rides these out unresolved, exactly like any
     # other backlog this pipeline defers rather than fails on.
     deferred_notes: list[str] = field(default_factory=list)
-    # External checks that never produced a verdict about this PR and were
-    # proceeded past under `gh_unresolved: skip`. Always empty
-    # under the default `stop`. Recorded because a check that stops counting
-    # without saying so is how a gate quietly disappears.
-    skipped_checks: list[str] = field(default_factory=list)
 
 
 def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
@@ -997,6 +992,10 @@ def run_gh_review(
     #: When each check was last re-dispatched, so `gh_rerun_interval_s` is
     #: measured across polls rather than within one.
     gh_rerun_at: dict[str, float] = {}
+    # Load-bearing, not bookkeeping: `apply_skips()` below reads it to take
+    # these checks OUT of the CI state, which is the only way a `skip` run
+    # terminates. What each name means to a later reader is recorded by
+    # `cycles_log.record_ci_event()` at the moment it is appended.
     skipped_checks: list[str] = []
     dispatches: list[RoleRunResult] = []
     fix_commits: list[str] = []
@@ -1084,12 +1083,12 @@ def run_gh_review(
                     "(backlog cleanup still in flight when max_wait_seconds elapsed)",
                     ci_green=True, bots_approved=2, fix_commits=fix_commits,
                     watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                    deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                    deferred_notes=deferred_notes,
                 )
             return GhReviewResult(
                 passed=False, reason=f"timeout: no progress for {wait_budget}s (pending state)",
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed,
-                dispatches=dispatches, deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                dispatches=dispatches, deferred_notes=deferred_notes,
             )
 
         watcher_calls += 1
@@ -1103,7 +1102,7 @@ def run_gh_review(
                 return GhReviewResult(
                     passed=False, reason=msg, fix_commits=fix_commits,
                     watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                    deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                    deferred_notes=deferred_notes,
                 )
             time.sleep(poll_interval_seconds)
             continue
@@ -1260,7 +1259,7 @@ def run_gh_review(
                         reason=f"{reason} (backlog cleanup push failed: {push_err})",
                         ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                         watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start,
-                        dispatches=dispatches, deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                        dispatches=dispatches, deferred_notes=deferred_notes,
                     )
                 if landed_new_commit:
                     fix_commits.append(post_sha)
@@ -1293,7 +1292,7 @@ def run_gh_review(
                 passed=True, reason=reason,
                 ci_green=True, bots_approved=approved, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                deferred_notes=deferred_notes,
             )
 
         if status == "continue":
@@ -1375,7 +1374,7 @@ def run_gh_review(
                         ),
                         fix_commits=fix_commits, watcher_calls=watcher_calls,
                         elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                        deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                        deferred_notes=deferred_notes,
                     )
                 # A rerun IS progress, so the stall budget restarts rather
                 # than counting the wait for the re-dispatched job.
@@ -1388,7 +1387,7 @@ def run_gh_review(
             return GhReviewResult(
                 passed=False, reason=sync_failure, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                deferred_notes=deferred_notes,
             )
 
         if cycle >= max_cycles:
@@ -1398,7 +1397,7 @@ def run_gh_review(
                 passed=False, reason=f"fix budget exhausted ({max_cycles} cycles)",
                 ci_green=snap["ci"]["state"] == "passing", bots_approved=approved, bots_unfixable=unfixable,
                 fix_commits=fix_commits, watcher_calls=watcher_calls, elapsed_sec=elapsed, dispatches=dispatches,
-                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                deferred_notes=deferred_notes,
             )
 
         cycle += 1
@@ -1438,7 +1437,7 @@ def run_gh_review(
                 passed=False, reason=f"dev agent error: git push failed: {push_err}",
                 fix_commits=fix_commits, watcher_calls=watcher_calls,
                 elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                deferred_notes=deferred_notes, skipped_checks=list(skipped_checks),
+                deferred_notes=deferred_notes,
             )
         if landed_new_commit:
             fix_commits.append(post_sha)

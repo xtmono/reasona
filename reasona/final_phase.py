@@ -665,6 +665,30 @@ def build_squash_message(
     return msg, "ok"
 
 
+def pr_meta_fingerprint(workdir: Path) -> str | None:
+    """This PR's title+body as one comparable value, or `None`.
+
+    The surface a description-only fix changes. `run_final_audit()` decides
+    whether a fix cycle landed by asking whether anything the audit
+    re-reads actually moved; before this, "anything" meant HEAD alone, so a
+    finding about the PR's own description (fixed with `gh pr edit`, which
+    makes no commit) read as a fix that changed nothing and tripped
+    `cycle_gate.evaluate()`'s `unchanged_since_last_fix` fast-fail -- the
+    opposite of what should happen to a correct fix.
+
+    `None` on any failure: unreadable metadata is "cannot verify", never
+    "definitely unchanged", and the caller treats it the same way it treats
+    a `_head_sha()` of `None`.
+    """
+    code, out, _ = _run(
+        ["gh", "pr", "view", "--json", "title,body", "--jq", "[.title, .body] | @tsv"],
+        workdir, timeout=60,
+    )
+    if code != 0 or not out.strip():
+        return None
+    return out
+
+
 def existing_pr_url(workdir: Path) -> str | None:
     code, out, _ = _run(
         ["gh", "pr", "view", "--json", "url", "--jq", ".url"], workdir, timeout=60
@@ -1213,6 +1237,10 @@ def run_final_audit(
             "doc", config_file.load_project(log_workdir), config_file.load_global(),
         )
         pre_fix_head = _head_sha(workdir)
+        # Both surfaces this audit re-reads, captured together: a finding
+        # can be about the diff OR about the PR's own description, and a
+        # fix that corrects the second leaves the first untouched.
+        pre_fix_meta = pr_meta_fingerprint(workdir)
         console.report(
             stage_name,
             f"final audit cycle {cycle}: {len(result.review_result.must_fix)} MUST_FIX found, dispatching fix",
@@ -1227,6 +1255,14 @@ def run_final_audit(
             advisory=result.review_result.advisory,
             label_suffix=f"final-r{round_num}",
             phase="final", name_scope=f"r{round_num}",
+            # This stage runs after the PR exists, so a finding here CAN be
+            # about its description -- see `role_prompt.fix_task()`'s own
+            # paragraph. Resolved live rather than threaded down from
+            # `run_final_stage()`: this function is called directly by its
+            # own tests and by `run_final_phase()`, neither of which carries
+            # a URL, and `gh pr view` is the same source `create_pr()`
+            # already trusts for "does this PR exist".
+            pr_url=existing_pr_url(workdir),
         )
         dispatches.append(fix)
         cycles_log.record_dispatch(
@@ -1237,6 +1273,18 @@ def run_final_audit(
             session_id=fix.session_id or None, fix_account=fix.fix_account,
             returncode=fix.returncode, duration_seconds=fix.duration_seconds,
             timed_out=fix.timed_out,
+        )
+
+        # A description-only fix (`gh pr edit`, no commit) moves the PR's
+        # metadata and nothing else, so it counts as landed on that
+        # evidence alone -- judging it by HEAD would fail the very fix the
+        # finding asked for. Checked first, and only when the fingerprint
+        # was actually readable both times: `None` means "cannot verify",
+        # the same way `_head_sha()`'s `None` does.
+        post_fix_meta = pr_meta_fingerprint(workdir)
+        meta_moved = (
+            pre_fix_meta is not None and post_fix_meta is not None
+            and post_fix_meta != pre_fix_meta
         )
 
         post_fix_head = _head_sha(workdir)
@@ -1253,9 +1301,11 @@ def run_final_audit(
         # already finished by the time this phase runs, so a PR-branch push
         # here would only wake `bugbot`/`compliance` on a state nothing
         # consumes. The PR branch gets one push, right before the merge.
+        if meta_moved:
+            last_fix_landed = True  # a description fix, whatever HEAD did
         if post_fix_head is not None:
-            last_fix_landed = post_fix_head != pre_fix_head
-            if last_fix_landed:
+            last_fix_landed = post_fix_head != pre_fix_head or meta_moved
+            if post_fix_head != pre_fix_head:
                 push_backup(
                     workdir, plan_name=plan_name, stage_name=stage_name,
                     label=f"final_audit fix cycle {cycle}",

@@ -1124,6 +1124,7 @@ def _render_findings(findings) -> list[str]:
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
     recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
+    pr_url: str | None = None,
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -1143,6 +1144,7 @@ def _build_fix_prompt(
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
         recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
+        pr_url=pr_url,
     )
 
 
@@ -1816,6 +1818,7 @@ def _run_dev_fix(
     label_suffix: str | None = None,
     phase: str = "main",
     name_scope: str | None = None,
+    pr_url: str | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1885,6 +1888,13 @@ def _run_dev_fix(
     before -- the escalated/non-escalated split it protects (see above)
     stays intact either way, since the suffix is appended to BOTH forms
     identically.
+
+    `pr_url`, when given, tells dev that a finding may be about the PR's
+    own title/description and how to correct one there -- see
+    `role_prompt.fix_task()`'s own paragraph for the incident that closed.
+    Omitted by the review/scan loops on purpose: they run before any PR
+    exists, so there is no description for a finding to be about and
+    nothing for the instruction to point at.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
@@ -1912,6 +1922,7 @@ def _run_dev_fix(
             prior_context=prior_location_context(list(findings), prior_must_fix or []),
             recurring_keys=recurring_keys,
             advisory=advisory, broaden_sweep=escalated_model is not None,
+            pr_url=pr_url,
         ),
         model=model, rundir=rundir, cycle=cycle,
         files=files,

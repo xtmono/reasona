@@ -404,6 +404,71 @@ def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_
     assert len(audit_dispatches) == 2
 
 
+def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rust_dev_prompts, monkeypatch):
+    """Real incident (target-repo PR #1454): three of the findings
+    were about the PR's own DESCRIPTION. `gh pr edit` is the only way to
+    fix one and it makes no commit, so judging "did this fix land" by HEAD
+    alone fails the very fix the finding asked for -- the same fast-fail
+    that exists to catch a genuine no-op. The PR's title+body is the other
+    surface the audit re-reads, so a move there counts too."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+
+    meta = {"value": "old title\told body"}
+    monkeypatch.setattr(final_phase, "pr_meta_fingerprint", lambda w: meta["value"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        # Dev corrects the PR description -- no commit, by design.
+        meta["value"] = "corrected title\tcorrected body"
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+
+
+def test_the_fix_prompt_names_the_pr_when_one_exists(tmp_path, rust_dev_prompts, monkeypatch):
+    """Dev is the only role allowed to write anything, so it is the one that
+    has to be told the description is reachable at all -- the reviewer that
+    raised the finding was already doing its half (re-reading the live PR
+    each cycle). Nothing said so before this."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/7")
+
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        prompts.append(prompt)
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    fix_prompts = [p for p in prompts if "gh pr edit" in p]
+    assert fix_prompts, "the fix dispatch must say how to correct the PR's own description"
+    assert "https://gh/pr/7" in fix_prompts[0]
+
+
 def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` -- the driver's own
     progress channel -- carried nothing for `final_audit`'s own cycle loop,

@@ -216,6 +216,7 @@ def fix_task(
     advisory=None,
     addendum: str = "",
     broaden_sweep: bool = False,
+    pr_url: str | None = None,
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
     as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
@@ -346,6 +347,29 @@ def fix_task(
             "else you notice along the way -- unrelated bugs, style, refactors -- stays "
             "untouched, exactly as it would on a narrow-scope cycle.",
         ] if broaden_sweep else []),
+        # Real incident (target-repo PR #1454): three findings were
+        # about the PR's own DESCRIPTION -- it cited a document section that
+        # does not exist, credited an acceptance check to the wrong file, and
+        # left a commit undescribed. None of that lives in the repository, so
+        # every fix cycle edited files, changed nothing any of the three
+        # named, and the audit re-reported all three until the escalation
+        # budget ran out and the unit stopped the world.
+        #
+        # The reviewer that raised them was already doing its half: it read
+        # the live PR each cycle and correctly saw nothing had changed. The
+        # half that was missing is this one -- dev is the only role allowed
+        # to write anything, and nothing in its assignment said the
+        # description was reachable at all, let alone how.
+        *([
+            "A finding may be about this PR's own title or description rather than about "
+            "repository content -- an inaccurate summary, a reference to something that does "
+            "not exist, a change the description never mentions. Those are not files: editing "
+            "the worktree cannot fix them, and a cycle that tries changes nothing the finding "
+            f"named. Correct those on the PR itself ({pr_url}) with `gh pr edit`, and account "
+            "for them on their own `fixed:`/`not fixed:` line like any other finding. Leave the "
+            "description alone for findings that are genuinely about code or documents in the "
+            "repository -- rewriting it is never a substitute for the fix those ask for.",
+        ] if pr_url else []),
         "",
         *_render_findings(findings, prior_context, recurring_keys),
         "",

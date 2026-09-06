@@ -1386,11 +1386,17 @@ def test_gh_review_receives_the_units_own_base_not_a_hardcoded_default(tmp_path,
 
 
 def test_gh_review_receives_the_units_pushed_head_sha(tmp_path, monkeypatch):
-    """`gh_pr.run_gh_pr()` just above is what pushed this unit's head --
-    `run_gh_review()`'s own `initial_head_sha` docstring is why its settle
-    window needs it rather than starting blind on the push that created
-    the PR, the one push `run_gh_review()` never observes on its own."""
+    """`run_gh_review()`'s own `initial_head_sha` docstring is why its
+    settle window needs the sha the caller just pushed rather than starting
+    blind on the push that created the PR, the one push `run_gh_review()`
+    never observes on its own. With `origin` in sync with the worktree,
+    that sha is this unit's own head."""
     _stub(monkeypatch)
+    # What the fixture declares `origin` holds for this branch. Asserted
+    # against directly rather than against `_head_sha()`: this fixture's
+    # worktree has no commit of its own, so both sides used to read `None`
+    # and the comparison passed without ever pinning anything.
+    in_sync_sha = final_phase.remote_head(tmp_path)[0]
     captured = {}
 
     def _capture_head(**kw):
@@ -1399,7 +1405,34 @@ def test_gh_review_receives_the_units_pushed_head_sha(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gh_review, "run_gh_review", _capture_head)
     _tail(tmp_path)
-    assert captured["initial_head_sha"] == final_phase._head_sha(tmp_path)
+    assert captured["initial_head_sha"] == in_sync_sha
+
+
+def test_gh_review_is_seeded_from_origin_not_a_local_only_head(tmp_path, monkeypatch):
+    """The seed describes `origin`, never local HEAD -- because the two
+    genuinely differ whenever `run_gh_pr()` took its `reused existing PR`
+    path (`create_pr()` returns before its own `git push`) and this phase's
+    `sync` already committed a base merge locally.
+
+    Seeding local HEAD there pins `run_gh_review()`'s settle window to a
+    commit GitHub can never report on, so `_awaiting_verdict_for_push()`
+    answers True on every poll and the watch spends its whole
+    `max_wait_seconds` before blocking -- on a PR whose checks were green
+    throughout (target-repo `54-1-recovered-review-fixes-plan`
+    pr-1/pr-2, 2026-09-07, four consecutive runs). The pre-merge push that
+    reconciles the two runs AFTER this watch, so it cannot rescue it."""
+    _stub(monkeypatch)
+    monkeypatch.setattr(final_phase, "remote_head", lambda w: ("0ffbeef0" * 5, "issue/1-x"))
+    captured = {}
+
+    def _capture_head(**kw):
+        captured["initial_head_sha"] = kw.get("initial_head_sha")
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _capture_head)
+    _tail(tmp_path)
+    assert captured["initial_head_sha"] == "0ffbeef0" * 5
+    assert captured["initial_head_sha"] != final_phase._head_sha(tmp_path)
 
 
 def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monkeypatch, rust_dev_prompts):

@@ -1847,10 +1847,24 @@ def run_final_stage(
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
         base=base, resolve_models_fn=resolve_models_fn,
         stage_name=stage_name, plan_name=plan_name,
-        # `run_gh_pr()` just above is what pushed this unit's head -- see
-        # `run_gh_review()`'s own `initial_head_sha` docstring for why its
-        # settle window needs it rather than starting blind.
-        initial_head_sha=_head_sha(workdir),
+        # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
+        # `initial_head_sha`'s own contract is "the sha the caller knows it
+        # just pushed", and local HEAD is not that whenever `run_gh_pr()`
+        # above took its `reused existing PR` path: `create_pr()` returns
+        # before its `git push`, so a `sync` merge commit made earlier in
+        # this same phase is still local-only. Seeding the local sha there
+        # pins the settle window to a commit GitHub can never report on,
+        # `_awaiting_verdict_for_push()` answers True on every poll, and the
+        # watch spends its entire `max_wait_seconds` before blocking on a PR
+        # whose checks were green the whole time (target-repo
+        # `54-1-recovered-review-fixes-plan` pr-1/pr-2, 2026-09-07: four
+        # consecutive runs blocked this way; local HEAD `a414b9fc` vs the
+        # PR's own head `09fe83c2`). The pre-merge push gate below is what
+        # reconciles the two, and it runs AFTER this watch -- so this seed
+        # has to describe the remote as it stands now, not as that later
+        # push will leave it. `None` (ls-remote failed) restores the
+        # start-blind behavior rather than guessing.
+        initial_head_sha=remote_head(workdir)[0],
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:

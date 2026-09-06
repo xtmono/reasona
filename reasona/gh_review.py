@@ -178,7 +178,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, config_file, console, gh_review_watch as watch
+from reasona import _shell, config_file, console, cycles_log, gh_review_watch as watch
 from reasona.cycle_gate import FixBudget
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_role
@@ -1318,6 +1318,16 @@ def run_gh_review(
                     "gh-review: re-dispatching CI job(s) that crashed rather than failed -- "
                     + ", ".join(ci_response.rerun),
                 )
+                # Recorded as well as reported: the console line scrolls
+                # past in a multi-hour unattended run, and once the rerun
+                # passes nothing else distinguishes it from a check that
+                # was green the first time.
+                for name in ci_response.rerun:
+                    cycles_log.record_ci_event(
+                        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name,
+                        stage_name=stage_name, event="rerun", check=name,
+                        attempts=gh_rerun_counts.get(name, 0),
+                    )
             other_work = (
                 snap["compliance"]["state"] == "fail" or snap["bugbot"]["state"] == "found"
             )
@@ -1334,6 +1344,16 @@ def run_gh_review(
                         for name in ci_response.unresolved:
                             if name not in skipped_checks:
                                 skipped_checks.append(name)
+                                # `apply_skips()` rewrites the snapshot's CI
+                                # state from failing to passing on the next
+                                # poll, so this row is the ONLY place the
+                                # decision survives.
+                                cycles_log.record_ci_event(
+                                    workdir=workdir, log_workdir=log_workdir,
+                                    plan_name=plan_name, stage_name=stage_name,
+                                    event="skipped", check=name,
+                                    attempts=gh_rerun_counts.get(name, 0),
+                                )
                         console.report(
                             pr_title,
                             f"gh-review: proceeding without {names} -- unresolved after "

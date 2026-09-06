@@ -349,6 +349,58 @@ def record_acceptance(
         pass
 
 
+def record_ci_event(
+    *,
+    workdir: str | Path,
+    log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
+    stage_name: str | None,
+    event: str,
+    check: str,
+    attempts: int,
+) -> None:
+    """Append one time the watch reached green without a check failing
+    honestly on this code.
+
+    Two events, both from `gh_review.run_gh_review()`:
+
+    * `rerun` -- the check crashed on GitHub's own infrastructure and was
+      re-dispatched. A rerun that then passes is indistinguishable from a
+      check that passed the first time, on GitHub and in this pipeline's
+      own result, which is precisely why the attempt is recorded here.
+    * `skipped` -- the check never produced a verdict, exhausted its rerun
+      budget, and `gh_unresolved: skip` proceeded past it. `apply_skips()`
+      then rewrites the snapshot's CI state from failing to passing, so
+      nothing downstream can tell this apart from a green either.
+
+    Neither is a defect. Both are the pipeline deciding a check does not
+    have to grade this code, and a decision like that has to leave a
+    record -- `GhReviewResult.skipped_checks` was carrying half of this
+    fact to no reader at all before this row existed.
+
+    `workdir` vs `log_workdir`, `plan_name`: see `record_dispatch()`'s own
+    docstring -- identical split, identical reason.
+    """
+    try:
+        path = cycles_path(log_workdir if log_workdir is not None else workdir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "schema_version": SCHEMA_VERSION,
+            "ts": time.time(),
+            "head_sha": _head_sha(Path(workdir)),
+            "plan_name": plan_name,
+            "stage_name": stage_name,
+            "kind": "ci_event",
+            "event": event,
+            "check": check,
+            "attempts": attempts,
+        }
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def record_ship(
     *,
     workdir: str | Path,

@@ -76,8 +76,65 @@ class AcceptanceCoverage:
         return 100.0 * self.units_declaring / self.units_total if self.units_total else 0.0
 
 
+@dataclass(frozen=True)
+class CiEvent:
+    """One time a check stopped grading the code -- see
+    `cycles_log.record_ci_event()` for what each `event` means."""
+
+    stage_name: str
+    event: str
+    check: str
+    attempts: int
+
+
 def _dispatches(records: list[dict]) -> list[dict]:
     return [r for r in records if r.get("kind") is None]
+
+
+def ci_events(workdir: str | Path) -> list[CiEvent]:
+    """Every check that reached green without failing honestly on the code.
+
+    In recorded order, which is the order the watch made the decisions.
+    Empty for an ordinary run, and that is the point -- anything here is a
+    green that some check did not take part in.
+    """
+    return [
+        CiEvent(
+            stage_name=r.get("stage_name") or "?",
+            event=r.get("event") or "?",
+            check=r.get("check") or "?",
+            attempts=r.get("attempts") or 0,
+        )
+        for r in cycles_log.read_records(workdir)
+        if r.get("kind") == "ci_event"
+    ]
+
+
+def ci_events_line(workdir: str | Path) -> str:
+    """One line for a teardown report, or `""` when nothing was forgiven.
+
+    Empty rather than "0 events" on purpose: a line that prints after every
+    run is a line readers learn to skip, and this one only matters on the
+    runs where it says something.
+    """
+    events = ci_events(workdir)
+    if not events:
+        return ""
+
+    reruns = [e for e in events if e.event == "rerun"]
+    skipped = [e for e in events if e.event == "skipped"]
+    parts = []
+    if reruns:
+        names = ", ".join(sorted({e.check for e in reruns}))
+        parts.append(f"{len(reruns)} re-dispatched after crashing ({names})")
+    if skipped:
+        names = ", ".join(sorted({e.check for e in skipped}))
+        parts.append(f"{len(skipped)} skipped without a verdict ({names})")
+    return (
+        "ci events -- this run's green did not include every check: "
+        + "; ".join(parts)
+        + " -- see `reasona cycles-report`"
+    )
 
 
 def attribution(workdir: str | Path) -> list[RoleAttribution]:
@@ -423,17 +480,34 @@ def render(workdir: str | Path, *, include_effective: bool = False) -> str:
     cov = acceptance_coverage(workdir)
     split = gate_vs_acceptance(workdir)
 
+    events = ci_events(workdir)
+
     lines = [f"cycles report for {workdir}", ""]
 
-    if not rows:
+    # `events` keeps this alive when `rows` is empty: a run that reported no
+    # findings but skipped a check is exactly the shape worth seeing, and
+    # returning early on the finding count alone would hide it.
+    if not rows and not events:
         lines.append("no records yet -- run a PR cycle first")
         return "\n".join(lines)
 
-    lines += ["role attribution (exact)", "  role          first  dup  uniq  total"]
-    for a in rows:
-        lines.append(
-            f"  {a.role:<12} {a.first_catch:>5}  {a.duplicate:>3}  {a.unique:>4}  {a.total_reported:>5}"
-        )
+    if rows:
+        lines += ["role attribution (exact)", "  role          first  dup  uniq  total"]
+        for a in rows:
+            lines.append(
+                f"  {a.role:<12} {a.first_catch:>5}  {a.duplicate:>3}  {a.unique:>4}  {a.total_reported:>5}"
+            )
+
+    if events:
+        reruns = sum(1 for e in events if e.event == "rerun")
+        skipped = sum(1 for e in events if e.event == "skipped")
+        lines += [
+            "",
+            "ci events -- checks that did not grade the code themselves "
+            f"({reruns} re-dispatched, {skipped} skipped)",
+        ]
+        for e in events:
+            lines.append(f"  {e.stage_name:<12} {e.event:<8} {e.check}  x{e.attempts}")
 
     lines += ["", f"budget: {b.units} unit(s), {b.escalations} escalation(s)"]
     if b.review_cycles:

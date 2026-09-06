@@ -417,7 +417,9 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
-    from reasona import config_file, console, ledger, merge_ci, orchestrate, plan_report
+    from reasona import (
+        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_report,
+    )
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
 
@@ -530,6 +532,12 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         ),
         file=sys.stderr,
     )
+    # Silent on an ordinary run -- printed only when some check reached
+    # green without taking part in it, which is the one case a reader of
+    # this report has to know about before trusting the greens above.
+    ci_events_line = cycles_query.ci_events_line(workdir)
+    if ci_events_line:
+        print(ci_events_line, file=sys.stderr)
     # Last, because it is the only part of the teardown that can WAIT: the
     # base branch's own CI on the final merge is still running when the run
     # ends. Everything above is already on screen by the time this blocks.

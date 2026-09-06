@@ -81,8 +81,11 @@ _DEV_EXTRA = """\
             | AI trailer, no trailing period
     body    | `- ` bullets only; one change per bullet; each ending in a noun,
             | never a declarative verb; each under 100 display columns
-- GREEN BEFORE COMMIT. Run the CI gate your assignment names and make it pass
-  before you commit. A commit that does not build is worse than no commit."""
+- CI GATE. Never run a project-wide build/test yourself before committing, even
+  when your assignment's `[CI gate]:` line says none is configured -- that
+  build is exactly as slow and exactly as likely to stall your one-shot turn
+  as a configured one, and an unconfigured project has no driver-side check
+  to fall back on either way. Commit as soon as your edit is complete."""
 
 _REVIEW_EXTRA = """\
 - READ-ONLY. Do not edit, create, or delete any file in the worktree, and do not

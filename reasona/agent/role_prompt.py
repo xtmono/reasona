@@ -29,11 +29,29 @@ from reasona.finding_adapter import DispositionBasis
 
 
 def _ci_line(ci_command: str | None) -> str:
-    if ci_command:
-        return f"[CI gate]: {ci_command}"
+    """The driver already re-runs `ci_command` right after this dispatch
+    exits and reverts (a fix cycle) or blocks (cycle-0) on failure
+    (`ci_gate.run_fast()`) -- so when `ci_command` is configured, dev is
+    told to commit without waiting on it rather than duplicating that run
+    inside its own turn. That duplication is not merely wasted work: a
+    dev dispatch that blocks on a slow/contended build can exhaust its own
+    turn before ever committing, losing the fix outright where the
+    driver's own check would instead have reverted-or-blocked cleanly
+    (`54-1-recovered-review-fixes-plan` PR 2, cycle 1 -- `make ci-fast`
+    stalled behind concurrent worktrees' shared cargo lock; dev spent its
+    entire turn waiting on it and ended with no commit at all).
+
+    `ci_command` being `None` (unconfigured) does not change that math:
+    `ci_gate.run_fast()` is a no-op then (its own docstring), but dev
+    verifying locally instead would run the identical slow/contended
+    build and carry the identical stall risk -- an unconfigured project
+    trades a driver-side safety net for nothing, not for a dev-side one.
+    Both branches now say the same thing: commit, do not block on a build.
+    """
+    name = ci_command if ci_command else "none configured for this project"
     return (
-        "[CI gate]: none configured -- run this project's own CI gate and "
-        "make it pass before committing."
+        f"[CI gate]: {name}. Do not run a project-wide build/test yourself "
+        "before committing -- commit as soon as your edit is complete."
     )
 
 

@@ -21,6 +21,16 @@ def test_a_failure_the_network_caused_is_transient(code, out, err):
     assert _shell.is_transient(code, out, err) is True
 
 
+def test_a_sibling_worktrees_fetch_race_is_transient():
+    """Two units' own `git fetch origin` (sibling worktrees sharing one
+    `.git`) can race to update `refs/remotes/origin/main` at the same
+    instant; the loser gets this ref-lock error, not a network failure --
+    but it clears itself as soon as the winner's fetch finishes, same as
+    a network blip does."""
+    err = "error: cannot lock ref 'refs/remotes/origin/main': is at abc123 but expected def456"
+    assert _shell.is_transient(1, "", err) is True
+
+
 @pytest.mark.parametrize("code, out, err", [
     (0, "ok", ""),
     (1, "", "pull request already exists for branch"),

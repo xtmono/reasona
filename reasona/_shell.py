@@ -37,8 +37,20 @@ from pathlib import Path
 #: reaching GitHub is the same event as one that got a 502 from it.
 TRANSIENT_EXIT_CODES = frozenset({124})
 
-#: Matched against the FAILURE channel only (see `is_transient`). Each
-#: alternative names a way the network, not the repository, refused.
+#: Matched against the FAILURE channel only (see `is_transient`). Most
+#: alternatives name a way the network, not the repository, refused; the
+#: `cannot lock ref` one instead names a LOCAL race, not a network one --
+#: worktrees share one `.git`, so two sibling units' own `git fetch
+#: origin` (each a separate process, `final_phase._run_sync_cycle()`)
+#: can race to update `refs/remotes/origin/main` at the same instant, and
+#: the loser gets git's own ref-lock error, not a rejected fetch. That
+#: race clears itself as soon as the winner's fetch finishes -- a second
+#: attempt after `_BACKOFF_SECONDS` below almost always succeeds -- so it
+#: belongs in this set even though nothing about it is a network failure.
+#: Real incident: project-e `54-1-recovered-review-fixes-plan`, 2026-09-06 --
+#: `pr-1` and `pr-2` both entered `pre-ship sync` in the same instant and
+#: `pr-1`'s fetch lost the race, blocking the whole unit on a race that
+#: had already resolved itself by the time anyone read the report.
 _TRANSIENT_RE = re.compile(
     r"""(
         \b5\d\d\b.*\b(error|gateway|unavailable|timeout)\b   # "502 Bad Gateway", "HTTP 500 ... error"
@@ -52,6 +64,7 @@ _TRANSIENT_RE = re.compile(
       | \btimed\ out\b
       | (secondary\ )?rate\ limit
       | \btemporary\ failure\ in\ name\ resolution\b
+      | cannot\ lock\ ref\b                                  # sibling worktree fetch race
     )""",
     re.IGNORECASE | re.VERBOSE,
 )

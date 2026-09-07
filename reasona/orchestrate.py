@@ -44,6 +44,7 @@ first agent spawns rather than after four units have already merged.
 from __future__ import annotations
 
 import sys
+import threading
 import traceback
 
 from dataclasses import dataclass, field
@@ -1123,6 +1124,18 @@ def _process_unit(
                 # failed/blocked unit's worktree is left in place
                 # deliberately (module docstring on why).
                 remove_worktree_fn(workdir, plan_name, up.stage_name)
+                # `origin/<base>` just moved. Bring the operator's own
+                # checkout with it, under a lock because `job>1` can land
+                # two units at once and both would reach for the same
+                # index. Best-effort by design: nothing in this run reads
+                # the repo root's checkout (every worktree is cut from
+                # `origin/<base>`), so a refusal is reported and the run
+                # carries on -- see `fast_forward_base()`.
+                with _BASE_SYNC_LOCK:
+                    synced, sync_detail = final_phase_mod.fast_forward_base(workdir, base=base)
+                console.report(up.stage_name, f"base sync: {sync_detail}")
+                if not synced:
+                    base_sync_warnings.append(f"{up.stage_name}: {sync_detail}")
         else:
             # No `--ship`: no sync, no final_audit, no PR, no merge --
             # just the review/scan verdict's own preview of whether
@@ -1162,6 +1175,17 @@ def _process_unit(
             workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
         )
     return outcome
+
+
+#: Serializes the post-merge `fast_forward_base()` call. `job>1` lands
+#: units concurrently and every one of them reaches for the SAME repo-root
+#: index; two `git merge --ff-only` runs there race on `index.lock`.
+_BASE_SYNC_LOCK = threading.Lock()
+
+#: Reasons `fast_forward_base()` refused, collected across a run so the
+#: teardown can say the operator's checkout is behind ONCE rather than
+#: leaving it to be noticed later.
+base_sync_warnings: list[str] = []
 
 
 def unit_crash_outcome(up: UnitPlan, exc: BaseException) -> UnitOutcome:

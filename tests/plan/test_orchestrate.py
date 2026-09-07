@@ -1,4 +1,5 @@
 import json
+import pathlib
 import subprocess
 from pathlib import Path
 
@@ -134,9 +135,22 @@ def _no_lint(monkeypatch):
 
 
 def _init_git_repo(path):
-    subprocess.run(["git", "init", "-q"], cwd=str(path), check=True)
+    """A repo with an `origin` whose `main` this one can be branched from.
+
+    `RUN_WORKTREE_BASE` is `origin/main`, so a repo with no remote falls
+    through to `setup()`'s run-in-place path and never creates the run
+    worktree these tests are about. The remote is a local bare clone --
+    nothing here talks to a network.
+    """
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(path), check=True)
     subprocess.run(["git", "config", "user.email", "t@t.example"], cwd=str(path), check=True)
     subprocess.run(["git", "config", "user.name", "t"], cwd=str(path), check=True)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "root"], cwd=str(path), check=True)
+
+    remote = pathlib.Path(path).parent / f"{pathlib.Path(path).name}.origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=str(path), check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(path), check=True)
 
 
 def test_paths_for_uses_reasona_plan_not_tmp_plan_ralf(tmp_path):
@@ -1868,6 +1882,10 @@ def _git_repo_with_plan(tmp_path):
     plan.write_text(VALID_PLAN, encoding="utf-8")
     subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
     subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+    # Pushed, not just committed: the run worktree is cut from
+    # `origin/main` (`RUN_WORKTREE_BASE`), so a local-only commit leaves
+    # the worktree without the document these tests are about.
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(repo), check=True)
     return repo, plan
 
 
@@ -1954,7 +1972,8 @@ def test_the_rerun_hint_names_the_operators_own_file_not_the_worktree_copy(tmp_p
 
 def test_a_zero_commit_git_repo_falls_back_to_running_in_place_instead_of_crashing(tmp_path, monkeypatch):
     """review0 HIGH finding (orchestrate.py:443), scenario (a): a git repo
-    with zero commits has no `HEAD` for `RUN_WORKTREE_BASE` to resolve, so
+    with no commit and no remote has nothing for `RUN_WORKTREE_BASE` to
+    resolve, so
     `ensure_run_worktree()` raises `RuntimeError`. `setup()` is called
     OUTSIDE `run()`'s own try/except block (module-level `run()`, before
     its `try:`), so letting that escape would exit `run()` with an
@@ -1962,7 +1981,10 @@ def test_a_zero_commit_git_repo_falls_back_to_running_in_place_instead_of_crashi
     instead of a `RunResult`."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    _init_git_repo(repo)  # git init only -- no commit, so HEAD is unborn
+    # Deliberately NOT `_init_git_repo()`: this test is about a repo with
+    # nothing for `RUN_WORKTREE_BASE` to resolve, and that factory makes a
+    # root commit and an `origin` precisely so the base DOES resolve.
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), check=True)
     plan = repo / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)

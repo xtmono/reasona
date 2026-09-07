@@ -1759,6 +1759,12 @@ def _git(args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
+def _rev_parse(cwd, ref: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", ref], cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
 def _rev_parse_head(cwd) -> str:
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=cwd, check=True, capture_output=True, text=True,
@@ -2519,3 +2525,82 @@ def test_the_audit_fix_loop_passes_the_base_it_was_given(tmp_path, monkeypatch, 
         run_role_fn=_fn,
     )
     assert seen["base"] == "origin/release"
+
+
+# --- fast_forward_base: the operator's own checkout ------------------------
+
+def _origin_repo(tmp_path):
+    """A clone with `origin` one commit ahead of the local checkout."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(["init", "-q", "-b", "main"], origin)
+    (origin / "a.txt").write_text("v1\n")
+    _git(["add", "-A"], origin)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], origin)
+
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(origin), str(clone)], check=True)
+
+    (origin / "a.txt").write_text("v2\n")
+    _git(["add", "-A"], origin)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ahead"], origin)
+    return clone
+
+
+
+
+def test_fast_forward_base_advances_a_clean_checked_out_base(tmp_path):
+    clone = _origin_repo(tmp_path)
+    before = _rev_parse_head(clone)
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok, detail
+    assert _rev_parse_head(clone) != before
+    assert (clone / "a.txt").read_text() == "v2\n"
+
+
+def test_fast_forward_base_refuses_a_dirty_checked_out_base(tmp_path):
+    """The operator's uncommitted work must not silently end up sitting on
+    a base it was never written against."""
+    clone = _origin_repo(tmp_path)
+    (clone / "a.txt").write_text("my work in progress\n")
+    before = _rev_parse_head(clone)
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok is False
+    assert "uncommitted" in detail
+    assert _rev_parse_head(clone) == before
+    assert (clone / "a.txt").read_text() == "my work in progress\n"
+
+
+def test_fast_forward_base_moves_the_ref_alone_when_base_is_not_checked_out(tmp_path):
+    """Off the base branch there is no working tree to move, so a dirty
+    repo is irrelevant -- the ref updates and nothing else does."""
+    clone = _origin_repo(tmp_path)
+    _git(["checkout", "-q", "-b", "side"], clone)
+    (clone / "scratch.txt").write_text("untracked\n")
+    before_main = _rev_parse(clone, "main")
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok, detail
+    assert "ref only" in detail
+    assert _rev_parse(clone, "main") != before_main
+    assert _rev_parse_head(clone) == _rev_parse(clone, "side")  # still on side
+
+
+def test_fast_forward_base_refuses_a_diverged_local_base(tmp_path):
+    """A local base carrying its own unpushed commits is the operator's
+    state to resolve; `--ff-only` never overwrites it."""
+    clone = _origin_repo(tmp_path)
+    (clone / "mine.txt").write_text("local only\n")
+    _git(["add", "-A"], clone)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "mine"], clone)
+    before = _rev_parse_head(clone)
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok is False
+    assert _rev_parse_head(clone) == before

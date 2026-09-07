@@ -567,6 +567,68 @@ def push_backup(
     return True, f"mirrored to {ref}"
 
 
+def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bool, str]:
+    """Advance the operator's OWN local base branch to what `origin` holds.
+
+    `run-plan` and `ship-plan` land their work through GitHub, which moves
+    `origin/<base>` and leaves the checkout the operator actually reads
+    behind. Nothing in the pipeline needs that checkout -- every worktree
+    is cut from `origin/<base>` -- so this is for the human, and for the
+    NEXT command: `make-plan` and `ship-plan` seed their worktrees from
+    `origin/<base>` too, but an operator reading `git log` in the repo
+    root sees a run's own merges only if this runs.
+
+    **Two paths, because only one of them involves a working tree.** When
+    the base branch is not checked out, `git fetch origin <b>:<b>` moves
+    the ref alone -- no working tree is touched, so a dirty repo is
+    irrelevant and nothing can conflict. When it IS checked out, the
+    working tree has to move with it, so a dirty tree is refused instead:
+    a fast-forward there would leave the operator's uncommitted work
+    sitting on a base it was never written against, silently.
+
+    **Never merges and never forces.** `--ff-only` both times: a local
+    base carrying its own unpushed commits has diverged, and that is the
+    operator's state to resolve, not a caller's to overwrite.
+
+    Best-effort. The caller reports the reason and carries on -- this
+    changes nothing the run depends on.
+    """
+    branch = base.split("/", 1)[1] if "/" in base else base
+    remote = base.split("/", 1)[0] if "/" in base else "origin"
+
+    code, _, err = _run(["git", "fetch", remote], repo_root, timeout=180, retries=2)
+    if code != 0:
+        return False, f"git fetch {remote} failed: {err.strip()[:160]}"
+
+    code, current, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root, timeout=30)
+    if code != 0:
+        return False, "could not resolve the repo root's current branch"
+
+    if current.strip() != branch:
+        # Ref-only update. Git refuses a non-fast-forward here on its own,
+        # which is exactly the divergence check this wants.
+        code, _, err = _run(
+            ["git", "fetch", remote, f"{branch}:{branch}"], repo_root, timeout=120, retries=2,
+        )
+        if code != 0:
+            return False, f"{branch} not fast-forwarded (diverged from {base}?): {err.strip()[:160]}"
+        return True, f"{branch} fast-forwarded to {base} (ref only -- not checked out)"
+
+    code, dirty, _ = _run(["git", "status", "--porcelain"], repo_root, timeout=30)
+    if code != 0:
+        return False, "could not read the repo root's working tree status"
+    if dirty.strip():
+        return False, (
+            f"{branch} is checked out with uncommitted changes -- not fast-forwarding, "
+            "so your working tree keeps the base it was written against"
+        )
+
+    code, _, err = _run(["git", "merge", "--ff-only", base], repo_root, timeout=60)
+    if code != 0:
+        return False, f"git merge --ff-only {base} failed: {err.strip()[:160]}"
+    return True, f"{branch} fast-forwarded to {base}"
+
+
 def remote_head(workdir: Path) -> tuple[str | None, str]:
     """`origin`'s own sha for the branch checked out here, or `None`.
 

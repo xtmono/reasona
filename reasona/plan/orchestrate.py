@@ -73,12 +73,22 @@ from reasona.plan.roles import DevResult, Finding, ReviewResult
 # (`cycles`). Their defaults live once, in `config_file.MAKE_PLAN_DEFAULTS`.
 
 #: `ensure_run_worktree()`'s own `base` for `make-plan`'s run worktree --
-#: `HEAD` rather than `origin/main` (its default, and every dev-half unit
-#: worktree's own base): a plan document is authored against whatever the
-#: operator has locally checked out right now, commits and all, and this
-#: repo may have no `origin` remote at all (a fresh local repo, most of
-#: this module's own tests). `HEAD` needs neither.
-RUN_WORKTREE_BASE = "HEAD"
+#: the same `origin/main` every dev-half unit worktree uses, so a plan is
+#: authored and reviewed against the tree its own PRs will be cut from.
+#:
+#: This was `HEAD` (the operator's local checkout, commits and all). Two
+#: reasons were given and only one of them held. Authoring against
+#: unpushed local commits is real -- but those commits are not in the base
+#: `run-plan` gives the units either, so the plan was reviewed against a
+#: tree its own execution would never see. The other, "this repo may have
+#: no `origin` remote at all", does not survive contact: `run-plan` and
+#: `ship-plan` both fetch `origin` unconditionally (a `base` with no `/`
+#: still resolves the remote to `origin`) and call `gh`, so a plan
+#: authored in an origin-less repo can never be shipped or run from it.
+#:
+#: An origin-less repo still works: `setup()` catches the `worktree add`
+#: failure and runs in place, exactly as it did before.
+RUN_WORKTREE_BASE = "origin/main"
 
 #: `session_store`'s `half` for every session this module resolves
 #: (`docs/plans/01-2-session-reuse.md` PR 6) -- keeps the plan half's

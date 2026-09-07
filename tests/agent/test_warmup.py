@@ -279,7 +279,7 @@ def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path, monkeyp
 
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
-    spy = _Spy(rc=124, outfile_text="\n=== REASONA-AGENT DONE 124 ===\n")
+    spy = _Spy(rc=124, outfile_text="\n[TIMED OUT after 60s]\n=== REASONA-AGENT DONE 124 ===\n")
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
         run_process_fn=spy,
@@ -298,3 +298,33 @@ def test_warm_failure_never_retries_on_a_timeout(tmp_path):
         run_process_fn=spy,
     )
     assert len(spy.calls) == 1
+
+
+def test_a_warmup_child_that_merely_exits_124_is_not_called_a_timeout(tmp_path):
+    """Same rule as `dispatch.run_role()`: the runner's marker identifies a
+    timeout, not the exit code, which a child can return on its own."""
+    def _exits_124(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text("Error: not logged in\n")
+        return 124
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path,
+        log_path=tmp_path / "w.log", run_process_fn=_exits_124,
+    )
+    assert outcome.ok is False
+    assert "timed out" not in outcome.reason
+    assert "exited 124" in outcome.reason
+
+
+def test_a_warmup_the_runner_killed_is_called_a_timeout(tmp_path):
+    """The positive case."""
+    def _killed(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text("[TIMED OUT after 120s]\n")
+        return 124
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path,
+        log_path=tmp_path / "w.log", run_process_fn=_killed,
+    )
+    assert outcome.ok is False
+    assert "timed out" in outcome.reason

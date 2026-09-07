@@ -58,6 +58,22 @@ _DONE_MARKER = DONE_MARKER_PREFIX + " {rc} ==="
 #: without cross-referencing `role_dispatch_timeout()`'s own defaults by hand.
 _TIMEOUT_MARKER = "[TIMED OUT after {timeout}s]"
 
+#: The marker without its formatted duration -- what a reader matches on.
+_TIMEOUT_MARKER_PREFIX = "[TIMED OUT after "
+
+
+def was_timed_out(log_text: str) -> bool:
+    """Whether this dispatch's log says the runner killed it for wall clock.
+
+    The only reliable test. `rc == 124` is this module's timeout convention
+    AND a code a child can return on its own (see `_TIMEOUT_MARKER`'s own
+    note), so a caller reading rc alone cannot tell "killed for running
+    long" from "exited 124 immediately" -- and those call for opposite
+    responses. The marker is written only on the branch that actually
+    killed the child.
+    """
+    return _TIMEOUT_MARKER_PREFIX in log_text
+
 # A read()-boundary-safe grace period: a child that exits without closing a
 # pipe it leaked to a grandchild never produces EOF, so waiting for EOF alone
 # would hang for the rest of the timeout even though the child is long gone.

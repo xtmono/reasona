@@ -3638,7 +3638,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 |---|---|
 | `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout. |
 | `providers/` | One module per CLI tool (`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`) -- pure `build_command()`/`extract_result()`/`diagnostic_text()` functions, no process spawned. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log. `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
-| `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), a per-role consecutive-empty streak (`DispatchTracker`), and `run_role_with_retry()`, which never changes the model on a retry (`## Open decisions (human)` → `retry-policy`, defaulted to no retry pending that decision) and pauses `RETRY_BACKOFF_SECONDS` between attempts. |
+| `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
 | `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
 | `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death §3.6-adjacent incidents trace to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
 | `env.py` | A denylist (not the former framework's from-scratch allowlist) of environment variables that would otherwise leak a PARENT agent session's identity into a spawned CHILD one -- `CLAUDE_CODE_SESSION_ID` and siblings, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` (the same embedded-team spawning gate the former framework's own `env_isolation.py` denied, confirmed independently), and this project's own `DEV_RALF_*_MODEL`/`PLAN_RALF_*_MODEL` variables. |
@@ -3789,7 +3789,7 @@ design.
 **CREDIT-BURN, closed by half.** §3.6 records CREDIT-BURN as the former framework's own defect: a role
 dispatch's model silently escalates on retry, with no way to turn it off from configuration. The
 self-provider migration (§3.37) removed the former framework's retry-escalation ladder entirely, and
-`reasona/agent/dispatch.py`'s `run_role_with_retry()` never changes the `model` value across
+`reasona/plan/orchestrate.py`'s dispatch loop never changes the `model` value across
 attempts -- that half of CREDIT-BURN ("never silently swap the model") was closed by the
 migration itself, before this plan. But the migration also carried over nothing that watched for
 an *exhausted* model in the first place: before this plan's PR 4 shipped, no code in
@@ -3811,7 +3811,7 @@ signal, stated once, here:
 | Entry | Plan 01's answer | This plan's answer |
 |---|---|---|
 | `turn-budget` | (i) an explicit per-effort-tier literal table (`agent/budget.py`) | **(ii)**, superseded: no turn budget passed at all, the wall-clock timeout is the only limit -- neither port source passes one either |
-| `retry-policy` | left open, defaulted to no retry (`DEFAULT_MAX_RETRIES = 0`) | resolved to a fourth shape neither of plan 01's own options named: the global default stays 0, but a call site that has classified a dispatch INCONCLUSIVE retries up to 3 attempts with a short backoff, and an exhaustion marker or 2nd-consecutive-empty is a hard blocker that never enters that loop -- see `docs/INSTALL.md` §1.1 |
+| `retry-policy` | left open, defaulted to no retry | resolved to a fourth shape neither of plan 01's own options named: the global default stays 0, but a call site that has classified a dispatch INCONCLUSIVE retries up to 3 attempts with a short backoff, and an exhaustion marker or 2nd-consecutive-empty is a hard blocker that never enters that loop -- see `docs/INSTALL.md` §1.1 |
 | `session-reuse` | (i) single-shot, no warmup | superseded to (iii), warm-once-and-resume -- implementation deferred to the sibling plan `docs/plans/01-2-session-reuse.md`, not this one |
 | `provider-scope` | (i) all seven providers | unchanged -- shipped on plan 01's own answer, not revisited here |
 | `compile-plan-command` | printed default-if-unresolved was (i); the answer plan 01 actually decided and shipped was **(iii)** -- name and CLI surface stayed `compile-plan`, only the internals became validation (`docs/plans/01-1-model-spec-parser.md:317`, and §3.37's own "What disappeared entirely, PR 9" paragraph above) | unchanged -- this plan only verified (iii) against the code, it did not decide it |
@@ -6324,6 +6324,44 @@ each, verified absent without its own fix first.
 remains unconfirmed -- that incident's own logs were already overwritten (§3.70) before this fix existed
 to mark them. Only a FUTURE recurrence can be diagnosed with it.
 
+## 3.74 A dispatch that never ran is INCONCLUSIVE, not a verdict on the model
+
+**Asked directly**, after the `ci_gate` timeout fix: agent dispatch is an external process too — what
+happens when it fails? The same defect was there, one layer up.
+
+`pr_cycle`'s classification of a dispatch that produced no usable result was a single test on the exit
+code: `RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR`. `ERROR` earns
+`cycle_gate.evaluate()`'s immediate "role/model unavailable — hard blocker, never swap" abort with zero
+retries. A timeout exits 124, so a dispatch killed for wall clock aborted the unit and reported the
+model as unavailable, having established nothing about it either way. That inverted the tolerance: a
+process that ran and wrote garbage got three attempts (`inconclusive_attempts`), one that never ran at
+all got none — even though "verification did not run" is `INCONCLUSIVE`'s own definition.
+
+`_status_for_failed_dispatch()` now decides it in one place, and transience is
+`_shell.TRANSIENT_EXIT_CODES` — the same authority the `gh`/`git` calls already use, so "which failures
+are worth another attempt" is settled once. Only its exit-code half applies here: `_shell.is_transient()`
+also matches text, but only on a separate failure channel, and an agent dispatch has none — its log is
+one merged stream of the role's own words, so matching them would read a review that happens to discuss
+a timeout as this dispatch timing out.
+
+Nothing is destroyed by the old behavior — a blocked unit keeps its commits — so the cost was a
+misattributed abort and a lost retry, not lost work.
+
+**Which roles this reaches.** Only the read-only ones. `evaluate()` is fed a reviewer's, a scanner's, or
+the audit's result, never a dev fix's — every use of a fix dispatch's `review_result` is
+`cycles_log.record_dispatch()`, i.e. the record, not a gate. And those roles are bracketed by
+`worktree_guard` in a `try/finally`, so a dispatch killed for time still has its partial writes reverted
+(`reset --hard` + `clean -fd`) before anything retries. The retried role therefore starts from a clean
+tree, which is what makes retrying it safe at all.
+
+**A dev dispatch is the case that IS unsafe to retry blindly, and it is handled separately.** Its
+half-finished edits are deliberately KEPT — they are what a later investigation reads to find out why it
+stalled — so the tree is neither the base nor a finished fix. Advancing to a review cycle over that
+state would have a reviewer report findings about work nobody finished, and dev would then be dispatched
+against its own interrupted state described back to it as defects. `_run_dev_fix()` therefore resumes
+the dispatch in place, bounded by `inconclusive_attempts`, prepending `RESUME_NOTICE` so the resumed
+dispatch is told what it is looking at. The role that was cut off is the role that resumes.
+
 ## 3.73 A dispatch's own return (exit code, duration, timed out) now persists structurally
 
 **Asked directly**, after §3.72: "각 에이전트 도구등 외부 호출시 리턴 결과를 저장하는게 좋겟다" -- save
@@ -6335,9 +6373,11 @@ could group or filter on without re-parsing that string and knowing 124 means ti
 
 **The fix.** `agent_dispatch.DispatchResult` gains `duration_seconds` (real `time.monotonic()` elapsed
 around the `run()` call -- a DIFFERENT measurement than the child's own self-reported `duration_ms`
-inside its stream-json, which does not exist for a killed or empty dispatch) and `timed_out` (this
-module's own `rc == 124` classification, computed once in `run_role()` rather than left for every
-caller to re-derive from the raw code). `pr_cycle.RoleRunResult` gains the same three fields
+inside its stream-json, which does not exist for a killed or empty dispatch) and `timed_out` (read from the runner's own
+`[TIMED OUT after …]` marker via `runner.was_timed_out()`, computed once in `run_role()` rather than
+left for every caller to re-derive — this field said `rc == 124` until it was corrected to consult the
+marker §3.72 exists to write, which is the only thing that separates a kill from a child's own
+`exit(124)`; `warmup.warm()` read the raw code the same way and now reads the marker too). `pr_cycle.RoleRunResult` gains the same three fields
 (`returncode`/`duration_seconds`/`timed_out`), set at every point a `DispatchResult` becomes a
 `RoleRunResult` -- both text-extraction paths (`_collect_stdout_result()`/`_collect_extracted_text_
 result()`), the `ModelUnavailableAbort` path, and the `provider is None` test-double file-wait fallback

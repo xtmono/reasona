@@ -31,6 +31,7 @@ from reasona.agent import warmup
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import UnknownProviderError
 from reasona.agent.runner import run as run_process
+from reasona.agent.runner import was_timed_out
 from reasona.model_config import ResolvedModel
 
 # Comfortably under any platform's single-argument limit (POSIX ARG_MAX is
@@ -79,18 +80,15 @@ FINAL_AUDIT_ROLE = "final_audit"
 ROLE_DISPATCH_TIMEOUT_SECONDS = 1800
 DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 
-#: No dispatch failure is retried automatically yet -- `## Open decisions
-#: (human)` -> `retry-policy` has not decided whether to, or how far. What
-#: this module DOES fix regardless of that decision: retrying never changes
-#: the model. `run_role_with_retry()` re-runs the identical `model` value
-#: it was given every attempt -- there is no escalation branch to remove
-#: later, because none was ever added.
-DEFAULT_MAX_RETRIES = 0
 
 #: `worker.md:129`: "short backoff between" repeated attempts on the same
 #: role/diff. A module constant, not a per-call argument -- no caller has
 #: a reason to dispatch against a rate limit any faster or slower than
-#: another, and `run_role_with_retry()` is the only place that loops.
+#: another. Read by `plan.orchestrate`'s dispatch loop, which is where
+#: retry policy lives: a retry is only correct once the failure has been
+#: CLASSIFIED, and the classification exists only after a dispatch has
+#: run, so the loop sits at the call site that can break out on a hard
+#: blocker rather than in this module.
 RETRY_BACKOFF_SECONDS = 2.0
 
 
@@ -219,7 +217,7 @@ class DispatchTracker:
     from a completely different one add up to the same streak, and a
     healthy answer from any one of them reset it for all the others.
 
-    `run_role()`/`run_role_with_retry()` default to a fresh tracker per
+    `run_role()` defaults to a fresh tracker per
     call when none is given, which makes the per-role counter a no-op --
     correct for this PR, which adds no call site that keeps one alive
     across dispatches. A caller wiring up the real streak (PR 5, PR 6)
@@ -694,7 +692,11 @@ def run_role(
         env=env_mod.filtered_env(),
     )
     duration_seconds = time.monotonic() - dispatch_started_at
-    timed_out = rc == 124
+    # From the runner's own marker, never from `rc == 124` alone: a child
+    # can return 124 on its own, and the two cases call for opposite
+    # responses downstream (`pr_cycle._status_for_failed_dispatch()`).
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    timed_out = was_timed_out(log_text)
     if timed_out:
         # Distinct from an ordinary nonzero-exit dispatch, which reads
         # identically otherwise (`error_detail`'s own `dispatch exit=124`
@@ -720,42 +722,12 @@ def run_role(
             classification=DispatchClassification(_empty_kind(count), consecutive_empty=count),
         )
 
-    # One read serves both the diagnostic tail and the classification --
-    # `classify_dispatch()` still does its own read for a standalone
-    # caller that has no `run_role()` result to reuse.
-    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    # The read above serves the timeout marker, the diagnostic tail, and
+    # the classification alike -- `classify_dispatch()` still does its own
+    # read for a standalone caller that has no `run_role()` result to reuse.
     classification = _classify_log_text(log_text, tracker_key=key, adapter=model.adapter, tracker=tracker)
     tail = log_text.strip()[-400:]
     return DispatchResult(
         returncode=rc, stderr_tail=tail, duration_seconds=duration_seconds, timed_out=timed_out,
         classification=classification,
     )
-
-
-def run_role_with_retry(
-    *,
-    max_retries: int = DEFAULT_MAX_RETRIES,
-    sleep_fn=time.sleep,
-    **kwargs,
-) -> DispatchResult:
-    """`run_role()`, retried up to `max_retries` times on a non-zero exit.
-
-    `model` (inside `kwargs`) is passed to every attempt completely
-    unchanged -- there is no attempt counter threaded into model selection
-    anywhere in this function, so a caller cannot accidentally wire one in
-    either. Default `max_retries=0` until `## Open decisions (human)` ->
-    `retry-policy` decides whether, and how far, to retry at all.
-
-    A `RETRY_BACKOFF_SECONDS` pause runs between attempts, never before the
-    first or after the last -- re-running immediately meets a rate limit
-    with the same rate limit (`worker.md:129`). `sleep_fn`, like
-    `run_process_fn`, is an injection point for tests rather than a caller
-    knob; no caller has a reason to tune the delay itself.
-    """
-    result = run_role(**kwargs)
-    attempt = 0
-    while not result.ok and attempt < max_retries:
-        attempt += 1
-        sleep_fn(RETRY_BACKOFF_SECONDS)
-        result = run_role(**kwargs)
-    return result

@@ -531,15 +531,13 @@ def dispatch_role(
     a vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
     never part of.
 
-    Retry is THIS call site's own policy now (worker.md:129, PR 6) --
-    `agent_dispatch.run_role_with_retry`'s own default stays 0
-    (`DEFAULT_MAX_RETRIES` -- nothing else in the project changes its
-    retry behaviour). A retry is only correct once the failure has been
-    classified, and the classification (`agent_dispatch.DispatchKind`,
-    PR 4) only exists after one dispatch has actually run, so the loop is
-    written here rather than delegated whole to
-    `run_role_with_retry()`, which retries blindly on a non-zero exit
-    code with no chance to break out on a hard blocker mid-loop.
+    Retry is THIS call site's own policy (worker.md:129, PR 6), and the
+    only one in the project. A retry is only correct once the failure has
+    been classified, and the classification (`agent_dispatch.DispatchKind`,
+    PR 4) only exists after one dispatch has actually run -- so the loop
+    belongs at a call site that can read that classification and break out
+    on a hard blocker, not inside the dispatcher, which sees only an exit
+    code.
 
     Each attempt goes through the SAME `DispatchTracker`, keyed by
     `label`, so the per-role consecutive-empty streak

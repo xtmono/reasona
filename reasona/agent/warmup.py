@@ -29,6 +29,7 @@ from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import strip_done_marker
 from reasona.agent.runner import run as run_process
+from reasona.agent.runner import was_timed_out
 from reasona.model_config import ResolvedModel
 
 #: The sources' own warmup budget -- independent of `dispatch.py`'s
@@ -255,7 +256,11 @@ def warm(
     raw_output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
     tail = raw_output.strip()[-400:] or f"no output at {log_path.name}: warmup produced no log file"
 
-    if returncode == 124:
+    # The runner's own marker, never `returncode == 124`: a child can exit
+    # 124 of its own accord, and calling that a timeout misnames the
+    # failure in the reason this returns (`dispatch.run_role()` reads the
+    # same marker for the same reason).
+    if was_timed_out(raw_output):
         console.report(tool, f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s")
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,

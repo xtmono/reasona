@@ -2,7 +2,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from reasona import session_store
+from reasona import pr_cycle, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -2417,3 +2417,104 @@ def test_an_unreadable_dev_output_never_fails_the_fix_that_landed(tmp_path, rust
     )
     assert result.verdict == "PASS"
     assert next(r for r in result.role_results if r.role == "backend").fix_account is None
+
+
+# --- a dispatch that never ran is INCONCLUSIVE, never ERROR ----------------
+
+def _dispatch(returncode, *, timed_out=False):
+    return agent_dispatch.DispatchResult(
+        returncode=returncode, stderr_tail="", duration_seconds=1.0, timed_out=timed_out,
+    )
+
+
+def test_a_timed_out_dispatch_is_inconclusive_not_a_verdict_on_the_model():
+    """`ERROR` earns `cycle_gate.evaluate()`'s immediate abort, reported as
+    "role/model unavailable". A dispatch killed for wall clock establishes
+    nothing about the model's availability -- it is the same "verification
+    did not run" condition `INCONCLUSIVE` already covers, with the bounded
+    retry that goes with it."""
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(124, timed_out=True))
+    assert status is RoleStatus.INCONCLUSIVE
+
+
+def test_a_conclusive_nonzero_exit_stays_an_error():
+    """The negative case: a real crash is a hard blocker, and widening the
+    INCONCLUSIVE branch must not swallow it into an unbounded retry."""
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(1))
+    assert status is RoleStatus.ERROR
+
+
+def test_a_clean_exit_that_produced_nothing_is_still_inconclusive():
+    """The pre-existing rule this change must not disturb."""
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(0))
+    assert status is RoleStatus.INCONCLUSIVE
+
+
+# --- a dev dispatch cut off mid-work resumes at dev, not at review --------
+
+class _DevSpy:
+    """Fake `run_role_fn` that times out for the first `timeouts` calls."""
+
+    def __init__(self, timeouts):
+        self.timeouts = timeouts
+        self.prompts: list[str] = []
+
+    def __call__(self, *, workdir, role, prompt, cycle, **kwargs):
+        self.prompts.append(prompt)
+        out = workdir / f"out-{len(self.prompts)}.txt"
+        out.write_text("done\n")
+        timed_out = len(self.prompts) <= self.timeouts
+        return RoleRunResult(
+            role=role, cycle=cycle,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=out, returncode=124 if timed_out else 0, timed_out=timed_out,
+        )
+
+
+def _fix(spy, tmp_path, **kw):
+    return pr_cycle._run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        escalated_model=None,
+        rundir=tmp_path, cycle=1, run_role_fn=spy, **kw,
+    )
+
+
+def test_a_timed_out_dev_dispatch_is_resumed_before_control_returns(tmp_path):
+    """A killed dev leaves half-finished edits in the worktree, and they
+    are kept on purpose -- they are the evidence for why it stalled. But
+    the next thing to run must be dev again, not review: a reviewer handed
+    a half-written tree reports findings about work nobody finished."""
+    spy = _DevSpy(timeouts=1)
+    result = _fix(spy, tmp_path, timeout_resumes=2)
+
+    assert len(spy.prompts) == 2  # the interrupted dispatch, then its resume
+    assert result.timed_out is False
+    assert pr_cycle.RESUME_NOTICE in spy.prompts[1]
+    assert pr_cycle.RESUME_NOTICE not in spy.prompts[0]
+
+
+def test_a_dev_dispatch_that_completes_is_never_resumed(tmp_path):
+    """The negative case -- the resume must key off the timeout, not run
+    unconditionally."""
+    spy = _DevSpy(timeouts=0)
+    _fix(spy, tmp_path, timeout_resumes=2)
+
+    assert len(spy.prompts) == 1
+
+
+def test_dev_resumes_are_bounded(tmp_path):
+    """A dispatch that times out every time must not loop forever."""
+    spy = _DevSpy(timeouts=99)
+    result = _fix(spy, tmp_path, timeout_resumes=2)
+
+    assert len(spy.prompts) == 3  # the first attempt plus its two resumes
+    assert result.timed_out is True
+
+
+def test_no_resume_budget_keeps_the_single_dispatch(tmp_path):
+    """Default behaviour for a caller that passes no budget."""
+    spy = _DevSpy(timeouts=99)
+    _fix(spy, tmp_path)
+
+    assert len(spy.prompts) == 1

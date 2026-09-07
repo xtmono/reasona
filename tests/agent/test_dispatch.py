@@ -85,12 +85,15 @@ def test_run_role_s_limits_reaches_the_actual_subprocess_timeout(tmp_path):
 def test_run_role_reports_a_timeout_via_console_distinct_from_an_ordinary_failure(tmp_path, monkeypatch):
     """rc=124 read identically to any other nonzero exit before this --
     `error_detail`'s own `dispatch exit=124` requires knowing 124 is this
-    module's own timeout convention, by hand, to mean anything at all."""
+    module's own timeout convention, by hand, to mean anything at all.
+
+    The log carries the runner's own kill marker, which is what actually
+    identifies a timeout (`runner.was_timed_out()`)."""
     from reasona import console
 
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
-    spy = _Spy(rc=124)
+    spy = _Spy(rc=124, outfile_text="partial\n[TIMED OUT after 9000s]\n")
     dispatch.run_role(
         role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
@@ -352,104 +355,7 @@ def test_a_process_that_cannot_be_found_is_a_result_object_not_an_exception(tmp_
 # ---- retry policy ---------------------------------------------------------------
 
 
-def test_default_retry_count_is_zero():
-    assert dispatch.DEFAULT_MAX_RETRIES == 0
-
-
-def test_an_unopted_in_caller_runs_exactly_once_on_failure(tmp_path):
-    calls = {"n": 0}
-
-    class _AlwaysFails:
-        def __call__(self, cmd, **kwargs):
-            calls["n"] += 1
-            Path(kwargs["outfile"]).write_text("fail\n")
-            return 1
-
-    dispatch.run_role_with_retry(
-        role="reviewer", prompt="hi", model=_model(),
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert calls["n"] == 1
-
-
-def test_retry_never_changes_the_model_across_attempts(tmp_path):
-    seen_models = []
-
-    class _ModelSpy:
-        def __call__(self, cmd, **kwargs):
-            seen_models.append(cmd)
-            Path(kwargs["outfile"]).write_text("fail\n")
-            return 1
-
-    spy = _ModelSpy()
-    model = _model(model="opus", adapter="claude", effort="high")
-    result = dispatch.run_role_with_retry(
-        max_retries=2, sleep_fn=lambda seconds: None,
-        role="reviewer", prompt="hi", model=model,
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert not result.ok
-    assert len(seen_models) == 3  # initial attempt + 2 retries
-    for cmd in seen_models:
-        assert "opus" in cmd  # the same model string, every attempt
-
-
-def test_retry_stops_as_soon_as_a_dispatch_succeeds(tmp_path):
-    calls = {"n": 0}
-
-    class _EventuallyOk:
-        def __call__(self, cmd, **kwargs):
-            calls["n"] += 1
-            Path(kwargs["outfile"]).write_text("ok\n")
-            return 0 if calls["n"] == 2 else 1
-
-    result = dispatch.run_role_with_retry(
-        max_retries=5, sleep_fn=lambda seconds: None,
-        role="reviewer", prompt="hi", model=_model(),
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_EventuallyOk(),
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert result.ok
-    assert calls["n"] == 2
-
-
 # ---- retry backoff ---------------------------------------------------------
-
-
-def test_backoff_runs_between_attempts_not_before_or_after(tmp_path):
-    events = []
-
-    class _AlwaysFails:
-        def __call__(self, cmd, **kwargs):
-            events.append("dispatch")
-            Path(kwargs["outfile"]).write_text("fail\n")
-            return 1
-
-    dispatch.run_role_with_retry(
-        max_retries=2, sleep_fn=lambda seconds: events.append(("sleep", seconds)),
-        role="reviewer", prompt="hi", model=_model(),
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysFails(),
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert events == [
-        "dispatch", ("sleep", dispatch.RETRY_BACKOFF_SECONDS),
-        "dispatch", ("sleep", dispatch.RETRY_BACKOFF_SECONDS),
-        "dispatch",
-    ]
-
-
-def test_no_retry_means_no_backoff(tmp_path):
-    slept = []
-    spy = _Spy(rc=0)
-    dispatch.run_role_with_retry(
-        max_retries=0, sleep_fn=lambda seconds: slept.append(seconds),
-        role="reviewer", prompt="hi", model=_model(),
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert slept == []
 
 
 # ---- dispatch classification ------------------------------------------------
@@ -530,7 +436,7 @@ def test_classify_401_with_real_http_auth_context_as_model_unavailable(tmp_path,
         '"usage":{"input_tokens":403,"output_tokens":12}',
         # a grep/rg-style match line
         "dispatch.py:401: def run_role(",
-        "dispatch.py:403: def run_role_with_retry(",
+        "dispatch.py:403: def classify_dispatch(",
         # a Python traceback frame
         '  File "dispatch.py", line 403, in run_role',
         # a diff hunk header
@@ -962,31 +868,6 @@ def test_run_role_attaches_classification_and_nonzero_exit_with_content_is_still
     )
     assert not result.ok
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
-
-
-def test_run_role_with_retry_does_not_consult_classification_to_decide_disposition(tmp_path):
-    # Every attempt here is an essentially-empty log -- by the 3rd attempt
-    # (2nd consecutive on this role's shared tracker) that is
-    # MODEL_UNAVAILABLE by classification, yet `run_role_with_retry` still
-    # runs all `max_retries` attempts regardless -- disposition belongs to
-    # the caller (PR 5, PR 6), never to this module.
-    calls = {"n": 0}
-
-    class _AlwaysEmpty:
-        def __call__(self, cmd, **kwargs):
-            calls["n"] += 1
-            Path(kwargs["outfile"]).write_text(f"\n{DONE_MARKER_PREFIX} 1 ===\n")
-            return 1
-
-    result = dispatch.run_role_with_retry(
-        max_retries=2, sleep_fn=lambda seconds: None, tracker=dispatch.DispatchTracker(),
-        role="reviewer", prompt="hi", model=_model(),
-        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_AlwaysEmpty(),
-        prompt_path=tmp_path / "r-c0.prompt.txt",
-    )
-    assert calls["n"] == 3
-    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
-    assert result.classification.consecutive_empty == 3
 
 
 # ---- session id/new_session threaded into run_role (PR 4) --------------------
@@ -1466,3 +1347,38 @@ def test_resolve_session_a_later_dispatch_in_a_different_phase_never_reads_this_
     )
     assert compliance_resolution.session_id == "sess-compliance"  # a fresh warmup, not "sess-main"
     assert len(warm.calls) == 2
+
+
+# --- a timeout is determined by the runner's marker, not by exit 124 -------
+
+def test_a_child_that_merely_exits_124_is_not_reported_as_timed_out(tmp_path):
+    """`runner.py`'s own note: a child's exit code can coincidentally BE
+    124 with nothing to do with a timeout, and rc alone cannot tell the
+    two apart -- which is why the runner writes a marker into the log when
+    it actually kills one. Reading rc here ignored that marker."""
+    def _exits_124(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text("ran fast, chose to exit 124\n")
+        return 124
+
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_exits_124,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
+    )
+    assert result.returncode == 124
+    assert result.timed_out is False
+
+
+def test_a_dispatch_the_runner_killed_for_time_is_reported_as_timed_out(tmp_path):
+    """The positive case: the runner's marker is present, so this really
+    was a wall-clock kill."""
+    def _killed(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text("partial work\n[TIMED OUT after 3600s]\n")
+        return 124
+
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_killed,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
+    )
+    assert result.timed_out is True

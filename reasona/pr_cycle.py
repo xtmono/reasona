@@ -48,8 +48,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import (
-    ci_gate, config_file, console, cycles_log, fix_account, ledger, memory, plan_compile,
-    role_preamble, run_artifacts,
+    _shell, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
+    plan_compile, role_preamble, run_artifacts,
 )
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
@@ -344,7 +344,7 @@ def _collect_stdout_result(
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
+        status = _status_for_failed_dispatch(dispatch)
         return _failed(status, f"{provider.name} output is not JSON ({exc}); exit={dispatch.returncode}")
 
     if not isinstance(payload, dict):
@@ -409,7 +409,7 @@ def _collect_extracted_text_result(
         # already showed a full, substantive turn can end without the
         # expected closing text) -- bounded retry, not a hard blocker. A
         # nonzero exit stays ERROR, same split as every other path here.
-        status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
+        status = _status_for_failed_dispatch(dispatch)
         return _failed(
             status,
             f"no extractable final answer; dispatch exit={dispatch.returncode} "
@@ -1033,7 +1033,7 @@ def run_role(
         # bounded retry a verification failure already does, which is what
         # an ambiguous one-off miss deserves. A nonzero exit stays ERROR --
         # a real crash is not this ambiguous case.
-        role_status = RoleStatus.INCONCLUSIVE if dispatch.returncode == 0 else RoleStatus.ERROR
+        role_status = _status_for_failed_dispatch(dispatch)
         return RoleRunResult(
             role=file_key, cycle=cycle,
             review_result=ReviewResult(role_status=role_status),
@@ -1126,6 +1126,18 @@ def _render_findings(findings) -> list[str]:
             lines.append(f"  || note: {f.note}")
         lines.append("")
     return lines
+
+
+#: Prepended to a fix prompt when the PREVIOUS attempt at it was killed
+#: for wall clock. Its half-finished edits are still in the worktree --
+#: deliberately kept, since they are the evidence for why it stalled -- so
+#: the resumed dispatch is told what it is looking at rather than left to
+#: infer it from a tree that matches neither the base nor a finished fix.
+RESUME_NOTICE = (
+    "A previous attempt at this same fix was interrupted partway through "
+    "and its unfinished edits are still in this worktree. Read the working "
+    "tree first, keep what is already correct, and finish the task below."
+)
 
 
 def _build_fix_prompt(
@@ -1817,6 +1829,7 @@ def _run_dev_fix(
     ci_fast_command: str | None = None,
     ci_doc_command: str | None = None,
     ci_timeout: int | None = None,
+    timeout_resumes: int = 0,
     base_branch: str | None = None,
     files: list[str] | None = None,
     prior_must_fix: list[Finding] | None = None,
@@ -1919,21 +1932,43 @@ def _run_dev_fix(
     # which command actually applies depends on this dispatch's own diff,
     # not knowable until after it commits (below), so there is no better
     # hint to give the dev model in advance.
-    result = run_role_fn(
-        workdir=workdir, role="backend",
-        label=label,
-        title=f"{pr_title} -- fix c{cycle}",
-        phase=phase, name_scope=name_scope, suffix=name_suffix,
-        prompt=_build_fix_prompt(
-            pr_title, findings, ci_command=ci_fast_command,
-            prior_context=prior_location_context(list(findings), prior_must_fix or []),
-            recurring_keys=recurring_keys,
-            advisory=advisory, broaden_sweep=escalated_model is not None,
-            pr_url=pr_url,
-        ),
-        model=model, rundir=rundir, cycle=cycle,
-        files=files,
+    fix_prompt = _build_fix_prompt(
+        pr_title, findings, ci_command=ci_fast_command,
+        prior_context=prior_location_context(list(findings), prior_must_fix or []),
+        recurring_keys=recurring_keys,
+        advisory=advisory, broaden_sweep=escalated_model is not None,
+        pr_url=pr_url,
     )
+
+    def _dispatch(prompt: str):
+        return run_role_fn(
+            workdir=workdir, role="backend",
+            label=label,
+            title=f"{pr_title} -- fix c{cycle}",
+            phase=phase, name_scope=name_scope, suffix=name_suffix,
+            prompt=prompt,
+            model=model, rundir=rundir, cycle=cycle,
+            files=files,
+        )
+
+    # A dev dispatch killed for wall clock is resumed HERE rather than left
+    # for the loop above to follow with a review cycle. Its half-finished
+    # edits stay in the worktree on purpose -- they are what a later
+    # investigation reads to find out why it stalled -- but a reviewer
+    # handed that tree would report findings about work nobody finished,
+    # and dev would then be dispatched against its own interrupted state
+    # described back to it as defects. The role that was cut off is the
+    # role that resumes.
+    result = _dispatch(fix_prompt)
+    resumed = 0
+    while result.timed_out and resumed < timeout_resumes:
+        resumed += 1
+        console.report(
+            pr_title,
+            f"dev fix c{cycle}: dispatch timed out, resuming it "
+            f"({resumed}/{timeout_resumes}) on its own unfinished work",
+        )
+        result = _dispatch(f"{RESUME_NOTICE}\n\n{fix_prompt}")
     # Dev's own account of what it just did (`fix_account`), read from the
     # dispatch's raw output and recorded next to it. Never gates -- see that
     # module's docstring. Best-effort: a missing or unreadable output file
@@ -1979,6 +2014,37 @@ def _run_dev_fix(
             note = f"ci-fast {ci_run.summary()} -- {aftermath}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
     return result
+
+
+def _status_for_failed_dispatch(dispatch) -> RoleStatus:
+    """`INCONCLUSIVE` or `ERROR` for a dispatch that produced no usable
+    result -- the difference is whether anything was actually established.
+
+    `ERROR` earns `cycle_gate.evaluate()`'s immediate "role/model
+    unavailable -- hard blocker, never swap" abort with zero retries.
+    `INCONCLUSIVE` is the "verification did not run" condition, and gets
+    the bounded `inconclusive_attempts` retry that goes with it.
+
+    A dispatch the runner killed for wall clock belongs in the second
+    group, and used to land in the first: `returncode == 0` was the whole
+    test, so a timeout (exit 124) aborted the unit and reported the model
+    as unavailable when nothing had been learned about it either way. That
+    inverted the tolerance -- a process that ran and wrote garbage got
+    three attempts, one that never ran at all got none.
+
+    Transience is `_shell.TRANSIENT_EXIT_CODES`, the same authority the
+    `gh`/`git` calls already use, so "which failures are worth another
+    attempt" is decided in one place. Only its EXIT-CODE half applies here:
+    `_shell.is_transient()` also matches text, but only on a separate
+    failure channel, and an agent dispatch has none -- its log is one
+    merged stream of the role's own words. Matching those would read a
+    review that happens to discuss a timeout as this dispatch timing out.
+    """
+    if dispatch.returncode == 0:
+        return RoleStatus.INCONCLUSIVE
+    if dispatch.timed_out or dispatch.returncode in _shell.TRANSIENT_EXIT_CODES:
+        return RoleStatus.INCONCLUSIVE
+    return RoleStatus.ERROR
 
 
 def _missing_prompt_reason(role: str, profile: str, workdir: Path) -> str:
@@ -2656,7 +2722,8 @@ def run_pr_cycle(
                 dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
-                ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
+                ci_timeout=dev_limits["ci_fast_timeout_s"],
+                timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
                 files=files, prior_must_fix=prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
@@ -2893,7 +2960,8 @@ def run_pr_cycle(
                 dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
-                ci_timeout=dev_limits["ci_fast_timeout_s"], base_branch=base_branch,
+                ci_timeout=dev_limits["ci_fast_timeout_s"],
+                timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
                 files=files, prior_must_fix=scan_prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,

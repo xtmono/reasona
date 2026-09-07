@@ -457,9 +457,27 @@ def parse_ocr_result(payload: dict) -> ReviewResult:
     if failed:
         return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
 
+    # `or []`, never `get(key, [])`: the default substitutes only when the
+    # KEY IS ABSENT, and ocr sends `"comments": null` on some clean runs.
+    # That `None` reached the loop as an iterable and raised, killing plan
+    # 54-2's whole run mid-review. Every collection read from this payload
+    # takes the `or []` form for that reason, `failed` above included.
+    comments = payload.get("comments") or []
+    if not isinstance(comments, list):
+        return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+
     findings: list[Finding] = []
-    for c in payload.get("comments", []):
-        disposition, severity = _OCR_SEVERITY_TO_DISPOSITION[c["severity"]]
+    for c in comments:
+        # A comment this function cannot map is INCONCLUSIVE for the whole
+        # result, never a skipped entry. Skipping would DISCARD a real
+        # finding and let the defect it names through review -- the one
+        # direction this module must not fail in (see the `status` note
+        # above, which exists for the same reason). INCONCLUSIVE costs a
+        # bounded re-dispatch and nothing else.
+        mapped = _OCR_SEVERITY_TO_DISPOSITION.get(c.get("severity")) if isinstance(c, dict) else None
+        if mapped is None or not c.get("path"):
+            return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+        disposition, severity = mapped
         findings.append(
             Finding(
                 disposition=disposition,

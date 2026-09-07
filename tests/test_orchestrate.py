@@ -4,6 +4,7 @@ import pytest
 
 from reasona import config_file, orchestrate
 from reasona.model_config import ResolvedModel, resolve
+from reasona import orchestrate
 from reasona.orchestrate import (
     PlanRunResult,
     UnitPlan,
@@ -2501,3 +2502,20 @@ def test_the_reference_only_fallback_is_skipped_without_a_workdir():
         merged, unit, "53-audit-content-retention-plan", pr_changed_files_fn=_boom,
     )
     assert result == (None, None)
+
+
+# --- one unit's crash must not discard every other unit's outcome ---------
+
+def test_a_unit_that_raises_becomes_a_blocked_outcome_naming_the_exception():
+    """A unit runs inside a future, and an exception left uncaught there
+    reaches `fut.result()` and takes the whole run down -- losing every
+    other unit's already-collected outcome and the run summary with them.
+    Plan 54-2 lost a run this way to a `TypeError` from a null field in a
+    reviewer's JSON, after two of its units had already shipped."""
+    up = _up("1")
+    outcome = orchestrate.unit_crash_outcome(up, TypeError("'NoneType' object is not iterable"))
+
+    assert outcome.status == "blocked"
+    assert "TypeError" in outcome.reason
+    assert "NoneType" in outcome.reason
+    assert outcome.stage_name == "pr-1"

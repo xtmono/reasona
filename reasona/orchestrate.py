@@ -43,6 +43,9 @@ first agent spawns rather than after four units have already merged.
 
 from __future__ import annotations
 
+import sys
+import traceback
+
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1161,6 +1164,28 @@ def _process_unit(
     return outcome
 
 
+def unit_crash_outcome(up: UnitPlan, exc: BaseException) -> UnitOutcome:
+    """A `blocked` outcome for a unit whose own execution raised.
+
+    A unit runs inside a future, and an exception left uncaught there
+    reaches `fut.result()` and takes the WHOLE run down with it -- losing
+    every other unit's already-collected outcome, and the run summary
+    along with them. `ModelUnavailableAbort` had that reasoning written
+    against it by name and was caught inside `_process_unit()`; the hazard
+    was never that one type. Plan 54-2 lost a run to a `TypeError` from a
+    null field in a reviewer's JSON, and units that had already shipped
+    went unreported.
+
+    Named rather than silent: the exception's type and message become the
+    blocked reason, so a crash is still a crash in the report and not a
+    unit that quietly did not run.
+    """
+    return UnitOutcome(
+        unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
+        reason=f"unit crashed: {type(exc).__name__}: {exc}".strip(),
+    )
+
+
 def _run_units_concurrently(
     *,
     units: list[UnitPlan],
@@ -1395,7 +1420,13 @@ def _run_units_concurrently(
                 _fut, unit_slot = in_flight.pop(idx)
                 free_slots.append(unit_slot)
                 up = next(u for u in units if u.index == idx)
-                _settle(up, fut.result())
+                try:
+                    outcome = fut.result()
+                except Exception as exc:  # noqa: BLE001 -- see `unit_crash_outcome()`
+                    console.report(up.stage_name, f"unit crashed: {type(exc).__name__}: {exc}")
+                    traceback.print_exception(exc, file=sys.stderr)
+                    outcome = unit_crash_outcome(up, exc)
+                _settle(up, outcome)
 
     return [o for o in outcomes if o is not None]
 
@@ -1669,17 +1700,22 @@ def run_plan(
                 by_index[up.index] = blocker
                 continue
 
-        outcome = _process_unit(
-            up=up, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
-            resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-            resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
-            gh_review_max_wait_seconds=gh_review_max_wait_seconds,
-            ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
-            dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-            warm_sessions_fn=warm_sessions_fn, plan_path=plan_path,
-            resolve_models_fn=resolve_models_fn,
-        )
+        try:
+            outcome = _process_unit(
+                up=up, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
+                resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
+                resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+                gh_review_max_wait_seconds=gh_review_max_wait_seconds,
+                ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
+                dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
+                ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+                warm_sessions_fn=warm_sessions_fn, plan_path=plan_path,
+                resolve_models_fn=resolve_models_fn,
+            )
+        except Exception as exc:  # noqa: BLE001 -- see `unit_crash_outcome()`
+            console.report(up.stage_name, f"unit crashed: {type(exc).__name__}: {exc}")
+            traceback.print_exception(exc, file=sys.stderr)
+            outcome = unit_crash_outcome(up, exc)
         result.outcomes.append(outcome)
         by_index[up.index] = outcome
     # A `reasona stop` marker used to be cleared by whichever consumer saw

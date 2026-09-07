@@ -554,3 +554,55 @@ def test_prior_location_context_carries_every_finding_at_one_location():
     current = parse_text_contract(SAMPLE).must_fix
 
     assert len(prior_location_context(current, prior)[current[0].key()]["prior_contracts"]) == 2
+
+
+# --- ocr's payload is untrusted, and every field of it can be null --------
+
+def test_ocr_null_comments_is_an_empty_review_not_a_crash():
+    """`dict.get(key, default)` substitutes the default only when the KEY
+    IS ABSENT. ocr sends `"comments": null` on some clean runs, and that
+    returned `None` straight into the loop -- a `TypeError` that killed
+    plan 54-2's whole run mid-review. The `failed` read one line above was
+    already `or []`; this is that same rule, applied consistently."""
+    r = parse_ocr_result({"status": "complete", "comments": None, "failed": None})
+    assert r.role_status is RoleStatus.COMPLETE
+    assert r.findings == []
+
+
+def test_ocr_comments_that_is_not_a_list_is_inconclusive():
+    """Malformed, not empty. `INCONCLUSIVE` earns a bounded retry; silently
+    reading it as "no findings" would report a clean review that never
+    happened."""
+    r = parse_ocr_result({"status": "complete", "comments": {"path": "a.py"}})
+    assert r.role_status is RoleStatus.INCONCLUSIVE
+    assert r.findings == []
+
+
+def test_an_unmappable_comment_is_inconclusive_never_dropped():
+    """A comment whose severity is missing, null, or unknown cannot be
+    mapped to a disposition. Skipping it would DISCARD a real finding and
+    let the defect it names through review -- the one direction this
+    module's docstring says never to fail in. The whole result goes
+    INCONCLUSIVE instead, so the reviewer simply runs again."""
+    for comment in (
+        {"path": "a.py"},                                # no severity at all
+        {"path": "a.py", "severity": None},              # present but null
+        {"path": "a.py", "severity": "catastrophic"},    # outside the map
+        {"severity": "high"},                            # no path
+        "not even an object",
+    ):
+        r = parse_ocr_result({"status": "complete", "comments": [comment]})
+        assert r.role_status is RoleStatus.INCONCLUSIVE, comment
+        assert r.findings == []
+
+
+def test_a_well_formed_comment_still_becomes_a_finding():
+    """The negative case for all three rules above -- the defensive reads
+    must not swallow a real finding."""
+    r = parse_ocr_result({
+        "status": "complete",
+        "comments": [{"path": "a.py", "severity": "high", "start_line": 3, "content": "boom"}],
+    })
+    assert r.role_status is RoleStatus.COMPLETE
+    assert len(r.findings) == 1
+    assert r.findings[0].path == "a.py"

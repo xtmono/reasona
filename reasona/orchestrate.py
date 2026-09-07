@@ -957,13 +957,13 @@ def _process_unit(
         cycle0_ci_timeout = config_file.resolve_limit(
             config_file.RUN_PLAN, "ci_fast_timeout_s", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
         )
-        ci_ok, ci_tail = ci_gate.run_fast(
+        cycle0_ci = ci_gate.run_fast(
             unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
         )
-        if not ci_ok:
+        if not cycle0_ci.passed:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
-                reason=f"cycle-0 CI failed: {ci_tail[-500:]}",
+                reason=f"cycle-0 CI {cycle0_ci.summary()}",
             )
             if resume:
                 ledger.mark_unit_terminal(

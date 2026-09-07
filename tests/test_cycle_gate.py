@@ -140,6 +140,36 @@ def test_unchanged_since_last_fix_fails_immediately_without_spending_an_escalati
     assert "no new commit reached the remote" in d.reason
 
 
+def test_a_discarded_fix_is_reported_as_discarded_not_as_a_no_op():
+    """54-2 pr-1: dev committed a fix, `make ci-fast` ran past its budget,
+    and the CI gate reverted the commit away. The block message said "no
+    new commit reached the remote" -- true, and read by everyone as "dev
+    did nothing", so the commit was found only by hand. The two cases need
+    opposite responses, so the message must tell them apart and name where
+    the work was kept."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+    )
+    assert d.action == "fail"
+    assert "discarded it" in d.reason
+    assert "c44a7a4820fb" in d.reason
+    assert "refs/discarded/c44a7a4820fbd6db824ceb298b5e46328a64526e" in d.reason
+    assert "no new commit reached the remote" not in d.reason
+
+
+def test_no_discard_still_reports_the_plain_no_op():
+    """Negative case for the branch above -- without a discarded sha the
+    original wording stands, so a genuine no-op is not mislabelled either."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+    )
+    assert d.action == "fail"
+    assert "no new commit reached the remote" in d.reason
+    assert "discarded" not in d.reason
+
+
 def test_unchanged_since_last_fix_does_not_affect_a_clean_result():
     """The flag is a FIX_REQUIRED-only axis -- it must never turn a
     genuinely clean verdict into a failure."""

@@ -41,15 +41,15 @@ def test_default_timeouts_match_the_dev_ralf_parity_agreement():
 
 def test_run_fast_is_a_noop_when_unconfigured(tmp_path):
     repo = _repo(tmp_path)
-    ok, tail = ci_gate.run_fast(repo, None, pre_fix_head=_head(repo))
-    assert ok is True and tail == ""
+    run = ci_gate.run_fast(repo, None, pre_fix_head=_head(repo))
+    assert run.passed is True and run.tail == ""
 
 
 def test_run_fast_passes_through_on_success(tmp_path):
     repo = _repo(tmp_path)
     pre = _head(repo)
-    ok, _tail = ci_gate.run_fast(repo, "true", pre_fix_head=pre)
-    assert ok is True
+    run = ci_gate.run_fast(repo, "true", pre_fix_head=pre)
+    assert run.passed is True
 
 
 def test_run_fast_reverts_to_pre_fix_head_on_failure(tmp_path):
@@ -58,8 +58,8 @@ def test_run_fast_reverts_to_pre_fix_head_on_failure(tmp_path):
     _commit(repo, "broken\n")
     assert _head(repo) != pre
 
-    ok, tail = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
-    assert ok is False
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    assert run.passed is False
     assert _head(repo) == pre  # reverted
     assert (repo / "a.txt").read_text() == "v1\n"
 
@@ -67,24 +67,24 @@ def test_run_fast_reverts_to_pre_fix_head_on_failure(tmp_path):
 def test_run_fast_failure_output_is_captured(tmp_path):
     repo = _repo(tmp_path)
     pre = _head(repo)
-    ok, tail = ci_gate.run_fast(repo, "echo compile-error-here && exit 1", pre_fix_head=pre)
-    assert ok is False
-    assert "compile-error-here" in tail
+    run = ci_gate.run_fast(repo, "echo compile-error-here && exit 1", pre_fix_head=pre)
+    assert run.passed is False
+    assert "compile-error-here" in run.tail
 
 
 def test_run_fast_with_no_pre_fix_head_does_not_attempt_a_revert(tmp_path):
     repo = _repo(tmp_path)
     _commit(repo, "broken\n")
     head_before = _head(repo)
-    ok, _tail = ci_gate.run_fast(repo, "exit 1", pre_fix_head=None)
-    assert ok is False
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=None)
+    assert run.passed is False
     assert _head(repo) == head_before  # nothing reverted -- no pre_fix_head given
 
 
 def test_run_full_is_a_noop_when_unconfigured(tmp_path):
     repo = _repo(tmp_path)
-    ok, tail = ci_gate.run_full(repo, None)
-    assert ok is True and tail == ""
+    run = ci_gate.run_full(repo, None)
+    assert run.passed is True and run.tail == ""
 
 
 def test_run_full_reports_failure_without_reverting_anything(tmp_path):
@@ -93,8 +93,8 @@ def test_run_full_reports_failure_without_reverting_anything(tmp_path):
     _commit(repo, "still here\n")
     after = _head(repo)
 
-    ok, _tail = ci_gate.run_full(repo, "exit 1")
-    assert ok is False
+    run = ci_gate.run_full(repo, "exit 1")
+    assert run.passed is False
     assert _head(repo) == after  # run_full never reverts -- see its own docstring
     assert _head(repo) != pre
 
@@ -210,3 +210,89 @@ def test_classify_change_recomputes_fresh_and_reacts_to_a_later_commit(tmp_path)
     assert ci_gate.classify_change(repo, "base") == "doc"
     _commit_file(repo, "src/lib.rs", "// added by a later fix cycle\n")
     assert ci_gate.classify_change(repo, "base") == "source"
+
+
+# --- a timeout is not a verdict -------------------------------------------
+
+def test_run_fast_does_not_revert_when_the_command_times_out(tmp_path):
+    """A timeout says the check did not finish, never that the code is bad.
+    Reverting on it discards a fix on no evidence -- the 54-2 pr-1
+    incident, where `make ci-fast` ran past its budget and a verified
+    commit was thrown away."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the fix\n")
+    fix = _head(repo)
+
+    run = ci_gate.run_fast(repo, "sleep 5", pre_fix_head=pre, timeout=1)
+
+    assert run.outcome is ci_gate.CiOutcome.UNKNOWN
+    assert run.passed is False
+    assert _head(repo) == fix  # kept -- nothing was proven about it
+    assert run.discarded is None
+
+
+def test_run_fast_still_reverts_on_a_real_failure(tmp_path):
+    """The negative case for the rule above: an exit code IS a verdict."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.outcome is ci_gate.CiOutcome.FAIL
+    assert _head(repo) == pre
+
+
+def test_a_launch_failure_is_unknown_not_a_verdict(tmp_path):
+    """`_run`'s other non-verdict: the command could not be started at
+    all. Same reasoning as a timeout -- nothing was checked."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the fix\n")
+    fix = _head(repo)
+
+    run = ci_gate.run_fast(repo, "exec /nonexistent/interpreter", pre_fix_head=pre)
+
+    assert run.outcome is ci_gate.CiOutcome.UNKNOWN
+    assert _head(repo) == fix
+
+
+# --- a discarded commit is preserved before it is discarded ----------------
+
+def test_a_reverted_commit_is_kept_under_a_rescue_ref(tmp_path):
+    """`reset --hard` is the only step in the pipeline that destroys work
+    outright. The commit it drops is reachable from nothing afterwards, so
+    it is pinned to a ref FIRST -- otherwise `git gc` eventually collects
+    the one commit an operator would most want to read."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+    discarded = _head(repo)
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded == discarded
+    assert _head(repo) == pre
+    kept = subprocess.run(
+        ["git", "rev-parse", f"{ci_gate.DISCARDED_REF_PREFIX}/{discarded}"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert kept == discarded
+
+
+def test_nothing_is_pinned_when_no_commit_is_actually_discarded(tmp_path):
+    """Negative case: CI failed on an uncommitted working tree, so the
+    revert drops no commit and there is nothing to rescue."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "a.txt").write_text("dirty\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded is None
+    refs = subprocess.run(
+        ["git", "for-each-ref", ci_gate.DISCARDED_REF_PREFIX],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert refs == ""

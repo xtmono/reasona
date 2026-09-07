@@ -470,19 +470,19 @@ def run_sync_cycle(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
         console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
-        ci_ok, ci_tail = ci_gate.run_fast(
+        ci_run = ci_gate.run_fast(
             workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
         )
-        while not ci_ok:
+        while not ci_run.passed:
             if not budget.can_spend("sync", limits=dev_limits):
                 return (
-                    "blocked", f"sync CI failed and budget exhausted: {ci_tail[-500:]}",
+                    "blocked", f"sync CI {ci_run.summary()} and budget exhausted",
                     dispatches, changed, substantive,
                 )
             budget.spend("sync")
             cycle += 1
             ci_fix_result = _run_sync_ci_fix(
-                workdir=workdir, pr_title=pr_title, ci_tail=ci_tail,
+                workdir=workdir, pr_title=pr_title, ci_tail=ci_run.tail,
                 dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                 label=f"{label}-ci", phase=naming_phase, name_scope=naming_scope,
             )
@@ -498,7 +498,7 @@ def run_sync_cycle(
                     timed_out=ci_fix_result.timed_out,
                 )
             console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
-            ci_ok, ci_tail = ci_gate.run_fast(
+            ci_run = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
             )
 
@@ -1094,6 +1094,9 @@ def run_final_audit(
     prev_must: list = []
     guard_inconclusive = 0
     final_inconclusive = 0
+    # What the CI gate reverted away after the previous fix dispatch, when
+    # it discarded a commit -- see `RoleRunResult.ci_discarded`.
+    last_fix_discarded: str | None = None
     # See `cycle_gate.evaluate()`'s own `unchanged_since_last_fix` docstring.
     # No prior cycle to have failed on cycle 1, so this starts True (nothing
     # to report) and only flips to False right after a fix dispatch that
@@ -1212,6 +1215,7 @@ def run_final_audit(
             convergence_window=dev_limits["final_convergence_window"],
             limits=dev_limits,
             unchanged_since_last_fix=not last_fix_landed,
+            last_fix_discarded=last_fix_discarded,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1327,6 +1331,7 @@ def run_final_audit(
         # consumes. The PR branch gets one push, right before the merge.
         if meta_moved:
             last_fix_landed = True  # a description fix, whatever HEAD did
+        last_fix_discarded = fix.ci_discarded
         if post_fix_head is not None:
             last_fix_landed = post_fix_head != pre_fix_head or meta_moved
             if post_fix_head != pre_fix_head:

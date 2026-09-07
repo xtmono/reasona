@@ -15,6 +15,7 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 
+from reasona import ci_gate
 from reasona.config_file import RUN_PLAN_DEFAULTS
 from reasona.finding_adapter import Finding, ReviewResult
 
@@ -566,6 +567,7 @@ def evaluate(
     dev_model: str | None = None,
     limits: dict | None = None,
     unchanged_since_last_fix: bool = False,
+    last_fix_discarded: str | None = None,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -675,6 +677,21 @@ def evaluate(
     # dispatching an identical retry would only repeat that failure at the
     # cost of the stage's remaining escalation budget.
     if unchanged_since_last_fix:
+        # "dev produced nothing" and "dev produced a fix the CI gate threw
+        # away" are indistinguishable from `HEAD`, and they call for
+        # opposite responses -- the first means another dispatch repeats a
+        # no-op, the second means there is work to read. 54-2 pr-1 was the
+        # second, reported as the first, and the commit was found only by
+        # hand.
+        if last_fix_discarded:
+            return GateDecision(
+                "fail",
+                "the previous fix cycle committed a fix and the CI gate "
+                f"discarded it ({last_fix_discarded[:12]}, kept at "
+                f"{ci_gate.DISCARDED_REF_PREFIX}/{last_fix_discarded}) -- "
+                "the surface this verdict re-checks never saw it, so "
+                "dispatching another fix would repeat the same discard",
+            )
         return GateDecision(
             "fail",
             "the previous fix cycle produced no observable change on the "

@@ -54,6 +54,8 @@ every time it is called, not once per unit.
 from __future__ import annotations
 
 import subprocess
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from reasona.config_file import RUN_PLAN_DEFAULTS
@@ -175,43 +177,126 @@ DEFAULT_FAST_TIMEOUT = RUN_PLAN_DEFAULTS["ci_fast_timeout_s"]
 DEFAULT_FULL_TIMEOUT = RUN_PLAN_DEFAULTS["ci_full_timeout_s"]
 
 
-def _run(command: str, workdir: Path, timeout: int) -> tuple[bool, str]:
+#: Where `run_fast()` pins a commit before reverting it away. Outside
+#: `refs/heads/`, so it is not a branch and raises no `pull_request` event
+#: -- this is a local safety net for the operator, not something to push.
+DISCARDED_REF_PREFIX = "refs/discarded"
+
+
+class CiOutcome(Enum):
+    """What a CI run actually established.
+
+    `FAIL` and `UNKNOWN` are BOTH "did not pass" and were once the same
+    `False`, which is how a timeout came to revert a fix commit: the two
+    call for opposite responses. Only `FAIL` is a verdict about the code.
+    """
+
+    PASS = "pass"
+    FAIL = "fail"        # the command ran to completion and rejected the code
+    UNKNOWN = "unknown"  # timed out, or could not be launched -- nothing checked
+
+
+@dataclass(frozen=True)
+class CiRun:
+    """One CI gate invocation: what it established, what it printed, and
+    the commit it destroyed on the way (`run_fast` only, `None` otherwise)."""
+
+    outcome: CiOutcome
+    tail: str
+    discarded: str | None = None
+
+    @property
+    def passed(self) -> bool:
+        return self.outcome is CiOutcome.PASS
+
+    def summary(self) -> str:
+        """Verb, recovery path, evidence -- for an operator reading a
+        blocked run. Says nothing about reverting: only `run_fast()` ever
+        reverts, so that wording belongs to its caller rather than here,
+        where `run_full()` would claim a rollback it never performed."""
+        if self.outcome is CiOutcome.PASS:
+            return "passed"
+        verb = "did not finish" if self.outcome is CiOutcome.UNKNOWN else "failed"
+        kept = (
+            f" (the discarded commit is kept at {DISCARDED_REF_PREFIX}/{self.discarded})"
+            if self.discarded else ""
+        )
+        return f"{verb}{kept}: {self.tail[-500:]}"
+
+
+def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
     try:
         proc = subprocess.run(
             command, shell=True, cwd=str(workdir),
             capture_output=True, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
-        return False, f"timed out after {timeout}s"
+        return CiOutcome.UNKNOWN, f"timed out after {timeout}s"
     except OSError as exc:
-        return False, str(exc)
+        return CiOutcome.UNKNOWN, str(exc)
     tail = (proc.stdout + proc.stderr)[-2000:]
-    return proc.returncode == 0, tail
+    outcome = CiOutcome.PASS if proc.returncode == 0 else CiOutcome.FAIL
+    # A shell reports "could not start the program" as 126/127 rather than
+    # by failing to spawn -- the OSError above never sees it, because the
+    # SHELL started fine. Same non-verdict as a timeout: the check did not
+    # run, so it said nothing about the code.
+    if proc.returncode in (126, 127):
+        outcome = CiOutcome.UNKNOWN
+    return outcome, tail
 
 
-def run_fast(workdir: Path, command: str | None, *, pre_fix_head: str | None, timeout: int = DEFAULT_FAST_TIMEOUT) -> tuple[bool, str]:
-    """Run the fast CI check right after a dev fix commits. On failure,
+def _git(workdir: Path, *args: str) -> str | None:
+    proc = subprocess.run(
+        ["git", "-C", str(workdir), *args], capture_output=True, text=True, check=False,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def run_fast(workdir: Path, command: str | None, *, pre_fix_head: str | None, timeout: int = DEFAULT_FAST_TIMEOUT) -> CiRun:
+    """Run the fast CI check right after a dev fix commits. On FAILURE,
     revert to `pre_fix_head` -- worker.md: "revert on failure". A fix that
     does not even compile must not survive into the next cycle's diff,
     where it would otherwise get re-reviewed (and likely re-reported) as
     if it were the reviewer's own finding rather than a broken fix attempt.
 
-    A no-op `(True, "")` when `command` is `None` (the gate is not
-    configured) -- callers do not need their own "is this configured"
-    branch.
+    **Only on a failure.** A timeout or a command that never launched
+    (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting
+    on it destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast`
+    ran past a 300s budget on a Rust workspace and a commit dev had
+    verified (clippy clean, 89 tests green) was thrown away. The unverified
+    commit is kept instead: the next cycle re-runs this gate over it, the
+    pre-PR `run_full()` gate still stands between it and a PR, and a
+    too-small budget now costs a slow cycle rather than the work.
+
+    **A discarded commit is pinned before it is dropped.** `reset --hard`
+    is the only step in this pipeline that destroys work outright, and what
+    it drops is reachable from nothing afterwards -- `git gc` eventually
+    collects the one commit an operator would most want to read. Pinning it
+    under `DISCARDED_REF_PREFIX` costs one ref and keeps it readable.
+
+    A no-op PASS when `command` is `None` (the gate is not configured) --
+    callers do not need their own "is this configured" branch.
     """
     if not command:
-        return True, ""
-    ok, tail = _run(command, workdir, timeout)
-    if not ok and pre_fix_head:
-        subprocess.run(
-            ["git", "-C", str(workdir), "reset", "--hard", pre_fix_head],
-            capture_output=True, text=True, check=False,
-        )
-    return ok, tail
+        return CiRun(CiOutcome.PASS, "")
+
+    outcome, tail = _run(command, workdir, timeout)
+    if outcome is not CiOutcome.FAIL or not pre_fix_head:
+        return CiRun(outcome, tail)
+
+    # Only a commit is worth pinning. A failure over an uncommitted working
+    # tree drops edits `reset --hard` was always going to drop, and there is
+    # no object to point a ref at.
+    head = _git(workdir, "rev-parse", "HEAD")
+    discarded = head if head and head != pre_fix_head else None
+    if discarded:
+        _git(workdir, "update-ref", f"{DISCARDED_REF_PREFIX}/{discarded}", discarded)
+
+    _git(workdir, "reset", "--hard", pre_fix_head)
+    return CiRun(outcome, tail, discarded=discarded)
 
 
-def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> tuple[bool, str]:
+def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:
     """Run the full CI suite once, right before `/gh-pr` creates anything.
     No revert here -- this runs on a PR unit's accumulated commits, not one
     fix in isolation, so there is no single "pre" state reverting to would
@@ -220,5 +305,6 @@ def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_
     history). No-op `(True, "")` when unconfigured.
     """
     if not command:
-        return True, ""
-    return _run(command, workdir, timeout)
+        return CiRun(CiOutcome.PASS, "")
+    outcome, tail = _run(command, workdir, timeout)
+    return CiRun(outcome, tail)

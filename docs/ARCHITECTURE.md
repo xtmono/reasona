@@ -2565,7 +2565,14 @@ ci:
 Unconfigured (no `ci:` key -- the default) is a no-op on both gates: this is opt-in, and upgrading
 reasona with no config change leaves every existing repo's behavior byte-for-byte unchanged.
 `run_fast()` reverts (`git reset --hard <pre_fix_head>`) on failure so a fix that does not even
-compile never survives into the next cycle's recheck-route diff; wired into `pr_cycle._run_dev_fix()`,
+compile never survives into the next cycle's recheck-route diff. Only on a FAILURE: a run that timed
+out or never launched (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting on it
+destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast` ran past a 300s budget on a Rust
+workspace and a commit dev had verified was thrown away, then reported as "no new commit reached the
+remote". The unverified commit is kept instead; the pre-PR `run_full()` gate still stands between it
+and a PR. A commit that IS discarded is pinned to `refs/discarded/<sha>` first, since `reset --hard`
+leaves it reachable from nothing and `git gc` would eventually collect it. Wired into
+`pr_cycle._run_dev_fix()`,
 which is the single function ALL of review's, scan's, and the final audit's dev-fix dispatches
 already share, so one change covers all three fix loops. `run_full()` never reverts (there is no
 single "pre" commit a whole PR's accumulated history could correctly revert to) -- it only refuses

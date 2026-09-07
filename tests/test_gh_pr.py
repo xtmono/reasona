@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from reasona import ci_gate  # noqa: F401
 from reasona import final_phase, gh_pr, squash
 from reasona.plan_compile import PRUnit
 
@@ -1502,7 +1503,7 @@ def test_run_gh_pr_reads_ci_full_from_repo_workdir_not_the_worktree(tmp_path, mo
     repo = tmp_path / "top-level-repo"
     (repo / ".reasona").mkdir(parents=True)
     (repo / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
-    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: (False, "build failed"))
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"))
 
     result = gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name=None)
     assert result.passed is False
@@ -1515,7 +1516,7 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
     (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
-    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: (False, "build failed"))
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"))
 
     create_pr_calls = []
     monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: create_pr_calls.append(1) or (None, "should not be called"))
@@ -1541,7 +1542,7 @@ def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_when_the_live_diff_is_markdown
 
     def fake_run_full(workdir, command, **kw):
         seen_kinds.append(command)
-        return False, "doc lint failed"
+        return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "doc lint failed")
 
     monkeypatch.setattr(gh_pr.ci_gate, "run_full", fake_run_full)
 
@@ -1562,7 +1563,7 @@ def test_run_gh_pr_ci_doc_unconfigured_does_not_fall_back_to_ci_full(tmp_path, m
     run_full_calls = []
     monkeypatch.setattr(
         gh_pr.ci_gate, "run_full",
-        lambda workdir, command, **kw: run_full_calls.append(command) or (True, ""),
+        lambda workdir, command, **kw: run_full_calls.append(command) or ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""),
     )
     monkeypatch.setattr(
         final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
@@ -1584,7 +1585,7 @@ def test_run_gh_pr_skips_the_gate_entirely_when_the_live_diff_is_neither_source_
     run_full_calls = []
     monkeypatch.setattr(
         gh_pr.ci_gate, "run_full",
-        lambda workdir, command, **kw: run_full_calls.append(command) or (True, ""),
+        lambda workdir, command, **kw: run_full_calls.append(command) or ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""),
     )
     monkeypatch.setattr(
         final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),

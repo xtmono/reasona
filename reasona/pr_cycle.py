@@ -127,6 +127,13 @@ class RoleRunResult:
     # teardown removes (`cycles_log.record_dispatch()`'s own
     # `workdir`/`log_workdir` note).
     fix_account: dict | None = None
+    # The commit `ci_gate.run_fast()` reverted away after this dispatch, when
+    # it discarded one -- pinned under `ci_gate.DISCARDED_REF_PREFIX`, so it
+    # is recoverable. Read by `final_phase.run_final_audit()` so the block
+    # message can say the fix was MADE AND DISCARDED rather than never made:
+    # the two look identical from `HEAD` alone, and only one of them means
+    # dev did nothing.
+    ci_discarded: str | None = None
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -1955,12 +1962,21 @@ def _run_dev_fix(
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
         console.report(pr_title, f"dev fix c{cycle}: running {change_kind} CI check ({command!r})")
-        ok, tail = ci_gate.run_fast(
+        ci_run = ci_gate.run_fast(
             workdir, command, pre_fix_head=pre_fix_head,
             timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
         )
-        if not ok:
-            note = f"ci-fast failed, reverted to pre-fix HEAD: {tail[-500:]}"
+        result.ci_discarded = ci_run.discarded
+        if not ci_run.passed:
+            # An UNKNOWN run reverted nothing (`run_fast()`'s own docstring),
+            # so the note must not imply it did -- an operator reading
+            # "reverted" would go looking for a commit that is still on HEAD.
+            aftermath = (
+                "the fix commit was kept, unverified"
+                if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN
+                else "reverted to pre-fix HEAD"
+            )
+            note = f"ci-fast {ci_run.summary()} -- {aftermath}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
     return result
 

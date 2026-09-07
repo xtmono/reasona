@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from reasona import ci_gate  # noqa: F401
 from reasona import final_phase, gh_pr, gh_review
 from reasona.cycle_gate import (
     FINAL_CONVERGENCE_WINDOW,
@@ -2194,7 +2195,7 @@ def test_sync_cycle_resolves_ci_fast_from_repo_workdir_not_the_worktree(tmp_path
         return {}
 
     monkeypatch.setattr(final_phase.config_file, "load_project", _fake_load_project)
-    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
@@ -2221,7 +2222,7 @@ def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
     work = _repo_with_conflicting_origin(tmp_path)
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
-    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: (True, ""))
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         (workdir / "a.txt").write_text("resolved\n")
@@ -2250,7 +2251,9 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
 
     def _fake_run_fast(workdir, command, *, pre_fix_head, timeout=600):
         calls["n"] += 1
-        return (False, "boom") if calls["n"] == 1 else (True, "")
+        if calls["n"] == 1:
+            return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom")
+        return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
 
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
 
@@ -2277,7 +2280,7 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
 def test_sync_cycle_blocks_when_ci_fast_never_passes_after_resolution(tmp_path, monkeypatch):
     work = _repo_with_conflicting_origin(tmp_path)
 
-    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: (False, "still broken"))
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "still broken"))
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if "resolve merge conflict" in title:
@@ -2464,7 +2467,7 @@ def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, mon
     ran: list[str | None] = []
     monkeypatch.setattr(
         final_phase.ci_gate, "run_fast",
-        lambda workdir, command, **kw: (ran.append(command), (True, ""))[1],
+        lambda workdir, command, **kw: (ran.append(command), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
     )
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):

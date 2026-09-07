@@ -1500,10 +1500,10 @@ def run_gh_pr(
     ci_command = {
         "source": ci_full_command, "doc": ci_doc_command, "neither": None,
     }[ship_change_kind]
-    ci_ok, ci_tail = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
-    if not ci_ok:
+    full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
+    if not full_ci.passed:
         return GhPrResult(
-            passed=False, reason=f"full CI failed, refusing to open a PR: {ci_tail[-500:]}",
+            passed=False, reason=f"full CI {full_ci.summary()} -- refusing to open a PR",
             issue_num=issue_num, branch=branch,
         )
 

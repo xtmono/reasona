@@ -388,21 +388,49 @@ def parse_kv_contract(text: str) -> ReviewResult:
     if blocking_match is None and non_blocking_match is None:
         return ReviewResult(role_status=RoleStatus.ERROR, findings=[])
 
-    def _elements(match: re.Match[str] | None) -> list[dict]:
+    def _elements(match: re.Match[str] | None) -> list[dict] | None:
+        """This block's findings, or `None` when it is PRESENT but cannot
+        be read as a list of objects.
+
+        The distinction is the whole point. `[]` means the reviewer found
+        nothing; `None` means nobody knows what it found. Both used to
+        return `[]`, so a block whose JSON was truncated -- which is what
+        an agent produces whenever its dispatch is killed or it hits a
+        token limit -- reached `gate()` as a clean PASS. That is this
+        module's own stated failure ("a lost MUST_FIX makes the review
+        gate report PASS on output that found a CRITICAL"), silently
+        rather than by a crash.
+
+        A missing block stays `[]`: absence is handled above, where BOTH
+        missing is `ERROR`, and one reviewer omitting a section it had
+        nothing to put in is ordinary.
+        """
         if match is None:
             return []
         try:
             data = json.loads(match.group(1).strip())
         except json.JSONDecodeError:
-            return []
-        return data if isinstance(data, list) else []
+            return None
+        if not isinstance(data, list):
+            return None
+        # The container was checked here before; its ENTRIES were not, so
+        # `[null]` or `["text"]` raised on the `.get()` below -- the same
+        # gap `parse_ocr_result()` had one field over. A sparse but
+        # well-formed `{}` is NOT this case: it is degraded on purpose and
+        # gets `contract_incomplete` further down.
+        if not all(isinstance(elem, dict) for elem in data):
+            return None
+        return data
 
     findings: list[Finding] = []
     for disposition, match in (
         (Disposition.MUST_FIX, blocking_match),
         (Disposition.ADVISORY, non_blocking_match),
     ):
-        for elem in _elements(match):
+        elements = _elements(match)
+        if elements is None:
+            return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+        for elem in elements:
             severity_raw = str(elem.get("severity", "")).upper()
             severity = Severity(severity_raw) if severity_raw in Severity.__members__ else None
             findings.append(

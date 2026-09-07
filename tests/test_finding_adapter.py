@@ -606,3 +606,62 @@ def test_a_well_formed_comment_still_becomes_a_finding():
     assert r.role_status is RoleStatus.COMPLETE
     assert len(r.findings) == 1
     assert r.findings[0].path == "a.py"
+
+
+# --- a reviewer's JSON block that cannot be read is not a clean review ----
+
+def test_a_truncated_blocking_block_is_inconclusive_not_a_pass():
+    """`_elements()` returned `[]` on a JSONDecodeError, so a block that
+    was PRESENT but unreadable was indistinguishable from a reviewer that
+    found nothing -- and `gate()` answered PASS. An agent's output is
+    truncated whenever its dispatch is killed or hits a token limit, so
+    this is the module's own stated failure mode ("a lost MUST_FIX makes
+    the review gate report PASS on output that found a CRITICAL"), reached
+    silently instead of by a crash."""
+    r = parse_kv_contract(
+        'BLOCKING_JSON=[{"file": "a.rs", "severity": "hi\nNON_BLOCKING_JSON=[]\nVERDICT: FAIL'
+    )
+    assert r.gate() == "INCONCLUSIVE"
+    assert r.must_fix == []
+
+
+def test_a_truncated_block_is_inconclusive_even_with_no_verdict_line():
+    """The variant with no adjacent signal at all. `contract_mismatch`
+    only fires when a VERDICT line happens to disagree, and it gates
+    nothing -- so this case had no signal whatsoever."""
+    r = parse_kv_contract(
+        'BLOCKING_JSON=[{"file": "a.rs", "severity": "hi\nNON_BLOCKING_JSON=[]'
+    )
+    assert r.gate() == "INCONCLUSIVE"
+
+
+def test_a_non_object_element_is_inconclusive_not_a_crash():
+    """`_elements()` checked that the payload was a list, never that its
+    entries were objects -- the same gap `parse_ocr_result()` had one
+    field over, on the path every claude/codex reviewer takes."""
+    for block in ("[null]", '["just text"]', "[[]]", "[3]"):
+        r = parse_kv_contract(f"BLOCKING_JSON={block}\nNON_BLOCKING_JSON=[]")
+        assert r.gate() == "INCONCLUSIVE", block
+
+
+def test_a_non_object_element_in_the_advisory_block_counts_too():
+    """Both blocks go through the same reader, so both must be checked."""
+    r = parse_kv_contract("BLOCKING_JSON=[]\nNON_BLOCKING_JSON=[null]")
+    assert r.gate() == "INCONCLUSIVE"
+
+
+def test_an_empty_block_is_still_a_clean_pass():
+    """The negative case, and the one that matters most: `[]` means the
+    reviewer found nothing, and must not become INCONCLUSIVE -- that would
+    turn every clean review into a retry."""
+    r = parse_kv_contract("BLOCKING_JSON=[]\nNON_BLOCKING_JSON=[]\nVERDICT: PASS")
+    assert r.gate() == "PASS"
+
+
+def test_a_sparse_but_well_formed_element_is_still_a_finding():
+    """A dict missing optional fields is degraded on purpose (it gets
+    `contract_incomplete`), not unreadable -- the new check must not
+    swallow it."""
+    r = parse_kv_contract('BLOCKING_JSON=[{}]\nNON_BLOCKING_JSON=[]')
+    assert r.gate() == "FIX_REQUIRED"
+    assert len(r.must_fix) == 1

@@ -1510,11 +1510,10 @@ def _run_units_concurrently(
                 source_conflict = any(
                     _shares_source_files(up, units_by_index[idx]) for idx in in_flight
                 )
-                # `max(1, job)`: a cap below 1 is floored to 1, never a round
-                # that dispatches nothing. The deleted `job > 1` fork gave
-                # this for free, since every `job<=1` went down the per-unit
-                # loop this replaced; without the floor `--job 0` submits no
-                # unit at all and the round stalls on units already ready.
+                # `max(1, job)`: a cap below 1 is floored to 1, never a
+                # round that dispatches nothing -- without the floor an
+                # operator's own `--job 0` submits no unit at all and the
+                # round stalls on units that are already ready.
                 if len(in_flight) < max(1, job) and _deps_resolved(up) and not source_conflict:
                     fut = executor.submit(
                         _process_unit, up=up, workdir=workdir, plan_name=plan_name,

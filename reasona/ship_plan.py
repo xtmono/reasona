@@ -838,7 +838,7 @@ _MERGE_RACE_RETRY_DELAY_SECONDS = 20
 
 
 def _squash_merge_with_race_retry(
-    workdir: Path, msg: SquashMessage, *, sleep_fn=time.sleep,
+    workdir: Path, msg: SquashMessage, *, pr_num: int, repo_root: Path, sleep_fn=time.sleep,
 ) -> tuple[bool, str]:
     """`final_phase.squash_merge()`, retried while the failure classifies
     as a merge race -- see `_MERGE_RACE_RETRY_ATTEMPTS`'s own comment for
@@ -848,7 +848,26 @@ def _squash_merge_with_race_retry(
     (`final_phase.is_merge_race_failure()`'s own docstring), so a
     misclassified permanent rejection must still fail within a few tries
     rather than retry forever.
+
+    Before the FIRST attempt, waits for `final_phase.await_merge_readiness()`
+    the same way `run_final_stage()`'s own merge call does -- so both merge
+    paths ask GitHub the same "will this actually merge" question before
+    calling `gh pr merge`. The budget is resolved against `repo_root` (the
+    operator's own checkout), never `workdir` (the ship worktree this
+    function's own `gh` calls run in) -- a worktree carries no
+    `.reasona/reasona.yaml`, so resolving there would silently return the
+    default whatever the operator configured. A wait that exhausts still
+    merges -- the wait narrows a race, it must never become a second gate --
+    and the exhaustion is named in the returned reason rather than swallowed.
     """
+    readiness_wait_s = config_file.resolve_limit(
+        config_file.SHIP_PLAN, "merge_readiness_wait_s",
+        project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
+    )
+    _readiness_state, readiness_exhausted = final_phase_mod.await_merge_readiness(
+        workdir, pr_num, max_wait_seconds=readiness_wait_s, sleep_fn=sleep_fn,
+    )
+
     merged, reason = final_phase_mod.squash_merge(workdir, msg)
     attempt = 1
     while (
@@ -858,6 +877,8 @@ def _squash_merge_with_race_retry(
         sleep_fn(_MERGE_RACE_RETRY_DELAY_SECONDS)
         merged, reason = final_phase_mod.squash_merge(workdir, msg)
         attempt += 1
+    if readiness_exhausted:
+        reason = f"{reason} (merge readiness wait exhausted after {readiness_wait_s}s)"
     return merged, reason
 
 
@@ -2078,7 +2099,9 @@ def run_ship_plan(
             base_outcome.passed, base_outcome.reason = False, push_reason
             return base_outcome
 
-    merged, merge_reason = _squash_merge_with_race_retry(worktree_dir, msg)
+    merged, merge_reason = _squash_merge_with_race_retry(
+        worktree_dir, msg, pr_num=pr_num, repo_root=repo_root,
+    )
     base_outcome.merge_reason = merge_reason
     if not merged:
         base_outcome.passed = False

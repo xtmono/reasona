@@ -357,6 +357,18 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "ci_full_timeout_s": 1200,
     "acceptance_timeout_s": 600,
     "gh_timeout_s": 30,
+    # `final_phase.await_merge_readiness()`'s own budget: how long
+    # `run_final_stage()` waits for `gh pr view --json mergeStateStatus` to
+    # read anything other than `BLOCKED` before attempting the merge
+    # anyway. Its own limit rather than a reuse of `gh_review_max_wait_s`
+    # -- that one is a stall budget that BLOCKS when it expires, this one
+    # expires into a merge attempt, and the two answer different
+    # questions. Sized to what the wait is for: outlasting GitHub creating
+    # a required check's RECORD for a just-pushed head, not the check
+    # running (the post-push watch already covers that) -- see
+    # docs/plans/05-scheduler-and-merge-readiness.md's `[key:
+    # readiness-budget]` for the full reasoning behind 120.
+    "merge_readiness_wait_s": 120,
     # How long ONE agent role dispatch may run before its own process is
     # killed, so a project whose PRs are large enough to need more than the
     # stock 60/30 minutes does not have to edit installed source
@@ -410,6 +422,11 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
     "gh_rerun_attempts": 2,
     "gh_rerun_interval_s": 300,
     "gh_timeout_s": 30,
+    # `ship_plan._squash_merge_with_race_retry()`'s own readiness wait,
+    # resolved against `repo_root` rather than the ship worktree -- see
+    # `RUN_PLAN_DEFAULTS`'s own `merge_readiness_wait_s` comment for the
+    # reasoning shared by both scopes.
+    "merge_readiness_wait_s": 120,
     # The fix-role dispatch `gh-review`'s watch loop makes -- dispatched as
     # the `doc` kind, edit-shaped, so it takes the dev-side budget.
     "dev_dispatch_timeout_s": 3600,

@@ -7748,3 +7748,65 @@ rounds is an environment or plan problem, and the block reason now says the roun
 The dispatch carries the `ci` suffix in the `main` phase, which separates it from sync's own CI fix
 (`sync` + `ci`, `final-preship` phase) without adding to the suffix vocabulary
 `docs/plans/03-run-log-naming.md` pins.
+
+## 3.107 Two separate questions before a merge — what the checks say, and whether GitHub will merge
+
+`run_gh_review()`'s watch and `gh pr merge` read two DIFFERENT things, and this project used to ask
+only the first before calling the second.
+
+**What the checks say.** `run_gh_review()` classifies the checks present on the PR — its own
+vocabulary says so: a gate with no integration installed reads `missing`, and the watch passes on
+`ci=passing compliance=missing bugbot=missing`. It answers "of the checks I can SEE, do they pass".
+
+**Whether GitHub will merge.** GitHub's merge rule reasons about the checks a ruleset REQUIRES,
+whether or not their record exists yet. `gh pr view --json mergeStateStatus` is GitHub's own answer
+to that question, on the PR's current head.
+
+A required check that has not yet been CREATED is `missing` to the first question and `BLOCKED` to
+the second, and both readings are correct about their own question — nothing was broken, the phase
+simply never asked the second one. Measured on target-repo PR #1522: review, scan,
+`final_audit` and `ship_gate` all passed, the pre-merge push landed, the post-push watch passed, and
+`gh pr merge` was refused with
+
+```
+GraphQL: Repository rule violations found
+Required status check "changes" is expected.
+```
+
+That check reported SUCCESS minutes later — the push had created a commit and the merge ran before
+the required check's record for it existed. `722c93c` closed the SYMPTOM: it taught
+`is_merge_race_failure()` to recognize this exact refusal text and retry, re-entering `final_phase.
+run_final_stage()`'s round loop (or, on `ship_plan.py`'s single-shot tail,
+`_squash_merge_with_race_retry()`'s own bounded retry). That backstop stays — a merge attempted after
+ANY wait can still race, since GitHub can create a required check between the last poll and the merge
+call — but it only ever fires after `gh pr merge` has already been refused once.
+
+**`final_phase.merge_state()` / `await_merge_readiness()` ask the second question before the merge is
+attempted at all**, narrowing the window `722c93c` widened the retry for rather than replacing it.
+`merge_state()` is `gh pr view <n> --json mergeStateStatus`, returning the status string or `None`
+when `gh` cannot answer (a non-zero exit, unparsable output, an empty body, or a well-formed object
+missing the key) — an unreadable state is "cannot tell", never "ready". `await_merge_readiness()`
+polls that state, on a fixed `_MERGE_READINESS_POLL_SECONDS` (10s) interval, until it reads anything
+other than `BLOCKED` or its budget (`merge_readiness_wait_s`, default 120s) runs out, returning the
+last state observed and whether the wait ended on exhaustion.
+
+**`BLOCKED` is waited on, never treated as a failure.** GitHub uses it for both a required check that
+has not reported yet (which resolves on its own, usually within seconds) and a permanent condition
+such as an unfulfilled required review (which never will) — `mergeStateStatus` alone cannot tell the
+two apart. So the wait always ends by attempting the merge regardless of which one it was, with
+`is_merge_race_failure()` behind it as the backstop that already exists for a wait that guessed wrong.
+A budget exhaustion is reported through `console.report()` (the unit path) or folded into the returned
+reason (the ship path's single-shot tail) and the merge is attempted anyway — the wait narrows a race,
+it must never become a second gate able to block a mergeable PR.
+
+Both merge paths ask it: `run_final_stage()` calls it immediately before `squash_merge()`, on every
+path rather than only when this round pushed a commit — a required check can be pending on a head an
+EARLIER round pushed, or one `run_gh_review()`'s own fix committed. `ship_plan.
+_squash_merge_with_race_retry()` calls it too, before its first `squash_merge()` attempt, with the PR
+number threaded in from `run_ship_plan()`. The two call sites resolve `merge_readiness_wait_s` under
+different scopes for a reason: the unit path reads `run_plan.merge_readiness_wait_s`, the document
+path `ship_plan.merge_readiness_wait_s`, each re-resolved fresh at the call like every other cap. The
+ship path resolves it against `repo_root` — the operator's own checkout — never against the ship
+worktree `_squash_merge_with_race_retry()` runs its `gh` calls in; a worktree carries no
+`.reasona/reasona.yaml`, so resolving there would silently return the default whatever the operator
+configured in `repo_root`.

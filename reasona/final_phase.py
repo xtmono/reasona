@@ -82,6 +82,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -904,6 +905,75 @@ def _pr_is_merged(workdir: Path) -> bool:
     """
     code, out, _ = _run(["gh", "pr", "view", "--json", "state", "--jq", ".state"], workdir, timeout=60)
     return code == 0 and out.strip().upper() == "MERGED"
+
+
+def merge_state(workdir: Path, pr_num: int | str) -> str | None:
+    """GitHub's own `mergeStateStatus` for this PR -- the answer to "will
+    `gh pr merge` actually succeed", a different question from the one
+    `run_gh_review()`'s check rollup answers (see `await_merge_readiness()`'s
+    own docstring for why the two can disagree).
+
+    `None` whenever `gh` cannot answer: a non-zero exit, output that is not
+    parsable JSON, an empty body, or a well-formed JSON object carrying no
+    `mergeStateStatus` key. An unreadable state is "cannot tell", never
+    "ready" -- the caller treats it the same as any other non-`BLOCKED`
+    reading and lets the merge attempt itself be the real answer.
+    """
+    code, out, _ = _run(
+        ["gh", "pr", "view", str(pr_num), "--json", "mergeStateStatus"], workdir, timeout=60,
+    )
+    if code != 0:
+        return None
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return None
+    state = data.get("mergeStateStatus") if isinstance(data, dict) else None
+    return state if isinstance(state, str) and state else None
+
+
+# How often `await_merge_readiness()` re-asks GitHub while a merge reads
+# `BLOCKED` -- a fixed module constant rather than a second configurable
+# axis alongside `merge_readiness_wait_s`. What an operator tunes is how
+# long to wait, not how often to ask -- the same shape `ship_plan.
+# _MERGE_RACE_RETRY_DELAY_SECONDS` already uses for the retry this wait
+# sits in front of.
+_MERGE_READINESS_POLL_SECONDS = 10
+
+
+def await_merge_readiness(
+    workdir: Path, pr_num: int | str, *, max_wait_seconds: int, sleep_fn=time.sleep,
+) -> tuple[str | None, bool]:
+    """Poll `merge_state()` until it reads anything other than `BLOCKED`, or
+    `max_wait_seconds` runs out.
+
+    This narrows, rather than closes, the race `is_merge_race_failure()`
+    already backstops: a required check whose RECORD GitHub has not
+    created yet is invisible to `run_gh_review()`'s check rollup (which
+    reads what it can SEE) and blocking to `gh pr merge` (which reads what
+    the ruleset REQUIRES) -- `mergeStateStatus` is GitHub's own answer to
+    the second question, on the PR's current head.
+
+    **`BLOCKED` is waited on, never treated as a failure.** It covers both
+    a required check that has not reported yet (which resolves on its own)
+    and a permanent condition such as an unfulfilled required review
+    (which never will), and this function cannot tell the two apart from
+    the outside. So it waits up to its budget either way and lets the
+    merge attempt that follows -- with `is_merge_race_failure()` behind it
+    -- settle which one it was, rather than becoming a second gate that
+    could block a mergeable PR on a state it misread as permanent.
+
+    Returns the last state observed (`None` if `gh` never answered) and
+    whether the wait ended on budget exhaustion rather than the state
+    actually clearing, so the caller can report which of the two happened.
+    """
+    state = merge_state(workdir, pr_num)
+    waited = 0
+    while state == "BLOCKED" and waited < max_wait_seconds:
+        sleep_fn(_MERGE_READINESS_POLL_SECONDS)
+        waited += _MERGE_READINESS_POLL_SECONDS
+        state = merge_state(workdir, pr_num)
+    return state, state == "BLOCKED"
 
 
 # `gh pr merge`'s own text for the two race shapes worker.md names ("not
@@ -2189,6 +2259,28 @@ def run_final_stage(
                                 final_audit=audit, role_results=dispatches, ship_decision=decision)
             if _head_sha(workdir) != local_sha and outer_round < outer_rounds_cap:
                 continue  # gh-review committed a fix -- re-verify it, then merge
+
+        # Ask GitHub whether it will actually merge, immediately before
+        # `gh pr merge` is called -- on EVERY path, not only `pushed_now`:
+        # a required check can be pending on a head this run did not push
+        # (an earlier round's push, a fix `run_gh_review()` itself just
+        # committed above). See `await_merge_readiness()`'s own docstring
+        # for why `BLOCKED` is waited on rather than treated as a failure.
+        readiness_wait_s = config_file.resolve_limit(
+            config_file.RUN_PLAN, "merge_readiness_wait_s",
+            project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+        )
+        _readiness_state, readiness_exhausted = await_merge_readiness(
+            workdir, gh_pr_result.pr_num, max_wait_seconds=readiness_wait_s,
+        )
+        if readiness_exhausted:
+            # The wait narrows a race; it must never become a second gate
+            # that can block a mergeable PR -- `is_merge_race_failure()`
+            # already handles the refusal if this wait guessed wrong.
+            console.report(
+                stage_name,
+                f"merge readiness wait: still BLOCKED after {readiness_wait_s}s -- attempting the merge anyway",
+            )
 
         # BEFORE the merge: `orchestrate.py` removes a merged unit's
         # worktree immediately after this returns, and the branch's own

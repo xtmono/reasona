@@ -277,6 +277,17 @@ def test_one_commands_env_var_never_reaches_another():
     ) == config_file.MAKE_PLAN_DEFAULTS["dev_dispatch_timeout_s"]
 
 
+def test_merge_readiness_wait_s_resolves_under_both_run_plan_and_ship_plan():
+    """The unit path (`run_plan`) and the document path (`ship_plan`) each
+    need this cap tunable separately -- a single-scope addition would
+    silently skip half the config work `[key: readiness-budget]` decided,
+    a default of 120 seconds shared by both."""
+    assert config_file.RUN_PLAN_DEFAULTS["merge_readiness_wait_s"] == 120
+    assert config_file.SHIP_PLAN_DEFAULTS["merge_readiness_wait_s"] == 120
+    assert config_file.resolve_limit(config_file.RUN_PLAN, "merge_readiness_wait_s", env={}) == 120
+    assert config_file.resolve_limit(config_file.SHIP_PLAN, "merge_readiness_wait_s", env={}) == 120
+
+
 def test_one_commands_yaml_section_never_reaches_another():
     cfg = {"run_plan": {"total_fix_cycles": 40}}
     assert config_file.resolve_limit(config_file.RUN_PLAN, "total_fix_cycles", project_cfg=cfg, env={}) == 40

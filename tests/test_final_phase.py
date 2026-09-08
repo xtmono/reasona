@@ -867,11 +867,17 @@ def test_a_resumed_follow_up_does_not_resend_the_whole_pr_audit(tmp_path, rust_d
 def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
           pr=("https://gh/pr/1", "PR created"), merged=(True, "squash-merged"),
           gh_pr_passed=True, gh_pr_reason="ok", gh_review_passed=True, gh_review_reason="ok",
-          gh_pr_title=None, gh_pr_body_lines=None):
+          gh_pr_title=None, gh_pr_body_lines=None, merge_state="CLEAN"):
     monkeypatch.setattr(final_phase, "gh_available", lambda w: gh)
     monkeypatch.setattr(final_phase, "sync_main", lambda w, *, base: sync)
     monkeypatch.setattr(final_phase, "is_up_to_date", lambda w, *, base: up)
     monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: merged)
+    # The pre-merge readiness read (`gh pr view --json mergeStateStatus`)
+    # `run_final_stage()` now makes before every `squash_merge()` call --
+    # stubbed here, the way `remote_head` below already is, so a read
+    # inserted before the merge does not spawn a real `gh pr view` in
+    # every merge-path test.
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: merge_state)
     # The pre-merge push gate reads `origin`'s own sha for this branch.
     # These fixtures have no remote, so it is stubbed to "already in sync"
     # -- the gate's own behaviour has its own tests below.
@@ -1224,6 +1230,52 @@ def test_merge_true_squash_merges(tmp_path, monkeypatch):
     _stub(monkeypatch)
     r = _tail(tmp_path, merge=True)
     assert r.status == MERGED and r.squash_message.title == "feat: add subtract()"
+
+
+def test_merge_readiness_is_asked_before_the_merge_on_every_path(tmp_path, monkeypatch):
+    """`_stub()`'s own `remote_head` keeps `origin` in sync with the
+    worktree, so every `_tail(..., merge=True)` test in this file already
+    exercises the `pushed_now=False` path -- readiness still has to be
+    asked there too, since a required check can be pending on a head an
+    EARLIER round pushed."""
+    _stub(monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        final_phase, "merge_state", lambda w, n: (calls.append("merge_state"), "CLEAN")[1],
+    )
+    monkeypatch.setattr(
+        final_phase, "squash_merge", lambda w, m: (calls.append("squash_merge"), (True, "squash-merged"))[1],
+    )
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert calls == ["merge_state", "squash_merge"]
+
+
+def test_an_unreadable_readiness_state_does_not_block_the_merge(tmp_path, monkeypatch):
+    """`None` -- `gh` could not answer -- is "cannot tell", never "ready",
+    but it must not become a second gate either: the wait ends on that one
+    poll and the merge is attempted regardless."""
+    _stub(monkeypatch, merge_state=None)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+
+
+def test_a_readiness_wait_exhaustion_is_reported_but_does_not_block_the_merge(tmp_path, monkeypatch):
+    """The wait narrows a race; it must never become a second gate that can
+    block a mergeable PR -- `is_merge_race_failure()` already handles the
+    refusal if this wait guessed wrong."""
+    from reasona import console
+
+    _stub(monkeypatch)
+    monkeypatch.setattr(
+        final_phase, "await_merge_readiness",
+        lambda w, n, *, max_wait_seconds, sleep_fn=None: ("BLOCKED", True),
+    )
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert any("readiness" in msg.lower() and "BLOCKED" in msg for _, msg in reports)
 
 
 def test_squash_message_uses_the_llm_generated_pr_title_when_available(tmp_path, monkeypatch):
@@ -2797,3 +2849,105 @@ def test_the_branch_is_retired_without_gh_touching_the_local_checkout(monkeypatc
     assert merged is True
     assert not any("--delete-branch" in c for c in calls), "gh still performs its own local cleanup"
     assert ["git", "push", "origin", "--delete", "issue/12-a-unit"] in calls
+
+
+# --- merge readiness ---------------------------------------------------------
+
+def test_merge_state_reads_mergeStateStatus(monkeypatch):
+    def _run(cmd, workdir, timeout=None, **_):
+        assert cmd == ["gh", "pr", "view", "7", "--json", "mergeStateStatus"]
+        return 0, '{"mergeStateStatus": "BLOCKED"}', ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    assert final_phase.merge_state(Path("/x"), 7) == "BLOCKED"
+
+
+def test_merge_state_is_none_on_a_nonzero_exit(monkeypatch):
+    monkeypatch.setattr(final_phase, "_run", lambda *a, **k: (1, "", "gh: not authenticated"))
+    assert final_phase.merge_state(Path("/x"), 7) is None
+
+
+def test_merge_state_is_none_on_malformed_json(monkeypatch):
+    monkeypatch.setattr(final_phase, "_run", lambda *a, **k: (0, "{not json", ""))
+    assert final_phase.merge_state(Path("/x"), 7) is None
+
+
+def test_merge_state_is_none_on_an_empty_body(monkeypatch):
+    monkeypatch.setattr(final_phase, "_run", lambda *a, **k: (0, "", ""))
+    assert final_phase.merge_state(Path("/x"), 7) is None
+
+
+def test_merge_state_is_none_when_the_key_is_missing(monkeypatch):
+    """A well-formed JSON object that simply carries no `mergeStateStatus`
+    key -- the one shape "returns `None`" satisfies by accident if the
+    implementation only handles the happy path."""
+    monkeypatch.setattr(final_phase, "_run", lambda *a, **k: (0, "{}", ""))
+    assert final_phase.merge_state(Path("/x"), 7) is None
+
+
+def test_await_merge_readiness_polls_until_blocked_clears(monkeypatch):
+    """Positive: a state that reads `BLOCKED` twice and then `CLEAN`
+    returns after three polls with `CLEAN` and no budget exhaustion."""
+    states = iter(["BLOCKED", "BLOCKED", "CLEAN"])
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: next(states))
+    sleeps: list[float] = []
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=sleeps.append,
+    )
+    assert (state, exhausted) == ("CLEAN", False)
+    assert sleeps == [final_phase._MERGE_READINESS_POLL_SECONDS] * 2
+
+
+def test_await_merge_readiness_polls_once_when_already_clear(monkeypatch):
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "CLEAN")
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=lambda s: pytest.fail("must not sleep"),
+    )
+    assert (state, exhausted) == ("CLEAN", False)
+
+
+def test_await_merge_readiness_exhausts_its_budget_while_still_blocked(monkeypatch):
+    """Negative, failing today: a state that stays `BLOCKED` for the whole
+    budget still ends the wait (the caller's `squash_merge()` is reached
+    regardless -- see the `run_final_stage()`-level tests above) and
+    reports the exhaustion to its caller rather than looping forever."""
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "BLOCKED")
+    sleeps: list[float] = []
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=25, sleep_fn=sleeps.append,
+    )
+    assert (state, exhausted) == ("BLOCKED", True)
+    assert sleeps == [final_phase._MERGE_READINESS_POLL_SECONDS] * 3
+
+
+def test_await_merge_readiness_does_not_wait_on_a_dirty_state(monkeypatch):
+    """Negative: `DIRTY` ends the wait immediately rather than being waited
+    on, since it is not the pending case -- only `BLOCKED` is."""
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "DIRTY")
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=lambda s: pytest.fail("must not sleep"),
+    )
+    assert (state, exhausted) == ("DIRTY", False)
+
+
+def test_await_merge_readiness_does_not_wait_on_unknown(monkeypatch):
+    """Negative: `UNKNOWN` -- GitHub's answer while it is still recomputing
+    mergeability -- is the state closest to the race this function
+    narrows, and is deliberately not waited on: `is_merge_race_failure()`
+    backstops a merge attempted while GitHub is still resolving it."""
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "UNKNOWN")
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=lambda s: pytest.fail("must not sleep"),
+    )
+    assert (state, exhausted) == ("UNKNOWN", False)
+
+
+def test_await_merge_readiness_does_not_loop_on_an_unreadable_state(monkeypatch):
+    """`None` ends the wait on that poll instead of looping -- an
+    unreadable answer cannot resolve to anything else on retry within
+    this function's own knowledge."""
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: None)
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=lambda s: pytest.fail("must not sleep"),
+    )
+    assert (state, exhausted) == (None, False)

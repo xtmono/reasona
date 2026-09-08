@@ -3040,3 +3040,82 @@ def test_dispatch_attempt_budget_comes_from_reasona_yaml(tmp_path, monkeypatch):
     )
 
     assert len(calls) == 5
+
+
+# --- the operator's checkout is left aligned with the base, like run/ship --
+
+def _behind_origin_repo(tmp_path):
+    """A repo whose `origin/main` carries a commit the local checkout lacks."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    clone = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", str(_origin_of(repo)), str(clone)], check=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(clone), check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=str(clone), check=True)
+    (clone / "moved-on.txt").write_text("landed while the plan was being written\n")
+    subprocess.run(["git", "add", "-A"], cwd=str(clone), check=True)
+    subprocess.run(["git", "commit", "-qm", "someone else's merge"], cwd=str(clone), check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(clone), check=True)
+    return repo, plan
+
+
+def _origin_of(repo):
+    return subprocess.run(
+        ["git", "remote", "get-url", "origin"], cwd=str(repo),
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def _head_sha(repo, ref="HEAD"):
+    return subprocess.run(
+        ["git", "rev-parse", ref], cwd=str(repo), capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_a_converged_run_carries_the_operator_checkout_up_to_the_base(tmp_path):
+    """The document is authored and reviewed against `origin/main`
+    (`RUN_WORKTREE_BASE`), and then delivered into a checkout that may be
+    behind it -- so the operator reads a plan written against code their
+    working tree does not have. `run-plan` and `ship-plan` both close that
+    gap after they merge; this is the same close for the command that
+    delivers by copying instead of merging."""
+    repo, plan = _behind_origin_repo(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    # The revision the run produced. Without it the copy-back writes
+    # identical bytes, git reports a clean tree either way, and the
+    # fast-forward would succeed from either side of the copy -- so the
+    # ORDER this function exists to fix would go unexercised.
+    revised = VALID_PLAN + "\n<!-- revised by the run -->\n"
+    paths.plan_file.write_text(revised, encoding="utf-8")
+    behind = _head_sha(repo)
+
+    warnings = orchestrate._finish_converged(paths)
+
+    assert _head_sha(repo) != behind
+    assert (repo / "moved-on.txt").is_file()
+    assert plan.read_text() == revised  # delivered
+    assert warnings == []
+
+
+def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_path):
+    """The negative case, and the one that decides the ORDER: a dirty
+    checkout refuses the fast-forward, and the copy-back must still
+    happen -- the finished document is the deliverable, the base sync is a
+    convenience. Reported as a warning so the operator knows which tree
+    they are reading it against."""
+    repo, plan = _behind_origin_repo(tmp_path)
+    (repo / "README.md").write_text("the operator is mid-edit\n")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    revised = VALID_PLAN + "\n<!-- revised by the run -->\n"
+    paths.plan_file.write_text(revised, encoding="utf-8")
+    behind = _head_sha(repo)
+
+    warnings = orchestrate._finish_converged(paths)
+
+    assert _head_sha(repo) == behind  # refused, nothing overwritten
+    assert (repo / "README.md").read_text() == "the operator is mid-edit\n"
+    # The CONTENT, not merely the file: the operator's own copy already
+    # existed, so `is_file()` alone would pass with the delivery skipped.
+    assert plan.read_text() == revised
+    assert len(warnings) == 1 and "uncommitted" in warnings[0]

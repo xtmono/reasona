@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, cycles_log, run_artifacts, session_store, worktree
+from reasona import config_file, console, cycles_log, final_phase, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -1450,7 +1450,7 @@ def _kept_worktree_path(paths: RunPaths) -> Path | None:
     return paths.worktree if _has_run_worktree(paths) else None
 
 
-def _finish_converged(paths: RunPaths) -> None:
+def _finish_converged(paths: RunPaths) -> list[str]:
     """`plan-delivery` (decided (i)): copy the finished document back over
     `paths.operator_plan_file` and remove the run worktree -- the
     observable result is then what it is today, and `reasona pr-plan`
@@ -1480,7 +1480,28 @@ def _finish_converged(paths: RunPaths) -> None:
     raises `AbortRun` rather than propagating out of `run()` uncaught --
     the same disposition `setup()`'s own worktree-creation failure gets."""
     if not _has_run_worktree(paths):
-        return
+        return []
+
+    # BEFORE the copy, and that order is the whole reason this call sits
+    # here rather than after it: `fast_forward_base()` refuses a checked-out
+    # base with a dirty tree, and the copy below is what makes it dirty.
+    #
+    # The document was authored and reviewed against `origin/<base>`
+    # (`RUN_WORKTREE_BASE`), and is about to be delivered into a checkout
+    # that may be behind it -- leaving the operator reading a plan written
+    # against code their working tree does not have. `run-plan` and
+    # `ship-plan` close that gap after they merge; this is the same close
+    # for the command that delivers by copying instead. Best-effort, and
+    # never a reason to withhold the deliverable: a refusal is reported so
+    # the operator knows which tree they are reading the plan against.
+    warnings: list[str] = []
+    synced, sync_detail = final_phase.fast_forward_base(paths.repo_root)
+    if not synced:
+        warnings.append(
+            f"the finished plan is written against origin/main, and this checkout was not "
+            f"advanced to it: {sync_detail}"
+        )
+
     try:
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
@@ -1492,6 +1513,7 @@ def _finish_converged(paths: RunPaths) -> None:
             f"(the finished document is still safe in the run worktree at {paths.worktree}): {exc}"
         ) from exc
     paths.plan_file = paths.operator_plan_file
+    return warnings
 
 
 def run(
@@ -1691,7 +1713,7 @@ def run(
                     )
                     if fr.verdict == "PASS":
                         state_mod.save(st, paths.state_path)
-                        _finish_converged(paths)
+                        run_warnings.extend(_finish_converged(paths))
                         console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
                         return RunResult(
                             outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings,

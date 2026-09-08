@@ -691,3 +691,52 @@ def test_an_explicit_convergence_window_argument_still_wins_over_limits():
     # window=5 explicit beats limits' 3 -- only 3 cycles have run, so no
     # 5-cycle non-convergence exit can fire yet.
     assert d.action != "fail" or "not converging" not in d.reason
+
+
+def test_a_block_names_the_round_and_the_verdict_that_produced_it():
+    """A peer session read the discard block, saw only the discard, and
+    reported a defect that did not exist: it was looking at round 1's
+    `cycle 3` (which passed) while the block came from round 2's `cycle 3`
+    (which still required a fix). Two rounds each own a `c1`/`c2`/`c3`, so
+    the cycle number alone does not identify the cycle, and a message that
+    names only the discard reads as if the discard were the whole reason.
+    The block must carry both halves of its own argument: findings are
+    still open AND the fix that would have closed them never reached the
+    surface."""
+    d = evaluate(
+        _result_with([_mf(), _mf(path="b.py")]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+        round_num=2, cycle=3,
+    )
+    assert d.action == "fail"
+    assert "round 2 cycle 3" in d.reason
+    assert "2 fix(es)" in d.reason
+    assert "gate=FIX_REQUIRED" in d.reason
+
+
+def test_the_plain_no_op_block_names_them_too():
+    """The no-op branch sits one line above the discard branch and shares
+    its blind spot -- fixing only the branch that was read once leaves the
+    other to produce the same misreading."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, round_num=2, cycle=3,
+    )
+    assert d.action == "fail"
+    assert "round 2 cycle 3" in d.reason
+    assert "1 fix(es)" in d.reason
+    assert "gate=FIX_REQUIRED" in d.reason
+
+
+def test_a_block_without_a_round_names_no_round():
+    """Negative case: `review`/`scan` have no round axis and pass neither
+    value. The prefix must degrade to nothing rather than inventing a
+    `round 1` those stages never had."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+    )
+    assert d.action == "fail"
+    assert "round" not in d.reason
+    assert "gate=FIX_REQUIRED" in d.reason

@@ -553,6 +553,38 @@ class GateDecision:
     evidence: dict | None = None
 
 
+def _block_prefix(gate: str, must_fix_count: int, round_num: int | None, cycle: int | None) -> str:
+    """Where a block fired, and what the cycle itself still holds -- the
+    two facts a block message needs to be read correctly on its own.
+
+    A peer session read the discard message, saw only the discard, and
+    reported a defect that did not exist. It was looking at round 1's
+    `cycle 3` (which passed) while the block came from round 2's `cycle 3`
+    (which still required a fix): the final phase runs several rounds and
+    each owns its own `c1`/`c2`/`c3`, so a cycle number identifies a cycle
+    only once a round is named. `cycles.jsonl` does not carry the round
+    either, so the message is the only place it can appear.
+
+    The verdict half matters for the same reason. A block is the AND of
+    two conditions -- findings are still open, and the fix that would have
+    closed them never reached the surface -- and a message stating only
+    the second reads as though the discard alone stopped the run.
+
+    `review`/`scan` have no round axis and pass neither value, so the
+    location clause degrades to nothing rather than inventing a `round 1`
+    those stages never had.
+    """
+    where = ""
+    if round_num is not None:
+        where = f" at round {round_num}"
+        if cycle is not None:
+            where += f" cycle {cycle}"
+    elif cycle is not None:
+        where = f" at cycle {cycle}"
+
+    return f"blocked{where}: this verdict still requires {must_fix_count} fix(es) (gate={gate})"
+
+
 def evaluate(
     result: ReviewResult,
     budget: FixBudget,
@@ -568,6 +600,8 @@ def evaluate(
     limits: dict | None = None,
     unchanged_since_last_fix: bool = False,
     last_fix_discarded: str | None = None,
+    round_num: int | None = None,
+    cycle: int | None = None,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -683,10 +717,15 @@ def evaluate(
         # no-op, the second means there is work to read. 54-2 pr-1 was the
         # second, reported as the first, and the commit was found only by
         # hand.
+        # Both branches below name WHERE they fired and WHAT this cycle
+        # still holds against the code, not just what the last fix did --
+        # see `_block_prefix()` for the misreading that omitting either
+        # one produced.
+        prefix = _block_prefix(gate, len(result.must_fix), round_num, cycle)
         if last_fix_discarded:
             return GateDecision(
                 "fail",
-                "the previous fix cycle committed a fix and the CI gate "
+                f"{prefix}, and the previous fix cycle committed a fix and the CI gate "
                 f"discarded it ({last_fix_discarded[:12]}, kept at "
                 f"{ci_gate.DISCARDED_REF_PREFIX}/{last_fix_discarded}) -- "
                 "the surface this verdict re-checks never saw it, so "
@@ -694,7 +733,7 @@ def evaluate(
             )
         return GateDecision(
             "fail",
-            "the previous fix cycle produced no observable change on the "
+            f"{prefix}, and the previous fix cycle produced no observable change on the "
             "surface this verdict re-checks (no new commit reached the "
             "remote) -- dispatching another fix would repeat the same "
             "no-op",

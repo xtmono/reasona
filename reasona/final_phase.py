@@ -1287,6 +1287,7 @@ def run_final_audit(
             limits=dev_limits,
             unchanged_since_last_fix=not last_fix_landed,
             last_fix_discarded=last_fix_discarded,
+            round_num=round_num, cycle=cycle,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,

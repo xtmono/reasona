@@ -1304,14 +1304,26 @@ def _run_units_concurrently(
     resolve_models_fn=None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
-    once via `_process_unit()`, tracked by a round-robin pool of `job`
-    plain slot ids (0..job-1) as units finish -- until PR 9
-    (docs/plans/01-native-agent-provider.md) each slot was a distinct TCP
-    port, needed so two concurrently running dispatches never collided on
-    the same the former framework task server; nothing dispatched through
-    `reasona.agent.dispatch` listens on a port at all, so the pool is
-    now pure concurrency bookkeeping, not addressable by anything a unit's
-    own dispatch touches. A unit is submitted the moment its dependencies
+    once via `_process_unit()`, where `job` is re-read from `reasona.yaml`
+    at the top of every round so an operator can retune a run already in
+    flight. The cap is COMPARED against the in-flight count rather than
+    consumed from a pool of tokens, which is what lets a lowered value take
+    effect on the very next dispatch with no bookkeeping for capacity
+    already handed out.
+
+    The pool that backs it is sized to the plan, not to `job`: a
+    `ThreadPoolExecutor`'s `max_workers` is fixed at construction, so a
+    pool sized to the starting `job` would silently cap what a raised `job`
+    could reach. No unit ever runs twice, so the unit count is the true
+    ceiling and threads above the live cap simply sit idle.
+
+    (Until PR 9, docs/plans/01-native-agent-provider.md, capacity was a
+    pool of slot ids where each slot was a distinct TCP port, needed so two
+    concurrent dispatches never collided on the same the former framework task server.
+    Nothing dispatched through `reasona.agent.dispatch` listens on a port
+    at all, which is what left the slots as bare counting.)
+
+    A unit is submitted the moment its dependencies
     are known (shipped or outside this run's `known` set) -- not in a
     synchronized round, so a fast 2-cycle unit and a slow 6-cycle one never
     block each other.
@@ -1340,16 +1352,15 @@ def _run_units_concurrently(
     to decide what is ready next), guarded by `_lock`.
     """
     import threading
-    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
     lock = threading.Lock()
     by_index: dict[str, UnitOutcome] = {}
     index_of = {u.index: i for i, u in enumerate(units)}
     units_by_index = {u.index: u for u in units}
     outcomes: list[UnitOutcome | None] = [None] * len(units)
-    free_slots: list[int] = list(range(job))
     pending: list[UnitPlan] = list(units)
-    in_flight: dict[str, tuple] = {}  # unit index -> (Future, slot)
+    in_flight: dict[str, Future] = {}  # unit index -> its running Future
 
     def _settle(up: UnitPlan, outcome: UnitOutcome) -> None:
         with lock:
@@ -1447,8 +1458,26 @@ def _run_units_concurrently(
                 return True
         return False
 
-    with ThreadPoolExecutor(max_workers=job) as executor:
+    # Sized to the plan, not to `job`: a pool's `max_workers` is fixed at
+    # construction, so sizing it to the starting `job` would cap what a
+    # raised `job` can actually reach. No unit ever runs twice, so the unit
+    # count is the true ceiling, and threads over the live cap sit idle.
+    with ThreadPoolExecutor(max_workers=max(1, len(units))) as executor:
         while pending or in_flight:
+            # `job` re-resolved every round, the same way `gh_review.py`
+            # re-resolves `gh_unresolved` at every poll and for the same
+            # reason: it is the one option whose right value is not knowable
+            # until units are actually in flight, and reading it once left
+            # killing the run as the only way to change it. The `--job` flag
+            # still wins, through `config_file`'s own option pin. A cap this
+            # loop COMPARES against the in-flight count, rather than consumes
+            # from a pool of slot tokens, is what makes a lowered value take
+            # effect immediately with no bookkeeping for slots already out.
+            job = config_file.resolve_option(
+                config_file.RUN_PLAN, "job",
+                project_cfg=config_file.load_project(workdir),
+                global_cfg=config_file.load_global(),
+            )
             still: list[UnitPlan] = []
             for up in pending:
                 if _deps_resolved(up) and _resolve_immediately(up):
@@ -1468,8 +1497,7 @@ def _run_units_concurrently(
                 source_conflict = any(
                     _shares_source_files(up, units_by_index[idx]) for idx in in_flight
                 )
-                if free_slots and _deps_resolved(up) and not source_conflict:
-                    unit_slot = free_slots.pop()
+                if len(in_flight) < job and _deps_resolved(up) and not source_conflict:
                     fut = executor.submit(
                         _process_unit, up=up, workdir=workdir, plan_name=plan_name,
                         plan_text=plan_text, resolved=resolved, log_base=log_base,
@@ -1482,7 +1510,7 @@ def _run_units_concurrently(
                         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn,
                         plan_path=plan_path, resolve_models_fn=resolve_models_fn,
                     )
-                    in_flight[up.index] = (fut, unit_slot)
+                    in_flight[up.index] = fut
                 else:
                     still.append(up)
             pending = still
@@ -1500,12 +1528,11 @@ def _run_units_concurrently(
                     )
                 break
 
-            futures = {fut: idx for idx, (fut, _p) in in_flight.items()}
+            futures = {fut: idx for idx, fut in in_flight.items()}
             done, _ = wait(list(futures), return_when=FIRST_COMPLETED)
             for fut in done:
                 idx = futures[fut]
-                _fut, unit_slot = in_flight.pop(idx)
-                free_slots.append(unit_slot)
+                in_flight.pop(idx)
                 up = next(u for u in units if u.index == idx)
                 try:
                     outcome = fut.result()

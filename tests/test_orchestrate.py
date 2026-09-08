@@ -2632,3 +2632,116 @@ def test_the_cycle0_fix_dispatch_is_told_what_failed(tmp_path):
     _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_spy)
 
     assert prompts and "assertion-failed-here" in prompts[0]
+
+
+# A fan of three independent units behind one root, so the number that run
+# together is exactly the live `job` cap and nothing else.
+FAN_PLAN = """\
+---
+plan: fan
+pr_units:
+  - index: 1
+    title: "root"
+    files: [crates/core/src/lib.rs]
+  - index: 2
+    title: "leaf a"
+    depends_on: [1]
+    files: [crates/a/src/x.rs]
+  - index: 3
+    title: "leaf b"
+    depends_on: [1]
+    files: [crates/b/src/x.rs]
+  - index: 4
+    title: "leaf c"
+    depends_on: [1]
+    files: [crates/c/src/x.rs]
+---
+
+## PR 1: root
+
+- [ ] define it
+
+## PR 2: leaf a
+
+- [ ] use it
+
+## PR 3: leaf b
+
+- [ ] use it
+
+## PR 4: leaf c
+
+- [ ] use it
+"""
+
+
+def _live_job(monkeypatch, cell):
+    """`config_file.resolve_option` with `job` answered from `cell` -- the
+    operator's `reasona.yaml` edit, without a file to write."""
+    from reasona import config_file
+
+    real = config_file.resolve_option
+
+    def _resolve(scope, name, **kw):
+        return cell["value"] if name == "job" else real(scope, name, **kw)
+
+    monkeypatch.setattr(config_file, "resolve_option", _resolve)
+
+
+def test_raising_job_mid_run_widens_concurrency(tmp_path, monkeypatch):
+    """`job` is the one option an operator wants to change while watching a
+    run: too low wastes wall clock, too high floods the machine, and
+    neither is knowable until units are actually in flight. Read once at
+    startup, the only way to act on it was to kill the run.
+
+    Started at 2 and raised to 3 while the root unit is still running. All
+    three leaves must then reach a barrier together, which a cap that never
+    moved cannot do -- and neither can a thread pool sized to the starting
+    `job`, which is why the pool is sized to the plan instead."""
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5)
+    cell = {"value": 2}
+    _live_job(monkeypatch, cell)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] == "pr-1":
+            cell["value"] = 3  # the operator edits reasona.yaml here
+        if kw["stage_name"] in ("pr-2", "pr-3", "pr-4"):
+            barrier.wait()
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=2)
+    assert result.passed
+
+
+def test_lowering_job_mid_run_narrows_concurrency(tmp_path, monkeypatch):
+    """The other direction, and the reason the cap is COMPARED against the
+    in-flight count rather than consumed from a pool of slot tokens: a
+    lowered cap takes effect on units not yet dispatched, with no
+    bookkeeping for slots already handed out."""
+    import threading
+
+    barrier = threading.Barrier(3, timeout=0.3)
+    broke = []
+    cell = {"value": 3}
+    _live_job(monkeypatch, cell)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] == "pr-1":
+            cell["value"] = 2
+        if kw["stage_name"] in ("pr-2", "pr-3", "pr-4"):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                broke.append(kw["stage_name"])
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=3)
+    assert broke  # the cap dropped before the leaves were dispatched

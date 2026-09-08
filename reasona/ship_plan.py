@@ -221,16 +221,21 @@ class ShipPlanResult:
 # --- git plumbing ------------------------------------------------------------
 
 class GitStatusError(RuntimeError):
-    """Raised only by `_status_porcelain()`/`_diff_against_base()` on a
-    failed `git status`/`git diff` -- a `RuntimeError` subclass so every
-    existing bare `except RuntimeError:` in this module still catches it,
-    but distinguishable from a RuntimeError of some other origin. The two
-    `except RuntimeError` blocks around `gh_review.run_gh_review()` in
-    `run_ship_plan()` use `isinstance` against this type to report "could
-    not read git status" only when that is actually what happened, instead
-    of relabelling a RuntimeError from anywhere else inside that call --
-    while still catching broadly, matching this module's own "always
-    return a ShipPlanResult, never raise" contract."""
+    """Raised by `_status_porcelain()`/`_diff_against_base()` on a failed
+    `git status`/`git diff`, by `_is_tracked()` on a failed `git ls-tree`,
+    and by `_working_tree_changed()` on a failed `git ls-tree` or `git
+    hash-object` -- four fail-closed git reads sharing one type, a
+    `RuntimeError` subclass so every existing bare `except RuntimeError:`
+    in this module still catches it, but distinguishable from a
+    RuntimeError of some other origin. The two `except RuntimeError` blocks
+    around `gh_review.run_gh_review()` in `run_ship_plan()` use `isinstance`
+    against this type to report "could not read git status" only when that
+    is actually what happened, instead of relabelling a RuntimeError from
+    anywhere else inside that call -- while still catching broadly,
+    matching this module's own "always return a ShipPlanResult, never
+    raise" contract. `_is_tracked()`'s and `_working_tree_changed()`'s own
+    raises never reach that call: both run during preflight, before
+    `gh_review.run_gh_review()` is ever called."""
 
 
 #: `gh_review_watch.take_snapshot()`'s own wording for a PR that is no
@@ -274,9 +279,24 @@ def _branch_exists_locally(workdir: Path, branch: str) -> bool:
     return code == 0
 
 
-def _is_tracked(workdir: Path, rel_path: str) -> bool:
-    code, _, _ = _shell.run(["git", "ls-files", "--error-unmatch", rel_path], workdir, timeout=30)
-    return code == 0
+def _is_tracked(workdir: Path, rel_path: str, ref: str = "HEAD") -> bool:
+    """Whether `rel_path` is a file in `ref`'s own tree -- `git ls-tree`,
+    never `git ls-files`: the latter reads the INDEX of whatever is
+    currently checked out, so it can only ever answer for `HEAD`. `ref` is
+    a parameter because the caller used to guarantee `ref == HEAD` by
+    standing on that branch, and is about to stop. A nonzero exit is a
+    real failure (a bad ref, a broken repository), never "not tracked" --
+    raises rather than folding the two into the same `False`.
+
+    Reading the ref's tree instead of the index does shift one
+    classification: a plan document `git add`ed but not committed was
+    tracked under the old `git ls-files --error-unmatch` check and is
+    untracked under this one, which changes `DocState.NEW` vs.
+    `DocState.UPDATE` for that one case."""
+    code, out, err = _shell.run(["git", "ls-tree", "--name-only", ref, "--", rel_path], workdir, timeout=30)
+    if code != 0:
+        raise GitStatusError(f"git ls-tree {ref} -- {rel_path} failed: {(err or out).strip()[:200]}")
+    return bool(out.strip())
 
 
 def _status_porcelain(workdir: Path) -> list[str]:
@@ -362,11 +382,66 @@ def _diff_against_base(workdir: Path, base: str) -> list[str]:
     return [line for line in out.splitlines() if line.strip()]
 
 
-def _commits_touching(workdir: Path, base: str, rel_path: str) -> list[str]:
+def _commits_touching(workdir: Path, base: str, rel_path: str, ref: str = "HEAD") -> list[str]:
+    """Every commit in `base..ref` that touches `rel_path`. `ref` is a
+    parameter for the same reason `_is_tracked()`'s is: the caller used to
+    guarantee it by standing on the branch this walks from, and is about to
+    stop. A `ref` that does not exist makes the underlying `git log` fail,
+    which reports nothing on stdout -- read here as an empty commit list,
+    not a reason to raise, matching what a real ref with no qualifying
+    commit already reports."""
     _, out, _ = _shell.run(
-        ["git", "log", "--format=%H", f"{base}..HEAD", "--", rel_path], workdir, timeout=60,
+        ["git", "log", "--format=%H", f"{base}..{ref}", "--", rel_path], workdir, timeout=60,
     )
     return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _working_tree_changed(workdir: Path, rel_path: str, ref: str = "HEAD") -> bool:
+    """Whether the operator's on-disk copy of `rel_path` differs from
+    `ref`'s own content for it -- [key: resume-state-basis], decided (i):
+    the ship branch is where a previous run left the document, so a resume
+    judges "changed since" against THAT ref, not against `git status
+    --porcelain` for whatever the caller happens to have checked out (what
+    this replaces). `ref` is a parameter for the same reason
+    `_is_tracked()`'s and `_commits_touching()`'s are: the caller used to
+    guarantee it by standing on the branch, and is about to stop.
+
+    `ref` lacking the path at all is the ordinary "not shipped there yet"
+    case `_is_tracked()` already names, not a failure -- reported as a
+    difference (`True`) rather than raised. A `git hash-object` failure on
+    a file that IS on disk is a real failure, and keeps this module's "a
+    failed git read is never `False`" rule: it raises rather than silently
+    reporting a clean tree. The presence probe keeps that same rule by
+    reading `git ls-tree` (exit code distinguishes "not in that tree" from
+    a genuine failure) rather than `git rev-parse --verify --quiet
+    {ref}:{rel_path}` (whose nonzero exit means both), and raises on the
+    probe's nonzero exit rather than folding it into "absent". `rev-parse`
+    itself has its exit code discarded, so a failure there after `ls-tree`
+    reported the path present leaves `ref_hash` empty and this returns
+    `True` -- a failed read is still never read as `False`, but that one
+    particular failure is absorbed into "changed" rather than raised.
+    """
+    full = Path(workdir) / rel_path
+    disk_present = full.is_file()
+    ls_code, ls_out, ls_err = _shell.run(
+        ["git", "ls-tree", "--name-only", ref, "--", rel_path], workdir, timeout=30,
+    )
+    if ls_code != 0:
+        raise GitStatusError(f"git ls-tree {ref} -- {rel_path} failed: {(ls_err or ls_out).strip()[:200]}")
+    ref_present = bool(ls_out.strip())
+    ref_hash = ""
+    if ref_present:
+        _, ref_hash, _ = _shell.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{ref}:{rel_path}"], workdir, timeout=30,
+        )
+    if disk_present != ref_present:
+        return True
+    if not disk_present:
+        return False
+    code, disk_hash, err = _shell.run(["git", "hash-object", rel_path], workdir, timeout=30)
+    if code != 0:
+        raise GitStatusError(f"git hash-object {rel_path} failed: {(err or disk_hash).strip()[:200]}")
+    return disk_hash.strip() != ref_hash.strip()
 
 
 def _committed_file_names(workdir: Path) -> list[str]:
@@ -941,28 +1016,29 @@ def run_ship_plan(
             console.report(STAGE_NAME, f"recorded ship branch {ship_branch_from_ledger!r} no longer exists -- starting fresh")
             ship_branch_from_ledger = None
 
+    # The ref every state read below is taken against -- [key: resume-state-basis].
+    # The recorded ship branch when the ledger names one and it still exists
+    # locally (verified just above, which is also what checked the worktree
+    # out onto it), `HEAD` otherwise. `HEAD` and this branch name the same
+    # commit right now because of that checkout, but the three reads below
+    # take it as an explicit ref rather than relying on that coincidence.
+    ref = ship_branch_from_ledger or "HEAD"
+
     # --- preflight ------------------------------------------------------------
     ship_set_path = plan_doc._ship_set_path(plan_file, workdir)
-    tracked = _is_tracked(workdir, ship_set_path)
-    # Scoped to `ship_set_path` alone, so `_status_porcelain()` (whole-tree,
-    # `-uall`) does not apply here -- but the module's own "a failed git
-    # status is never read as nothing changed" invariant still does. A
-    # discarded exit code would let a nonzero exit's empty `out` read as
-    # `working_tree_changed = False`, silently steering `plan_doc.preflight()`
-    # onto the "clean" branch instead of failing the run.
-    status_code, status_out, status_err = _shell.run(
-        ["git", "status", "--porcelain", "--", ship_set_path], workdir, timeout=30,
-    )
-    if status_code != 0:
-        return _terminal(_fail(
-            f"could not read git status for {ship_set_path!r}: {(status_err or status_out).strip()[:200]}"
-        ))
-    working_tree_changed = bool(status_out.strip())
+    try:
+        tracked = _is_tracked(workdir, ship_set_path, ref)
+    except RuntimeError as exc:
+        return _terminal(_fail(f"could not read git tree state for {ship_set_path!r}: {exc}"))
+    try:
+        working_tree_changed = _working_tree_changed(workdir, ship_set_path, ref)
+    except RuntimeError as exc:
+        return _terminal(_fail(f"could not read working tree state for {ship_set_path!r}: {exc}"))
     try:
         diff_against_base = _diff_against_base(workdir, base)
     except RuntimeError as exc:
         return _terminal(_fail(f"could not read git diff against {base!r}: {exc}"))
-    commits_ahead = _commits_touching(workdir, base, ship_set_path)
+    commits_ahead = _commits_touching(workdir, base, ship_set_path, ref)
     branch_now = _current_branch(workdir)
 
     result = plan_doc.preflight(

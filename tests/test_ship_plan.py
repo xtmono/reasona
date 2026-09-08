@@ -24,6 +24,12 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
 
 
+def _rev(repo: Path, ref: str) -> str:
+    return subprocess.run(
+        ["git", "rev-parse", ref], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
 @pytest.fixture
 def repo(tmp_path) -> Path:
     origin = tmp_path / "origin.git"
@@ -1023,6 +1029,29 @@ def test_a_preflight_that_passes_without_a_state_is_refused_not_dereferenced(rep
 
     assert result.passed is False
     assert "preflight passed without a document state" in result.reason
+    assert calls == []
+
+
+def test_a_failed_git_tree_read_during_preflight_fails_without_raising(repo, monkeypatch):
+    """`_is_tracked()` raising `GitStatusError` during preflight must land
+    as a failed `ShipPlanResult`, not propagate -- this module's own
+    "always return a `ShipPlanResult`, never raise" contract covers the
+    new preflight containment branches the same way it already covers
+    `_diff_against_base()`'s and `_baseline_fingerprints()`'s."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    def _raising_is_tracked(*args, **kwargs):
+        raise ship_plan.GitStatusError("git ls-tree HEAD -- doc.md failed: simulated")
+
+    monkeypatch.setattr(ship_plan, "_is_tracked", _raising_is_tracked)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not read git tree state for" in result.reason
     assert calls == []
 
 
@@ -2256,3 +2285,175 @@ def test_without_restart_the_recorded_branch_is_still_honoured(repo, monkeypatch
     # Resumed onto the recorded branch, then renamed off the legacy name
     # (0.1.54) because no PR was open on it.
     assert result.branch == _shipped_branch(state="update")
+
+
+# --- ref-parameterised state reads (docs/plans/04-ship-plan-worktree.md PR 1) --
+#
+# Every test below builds a repository whose `HEAD` is on one branch and
+# whose named `ref` is another, so each read is exercised against a ref
+# that is NOT checked out -- the one case a read that still consulted
+# `git status`/`git ls-files` against the checkout cannot tell apart from
+# a genuinely ref-relative one (see the plan's own "Design / cross-PR
+# notes" for PR 1).
+#
+# The plan's remaining negative -- "a document with no commit past `base`
+# still reports `author`, so the widened signature does not turn every
+# fresh run into a resume" -- has no test of its own here: it is where the
+# EXISTING fresh-run driver tests already stand, e.g.
+# `test_no_merge_stops_before_squash_merge()` and
+# `test_failed_merge_leaves_the_ledger_markers_in_place()`, both of which
+# assert `_shipped_branch()`'s default `state="author"` and pass unchanged
+# through `ref`'s new `"HEAD"` default.
+
+
+def _doc_on_two_branches(
+    repo: Path, rel_path: str = "doc.md", *, main_content: str = "main body\n",
+    other_content: str = "other body\n", other_branch: str = "other",
+) -> str:
+    """`rel_path` tracked on both `main` (`HEAD`, left checked out) and
+    `other_branch`, each with its own committed content. Returns `rel_path`
+    for convenience at each call site."""
+    (repo / rel_path).write_text(main_content, encoding="utf-8")
+    _git(repo, "add", rel_path)
+    _git(repo, "commit", "-m", "add doc on main")
+    _git(repo, "checkout", "-b", other_branch)
+    (repo / rel_path).write_text(other_content, encoding="utf-8")
+    _git(repo, "add", rel_path)
+    _git(repo, "commit", "-m", "update doc on other")
+    _git(repo, "checkout", "main")
+    return rel_path
+
+
+def test_commits_touching_the_named_ref_matches_what_checking_it_out_would_report(repo):
+    """Positive: a commit that only exists on a branch other than the one
+    checked out is found by naming that branch as `ref` -- the exact
+    commit list `_commits_touching()` would report if that branch were
+    checked out instead."""
+    (repo / "doc.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "doc.md")
+    _git(repo, "commit", "-m", "add doc")
+    base = _rev(repo, "HEAD")
+    _git(repo, "checkout", "-b", "other")
+    (repo / "doc.md").write_text("v2\n", encoding="utf-8")
+    _git(repo, "add", "doc.md")
+    _git(repo, "commit", "-m", "update doc on other")
+
+    checked_out = ship_plan._commits_touching(repo, base, "doc.md")  # HEAD is "other" here
+    _git(repo, "checkout", "main")
+    via_named_ref = ship_plan._commits_touching(repo, base, "doc.md", ref="other")
+
+    assert via_named_ref == checked_out
+    assert len(via_named_ref) == 1
+
+
+def test_commits_touching_a_ref_that_does_not_exist_returns_empty_not_raises(repo):
+    """Negative: a `ref` git cannot resolve makes the underlying `git log`
+    fail, and that failure must read as an empty commit list rather than
+    propagate -- a fresh run with no such branch yet must not raise."""
+    assert ship_plan._commits_touching(repo, "HEAD", "README.md", ref="no-such-ref") == []
+
+
+def test_is_tracked_true_for_a_path_only_on_the_named_ref(repo):
+    """Positive: a document tracked on the named ref while absent from
+    `HEAD`'s own tree reports tracked."""
+    _git(repo, "checkout", "-b", "other")
+    (repo / "only-on-other.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "only-on-other.md")
+    _git(repo, "commit", "-m", "add only-on-other.md")
+    _git(repo, "checkout", "main")
+
+    assert ship_plan._is_tracked(repo, "only-on-other.md", ref="other") is True
+
+
+def test_is_tracked_false_for_a_path_absent_from_the_named_ref_though_tracked_on_head(repo):
+    """Negative: a document tracked on `HEAD` (still checked out) but
+    absent from the named ref reports NOT tracked -- the case a read that
+    still consulted `git ls-files` against the checked-out index would get
+    wrong, since that document IS in the index right now."""
+    (repo / "only-on-main.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "only-on-main.md")
+    _git(repo, "commit", "-m", "add only-on-main.md")
+    _git(repo, "checkout", "-b", "other")
+    _git(repo, "rm", "only-on-main.md")
+    _git(repo, "commit", "-m", "remove only-on-main.md on other")
+    _git(repo, "checkout", "main")
+
+    assert ship_plan._is_tracked(repo, "only-on-main.md") is True
+    assert ship_plan._is_tracked(repo, "only-on-main.md", ref="other") is False
+
+
+def test_is_tracked_raises_on_a_ref_git_cannot_resolve(repo):
+    """Negative: a `ref` git cannot resolve makes `git ls-tree` fail with a
+    nonzero exit distinct from "path absent from a real tree" -- this must
+    raise rather than fold that failure into `False`."""
+    with pytest.raises(ship_plan.GitStatusError):
+        ship_plan._is_tracked(repo, "README.md", ref="no-such-ref")
+
+
+def test_working_tree_changed_true_when_disk_matches_head_but_differs_from_the_named_ref(repo):
+    """Negative: the operator's on-disk copy matches `HEAD`'s own content
+    exactly -- a read still comparing against the checkout would call this
+    unchanged -- yet the named ref carries different content, so it must
+    report changed."""
+    rel = _doc_on_two_branches(repo)
+
+    assert ship_plan._working_tree_changed(repo, rel) is False
+    assert ship_plan._working_tree_changed(repo, rel, ref="other") is True
+
+
+def test_working_tree_changed_false_when_disk_matches_the_named_ref_though_it_differs_from_head(repo):
+    """Positive/mirror negative: the operator's on-disk copy differs from
+    `HEAD`'s committed content (what a checkout-relative read would call
+    changed) but matches the named ref's content exactly, so it must
+    report unchanged against that ref."""
+    rel = _doc_on_two_branches(repo)
+    (repo / rel).write_text("other body\n", encoding="utf-8")
+
+    assert ship_plan._working_tree_changed(repo, rel, ref="other") is False
+    assert ship_plan._working_tree_changed(repo, rel) is True
+
+
+def test_working_tree_changed_true_when_the_named_ref_lacks_the_path_entirely(repo):
+    """A document not yet present on the named ref at all (the ordinary
+    first-ship case) reports changed rather than raising -- `_is_tracked()`
+    is what tells the driver this document is new; this read must not
+    itself crash on the same fact."""
+    (repo / "brand-new.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "checkout", "-b", "other")
+    _git(repo, "checkout", "main")
+
+    assert ship_plan._working_tree_changed(repo, "brand-new.md", ref="other") is True
+
+
+def test_working_tree_changed_raises_on_a_ref_git_cannot_resolve(repo):
+    """Negative: the presence probe's own failure must not fold into
+    `ref_present = False` -- a `ref` git cannot resolve (`git ls-tree`
+    exits nonzero) must raise rather than let a genuinely failed read
+    steer `classify_state()` onto the "new document" branch."""
+    (repo / "doc.md").write_text("v1\n", encoding="utf-8")
+    _git(repo, "add", "doc.md")
+    _git(repo, "commit", "-m", "add doc")
+
+    with pytest.raises(ship_plan.GitStatusError):
+        ship_plan._working_tree_changed(repo, "doc.md", ref="no-such-ref")
+
+
+def test_working_tree_changed_raises_when_the_on_disk_read_fails(repo, monkeypatch):
+    """Negative: a `git hash-object` failure on a file that IS on disk is a
+    real failure and must raise -- the module's "a failed git read is
+    never `False`" rule applies to the disk-side read too. Simulated by
+    monkeypatching `_shell.run` rather than `chmod(0o000)`-ing the file:
+    that denial does not apply to `root`, so this stays portable to a
+    container CI that runs as `root`."""
+    rel = _doc_on_two_branches(repo)
+    real_run = ship_plan._shell.run
+
+    def _failing_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["git", "hash-object"]:
+            return 1, "", "simulated git hash-object failure"
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(ship_plan._shell, "run", _failing_run)
+
+    with pytest.raises(ship_plan.GitStatusError):
+        ship_plan._working_tree_changed(repo, rel)

@@ -2708,21 +2708,92 @@ def test_a_permanent_rule_violation_still_blocks_immediately():
     )
 
 
-def test_the_merge_retires_the_branch_it_merged(monkeypatch):
-    """`ship_plan.py` already deletes its own branch on origin after
-    shipping; the unit path did not, and relied on the repository's
-    `deleteBranchOnMerge` setting to do it instead. That setting is per
-    repository and off by default, so the same tool leaks branches in one
-    repository and not in another. Asking for the deletion at the merge
-    makes the behaviour the tool's, not the host's -- GitHub ignores the
-    flag harmlessly when it would have deleted the branch anyway."""
-    seen: list[list[str]] = []
+def test_a_merge_that_landed_is_not_reported_as_failed(monkeypatch):
+    """Measured on target-repo PR #1522, under 141bc3a: `gh pr
+    merge` merged the PR, then failed its own LOCAL cleanup with
+
+        fatal: 'main' is already used by worktree at '<repo>'
+
+    and exited non-zero. Every unit merge runs inside a per-unit worktree
+    where the base branch is checked out elsewhere, so that cleanup can
+    never succeed there. reasona read the exit code alone, called a merged
+    PR blocked, and left the worktree standing while two dependent units
+    waited on a unit that had in fact shipped.
+
+    The exit code answers "did the command finish", not "did the PR
+    merge". Whenever they disagree, GitHub is asked."""
+    calls: list[list[str]] = []
 
     def _run(cmd, workdir, timeout=None, **_):
-        seen.append(cmd)
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return 1, "", "failed to run git: fatal: 'main' is already used by worktree at '/r'"
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, "MERGED", ""
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
     merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
-    assert (merged, reason) == (True, "squash-merged")
-    assert "--delete-branch" in seen[0]
+    assert merged is True
+    assert "squash-merged" in reason
+    assert any(c[:3] == ["gh", "pr", "view"] for c in calls), "the merge state was never confirmed"
+
+
+def test_a_merge_that_did_not_land_still_fails(monkeypatch):
+    """Negative case: the confirmation must not turn every refusal into a
+    success. A PR GitHub still reports as OPEN after a non-zero merge is a
+    real failure, and its reason has to survive intact -- `is_merge_race_
+    failure()` classifies on that text."""
+    def _run(cmd, workdir, timeout=None, **_):
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return 1, "", "GraphQL: Required status check \"changes\" is expected."
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, "OPEN", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    assert merged is False
+    assert "Required status check" in reason
+    assert final_phase.is_merge_race_failure(reason)
+
+
+def test_an_unreadable_merge_state_keeps_the_failure(monkeypatch):
+    """A confirmation that cannot be read is not a confirmation. `gh pr
+    view` failing leaves the original verdict standing rather than
+    upgrading a failure to a success on no evidence."""
+    def _run(cmd, workdir, timeout=None, **_):
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return 1, "", "some other failure"
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 1, "", "gh: not authenticated"
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    assert merged is False
+    assert "some other failure" in reason
+
+
+def test_the_branch_is_retired_without_gh_touching_the_local_checkout(monkeypatch):
+    """`--delete-branch` was how this path retired a merged branch, and it
+    is what broke the merge above: it deletes the remote branch AND then
+    checks the base branch out locally to delete the local one, which a
+    per-unit worktree can never allow. The remote deletion is the part
+    worth keeping, so it is asked for directly -- the same
+    `git push origin --delete` `ship_plan.py` has always used."""
+    calls: list[list[str]] = []
+
+    def _run(cmd, workdir, timeout=None, **_):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return 0, "", ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 0, "issue/12-a-unit", ""
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    merged, _ = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    assert merged is True
+    assert not any("--delete-branch" in c for c in calls), "gh still performs its own local cleanup"
+    assert ["git", "push", "origin", "--delete", "issue/12-a-unit"] in calls

@@ -855,22 +855,55 @@ def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
     GitHub appends ` (#<pr>)` to a squash title itself, which is why
     `squash.build` never adds one.
 
-    `--delete-branch` retires the head branch as part of the merge.
-    `ship_plan.py` already deletes its own branch on origin after
-    shipping; this path did not, and leaned on the repository's
-    `deleteBranchOnMerge` setting instead -- which is per repository and
-    off by default, so the same tool leaks branches in one repository and
-    not in another. GitHub ignores the flag harmlessly where it would have
-    deleted the branch anyway, so asking makes the behaviour the tool's
-    rather than the host's.
+    **The exit code answers "did the command finish", not "did the PR
+    merge", and the two can disagree.** Measured on target-repo
+    PR #1522: `gh pr merge --delete-branch` merged the PR, then failed its
+    own local cleanup with `fatal: 'main' is already used by worktree at
+    <repo>` and exited non-zero. reasona called a merged PR blocked and
+    left its worktree standing while two dependent units waited. So a
+    non-zero exit is a question here, not a verdict: GitHub is asked
+    whether the PR merged, and only a state it does NOT report as merged
+    is a failure. An unreadable answer leaves the failure standing -- a
+    confirmation that cannot be read is not a confirmation.
+
+    **The branch is retired by an explicit push, not by `--delete-branch`.**
+    That flag is what broke the merge above: it deletes the remote branch
+    and then checks the base branch out locally to delete the local one,
+    which a per-unit worktree can never allow, since the base is checked
+    out in the operator's own tree. The remote deletion is the half worth
+    having -- leaning on the repository's `deleteBranchOnMerge` setting
+    instead makes branch hygiene the host's behaviour rather than the
+    tool's, and that setting is per repository and off by default. So it
+    is asked for directly, with the same `git push origin --delete`
+    `ship_plan.py` has always used, and nothing touches the local checkout.
+    Deleting an already-deleted branch fails harmlessly and its exit code
+    is not read.
     """
-    cmd = ["gh", "pr", "merge", "--squash", "--delete-branch", "--subject", msg.title]
+    cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title]
     if msg.body:
         cmd += ["--body", msg.body]
     code, out, err = _run(cmd, workdir, timeout=180)
-    if code != 0:
+    if code != 0 and not _pr_is_merged(workdir):
         return False, f"gh pr merge failed: {(err or out).strip()[:200]}"
+
+    _code, branch, _err = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
+    branch = branch.strip()
+    if branch and branch != "HEAD":
+        _run(["git", "push", "origin", "--delete", branch], workdir, timeout=60)
     return True, "squash-merged"
+
+
+def _pr_is_merged(workdir: Path) -> bool:
+    """Whether GitHub reports this worktree's PR as merged.
+
+    Read only when `gh pr merge` exited non-zero, to tell a merge that
+    failed from one that succeeded and then tripped over a later step. A
+    failed or unparsable read is `False`: this function can only ever
+    UPGRADE a failure to a success, so its uncertain answer has to be the
+    one that changes nothing.
+    """
+    code, out, _ = _run(["gh", "pr", "view", "--json", "state", "--jq", ".state"], workdir, timeout=60)
+    return code == 0 and out.strip().upper() == "MERGED"
 
 
 # `gh pr merge`'s own text for the two race shapes worker.md names ("not

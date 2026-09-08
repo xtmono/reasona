@@ -525,3 +525,40 @@ def test_fuzz_shorten_and_neutralize_hold_their_invariants():
         body = build(_context(background=background), issue_num=1)
         assert gh_pr.validate_pr_meta(title=body.pr_title, body=body.pr_body, issue_num=1) == []
         assert gh_pr.validate_issue_meta(title=body.issue_title, body=body.issue_body) == []
+
+
+def test_revised_sections_names_the_headings_a_revision_touched():
+    """A ship-plan commit's subject is derived from the document's H1 and
+    its state, and its body from the manifest -- both stable across
+    revisions. Two revisions of one plan therefore produce byte-identical
+    commit messages, and `git log --oneline` cannot tell them apart: it
+    happened on 731301d and 95c24f8, where the first wrote 526 lines and
+    the second reworked one section. Naming the sections the revision
+    touched is what makes the history readable, and it is derivable from
+    the diff rather than invented."""
+    doc = "\n".join([
+        "# Plan",            # 1
+        "",                  # 2
+        "## PR 1: alpha",    # 3
+        "body a",            # 4
+        "body a2",           # 5
+        "## PR 2: beta",     # 6
+        "body b",            # 7
+        "## PR 3: gamma",    # 8
+        "body c",            # 9
+    ])
+    assert plan_doc_body.revised_sections(doc, {5, 7}) == ["PR 1: alpha", "PR 2: beta"]
+
+
+def test_revised_sections_reports_a_preamble_edit_under_the_h1():
+    """An edit above the first `##` belongs to the document's own opening,
+    not to whichever section happens to follow it."""
+    doc = "# Plan\n\nintro\n\n## PR 1: alpha\nbody\n"
+    assert plan_doc_body.revised_sections(doc, {3}) == ["Plan"]
+
+
+def test_revised_sections_is_empty_when_nothing_changed():
+    """Negative case: no changed lines names no sections, so the caller
+    appends nothing rather than an empty label."""
+    doc = "# Plan\n\n## PR 1: alpha\nbody\n"
+    assert plan_doc_body.revised_sections(doc, set()) == []

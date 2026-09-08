@@ -500,6 +500,56 @@ def _build_test(context: PlanDocContext) -> str:
     return f"{_TEST_LEAD} The document's structure gate passed and {lint}."
 
 
+def revised_sections(doc_text: str, changed_lines: set[int]) -> list[str]:
+    """The document's own section headings that `changed_lines` fall under,
+    in document order and without repeats.
+
+    A ship-plan commit's subject comes from the document's H1 and its state
+    (`plan_doc.preflight()`: `docs: <subject> PRD update`) and its body from
+    the manifest, so two revisions of one plan produce byte-identical commit
+    messages. It happened on `731301d` and `95c24f8` -- the first wrote 526
+    lines, the second reworked one section -- and `git log --oneline` shows
+    the same line twice with no way to tell which is which.
+
+    The subject stays as it is: `ship_plan.py` feeds it to
+    `final_phase.build_squash_message()` with no fallback precisely because
+    it is deterministic. The body is where a revision can say what it
+    touched, and this derives that from the diff rather than inventing it.
+
+    `changed_lines` are 1-based line numbers in `doc_text` as it now
+    stands. A line above the first `## ` belongs to the H1's own opening,
+    which is why the H1 is seeded as the first section rather than skipped.
+    """
+    if not changed_lines:
+        return []
+
+    lines = doc_text.splitlines()
+    fenced = _fence_mask(lines)
+
+    # (first line of the section, its heading text), in document order.
+    sections: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        if fenced[i]:
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("## ") or (not sections and stripped.startswith("# ")):
+            sections.append((i + 1, stripped.lstrip("#").strip()))
+
+    if not sections:
+        return []
+
+    named: list[str] = []
+    for line_no in sorted(changed_lines):
+        owner = None
+        for start, heading in sections:
+            if start > line_no:
+                break
+            owner = heading
+        if owner is not None and owner not in named:
+            named.append(owner)
+    return named
+
+
 def build(context: PlanDocContext, *, issue_num: int) -> PlanDocBody:
     """`context` in, four strings out. Title assembly reuses
     `gh_pr.build_pr_title()` so the PR title, the issue title and the

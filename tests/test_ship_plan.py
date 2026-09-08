@@ -3565,3 +3565,57 @@ def test_restart_interrupted_between_push_and_create_pr_reaches_the_push_refusal
     assert branch_name in second.reason  # the orphaned-branch diagnosis names it
     assert "create_pr" not in second_calls
     assert second.worktree_path is not None  # kept: this run did not merge either
+
+
+def test_an_update_names_the_sections_it_revised_in_the_squash_body(repo, monkeypatch):
+    """`731301d` and `95c24f8` shipped the same document four minutes apart
+    with byte-identical commit messages -- subject from the H1 and the
+    state, body from the manifest, neither of which a revision changes.
+    The first wrote 526 lines and the second reworked one section, and
+    `git log --oneline` shows one line twice. An update now says which
+    sections it touched."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    # The document is already shipped -- tracked on the base branch. Editing
+    # it now is what makes the next ship an `update` rather than an author.
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+    _git(repo, "push", "-q", "origin", "main")
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace("- [ ] do the thing", "- [ ] do the thing\n- [ ] and another", 1),
+        encoding="utf-8",
+    )
+
+    bodies: list[str] = []
+
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None):
+        bodies.append("\n".join(body_lines or []))
+        return SquashMessage(title="docs: sample plan title PRD update", body=""), "ok"
+
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(final_phase, "build_squash_message", _build_squash_message)
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True, result.reason
+    assert bodies, "the ship built no squash body"
+    assert "Revised:" in bodies[0]
+
+
+def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
+    """Negative case: on a document being authored, the whole content IS
+    the revision, so naming sections would list every heading and say
+    nothing. Only `DocState.UPDATE` earns the line."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    bodies: list[str] = []
+
+    def _build_squash_message(*, unit_type, title, body_lines=None, fallback=None):
+        bodies.append("\n".join(body_lines or []))
+        return SquashMessage(title="docs: sample plan title PRD author", body=""), "ok"
+
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(final_phase, "build_squash_message", _build_squash_message)
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert bodies and "Revised:" not in bodies[0]

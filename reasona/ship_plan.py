@@ -439,6 +439,38 @@ def _drop_baseline_copy(repo_root: Path, plan_name: str) -> None:
         console.report(STAGE_NAME, f"could not drop the baseline copy for {plan_name}: {exc}")
 
 
+def _revised_lines(workdir: Path, base: str, rel_path: str) -> set[int]:
+    """1-based line numbers this branch changed in `rel_path`, read from
+    `git diff --unified=0 <base>...HEAD`.
+
+    Zero-context on purpose: every extra context line would report a
+    section as revised because its neighbour moved. Never raises -- a
+    failed read yields an empty set, and the caller then names no sections
+    rather than naming the wrong ones.
+    """
+    code, out, _ = _shell.run(
+        ["git", "diff", "--unified=0", f"{base}...HEAD", "--", rel_path], workdir, timeout=60,
+    )
+    if code != 0:
+        return set()
+
+    changed: set[int] = set()
+    for line in out.splitlines():
+        if not line.startswith("@@"):
+            continue
+        # `@@ -<old> +<start>[,<count>] @@` -- the `+` side, which indexes
+        # the document as it now stands. A pure deletion has count 0 and
+        # names the line it was removed BEFORE, which still identifies the
+        # section it was removed from.
+        match = re.search(r"\+(\d+)(?:,(\d+))?", line)
+        if match is None:
+            continue
+        start = int(match.group(1))
+        count = int(match.group(2)) if match.group(2) is not None else 1
+        changed.update(range(start, start + max(count, 1)))
+    return changed
+
+
 def _commits_touching_read(
     workdir: Path, base: str, rel_path: str, ref: str = "HEAD",
 ) -> tuple[int, list[str]]:
@@ -1945,6 +1977,20 @@ def run_ship_plan(
     # and the raw form would put a closing reference into the squash body
     # `squash.guard()`'s own B1 exists to reject.
     body_lines = [f"PR {u.index}: {plan_doc_body._neutralize_refs(u.title)}" for u in context.units]
+    # The manifest above is identical between two revisions of one plan, so
+    # on an update the body also names what THIS revision touched -- see
+    # `plan_doc_body.revised_sections()` for the two indistinguishable
+    # commits that motivated it. A new document needs no such line: its
+    # whole content is the revision.
+    if doc_state == plan_doc.DocState.UPDATE.value:
+        touched = plan_doc_body.revised_sections(
+            (worktree_dir / ship_set_path).read_text(encoding="utf-8"),
+            _revised_lines(worktree_dir, base, ship_set_path),
+        )
+        if touched:
+            body_lines.append(
+                "Revised: " + ", ".join(plan_doc_body._neutralize_refs(t) for t in touched)
+            )
     msg, msg_reason = final_phase_mod.build_squash_message(
         unit_type="docs", title=context.subject, body_lines=body_lines,
     )

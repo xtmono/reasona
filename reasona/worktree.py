@@ -47,17 +47,22 @@ was created -- a real incident, worked around for one release
 (`worktree.discard_synced_config()`, reverted here) before this removal
 closed the gap at the root instead.
 
-**`make-plan` gets a worktree of its own too, and it is NOT a unit
-worktree.** `ensure_run_worktree()`/`remove_run_worktree()` below are a
-sibling pair over the same shared internals (`_create_worktree_or_raise()`,
-`_remove_worktree()`), keyed by plan name alone because `make-plan` has no
-PR units to key a stage on. See `ensure_run_worktree()`'s own docstring for
-why its path and branch both carry a fixed `_run` segment rather than
-stopping at the plan name.
+**`make-plan` and `ship-plan` each get a worktree of their own, and neither
+is a unit worktree.** `ensure_run_worktree()`/`remove_run_worktree()` below
+are a sibling pair over the same shared internals
+(`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name
+plus a `RunSegment` because neither command has PR units to key a stage on.
+What has to hold for that segment is not that there is only one of them --
+`RunSegment` has two members, `MAKE` and `SHIP` -- but that whichever one is
+in play is FINAL: a name no unit stage can ever produce
+(`plan_compile._stage_name()` always yields `pr-<index>`). See
+`ensure_run_worktree()`'s own docstring for why that finality is what keeps
+a run worktree a sibling of a unit worktree rather than its parent.
 """
 
 from __future__ import annotations
 
+import enum
 import threading
 from pathlib import Path
 
@@ -181,12 +186,44 @@ def remove_unit_worktree(workdir: str | Path, plan_name: str, stage_name: str) -
     _remove_worktree(workdir, path, branch)
 
 
-def run_worktree_path(workdir: str | Path, plan_name: str) -> Path:
-    return Path(workdir) / ".worktrees" / plan_name / "_run"
+class RunSegment(enum.Enum):
+    """The non-unit axis `run_worktree_path()`/`run_branch_name()` key a
+    command's own worktree+branch on, sibling to a unit's `pr-<index>`
+    stage segment (`plan_compile._stage_name()`) rather than nested under
+    it. Each member's value is the literal path/ref segment those two
+    functions interpolate -- picking a member, not a string, is what keeps
+    the segment FINAL: no unit stage can ever produce it, no `/` can split
+    it into a nested ref level, and no `..` can climb out of
+    `.worktrees/<plan>/`. See `ensure_run_worktree()` for why that
+    finality is load-bearing.
+    """
+
+    MAKE = "_run"
+    #: `ship-plan`'s own segment (PR 4) -- no caller yet in this PR.
+    SHIP = "_ship"
 
 
-def run_branch_name(plan_name: str) -> str:
-    return f"reasona/{plan_name}/_run"
+def _segment_value(segment: RunSegment) -> str:
+    """The one place `run_worktree_path()`/`run_branch_name()` turn a
+    `RunSegment` into the text either interpolates into a path or a ref.
+    Python enforces no annotation at runtime, so this rejects anything
+    that is not a `RunSegment` member here -- a raw string reaching either
+    interpolation site is exactly what would let `"pr-1"`, `"a/b"`, `".."`,
+    or `""` escape the layout `RunSegment` exists to close off.
+    """
+    if not isinstance(segment, RunSegment):
+        raise TypeError(f"segment must be a RunSegment, got {segment!r}")
+    return segment.value
+
+
+def run_worktree_path(
+    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.MAKE,
+) -> Path:
+    return Path(workdir) / ".worktrees" / plan_name / _segment_value(segment)
+
+
+def run_branch_name(plan_name: str, *, segment: RunSegment = RunSegment.MAKE) -> str:
+    return f"reasona/{plan_name}/{_segment_value(segment)}"
 
 
 def _is_own_worktree(path: Path) -> bool:
@@ -211,21 +248,24 @@ def _is_own_worktree(path: Path) -> bool:
 
 def ensure_run_worktree(
     workdir: str | Path, plan_name: str, *, base: str = "origin/main",
+    segment: RunSegment = RunSegment.MAKE,
 ) -> tuple[Path, str]:
-    """Create (or, on resume, reuse) a `make-plan` run's own worktree+branch.
+    """Create (or, on resume, reuse) a command's own worktree+branch for a
+    non-unit stage -- `make-plan` under `RunSegment.MAKE`, `ship-plan`
+    under `RunSegment.SHIP` (PR 4, no caller here yet).
 
     Sibling to `ensure_unit_worktree()` over shared internals
-    (`_create_worktree_or_raise()`), not a call-through to it: `make-plan`
-    has no PR units, so this is keyed by plan name alone. Its path and
-    branch both carry a fixed, final `_run` segment that no unit's stage
-    name can ever produce (`_stage_name()` always yields `pr-<index>`), so
-    `.worktrees/<plan>/_run` is a SIBLING of `.worktrees/<plan>/pr-1`
-    rather than that unit worktree's own parent directory, and
-    `refs/heads/reasona/<plan>/_run` is a sibling ref path of
-    `refs/heads/reasona/<plan>/pr-1` rather than a file sitting where a
+    (`_create_worktree_or_raise()`), not a call-through to it: neither
+    command has PR units, so this is keyed by plan name plus `segment`.
+    Whichever member is passed, its path and branch text is FINAL -- a name
+    no unit's stage name can ever produce (`_stage_name()` always yields
+    `pr-<index>`) -- so e.g. `.worktrees/<plan>/_run` is a SIBLING of
+    `.worktrees/<plan>/pr-1` rather than that unit worktree's own parent
+    directory, and `refs/heads/reasona/<plan>/_run` is a sibling ref path
+    of `refs/heads/reasona/<plan>/pr-1` rather than a file sitting where a
     unit branch needs a directory. Git cannot represent a ref as both a
-    file and a directory at once, so without that fixed segment a run and
-    a unit sharing one plan name would deadlock each other's `git worktree
+    file and a directory at once, so without a final segment a run and a
+    unit sharing one plan name would deadlock each other's `git worktree
     add` with a ref-lock conflict, in whichever order they ran.
 
     An existing directory at the target path is reused only if it is
@@ -236,8 +276,8 @@ def ensure_run_worktree(
     plan and reused as-is.
     """
     workdir = Path(workdir)
-    path = run_worktree_path(workdir, plan_name)
-    branch = run_branch_name(plan_name)
+    path = run_worktree_path(workdir, plan_name, segment=segment)
+    branch = run_branch_name(plan_name, segment=segment)
     if path.is_dir():
         if not _is_own_worktree(path):
             raise RuntimeError(
@@ -250,19 +290,21 @@ def ensure_run_worktree(
     return path, branch
 
 
-def remove_run_worktree(workdir: str | Path, plan_name: str) -> None:
-    """Best-effort cleanup after a `make-plan` run has finished, mirroring
-    `remove_unit_worktree()` -- including reaping any process still running
-    inside the worktree before it is removed out from under it. Unlike a
-    unit branch, a run branch is never renamed by anything downstream, so
-    this uses `run_branch_name()` directly rather than re-querying it from
-    the worktree.
+def remove_run_worktree(
+    workdir: str | Path, plan_name: str, *, segment: RunSegment = RunSegment.MAKE,
+) -> None:
+    """Best-effort cleanup after a run for the given `segment` has
+    finished, mirroring `remove_unit_worktree()` -- including reaping any
+    process still running inside the worktree before it is removed out
+    from under it. Unlike a unit branch, a run branch is never renamed by
+    anything downstream, so this uses `run_branch_name()` directly rather
+    than re-querying it from the worktree.
     """
     workdir = Path(workdir)
-    path = run_worktree_path(workdir, plan_name)
+    path = run_worktree_path(workdir, plan_name, segment=segment)
     if not path.is_dir():
         return
-    _remove_worktree(workdir, path, run_branch_name(plan_name))
+    _remove_worktree(workdir, path, run_branch_name(plan_name, segment=segment))
 
 
 def _reap_worktree_processes(path: Path) -> None:

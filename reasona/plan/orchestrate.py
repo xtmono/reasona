@@ -338,8 +338,8 @@ def clear_run(paths: RunPaths) -> list[str]:
     paths.draft_orig.unlink(missing_ok=True)
     paths.nb_closed_path.unlink(missing_ok=True)
     session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
-    worktree.remove_run_worktree(paths.workdir, paths.plan_name)
-    leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name)
+    worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
+    leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
     if leftover.is_dir():
         return [f"--restart could not remove the existing run worktree at {leftover} -- this run will reuse it instead of starting fresh"]
     return []
@@ -717,10 +717,11 @@ def setup(paths: RunPaths) -> list[str]:
 
     `draft.orig.md` is captured from `paths.operator_plan_file` BEFORE the
     redirect below, and lands under `paths.rundir` -- outside the worktree
-    on purpose (this module's own docstring, "make-plan gets a worktree of
-    its own too"): it is the baseline a revert compares against and the
-    operator's own text, and a later PR resets this worktree wholesale on
-    ship, which would make an in-worktree baseline resettable too.
+    on purpose (`worktree.py`'s own docstring, "`make-plan` and `ship-plan`
+    each get a worktree of their own"): it is the baseline a revert compares
+    against and the operator's own text, and a later PR resets this
+    worktree wholesale on ship, which would make an in-worktree baseline
+    resettable too.
 
     The worktree copy is seeded from `operator_plan_file` only when THIS
     call is the one that actually creates the worktree (`existed` false,
@@ -765,14 +766,16 @@ def setup(paths: RunPaths) -> list[str]:
         shutil.copy(paths.operator_plan_file, paths.draft_orig)
     if not paths.is_git_repo:
         return warnings
-    existed = worktree.run_worktree_path(paths.workdir, paths.plan_name).is_dir()
+    existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE).is_dir()
     if existed and paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
         warnings.append(
             f"{paths.operator_plan_file} has changed since this run's baseline -- this run "
             "continues the worktree's in-progress revision; to pick up your edit, use --restart"
         )
     try:
-        wt_path, _branch = worktree.ensure_run_worktree(paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE)
+        wt_path, _branch = worktree.ensure_run_worktree(
+            paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE, segment=worktree.RunSegment.MAKE,
+        )
     except RuntimeError as exc:
         warnings.append(f"could not create the run worktree, running in place instead: {exc}")
         return warnings
@@ -1506,7 +1509,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
         shutil.copy(paths.plan_file, paths.operator_plan_file)
-        worktree.remove_run_worktree(paths.workdir, paths.plan_name)
+        worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
     except OSError as exc:
         raise AbortRun(
             f"converged, but could not deliver the result to {paths.operator_plan_file} "

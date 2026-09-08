@@ -2449,7 +2449,7 @@ def test_restart_warns_when_the_existing_worktree_cannot_be_removed(tmp_path, mo
     orchestrate.setup(paths)
     assert paths.worktree.is_dir()
 
-    monkeypatch.setattr(orchestrate.worktree, "remove_run_worktree", lambda workdir, plan_name: None)  # simulate a failed removal
+    monkeypatch.setattr(orchestrate.worktree, "remove_run_worktree", lambda workdir, plan_name, *, segment: None)  # simulate a failed removal
     warnings = orchestrate.clear_run(paths)
 
     assert any("could not remove" in w for w in warnings)

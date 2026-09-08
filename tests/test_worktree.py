@@ -1,4 +1,7 @@
+import re
 import subprocess
+
+import pytest
 
 from reasona import worktree
 
@@ -124,20 +127,21 @@ def test_remove_unit_worktree_on_a_never_created_worktree_does_not_raise(tmp_pat
     worktree.remove_unit_worktree(repo, "plan", "pr-1")  # nothing to remove -- must not raise
 
 
-def test_run_worktree_path_is_namespaced_by_plan_with_a_fixed_run_segment(tmp_path):
+def test_run_worktree_path_defaults_to_the_make_segment(tmp_path):
     assert worktree.run_worktree_path(tmp_path, "my-plan") == (
         tmp_path / ".worktrees" / "my-plan" / "_run"
     )
 
 
-def test_run_branch_name_is_namespaced_by_plan_with_a_fixed_run_segment():
+def test_run_branch_name_defaults_to_the_make_segment():
     assert worktree.run_branch_name("my-plan") == "reasona/my-plan/_run"
 
 
 def test_run_worktree_path_is_a_sibling_of_a_unit_worktree_for_the_same_plan(tmp_path):
-    """The fixed `_run` segment is what keeps `.worktrees/<plan>/_run`
-    a SIBLING of `.worktrees/<plan>/pr-1` rather than that unit worktree's
-    own parent directory -- without it, `run_worktree_path()` would BE
+    """A FINAL segment -- a name `plan_compile._stage_name()` never
+    produces -- is what keeps `.worktrees/<plan>/_run` a SIBLING of
+    `.worktrees/<plan>/pr-1` rather than that unit worktree's own parent
+    directory -- without it, `run_worktree_path()` would BE
     `unit_worktree_path()`'s parent, and `git worktree add`-ing the unit
     into a path that a run worktree already occupies (or vice versa) would
     fail outright."""
@@ -147,30 +151,46 @@ def test_run_worktree_path_is_a_sibling_of_a_unit_worktree_for_the_same_plan(tmp
     assert run_path.parent == unit_path.parent
 
 
-def test_run_and_unit_worktrees_coexist_for_the_same_plan_name(tmp_path):
-    """The reason `run_worktree_path()`/`run_branch_name()` carry a fixed
-    `_run` segment rather than stopping at the plan name: git stores refs
-    as a hierarchical directory tree, so `refs/heads/reasona/<plan>` (a
-    file) and `refs/heads/reasona/<plan>/<stage>` (a directory) cannot
-    coexist. `make-plan` and `run-plan` both derive `plan_name` from the
-    plan document's filename stem, so the same plan name is the ordinary
-    case, not an edge case -- this must succeed in either creation order."""
+@pytest.mark.parametrize("segment", list(worktree.RunSegment))
+def test_run_and_unit_worktrees_coexist_for_each_run_segment(tmp_path, segment):
+    """The reason `run_worktree_path()`/`run_branch_name()` carry a final
+    segment (`RunSegment.MAKE`'s `_run` here) rather than stopping at the
+    plan name: git stores refs as a hierarchical directory tree, so
+    `refs/heads/reasona/<plan>` (a file) and
+    `refs/heads/reasona/<plan>/<stage>` (a directory) cannot coexist.
+    `make-plan` and `run-plan` both derive `plan_name` from the plan
+    document's filename stem, so the same plan name is the ordinary case,
+    not an edge case -- this must succeed in either creation order, for
+    whichever `RunSegment` member is in play."""
     repo = _repo(tmp_path)
 
-    run_path, run_branch = worktree.ensure_run_worktree(repo, "same-name", base="main")
+    run_path, run_branch = worktree.ensure_run_worktree(repo, "same-name", base="main", segment=segment)
     unit_path, unit_branch = worktree.ensure_unit_worktree(repo, "same-name", "pr-1", base="main")
     assert run_path.is_dir()
     assert unit_path.is_dir()
     assert run_branch != unit_branch
 
-    worktree.remove_run_worktree(repo, "same-name")
+    worktree.remove_run_worktree(repo, "same-name", segment=segment)
     worktree.remove_unit_worktree(repo, "same-name", "pr-1")
 
     # reversed order must succeed too
     unit_path2, _ = worktree.ensure_unit_worktree(repo, "same-name", "pr-1", base="main")
-    run_path2, _ = worktree.ensure_run_worktree(repo, "same-name", base="main")
+    run_path2, _ = worktree.ensure_run_worktree(repo, "same-name", base="main", segment=segment)
     assert unit_path2.is_dir()
     assert run_path2.is_dir()
+
+
+@pytest.mark.parametrize("segment", list(worktree.RunSegment))
+def test_run_segment_value_cannot_collide_with_a_unit_stage_or_a_nested_ref(segment):
+    """`RunSegment`'s docstring promises every member's value is FINAL: no
+    unit stage can ever produce it, no `/` can split it into a nested ref
+    level, and no `..` can climb out of `.worktrees/<plan>/`. The enum only
+    closes the set of values, not what a value may look like, so this walks
+    the members to make that promise executable rather than aspirational."""
+    value = segment.value
+    assert "/" not in value
+    assert value != ".."
+    assert not re.fullmatch(r"pr-\d+", value)
 
 
 def test_ensure_run_worktree_creates_a_real_checkout(tmp_path):
@@ -327,6 +347,53 @@ def test_ensure_unit_worktree_survives_concurrent_calls_from_sibling_threads(tmp
         assert not isinstance(outcome, Exception), f"{stage} failed: {outcome}"
         path, _branch = outcome
         assert path.is_dir()
+
+
+def test_run_worktree_path_and_branch_reject_a_non_run_segment(tmp_path):
+    for bad in ("pr-1", "a/b", "..", ""):
+        try:
+            worktree.run_worktree_path(tmp_path, "my-plan", segment=bad)
+            raised = False
+        except TypeError as exc:
+            raised = "segment" in str(exc)
+        assert raised, f"{bad!r} should have raised TypeError naming 'segment'"
+
+        try:
+            worktree.run_branch_name("my-plan", segment=bad)
+            raised = False
+        except TypeError as exc:
+            raised = "segment" in str(exc)
+        assert raised, f"{bad!r} should have raised TypeError naming 'segment'"
+
+
+def test_ensure_run_worktree_creates_one_checkout_per_segment_for_the_same_plan(tmp_path):
+    """`RunSegment.MAKE` and `RunSegment.SHIP` must coexist for one plan
+    name the same way a run and a unit worktree do -- two real checkouts on
+    two distinct branches, neither `git worktree add` call failing on the
+    other's ref."""
+    repo = _repo(tmp_path)
+
+    make_path, make_branch = worktree.ensure_run_worktree(
+        repo, "my-plan", base="main", segment=worktree.RunSegment.MAKE,
+    )
+    ship_path, ship_branch = worktree.ensure_run_worktree(
+        repo, "my-plan", base="main", segment=worktree.RunSegment.SHIP,
+    )
+
+    assert make_path.is_dir() and ship_path.is_dir()
+    assert make_path != ship_path
+    assert make_branch != ship_branch
+
+
+def test_remove_run_worktree_removes_only_the_given_segment(tmp_path):
+    repo = _repo(tmp_path)
+    make_path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main", segment=worktree.RunSegment.MAKE)
+    ship_path, _ = worktree.ensure_run_worktree(repo, "my-plan", base="main", segment=worktree.RunSegment.SHIP)
+
+    worktree.remove_run_worktree(repo, "my-plan", segment=worktree.RunSegment.MAKE)
+
+    assert not make_path.is_dir()
+    assert ship_path.is_dir()
 
 
 def test_remove_unit_worktree_reaps_leftover_processes_before_removal(tmp_path, monkeypatch):

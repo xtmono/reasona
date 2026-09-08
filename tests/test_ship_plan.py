@@ -1971,6 +1971,148 @@ def test_merge_commit_sha_is_none_on_every_unreadable_answer(tmp_path, monkeypat
     assert ship_plan._merge_commit_sha(tmp_path, "https://github.com/o/r/pull/5") == expected
 
 
+# --- the orphaned-branch push diagnosis ---------------------------------------
+
+
+@pytest.mark.parametrize(("shell_result", "expected"), [
+    ((0, '[{"url": "https://github.com/o/r/pull/9"}]', ""), ("https://github.com/o/r/pull/9", "")),
+    ((0, "[]", ""), (None, "")),
+    ((1, "", "rate limit exceeded"), (None, "gh pr list failed: rate limit exceeded")),
+    ((0, "not json at all", ""), (None, "gh pr list returned unparsable output: 'not json at all'")),
+    ((0, "[{}]", ""), (None, "gh pr list returned a PR with no url")),
+    ((0, '{"url": "https://github.com/o/r/pull/9"}', ""),
+     (None, "gh pr list returned unparsable output: '{\"url\": \"https://github.com/o/r/pull/9\"}'")),
+    ((0, "5", ""), (None, "gh pr list returned unparsable output: '5'")),
+    ((0, '[{}, {"url": "https://github.com/o/r/pull/9"}]', ""), ("https://github.com/o/r/pull/9", "")),
+])
+def test_open_pr_for_head_reports_its_read_failures_by_cause(tmp_path, monkeypatch, shell_result, expected):
+    """One `gh pr list --head` shape at a time, isolated from the network --
+    a non-empty reason must only ever mean the query itself failed, never
+    "no PR owns this branch", since `_orphaned_push_reason()` trusts an
+    empty reason as a positive negative answer. Includes shapes `gh` should
+    never actually emit for `--json url` (a bare object, a number) so a
+    surprise there degrades to "unparsable" instead of an unhandled
+    exception, and two open PRs sharing one head branch where only the
+    first lacks a `url`, which must not suppress the second."""
+    monkeypatch.setattr(ship_plan._shell, "run", lambda *a, **k: shell_result)
+
+    assert ship_plan._open_pr_for_head(tmp_path, "issue/9-sample") == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "! [rejected] HEAD -> issue/9-sample (non-fast-forward)",
+    "! [rejected] HEAD -> issue/9-sample (fetch first)",
+    "! [REJECTED] HEAD -> issue/9-sample (FETCH FIRST)",
+])
+def test_is_non_fast_forward_push_failure_matches_both_git_markers(raw):
+    """`_orphaned_push_reason()` widens on both the same-checkout marker
+    ("non-fast-forward") and the stale-tracking-ref marker ("fetch first") a
+    fresh clone or a second machine re-running an interrupted plan prints
+    instead -- case-insensitively, since git's own casing is not a contract."""
+    assert ship_plan._is_non_fast_forward_push_failure(raw) is True
+
+
+def test_orphaned_push_reason_names_the_branch_once_all_three_premises_hold(tmp_path, monkeypatch):
+    """The positive case: a non-fast-forward rejection, a `_remote_branch_head()`
+    that reads a real sha, and an `_open_pr_for_head()` that positively answers
+    "no PR" -- the state a run interrupted between `_push_branch()` and
+    `create_pr()` actually leaves behind."""
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: "deadbeef")
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: (None, ""))
+
+    reason = ship_plan._orphaned_push_reason(
+        tmp_path, "issue/9-sample", "git push failed: ! [rejected] HEAD -> issue/9-sample (non-fast-forward)",
+    )
+
+    assert "issue/9-sample" in reason
+    assert "delete" in reason
+    assert "open a PR" not in reason
+
+
+def test_orphaned_push_reason_is_untouched_by_a_non_classifying_failure(tmp_path, monkeypatch):
+    """Negative 1: authentication and network failures collapse into the same
+    bare `_push_branch()` `False` a real non-fast-forward does -- without the
+    literal marker text, this must never widen into delete advice."""
+    calls: list[str] = []
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: calls.append("remote_head") or "deadbeef")
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: calls.append("open_pr") or (None, ""))
+    raw = "git push failed: Permission to o/r.git denied to bot-account"
+
+    reason = ship_plan._orphaned_push_reason(tmp_path, "issue/9-sample", raw)
+
+    assert reason == raw
+    assert calls == []  # neither premise is even worth checking once the first fails
+
+
+def test_orphaned_push_reason_is_untouched_when_the_remote_head_cannot_be_read(tmp_path, monkeypatch):
+    """Negative 2: a non-fast-forward rejection whose own `git ls-remote`
+    read fails means "could not read", not "no branch" -- not enough to
+    confirm the branch is really there to be deleted."""
+    calls: list[str] = []
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: None)
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: calls.append("open_pr") or (None, ""))
+    raw = "git push failed: ! [rejected] HEAD -> issue/9-sample (non-fast-forward)"
+
+    reason = ship_plan._orphaned_push_reason(tmp_path, "issue/9-sample", raw)
+
+    assert reason == raw
+    assert calls == []  # the third premise is never even asked once the second fails
+
+
+def test_orphaned_push_reason_names_an_owning_pr_instead_of_calling_it_orphaned(tmp_path, monkeypatch):
+    """Negative 3: `_open_pr_for_head()` finds an open PR that already owns
+    the branch -- it is not orphaned, and telling the operator to delete it
+    would destroy that PR's work."""
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: "deadbeef")
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: ("https://github.com/o/r/pull/9", ""))
+    raw = "git push failed: ! [rejected] HEAD -> issue/9-sample (non-fast-forward)"
+
+    reason = ship_plan._orphaned_push_reason(tmp_path, "issue/9-sample", raw)
+
+    assert "https://github.com/o/r/pull/9" in reason
+    assert "delete" not in reason
+    assert raw in reason
+
+
+def test_orphaned_push_reason_is_untouched_when_the_pr_lookup_cannot_ask(tmp_path, monkeypatch):
+    """Negative 4: `_open_pr_for_head()` itself fails -- "could not ask",
+    which is again not "none", so the raw reason is reported unchanged
+    rather than calling the branch orphaned on missing information."""
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: "deadbeef")
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: (None, "gh pr list failed: rate limit exceeded"))
+    raw = "git push failed: ! [rejected] HEAD -> issue/9-sample (non-fast-forward)"
+
+    reason = ship_plan._orphaned_push_reason(tmp_path, "issue/9-sample", raw)
+
+    assert reason == raw
+
+
+def test_the_pr_creating_push_widens_a_non_fast_forward_refusal(repo, monkeypatch):
+    """End-to-end through the driver: the PR-creating push call site (not the
+    pre-merge one) routes its failure through `_orphaned_push_reason()`, and
+    nothing on GitHub gets created once it fails."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    def _push_branch(workdir, branch):
+        return False, f"git push failed: ! [rejected] HEAD -> {branch} (non-fast-forward)"
+
+    monkeypatch.setattr(ship_plan, "_push_branch", _push_branch)
+    monkeypatch.setattr(ship_plan, "_remote_branch_head", lambda w, b: "deadbeef")
+    monkeypatch.setattr(ship_plan, "_open_pr_for_head", lambda w, b: (None, ""))
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    branch = _shipped_branch()
+    assert result.passed is False
+    assert branch in result.reason
+    assert "delete" in result.reason
+    assert "open a PR" not in result.reason
+    assert "create_pr" not in calls
+
+
 def test_up_to_date_gate_reads_final_phase_rounds_after_the_watch_not_before(repo, monkeypatch):
     """`run_gh_review()` can hold this driver for its whole stall budget.
     A `final_phase_rounds` read before that watch is a value from before

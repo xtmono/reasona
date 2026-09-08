@@ -590,14 +590,113 @@ def _remote_branch_head(workdir: Path, branch: str) -> str | None:
     """`origin`'s own sha for `branch`, or `None` when it cannot be read.
 
     Read live from `git ls-remote`, never from a remote-tracking ref: the
-    caller asks this to tell an "Everything up-to-date" push apart from one
-    that actually moved the remote (and so raised a `pull_request` event),
-    and a stale `refs/remotes/origin/*` answers the wrong question.
+    pre-merge gate asks this to tell an "Everything up-to-date" push apart
+    from one that actually moved the remote (and so raised a `pull_request`
+    event), while `_orphaned_push_reason()` asks a different question of
+    the same read -- does `branch` exist on `origin` at all -- and a stale
+    `refs/remotes/origin/*` would answer either question wrong.
     """
     code, out, _ = _shell.run(["git", "ls-remote", "origin", branch], workdir, timeout=60, retries=2)
     if code != 0 or not out.strip():
         return None
     return out.split()[0]
+
+
+def _open_pr_for_head(workdir: Path, branch: str) -> tuple[str | None, str]:
+    """Does an open PR already own `branch` on `origin` -- `gh pr list
+    --head`, scoped to the exact branch rather than a title.
+
+    `gh_pr.find_duplicate_pr()` cannot answer this: it matches on TITLE, and
+    on a failed `gh pr list` it returns `(None, None)` -- a negative answer
+    indistinguishable from "no duplicate exists". `final_phase.existing_pr_url()`
+    asks the same branch-scoped question but of the CHECKED-OUT branch only,
+    not one this can pass in, and it too collapses a failed `gh pr view` into
+    `None` -- the same "query failed reads as no PR" mode this gate exists to
+    refuse. `_orphaned_push_reason()` below needs the opposite guarantee, so
+    this returns `(value, reason)` like `_pr_head_branch()` does for its own
+    `gh` read: a non-empty `reason` means the query itself failed and must
+    never be read as "no PR owns this branch". `(None, "")` is that negative
+    answer, positively confirmed; `(url, "")` is an owning PR found.
+
+    Every item is inspected, not just the first: two open PRs can share one
+    head branch (different bases), and a first entry with no `url` must not
+    suppress a later entry that answers the question.
+    """
+    code, out, err = _shell.run(
+        ["gh", "pr", "list", "--state", "open", "--head", branch, "--json", "url"],
+        workdir, timeout=60, retries=2,
+    )
+    if code != 0:
+        return None, f"gh pr list failed: {(err or out).strip()[:200]}"
+    try:
+        items = json.loads(out)
+    except json.JSONDecodeError:
+        return None, f"gh pr list returned unparsable output: {out.strip()[:200]!r}"
+    if not items:
+        return None, ""
+    try:
+        urls = [item.get("url") for item in items]
+    except (AttributeError, TypeError):
+        return None, f"gh pr list returned unparsable output: {out.strip()[:200]!r}"
+    for url in urls:
+        if url:
+            return url, ""
+    return None, "gh pr list returned a PR with no url"
+
+
+# git's own text for a push refused because `branch` already points to a
+# commit on `origin` this checkout's `HEAD` is not a descendant of -- the
+# one shape `_orphaned_push_reason()` may read as "orphaned branch" rather
+# than a bare push failure. Both markers cover the same refusal: "(non-fast-
+# forward)" is what the same checkout that pushed the branch prints, while
+# "(fetch first)" is what a checkout whose remote-tracking ref predates the
+# push prints instead -- a fresh clone, or a second machine re-running the
+# same interrupted plan. Matched case-insensitively against `_push_branch()`'s
+# own stderr, the same best-effort tradeoff `final_phase.MERGE_RACE_MARKERS`
+# documents: a push refused for this exact reason but not carrying either
+# text still reports its own raw reason unchanged, which is the safe
+# direction for this classifier to be wrong in.
+_NON_FAST_FORWARD_PUSH_MARKERS = ("non-fast-forward", "fetch first")
+
+
+def _is_non_fast_forward_push_failure(reason: str) -> bool:
+    lowered = reason.lower()
+    return any(marker in lowered for marker in _NON_FAST_FORWARD_PUSH_MARKERS)
+
+
+def _orphaned_push_reason(workdir: Path, branch: str, push_reason: str) -> str:
+    """Widen a failed PR-creating push into the orphaned-branch diagnosis --
+    delete `branch` on `origin` -- only once all three of that diagnosis's
+    premises are POSITIVELY confirmed. See the plan item this implements:
+    an authentication or network failure collapses into the same bare
+    `False` `_push_branch()` reports for a real non-fast-forward, and
+    `find_duplicate_pr()`-style "query failed, so no duplicate" would call
+    a branch an open PR already owns orphaned. Any premise that answers
+    "could not tell" rather than "no" -- or an owning PR actually found --
+    leaves `push_reason` untouched.
+
+    The remedy names deletion only, never "open a PR on it": the local
+    branch that lost this push still diverges from whatever `origin` holds,
+    so a PR opened on the remote branch is not reliably adopted by a later
+    run's takeover path -- and `find_duplicate_pr()` would only find it
+    under this run's own PR title regardless. Deletion has no such caveat.
+    """
+    if not _is_non_fast_forward_push_failure(push_reason):
+        return push_reason
+    if _remote_branch_head(workdir, branch) is None:
+        return push_reason
+    owning_pr_url, open_pr_reason = _open_pr_for_head(workdir, branch)
+    if open_pr_reason:
+        return push_reason
+    if owning_pr_url is not None:
+        return (
+            f"push refused, but {branch!r} is not orphaned -- open PR {owning_pr_url} "
+            f"already owns it ({push_reason})"
+        )
+    return (
+        f"push refused: {branch!r} already exists on origin with no PR owning it -- "
+        f"delete it on origin (`git push origin --delete {branch}`) ({push_reason})"
+    )
 
 
 # Bounded retry for a `gh pr merge` rejection `final_phase.
@@ -1260,8 +1359,8 @@ def run_ship_plan(
     push_ok, push_reason = _push_branch(workdir, branch)
     if not push_ok:
         return _terminal(_fail(
-            push_reason, state=doc_state, branch=branch, branch_created=branch_created,
-            ship_branch=branch, issue_num=issue_num,
+            _orphaned_push_reason(workdir, branch, push_reason), state=doc_state, branch=branch,
+            branch_created=branch_created, ship_branch=branch, issue_num=issue_num,
         ))
     pr_url, pr_reason = final_phase_mod.create_pr(
         # `pr_url` (not `known_pr_url`, which is `None` whenever a DUPLICATE

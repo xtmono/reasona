@@ -862,7 +862,15 @@ def _cleanup_after_merge(
     `worktree_kept` is the worktree's own path when a delivery failure left
     it in place, `None` once delivery and removal both succeeded (whether or
     not the later, purely cosmetic steps -- branch deletion, base
-    fast-forward -- also did)."""
+    fast-forward -- also did).
+
+    The remote branch is deleted here even though the merge already asked
+    for it (`final_phase.squash_merge()`'s `--delete-branch`). Not a
+    duplicate of the same fact: the merge flag is a request GitHub may
+    decline (a protected head branch, a ruleset), while this is the ship
+    path's own guarantee that the branch it created does not outlive the
+    document it shipped. Deleting an already-deleted branch fails
+    harmlessly and its exit code is not read."""
     _shell.run(["git", "push", "origin", "--delete", ship_branch], worktree_dir, timeout=60)
 
     wt_doc = worktree_dir / ship_set_path

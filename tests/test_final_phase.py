@@ -2706,3 +2706,23 @@ def test_a_permanent_rule_violation_still_blocks_immediately():
     assert not final_phase.is_merge_race_failure(
         "GraphQL: Resource not accessible by integration"
     )
+
+
+def test_the_merge_retires_the_branch_it_merged(monkeypatch):
+    """`ship_plan.py` already deletes its own branch on origin after
+    shipping; the unit path did not, and relied on the repository's
+    `deleteBranchOnMerge` setting to do it instead. That setting is per
+    repository and off by default, so the same tool leaks branches in one
+    repository and not in another. Asking for the deletion at the merge
+    makes the behaviour the tool's, not the host's -- GitHub ignores the
+    flag harmlessly when it would have deleted the branch anyway."""
+    seen: list[list[str]] = []
+
+    def _run(cmd, workdir, timeout=None, **_):
+        seen.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    assert (merged, reason) == (True, "squash-merged")
+    assert "--delete-branch" in seen[0]

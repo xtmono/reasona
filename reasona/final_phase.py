@@ -854,8 +854,17 @@ def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
 
     GitHub appends ` (#<pr>)` to a squash title itself, which is why
     `squash.build` never adds one.
+
+    `--delete-branch` retires the head branch as part of the merge.
+    `ship_plan.py` already deletes its own branch on origin after
+    shipping; this path did not, and leaned on the repository's
+    `deleteBranchOnMerge` setting instead -- which is per repository and
+    off by default, so the same tool leaks branches in one repository and
+    not in another. GitHub ignores the flag harmlessly where it would have
+    deleted the branch anyway, so asking makes the behaviour the tool's
+    rather than the host's.
     """
-    cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title]
+    cmd = ["gh", "pr", "merge", "--squash", "--delete-branch", "--subject", msg.title]
     if msg.body:
         cmd += ["--body", msg.body]
     code, out, err = _run(cmd, workdir, timeout=180)

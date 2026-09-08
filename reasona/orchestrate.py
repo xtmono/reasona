@@ -24,7 +24,7 @@ dispatched (`plan_compile.compile_plan_units(..., only_index=...)`,
 one unit at a time), and every later stage for that unit -- review, scan,
 the final phase, gh-pr, gh-review, squash-merge -- runs against that same
 worktree. Dependency ordering no longer needs to be expressed as a
-the former framework DAG at all: this module's own sequential unit loop already
+the former framework DAG at all: this module's own unit scheduler already
 enforces it.
 
 **Dependency order, and what a failure does to dependents.** Units run in
@@ -294,11 +294,12 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
 def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
     """dev-ralf's implicit DAG edge (execution-plan.md): two PR units that
     both declare the SAME source file (not docs/config) in `files:`, with
-    no explicit `depends_on` between them, are serialized -- `job=1`'s
-    sequential scheduler already gets this for free (declaration order),
-    but `job>1`'s concurrent scheduler (`_run_units_concurrently()`)
-    dispatches purely by dependency-readiness and would otherwise let two
-    units edit the same source file in two worktrees at once. Uses the
+    no explicit `depends_on` between them, are serialized -- a cap of 1
+    already gets this for free (never more than one unit in flight to
+    begin with), but `_run_units_concurrently()` dispatches purely by
+    dependency-readiness and would otherwise let two units edit the same
+    source file in two worktrees at once whenever the cap allows more than
+    one in flight. Uses the
     SAME `_SOURCE_EXT` list `plan_report.py`'s own advisory does (itself
     dev-ralf `scope_report.py`'s `SOURCE_EXT`), so the plan Report's "these
     two share a file" note and this scheduling guard never disagree on
@@ -466,7 +467,7 @@ def _open_pr_blocker(
     open_pr_titles: dict[str, list[tuple[int, str, str]]],
     workdir: Path, plan_name: str, up: UnitPlan,
 ) -> UnitOutcome | None:
-    """`UnitOutcome` for `run_plan()`'s two per-unit loops to settle on
+    """`UnitOutcome` for `run_plan()`'s per-unit scheduler to settle on
     when this unit has no local worktree (nothing on this machine to
     trust) AND `_open_pr_for_unit()` finds an OPEN PR already claiming to
     be it -- `None` when neither condition holds, meaning the caller
@@ -845,11 +846,10 @@ def _process_unit(
     ledger itself (when `resume`), never raises for anything this project's
     own gates would classify as `blocked`/`failed`.
 
-    Pulled out of `run_plan()`'s loop body so both the sequential path
-    (`job=1`, the default) and the concurrent scheduler (`job>1`,
-    `_run_units_concurrently()`) share the exact same per-unit logic --
-    concurrency changes ONLY how many of these run at once, never what
-    happens inside one.
+    Pulled out of `run_plan()`'s own loop body so `_run_units_concurrently()`
+    -- the only scheduler, for every `job` value -- can dispatch it from a
+    worker thread; concurrency changes ONLY how many of these run at once,
+    never what happens inside one.
     """
     try:
         unit_workdir, _branch = ensure_worktree_fn(workdir, plan_name, up.stage_name, base=base)
@@ -1275,7 +1275,7 @@ def unit_crash_outcome(up: UnitPlan, exc: BaseException) -> UnitOutcome:
 def _run_units_concurrently(
     *,
     units: list[UnitPlan],
-    job: int,
+    job: int | None,
     workdir: Path,
     plan_name: str,
     plan_text: str,
@@ -1304,12 +1304,16 @@ def _run_units_concurrently(
     resolve_models_fn=None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
-    once via `_process_unit()`, where `job` is re-read from `reasona.yaml`
-    at the top of every round so an operator can retune a run already in
-    flight. The cap is COMPARED against the in-flight count rather than
-    consumed from a pool of tokens, which is what lets a lowered value take
-    effect on the very next dispatch with no bookkeeping for capacity
-    already handed out.
+    once via `_process_unit()`. Fixed-int / live-resolver, same rule
+    `run_plan()`'s own docstring states: `job=None` (the live-resolver
+    branch, what `cli.py` passes) re-reads `reasona.yaml` at the top of
+    every round so an operator can retune a run already in flight; an
+    explicit `job=N` (the fixed-int branch) is the cap this loop uses
+    verbatim and never re-reads (a value below `1` is floored to `1`).
+    The cap is COMPARED against the in-flight
+    count rather than consumed from a pool of tokens, which is what lets a
+    lowered value -- on the live-resolver branch -- take effect on the
+    very next dispatch with no bookkeeping for capacity already handed out.
 
     The pool that backs it is sized to the plan, not to `job`: a
     `ThreadPoolExecutor`'s `max_workers` is fixed at construction, so a
@@ -1347,9 +1351,12 @@ def _run_units_concurrently(
     a merge: the NEXT unit's `regenerate()` call (there is always a next
     one, or the run is ending) recomputes from the by-then-complete file
     and corrects any staleness, so nothing is ever silently wrong for long.
-    The only OTHER state genuinely shared between threads is this
-    function's own in-memory `by_index` (read by `_blocking_dependency()`
-    to decide what is ready next), guarded by `_lock`.
+    `by_index` is read and written only from this scheduling thread --
+    every `_settle()` call happens here, either inside `_resolve_immediately()`
+    below or right after a worker's `Future` resolves via `fut.result()` --
+    never from inside `_process_unit()`, which is not given `by_index` at
+    all. `lock` guards it defensively even though no worker thread ever
+    touches it.
     """
     import threading
     from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -1361,6 +1368,11 @@ def _run_units_concurrently(
     outcomes: list[UnitOutcome | None] = [None] * len(units)
     pending: list[UnitPlan] = list(units)
     in_flight: dict[str, Future] = {}  # unit index -> its running Future
+    # Fixed-int / live-resolver (`run_plan()`'s own docstring): `job is None`
+    # is the caller asking for the live-resolver branch -- re-read below,
+    # once per round. A caller-given int is never re-read; `job` simply
+    # keeps the value it was called with for the whole scheduler run.
+    live_job = job is None
 
     def _settle(up: UnitPlan, outcome: UnitOutcome) -> None:
         with lock:
@@ -1371,11 +1383,10 @@ def _run_units_concurrently(
         """True once every known dependency has actually FINISHED (is in
         `by_index`) -- `_blocking_dependency()` alone is not enough here:
         it treats a dependency simply absent from `by_index` the same as
-        "no dependency" (safe in the sequential loop, where topological
-        order guarantees every earlier unit already finished by the time a
-        later one is considered -- NOT safe here, where a known dependency
-        may still be in flight or not yet even submitted). A unit whose
-        dependency has not finished yet must wait, not be treated as ready.
+        "no dependency", which is wrong under concurrency, where a known
+        dependency may still be in flight or not yet even submitted. A
+        unit whose dependency has not finished yet must wait, not be
+        treated as ready.
         """
         return all(dep not in known or dep in by_index for dep in up.unit.depends_on)
 
@@ -1388,10 +1399,9 @@ def _run_units_concurrently(
     stop_state: dict[str, object] = {"reason": None, "closure": None}
 
     def _resolve_immediately(up: UnitPlan) -> bool:
-        """Skip/already-shipped units never occupy a worker slot -- same as
-        the sequential path, these are decided from state already on disk
-        (the ledger), not from a dispatch. Only called once
-        `_deps_resolved(up)` is True."""
+        """Skip/already-shipped units never occupy a worker slot -- decided
+        from state already on disk (the ledger), not from a dispatch. Only
+        called once `_deps_resolved(up)` is True."""
         if stop_state["reason"] is None and stop_state["closure"] is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
@@ -1464,20 +1474,23 @@ def _run_units_concurrently(
     # count is the true ceiling, and threads over the live cap sit idle.
     with ThreadPoolExecutor(max_workers=max(1, len(units))) as executor:
         while pending or in_flight:
-            # `job` re-resolved every round -- one of `config_file.
-            # LIVE_OPTIONS`, and there for the same reason `gh_unresolved`
-            # is: its right value is not knowable until units are actually
-            # in flight, and reading it once left killing the run as the
-            # only way to change it. The `--job` flag still wins, through
-            # `config_file`'s own option pin. A cap this loop COMPARES
-            # against the in-flight count, rather than consumes from a pool
-            # of slot tokens, is what makes a lowered value take effect
-            # immediately with no bookkeeping for slots already out.
-            job = config_file.resolve_option(
-                config_file.RUN_PLAN, "job",
-                project_cfg=config_file.load_project(workdir),
-                global_cfg=config_file.load_global(),
-            )
+            # `job` re-resolved every round, ONLY on the live-resolver
+            # branch (`live_job`, `job is None` at call time) -- one of
+            # `config_file.LIVE_OPTIONS`, and there for the same reason
+            # `gh_unresolved` is: its right value is not knowable until
+            # units are actually in flight, and reading it once left
+            # killing the run as the only way to change it. The `--job`
+            # flag still wins, through `config_file`'s own option pin. A
+            # cap this loop COMPARES against the in-flight count, rather
+            # than consumes from a pool of slot tokens, is what makes a
+            # lowered value take effect immediately with no bookkeeping for
+            # slots already out.
+            if live_job:
+                job = config_file.resolve_option(
+                    config_file.RUN_PLAN, "job",
+                    project_cfg=config_file.load_project(workdir),
+                    global_cfg=config_file.load_global(),
+                )
             still: list[UnitPlan] = []
             for up in pending:
                 if _deps_resolved(up) and _resolve_immediately(up):
@@ -1497,7 +1510,12 @@ def _run_units_concurrently(
                 source_conflict = any(
                     _shares_source_files(up, units_by_index[idx]) for idx in in_flight
                 )
-                if len(in_flight) < job and _deps_resolved(up) and not source_conflict:
+                # `max(1, job)`: a cap below 1 is floored to 1, never a round
+                # that dispatches nothing. The deleted `job > 1` fork gave
+                # this for free, since every `job<=1` went down the per-unit
+                # loop this replaced; without the floor `--job 0` submits no
+                # unit at all and the round stalls on units already ready.
+                if len(in_flight) < max(1, job) and _deps_resolved(up) and not source_conflict:
                     fut = executor.submit(
                         _process_unit, up=up, workdir=workdir, plan_name=plan_name,
                         plan_text=plan_text, resolved=resolved, log_base=log_base,
@@ -1552,7 +1570,7 @@ def run_plan(
     plan_text: str,
     resolved: dict[str, ResolvedModel],
     rundir: str | Path | None = None,
-    job: int = 1,
+    job: int | None = 1,
     base: str = "origin/main",
     head: str = "HEAD",
     ship: bool = False,
@@ -1577,18 +1595,33 @@ def run_plan(
     """dev-0 -> review -> scan -> ship, per unit, in dependency order, each
     in its own git worktree (see module docstring).
 
-    **`job`** (default 1 here -- a conservative library default for a bare
-    Python call; `cli.py`'s own `--job` flag defaults to 4 instead, matching
-    dev-ralf, since the CLI is the ergonomic entry point most operators
-    actually use) bounds how many PR units run AT ONCE. `job>1` uses
-    `_run_units_concurrently()`: a topological scheduler that dispatches a
-    unit the moment its dependencies are known, not in synchronized rounds.
-    Independent units (no shared `depends_on` edge) genuinely overlap; a
-    unit whose dependency is still
-    in flight simply waits its turn, same topological order as `job=1`
-    would produce, just not necessarily the same WALL-CLOCK order of
-    completion (`result.outcomes`' order still matches the plan's
-    topological order, not completion order -- see `_run_units_concurrently`).
+    **`job`** (`int | None`) selects both how many PR units
+    `_run_units_concurrently()` -- the one scheduler every run goes
+    through -- runs AT ONCE, and which of its two branches applies.
+
+    - An explicit **`int`** is a cap the scheduler uses verbatim and
+      re-resolves nothing (a value below `1` is floored to `1`). This
+      function's own default (`1`, a conservative default for a bare
+      Python call) therefore keeps its promise: a bare `run_plan(job=1)`
+      runs one unit at a time whatever a `reasona.yaml`, an env var or a
+      pin says.
+    - **`None`** re-resolves the cap from `config_file.resolve_option()`
+      at the top of every scheduling round, so an operator can retune a
+      run already in flight. `cli.py` passes `None` -- its own `--job`
+      flag (default 4, matching dev-ralf, since the CLI is the ergonomic
+      entry point most operators actually use) still wins, through the
+      `config_file.pin_options()` pin `cli._pin_option_flags()` already
+      sets, and an unpinned run still picks up a `reasona.yaml` edit
+      mid-run.
+
+    Either way, a unit is dispatched the moment its dependencies are
+    known, not in synchronized rounds: independent units (no shared
+    `depends_on` edge) genuinely overlap once the cap allows it; a unit
+    whose dependency is still in flight simply waits its turn, same
+    topological order a cap of 1 produces, just not necessarily the same
+    WALL-CLOCK order of completion (`result.outcomes`' order still matches
+    the plan's topological order, not completion order -- see
+    `_run_units_concurrently`).
 
     **`skip_dev`** force-skips cycle-0 dispatch for every unit regardless of
     the ledger -- for the rare case a unit's worktree/cycle-0 was set up by
@@ -1718,137 +1751,34 @@ def run_plan(
     # per unit.
     open_pr_titles = gh_pr.list_open_pr_titles(workdir) if resume else {}
 
-    if job > 1:
-        result.outcomes = _run_units_concurrently(
-            units=units, job=job, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
-            resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-            resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
-            gh_review_max_wait_seconds=gh_review_max_wait_seconds,
-            ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
-            dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-            ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-            warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, known=known,
-            merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
-            resolve_models_fn=resolve_models_fn,
-        )
-        # The one place this run clears a stop request -- see the comment
-        # on the sequential loop's own `return result` below for why every
-        # consumer upstream of this point only READS `stop_requested()` now.
-        ledger.clear_stop(workdir, plan_name)
-        return result
-
-    by_index: dict[str, UnitOutcome] = {}
-    stop_reason: str | None = None
-    stop_closure: set[str] | None = None
-    for up in units:
-        if stop_reason is None and stop_closure is None:
-            stop = ledger.stop_requested(workdir, plan_name)
-            if stop is not None:
-                extra = f": {stop['reason']}" if stop.get("reason") else ""
-                targets = stop.get("targets") or []
-                if targets:
-                    # `--after-pr` -- only units OUTSIDE this closure stop;
-                    # already validated (unknown index, incomplete branch)
-                    # by the CLI before this marker was ever written.
-                    stop_closure = _ancestor_closure(units, set(targets))
-                    console.report(
-                        up.stage_name,
-                        f"stop --after-pr {sorted(targets)} honored -- units outside "
-                        f"that closure will not start{extra}",
-                    )
-                else:
-                    stop_reason = f"stop requested{extra} -- resume with a plain re-run"
-                    console.report(
-                        up.stage_name,
-                        f"stop honored -- stopping before this unit even starts{extra}",
-                    )
-        if stop_reason is not None:
-            outcome = UnitOutcome(
-                unit=up.unit, stage_name=up.stage_name, profile=up.profile,
-                status="stopped", reason=stop_reason,
-            )
-            result.outcomes.append(outcome)
-            by_index[up.index] = outcome
-            continue
-        if stop_closure is not None and up.index not in stop_closure:
-            outcome = UnitOutcome(
-                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
-                reason="stop --after-pr: outside the named closure -- resume with a plain re-run",
-            )
-            result.outcomes.append(outcome)
-            by_index[up.index] = outcome
-            continue
-
-        blocked_by = _blocking_dependency(up, by_index, known)
-        if blocked_by is not None:
-            outcome = UnitOutcome(
-                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="skipped",
-                reason=f"dependency PR {blocked_by} did not ship",
-            )
-            result.outcomes.append(outcome)
-            by_index[up.index] = outcome
-            continue
-
-        if resume and ledger.unit_status(workdir, plan_name, up.stage_name) == "shipped":
-            outcome = UnitOutcome(
-                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
-                reason="resumed: already shipped in an earlier run of this plan",
-            )
-            result.outcomes.append(outcome)
-            by_index[up.index] = outcome
-            continue
-
-        if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
-            if gh_pr_num is not None:
-                outcome = UnitOutcome(
-                    unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
-                    reason=f"GitHub already shows PR #{gh_pr_num} merged for this unit ({gh_pr_url}) -- the ledger did not know",
-                )
-                result.outcomes.append(outcome)
-                by_index[up.index] = outcome
-                continue
-
-            blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
-            if blocker is not None:
-                result.outcomes.append(blocker)
-                by_index[up.index] = blocker
-                continue
-
-        try:
-            outcome = _process_unit(
-                up=up, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
-                resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-                resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
-                gh_review_max_wait_seconds=gh_review_max_wait_seconds,
-                ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
-                dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-                ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-                warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, plan_path=plan_path,
-                resolve_models_fn=resolve_models_fn,
-            )
-        except Exception as exc:  # noqa: BLE001 -- see `unit_crash_outcome()`
-            console.report(up.stage_name, f"unit crashed: {type(exc).__name__}: {exc}")
-            traceback.print_exception(exc, file=sys.stderr)
-            outcome = unit_crash_outcome(up, exc)
-        result.outcomes.append(outcome)
-        by_index[up.index] = outcome
+    result.outcomes = _run_units_concurrently(
+        units=units, job=job, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
+        resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
+        resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+        gh_review_max_wait_seconds=gh_review_max_wait_seconds,
+        ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
+        dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
+        ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+        warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, known=known,
+        merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
+        resolve_models_fn=resolve_models_fn,
+    )
     # A `reasona stop` marker used to be cleared by whichever consumer saw
-    # it first (an in-flight unit's own cycle-boundary check, or this
-    # scheduling loop's own unit-boundary check) -- the FIRST one to read it
-    # was also the LAST one to know it existed, since `clear_stop()` right
-    # there erased it before any other concurrent consumer (another
-    # in-flight unit, or a not-yet-ready unit whose dependency ships later
-    # in this same run) ever got a chance to check. A unit that became
-    # ready only after the marker was already consumed elsewhere then saw
-    # no request at all and started fresh (project-e `54-1-recovered-review-
-    # fixes-plan`, 2026-09-06: `pr-10` consumed the marker mid-scan; `pr-7`,
-    # unblocked minutes later when `pr-5` shipped, read `stop_requested()`
-    # as `None` and was dispatched into a brand-new cycle-0 despite the
-    # still-intended stop). Every consumer above now only READS the
-    # marker -- it stays visible to all of them for this run's entire
-    # lifetime -- and this is the one place that clears it, once, after
-    # every unit has settled (shipped, blocked, failed, or stopped) and a
-    # later resume needs a clean slate.
+    # it first (an in-flight unit's own cycle-boundary check, or
+    # `_resolve_immediately()`'s own unit-boundary check) -- the FIRST one
+    # to read it was also the LAST one to know it existed, since
+    # `clear_stop()` right there erased it before any other concurrent
+    # consumer (another in-flight unit, or a not-yet-ready unit whose
+    # dependency ships later in this same run) ever got a chance to check.
+    # A unit that became ready only after the marker was already consumed
+    # elsewhere then saw no request at all and started fresh (project-e
+    # `54-1-recovered-review-fixes-plan`, 2026-09-06: `pr-10` consumed the
+    # marker mid-scan; `pr-7`, unblocked minutes later when `pr-5` shipped,
+    # read `stop_requested()` as `None` and was dispatched into a
+    # brand-new cycle-0 despite the still-intended stop). Every consumer
+    # now only READS the marker -- it stays visible to all of them for
+    # this run's entire lifetime -- and this is the one place that clears
+    # it, once, after every unit has settled (shipped, blocked, failed, or
+    # stopped) and a later resume needs a clean slate.
     ledger.clear_stop(workdir, plan_name)
     return result

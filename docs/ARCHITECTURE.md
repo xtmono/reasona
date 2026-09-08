@@ -1147,7 +1147,7 @@ That turned out to be the wrong call: the former framework's own merge-back land
 SAME shared `workdir` checkout before any unit could have its own isolated branch, which is exactly
 backwards for opening a per-unit PR (§3.11 has the full account). Fixed by moving cycle-0 dispatch
 in here, per unit, into that unit's own fresh worktree, immediately before that unit's own
-review/scan — no DAG scheduler is being reimplemented, since this module's own sequential loop
+review/scan — no DAG scheduler is being reimplemented, since this module's own unit scheduler
 (already enforcing `depends_on` via `_blocking_dependency`) is sufficient once cycle-0 no longer
 needs the former framework's stage-DAG to sequence units at all.
 
@@ -1640,7 +1640,7 @@ longer compiles or dispatches anything itself — it only threads flags through 
    unit's worktree is left in place deliberately, as evidence for the operator to inspect.
 
 Dependency ordering no longer needs to be expressed as a the former framework DAG at all — `orchestrate.py`'s
-own sequential loop (already enforcing `depends_on` via `_blocking_dependency`) is sufficient once
+own unit scheduler (already enforcing `depends_on` via `_blocking_dependency`) is sufficient once
 cycle-0 is dispatched per unit instead of all at once; `plan_compile.compile_to_legacy_plan()`'s
 `only_index` filter drops `depends_on` from the compiled stage for exactly this reason (referencing
 a dependency's stage would be unresolvable — that stage is not in a single-unit plan.yaml at all).
@@ -1930,20 +1930,24 @@ keyword is accepted (`test_port_reaches_every_run_role_fn_dispatch`,
 ### 3.14.3 K-concurrent unit dispatch — `orchestrate.run_plan(job=...)`
 
 `run_plan`'s per-unit loop body (worktree → cycle-0 → review/scan → final stage) was extracted
-into `_process_unit()`, unchanged in content, called by BOTH the sequential path (`job=1`, the
-default — literally the same code as before this existed) and a new
-`_run_units_concurrently()` used when `job > 1`: a bounded-concurrency topological scheduler
-(`concurrent.futures.ThreadPoolExecutor(max_workers=job)`) that dispatches a unit the moment its
+into `_process_unit()`, unchanged in content. At the time, `job=1` (the default) kept calling it from a
+second, sequential loop — literally the same code as before this existed — while a new
+`_run_units_concurrently()`, used only when `job > 1`, called it from a bounded-concurrency topological
+scheduler (`concurrent.futures.ThreadPoolExecutor(max_workers=job)`) that dispatches a unit the moment its
 dependencies have actually finished shipping — not in synchronized rounds — each on its own port
-(`port` through `port + job - 1`, round-robin as units complete).
+(`port` through `port + job - 1`, round-robin as units complete). **That split no longer exists** —
+§3.108 removed the sequential loop, and `_run_units_concurrently()` below is now the only caller of
+`_process_unit()`, for every `job` value.
 
 **A unit's dependency being merely absent from the in-flight results dict is NOT the same as "not
-blocking".** `_blocking_dependency()` (used as-is by the sequential loop, where topological order
-already guarantees every earlier unit finished before a later one is even considered) treats a
-dependency missing from `outcomes` as clear — correct there, wrong under concurrency, where a known
-dependency may simply still be running. The concurrent scheduler adds `_deps_resolved()`, which
-requires every known dependency to actually be present in the shared results dict before a unit is
-even considered ready — found and fixed via a `threading.Barrier`-based test
+blocking".** `_blocking_dependency()` treats a dependency missing from `outcomes` as clear — correct
+where topological order already guarantees every earlier unit finished before a later one is even
+considered, wrong under concurrency, where a known dependency may simply still be running. The
+concurrent scheduler adds `_deps_resolved()`, which requires every known dependency to actually be
+present in the shared results dict before a unit is even considered ready, and calls it FIRST —
+`_blocking_dependency()` (§3.108: still reused, unmodified, inside `_resolve_immediately()`) only ever
+runs once `_deps_resolved()` has already cleared every known dependency, which is what makes its own
+weaker "absent means clear" reading safe to reuse here. Found and fixed via a `threading.Barrier`-based test
 (`test_job_greater_than_one_still_respects_dependency_order`) that failed before this guard existed
 (dependents were dispatched before their dependency's own cycle had returned).
 
@@ -1978,8 +1982,8 @@ same as any newly-adopted default.
 
 `--job K` (default 4, matching dev-ralf's own default -- see `cli.py`'s own `--job` help) is the
 `run-plan` flag; `result.outcomes`' order always matches the plan's topological order regardless of
-which unit's `legacy run` actually finishes first. `--job 1` still selects the original
-strictly-sequential path unchanged.
+which unit's `legacy run` actually finishes first. `--job 1` still runs one unit at a time (§3.108: on
+the same scheduler as any other `--job` value, since PR 2 of `docs/plans/05-scheduler-and-merge-readiness.md`).
 
 ### 3.14.4 Mechanical vs. substantive sync-conflict resolution
 
@@ -2476,9 +2480,9 @@ are moot here: the CLI already fails reading a missing `--plan` file, and there 
 lifecycle or sibling-skill dependency to check.
 
 **B-3 (the implicit DAG edge, `--job>1` only).** `_run_units_concurrently()`'s scheduler dispatched
-purely by `depends_on` readiness -- for `job=1` (the default, sequential) this is harmless, since
-declaration order already serializes any two units regardless of a shared file. Under `job>1`,
-two units sharing a declared SOURCE file (`plan_report.py`'s own `_SOURCE_EXT` list, reused so the
+purely by `depends_on` readiness -- for `job=1` this is harmless, since the cap itself never allows a
+second unit in flight for it to conflict with (§3.108). Under `job>1`, two units sharing a declared
+SOURCE file (`plan_report.py`'s own `_SOURCE_EXT` list, reused so the
 plan Report's own advisory and this scheduling guard never disagree) but no explicit `depends_on`
 edge between them could run concurrently in two worktrees, silently. `_shares_source_files()` now
 blocks a unit from being dispatched while a source-file-sharing unit is still in flight -- it waits
@@ -5458,7 +5462,7 @@ ended where it did, only that it did.
 
 **The mechanism: a marker every already-existing cycle boundary checks.** Every loop in this
 project that re-resolves `dev-limits:` fresh at the top of each cycle -- `orchestrate.run_plan()`'s
-per-unit loop (both the `job=1` sequential path and `job>1`'s `_run_units_concurrently()`),
+per-unit scheduler (`_run_units_concurrently()`, for every `job` value, §3.108),
 `pr_cycle.run_pr_cycle()`'s review and scan loops, and `final_phase.py`'s `run_sync_cycle()`/
 `run_final_audit()`/`run_ship_cycle()` loops -- now also checks `ledger.stop_requested(workdir,
 plan_name)` at that same point, right before what would otherwise be its next dispatch. Nothing new
@@ -5487,7 +5491,7 @@ either function's return contract -- the identical idiom `pr_cycle.ModelUnavaila
 uses for a structurally identical problem (a deep-loop condition that has to skip past an
 intermediate caller's own return shape).
 
-**Under `job>1`, only NOT-YET-SUBMITTED units are suppressed by the scheduler itself** --
+**Whatever `job` is, only NOT-YET-SUBMITTED units are suppressed by the scheduler itself (§3.108)** --
 `_run_units_concurrently()`'s `_resolve_immediately()` never touches a `Future` already handed to
 the executor. An already in-flight unit stops itself, independently, at its own next cycle
 boundary inside `pr_cycle`/`final_phase`'s own loops above -- the same check, the same marker, just
@@ -5534,9 +5538,9 @@ validation rather than re-validating (the marker is written by this project's ow
 untrusted caller).
 
 **Only the unit-boundary layer understands a scoped request -- the deep cycle loops ignore it.**
-`orchestrate.py`'s two unit-boundary checks (the `job=1` sequential loop, and
-`_run_units_concurrently()`'s `_resolve_immediately()`) are the only places that know the full
-unit DAG, so they are the only ones that compute the closure and filter units outside it to
+`orchestrate.py`'s unit-boundary check (`_run_units_concurrently()`'s `_resolve_immediately()`, the
+only one since §3.108) is the only place that knows the full
+unit DAG, so it is the only one that computes the closure and filters units outside it to
 `status="stopped"` while units inside it proceed untouched. The deeper loops -- `pr_cycle.py`'s
 review/scan loops and `final_phase.py`'s `run_sync_cycle()`/`run_final_audit()`/`run_ship_cycle()`
 -- have no notion of "which unit is this" beyond the one they are already running, so a scoped
@@ -7034,10 +7038,10 @@ the two kinds share a section without colliding, and an operator sets everything
 place.
 
 They differ in when they are read. A cap is re-resolved at every judgment, which is what makes it tunable
-mid-run; an option is read once at startup, because `base` naming a different branch halfway through a run
-would not be a tuning change but a different run — except for `config_file.LIVE_OPTIONS` (§3.100), the two
-whose right value is not knowable until the run is under way. `_coerce_option()` types each value from the type its
-default declares, `bool` before `int` because `isinstance(True, int)` is `True` in Python.
+mid-run; an option is resolved a single time, at startup, because `base` naming a different branch halfway
+through a run would not be a tuning change but a different run — except for `config_file.LIVE_OPTIONS` (§3.100),
+the two whose right value is not knowable until the run is under way. `_coerce_option()` types each value from
+the type its default declares, `bool` before `int` because `isinstance(True, int)` is `True` in Python.
 
 **`ci:` and `dev-profile-map` stay top-level, and their env vars stay `REASONA_DEV_*`.** How to build this
 repository, and which profile its paths belong to, are properties of the REPOSITORY — the same fact
@@ -7464,13 +7468,15 @@ documents as authoritative precisely because GitHub aggregates contexts beyond t
 snapshot sees. The override is therefore bounded: it applies only when every failing check the snapshot DOES
 see was explicitly named and skipped, never on a bare rollup failure with no visible context.
 
-**The threading is pinned by a test.** `gh_unresolved` passes through five signatures for run-plan
-(`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->
-`run_gh_review`) and two for ship-plan. A hop that forgets it does not fail — the parameter defaults to
-`"stop"` and the operator's `skip` silently never arrives. That happened twice while writing this: once at
+**The threading was pinned by a test, at the time.** `gh_unresolved` passed through five signatures for
+run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->
+`run_gh_review`) and two for ship-plan. A hop that forgot it did not fail — the parameter defaulted to
+`"stop"` and the operator's `skip` silently never arrived. That happened twice while writing this: once at
 `_run_units_concurrently`, whose `job>1` path had its own call site, and once at the sequential path's
-identical-looking call. `test_the_policy_reaches_gh_review_through_every_hop_of_both_schedulers` asserts the
-chain by signature so the next missed hop is a failing test rather than a setting that quietly does nothing.
+identical-looking call. A test asserting the chain by signature caught the next missed hop as a failing
+test rather than a setting that quietly did nothing. The threading itself, and that test with it, are gone
+now — §3.100 covers the later fix: `gh_review` resolves the value live, beside the caps, from the same
+config read every other live option uses.
 
 ## 3.97 A gate declares itself, and GitHub says whether it will run
 
@@ -7540,8 +7546,8 @@ is in force and is not, which is the failure this module refuses everywhere else
 
 ## 3.100 The options that are read live, and what that costs
 
-Almost every option is read once at startup, which is right for almost all of them: `base` naming a
-different branch halfway through a run would not be a tuning change, it would be a different run.
+Almost every option is resolved a single time, at startup, which is right for almost all of them: `base`
+naming a different branch halfway through a run would not be a tuning change, it would be a different run.
 `config_file.LIVE_OPTIONS` names the two that are not, and a test asserts against that set rather than
 against any sentence here — `job` joined `gh_unresolved` in `0.1.68` (`ad7fa0e`) and five separate
 passages, this one included, went on calling `gh_unresolved` the only exception for a day.
@@ -7557,17 +7563,21 @@ run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` ->
 seven parameters are gone; `gh_review` resolves the value beside the caps, from the same live config read.
 
 `job` is the second, and it is the same shape of judgment: too low wastes wall clock, too high floods the
-machine, and neither is knowable until units are actually in flight. `_run_units_concurrently()` re-resolves
-it at the top of every scheduling round, compares it against the in-flight count rather than consuming slot
-tokens — which is what lets a LOWERED value take effect on the next dispatch with no bookkeeping for
-capacity already handed out — and backs it with a pool sized to the plan, since a `ThreadPoolExecutor`'s
-`max_workers` is fixed at construction and a pool sized to the starting `job` would cap what a raised one
-could reach.
+machine, and neither is knowable until units are actually in flight — but, unlike `gh_unresolved`, it is
+live on only ONE of `run_plan(job=...)`'s two branches, corrected in §3.108 alongside the fork that used
+to make `job` a caller-given int always. On that branch (`job=None`, what `cli.py` passes),
+`_run_units_concurrently()` re-resolves it at the top of every scheduling round, compares it against the
+in-flight count rather than consuming slot tokens — which is what lets a LOWERED value take effect on the
+next dispatch with no bookkeeping for capacity already handed out — and backs it with a pool sized to the
+plan, since a `ThreadPoolExecutor`'s `max_workers` is fixed at construction and a pool sized to the
+starting `job` would cap what a raised one could reach. On the other branch (a caller-given `int`, `run_plan`'s
+own bare-call default), nothing is re-read: the cap is whatever the caller passed, for the run's whole
+lifetime.
 
-The cost of a live option is the same both times: the value the CLI resolved is no longer the value in
-force, so every statement that an option is read once at startup has to name the exceptions or become
-false. That is why the exceptions live in a set the code reads and a test asserts, rather than in prose
-that has to be found and edited in five places.
+The cost of a live option is the same either way it applies: the value the CLI resolved is no longer the
+value in force, so every statement that an option is resolved a single time at startup has to name the
+exceptions or become false. That is why the exceptions live in a set the code reads and a test asserts,
+rather than in prose that has to be found and edited in five places.
 
 The flag needed somewhere else to live. `config_file._OPTION_PINS` mirrors `_FLAG_PINS` exactly, for the
 identical reason (§3.85): a flag IS a property of the process, and the module doing the resolving has no
@@ -7810,3 +7820,56 @@ ship path resolves it against `repo_root` — the operator's own checkout — ne
 worktree `_squash_merge_with_race_retry()` runs its `gh` calls in; a worktree carries no
 `.reasona/reasona.yaml`, so resolving there would silently return the default whatever the operator
 configured in `repo_root`.
+
+## 3.108 One scheduler for every `job` value — fixed-int vs. live-resolver
+
+§3.14.3 documents the fork this section removes: `run_plan()`'s `if job > 1:` sent a bare `job=1` call
+down a second, sequential per-unit loop and reserved `_run_units_concurrently()` for `job > 1`. That
+fork was itself the defect — the sequential loop carried its own copy of every per-unit decision
+`_resolve_immediately()` already made (skip on an unshipped dependency, resume a shipped unit, report an
+untracked open PR), so the two loops could silently drift apart the moment one of them gained a check the
+other did not. `_process_unit()` was already shared (§3.14.3); only the scheduling shell around it was
+not.
+
+**The fix is deletion, not a merge.** `run_plan()` now calls `_run_units_concurrently()` unconditionally,
+for every `job` value including `1` — the sequential loop, and the fork that chose between it and the
+concurrent scheduler, are gone. `_shares_source_files()`'s B-3 guard (§ above) and every other
+`_resolve_immediately()` check needed no new case for `job=1`: with the cap compared against the in-flight
+count, a cap of 1 already keeps at most one unit in flight, so a source-file-sharing pair simply never has
+a second candidate to conflict with — the "harmless because declaration order serializes" reasoning §
+above states for `job=1` is superseded by this, the same cap doing double duty rather than a second
+mechanism.
+
+**Fixed argument, live resolver — the rule that replaces the fork.** Deleting the fork with no rule in its
+place would have made every bare call site load-bearing on whatever `_run_units_concurrently()` happened
+to do with the `job` it was handed. The rule: `run_plan(job=...)` takes `int | None`, and which one a
+caller passes selects one of two branches inside `_run_units_concurrently()`.
+
+- **Fixed-int branch.** `job=N` (an `int`) is a cap the scheduler uses verbatim and re-resolves nothing
+  (a value below `1` is floored to `1` — the deleted fork gave `job<=1` that for free by routing it to the
+  sequential loop). `run_plan`'s own bare-call default is `1`, so `run_plan(job=1)` — the shape every
+  pre-existing test and library caller uses — keeps its promise: one unit at a time, whatever a
+  `reasona.yaml`, an env var or a pin says.
+- **Live-resolver branch.** `job=None` re-resolves the cap from `config_file.resolve_option()` at the top
+  of every scheduling round — what `_run_units_concurrently()` did unconditionally before this section,
+  and now does only here. `cli.py` passes `None`, not the `job` value `_resolved_options()` already
+  resolved at startup: that startup resolution still runs, and still rejects a bad `--job` at launch
+  rather than thirty minutes into a run, but its result is used only for validation and for the `--job`
+  pin `_pin_option_flags()` sets — the pin, not the resolved value, is what reaches the live read through
+  `config_file.option_pin()` (§3.100's `resolve_option()` account of that fallback).
+
+An `int` is a caller who has decided; `None` is a caller who wants the operator to keep deciding. §3.100's
+own `job` paragraph is corrected alongside this: `job` is one of `config_file.LIVE_OPTIONS`, but that no
+longer means every `run_plan()` call re-reads it — only a call on the live-resolver branch does.
+
+**One behaviour changes for a Python caller, deliberately.** An explicit `job=N` (`N > 1`) now becomes the
+cap the run actually uses, where the deleted fork discarded it and ran `_run_units_concurrently()`'s own
+live-read value instead. Nothing else about a run changes: `result.outcomes` still settles into a
+pre-sized list indexed by the plan's own topological order (§3.14.3), so a `job=1` run's outcome order is
+unchanged, cap-of-1 or not.
+
+**A `job=1` unit now runs on a `ThreadPoolExecutor` worker, not the main thread.** Every `job>1` run
+already had this property, including every CLI run that leaves `--job` at its default of 4 — a `job=1`
+library call and a `run-plan --job 1` CLI run are the cases this section changes it for. An interrupt is
+deferred to the pool's `shutdown(wait=True)` on the way out of `_run_units_concurrently()`'s `with`
+block, same as any other worker-thread dispatch in this project.

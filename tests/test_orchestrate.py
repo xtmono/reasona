@@ -800,11 +800,10 @@ def test_job_greater_than_one_runs_independent_units_concurrently(tmp_path):
 
 
 def test_job_one_keeps_units_strictly_sequential(tmp_path):
-    """Sanity check for the test above: with `job=1` (the original
-    strictly-sequential behavior, still available via `--job 1` even
-    though the CLI's own default is now 4), pr-2 and pr-3 do NOT run
-    concurrently -- proving the barrier test actually distinguishes the
-    two cases rather than passing regardless."""
+    """Sanity check for the test above: with a cap of 1 (still available
+    via `--job 1` even though the CLI's own default is now 4), pr-2 and
+    pr-3 do NOT run concurrently -- proving the barrier test actually
+    distinguishes the two cases rather than passing regardless."""
     import threading
 
     barrier = threading.Barrier(2, timeout=0.3)
@@ -823,6 +822,88 @@ def test_job_one_keeps_units_strictly_sequential(tmp_path):
 
     _run(tmp_path, cycle_fn, ship_fn, job=1)
     assert broke  # at least one of them timed out waiting for a peer that never came
+
+
+def test_job_one_ignores_a_wider_live_value(tmp_path, monkeypatch):
+    """Fixed-int branch (§3.108): an explicit `job=1` is a cap the
+    scheduler never re-reads, whatever `reasona.yaml`, an env var or a pin
+    says -- `run_plan()`'s own docstring's promise. `_live_job()` stands in
+    for all three layers at once by answering `resolve_option()` directly;
+    the widened `3` it returns must never reach `_run_units_concurrently()`,
+    so pr-2/pr-3 (siblings, both ready together on `FAN_PLAN`) still do not
+    run concurrently -- same barrier shape as the test above."""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=0.3)
+    broke = []
+    _live_job(monkeypatch, {"value": 3})
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] in ("pr-2", "pr-3"):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                broke.append(kw["stage_name"])
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=1)
+    assert broke  # at least one of them timed out waiting for a peer that never came
+
+
+def test_job_three_ignores_a_narrower_live_value(tmp_path, monkeypatch):
+    """Fixed-int branch (§3.108), the shrinking direction: an explicit
+    `job=3` (`N > 1`) is now the cap the scheduler actually uses, where the
+    deleted fork discarded it and ran `_run_units_concurrently()`'s own
+    live-read value instead. `_live_job()` answers `1` for every read; if
+    that reached the scheduler, pr-2/pr-3 (siblings on `FAN_PLAN`) could
+    never meet at the barrier below. They do, because the fixed `3` wins."""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=5)
+    _live_job(monkeypatch, {"value": 1})
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] in ("pr-2", "pr-3"):
+            barrier.wait()
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=3)
+    assert result.passed
+
+
+def test_a_job_below_one_is_floored_to_one(tmp_path):
+    """A cap under `1` dispatches one unit at a time, never nothing -- the
+    deleted `job > 1` fork gave this for free, since every `job<=1` value
+    went down the per-unit loop this scheduler replaced. Without the floor,
+    `len(in_flight) < job` is false forever: no unit is ever submitted, and
+    a plan that already passed the cycle check dies on `PlanError(
+    "internal: no unit became ready this round")` -- a broken-invariant
+    message for what is really an operator's own `--job 0` or `run_plan:
+    job: 0`."""
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, job=0)
+    assert result.passed
+    assert [o.stage_name for o in result.outcomes] == ["pr-1", "pr-2", "pr-3"]
+
+
+def test_job_one_result_order_matches_topological_order(tmp_path):
+    """The deleted per-unit loop `_run_units_concurrently()` replaced
+    built `result.outcomes` by appending in dispatch order, which happened
+    to be topological order because dispatch there always was. The one
+    scheduler that replaced it settles outcomes into a pre-sized list
+    indexed by the plan's own topological order instead (`index_of`) --
+    this pins that a cap of 1, on a plan whose units fan out, still
+    produces the identical order the deleted loop did."""
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=1)
+    assert result.passed
+    assert [o.stage_name for o in result.outcomes] == ["pr-1", "pr-2", "pr-3", "pr-4"]
 
 
 def test_job_greater_than_one_result_order_matches_topological_order(tmp_path):
@@ -914,9 +995,10 @@ def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_pat
 
 
 def test_the_open_pr_blocker_applies_under_the_concurrent_scheduler_too(tmp_path, monkeypatch):
-    """`_run_units_concurrently()` has its own copy of the shipped/blocked
-    pre-checks (`_resolve_immediately()`) -- the untracked-open-PR guard
-    must fire there too, not only in the `job=1` sequential loop."""
+    """`_run_units_concurrently()`'s own shipped/blocked pre-checks
+    (`_resolve_immediately()`) are the only ones this project has (§3.108)
+    -- the untracked-open-PR guard must fire there, for every `job`
+    value, this one included."""
     from reasona import gh_pr
 
     reference = gh_pr.plan_unit_reference("testplan", "1")
@@ -936,6 +1018,11 @@ def test_the_open_pr_blocker_applies_under_the_concurrent_scheduler_too(tmp_path
 
 
 def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
+    """`--job` still wins on the live-resolver branch (§3.108): `cli.py`
+    passes `run_plan()` the branch selector (`job=None`), never the flag's
+    own value, and pins it instead -- observed here via `config_file.
+    resolve_option()`, the same read `_run_units_concurrently()` makes at
+    every scheduling round."""
     from reasona.cli import main
 
     plan, workdir = _cli_plan(tmp_path)
@@ -943,13 +1030,22 @@ def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
 
     def _fake_run_plan(**kw):
         seen["job"] = kw["job"]
+        # `project_cfg` names a WIDER `job` than the flag -- the pin must
+        # still win over the file it is re-read beside, not just over the
+        # default, or the flag would be advisory on a real repo that also
+        # configures `run_plan: job:`.
+        seen["resolved"] = config_file.resolve_option(
+            config_file.RUN_PLAN, "job",
+            project_cfg={"run_plan": {"job": 9}}, global_cfg={}, env={},
+        )
         from reasona.orchestrate import PlanRunResult, UnitOutcome
         return PlanRunResult(outcomes=[UnitOutcome(stage_name="pr-1", profile="rust-dev", status="shipped", reason="ok")])
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
     rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--job", "3"])
     assert rc == 0
-    assert seen["job"] == 3
+    assert seen["job"] is None
+    assert seen["resolved"] == 3
 
 
 def _cli_plan(tmp_path):
@@ -2689,10 +2785,13 @@ def _live_job(monkeypatch, cell):
 
 
 def test_raising_job_mid_run_widens_concurrency(tmp_path, monkeypatch):
-    """`job` is the one option an operator wants to change while watching a
-    run: too low wastes wall clock, too high floods the machine, and
-    neither is knowable until units are actually in flight. Read once at
-    startup, the only way to act on it was to kill the run.
+    """Live-resolver branch only (§3.108: `job=None`) -- `job` is the one
+    option an operator wants to change while watching a run: too low
+    wastes wall clock, too high floods the machine, and neither is
+    knowable until units are actually in flight. On the fixed-int branch
+    this PR added, a caller-given `job` is now the cap verbatim and this
+    would not happen -- that branch is exactly what this test used to be a
+    casualty of, before `run_plan()`'s own `job` argument was honored.
 
     Started at 2 and raised to 3 while the root unit is still running. All
     three leaves must then reach a barrier together, which a cap that never
@@ -2714,15 +2813,16 @@ def test_raising_job_mid_run_widens_concurrency(tmp_path, monkeypatch):
     def ship_fn(workdir, stage_name, **kw):
         return _pass_ship()
 
-    result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=2)
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=None)
     assert result.passed
 
 
 def test_lowering_job_mid_run_narrows_concurrency(tmp_path, monkeypatch):
-    """The other direction, and the reason the cap is COMPARED against the
-    in-flight count rather than consumed from a pool of slot tokens: a
-    lowered cap takes effect on units not yet dispatched, with no
-    bookkeeping for slots already handed out."""
+    """Live-resolver branch only (§3.108: `job=None`) -- the other
+    direction, and the reason the cap is COMPARED against the in-flight
+    count rather than consumed from a pool of slot tokens: a lowered cap
+    takes effect on units not yet dispatched, with no bookkeeping for
+    slots already handed out."""
     import threading
 
     barrier = threading.Barrier(3, timeout=0.3)
@@ -2743,5 +2843,5 @@ def test_lowering_job_mid_run_narrows_concurrency(tmp_path, monkeypatch):
     def ship_fn(workdir, stage_name, **kw):
         return _pass_ship()
 
-    _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=3)
+    _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=None)
     assert broke  # the cap dropped before the leaves were dispatched

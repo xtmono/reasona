@@ -439,11 +439,12 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 #: sections and env prefixes as the caps above, so an operator sets
 #: everything about one command in one place.
 #:
-#: Unlike a cap, an option is read ONCE at startup rather than at every
-#: judgment: `base` naming a different branch halfway through a run would
-#: not be a tuning change, it would be a different run. The five layers are
-#: the same either way. `LIVE_OPTIONS` below names the exceptions -- the
-#: options whose right value is not knowable until the run is under way.
+#: Unlike a cap, an option is resolved a single time, at startup, rather
+#: than at every judgment: `base` naming a different branch halfway
+#: through a run would not be a tuning change, it would be a different
+#: run. The five layers are the same either way. `LIVE_OPTIONS` below
+#: names the exceptions -- `gh_unresolved` and `job`, whose right value is
+#: not knowable until the run is under way (docs/ARCHITECTURE.md §3.100).
 #:
 #: A flag that selects what THIS invocation does rather than what value it
 #: uses is deliberately absent -- `--restart`, `--skip-dev`, `--no-ship`,
@@ -490,9 +491,9 @@ class LimitError(ConfigError):
 #:
 #: `gh_unresolved` answers "this check is never going to answer -- stop, or
 #: proceed?", which is exactly the judgment an operator wants to change on a
-#: run that is ALREADY stuck. `job` is the same shape: too low wastes wall
-#: clock, too high floods the machine, and neither is knowable until units
-#: are actually in flight.
+#: run that is ALREADY stuck. `job` is the same shape, on `run_plan(job=
+#: None)`'s live-resolver branch only (docs/ARCHITECTURE.md §3.108) -- a
+#: caller-given int is a cap the scheduler never re-reads.
 #:
 #: Named here rather than described in prose because the prose was wrong for
 #: a day. `job` became live in `ad7fa0e` and five separate passages -- this
@@ -513,7 +514,7 @@ class LimitScope:
     section: str  # the `reasona.yaml` top-level key
     env_prefix: str
     defaults: dict[str, int]  # caps: re-read at every judgment
-    options: dict[str, object]  # run options: read once at startup, except `LIVE_OPTIONS`
+    options: dict[str, object]  # run options: resolved a single time at startup, except `LIVE_OPTIONS`
 
     def env_var(self, name: str) -> str:
         return f"{self.env_prefix}{name.upper()}"
@@ -786,16 +787,14 @@ def resolve_option(
     `run_plan: base` is `REASONA_RUN_PLAN_BASE`, next to `run_plan:
     review_cycles` and `REASONA_RUN_PLAN_REVIEW_CYCLES`.
 
-    **Most options are read once at startup** -- `base` naming a different
-    branch halfway through a run would not be a tuning change, it would be
-    a different run. `LIVE_OPTIONS` names the ones that are not:
-    `gh_unresolved`, re-resolved at every `gh_review` poll so an operator
-    can flip a watch already stalled on a broken external check, and `job`,
-    re-resolved at every scheduling round so concurrency can be retuned
-    without killing the run. That is why `flag` falls back to
-    `option_pin()`: those live resolutions happen deep in `gh_review` and
-    `orchestrate`, where a flag threaded down from `cli.py` cannot reach,
-    exactly as `flag_pin()` serves the caps.
+    **Most options are resolved a single time, at startup** -- `base`
+    naming a different branch halfway through a run would not be a tuning
+    change, it would be a different run. `LIVE_OPTIONS` names the ones
+    that are not -- `gh_unresolved`, and `job` on its live-resolver branch
+    -- and why (docs/ARCHITECTURE.md §3.100). That is why `flag` falls
+    back to `option_pin()`: those live resolutions happen deep in
+    `gh_review` and `orchestrate`, where a flag threaded down from
+    `cli.py` cannot reach, exactly as `flag_pin()` serves the caps.
     """
     defaults = scope.options
     if name not in defaults:

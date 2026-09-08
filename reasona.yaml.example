@@ -4,9 +4,10 @@
 #   --flag  >  REASONA_<COMMAND>_<KEY>  >  this file  >  ~/.reasona/reasona.yaml  >  default
 #
 # Caps are re-read at every judgment, so editing one reaches a run already in
-# flight. Options are read once at startup -- `gh_unresolved` is the single
-# exception and is live too. Every value below is the default; they are spelled
-# out so the tunable surface is visible in one place.
+# flight. Options are resolved a single time at startup -- `gh_unresolved` and
+# `job` are the exceptions and are live too (docs/ARCHITECTURE.md §3.100). Every
+# value below is the default; they are spelled out so the tunable surface is
+# visible in one place.
 #
 # Prefixes: `ci_` is this repository's own commands (below), `gh_` is GitHub.
 

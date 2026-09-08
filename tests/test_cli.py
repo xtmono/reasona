@@ -286,39 +286,59 @@ def test_run_plan_without_until_pr_passes_none(tmp_path, monkeypatch):
 
 
 def test_run_plan_job_defaults_to_4(tmp_path, monkeypatch):
-    """Matches dev-ralf's own default. `--job 1` still selects the
-    original strictly-sequential path."""
-    from reasona import orchestrate
+    """`cli.py` always passes `run_plan()` the live-resolver branch
+    (`job=None`, §3.108) -- `job` is a branch selector now, not a value,
+    so `--job`'s own CLI default (4, matching dev-ralf) is observed
+    through the unpinned live resolution, not through the `run_plan()`
+    argument."""
+    from reasona import config_file, orchestrate
 
     plan, workdir = _plan(tmp_path)
     seen = {}
 
     def _fake_run_plan(**kw):
         seen["job"] = kw["job"]
+        seen["pin"] = config_file.option_pin(config_file.RUN_PLAN, "job")
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
-    assert seen == {"job": 4}
+    assert seen["job"] is None
+    assert seen["pin"] is None  # unpinned -- a live read falls through to the default, 4
+    assert config_file.RUN_PLAN.options["job"] == 4
 
 
 def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):
-    from reasona import orchestrate
+    """`--job` still wins on the live-resolver branch: `cli.py` passes
+    `job=None` and pins `--job`'s own value, which `_run_units_
+    concurrently()` reads back via `config_file.resolve_option()` at
+    every scheduling round (§3.108) -- observed here the same way, rather
+    than through the `run_plan()` argument."""
+    from reasona import config_file, orchestrate
 
     plan, workdir = _plan(tmp_path)
     seen = {}
 
     def _fake_run_plan(**kw):
         seen["job"] = kw["job"]
+        # `project_cfg` names a WIDER `job` than the flag -- the pin must
+        # still win over the file it is re-read beside, not just over the
+        # default, or the flag would be advisory on a real repo that also
+        # configures `run_plan: job:`.
+        seen["resolved"] = config_file.resolve_option(
+            config_file.RUN_PLAN, "job",
+            project_cfg={"run_plan": {"job": 9}}, global_cfg={}, env={},
+        )
         return _shipped_result()
 
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--job", "1"])
     assert rc == 0
-    assert seen == {"job": 1}
+    assert seen["job"] is None
+    assert seen["resolved"] == 1
 
 
 def test_run_plan_gh_review_max_wait_defaults_to_unpinned(tmp_path, monkeypatch):

@@ -87,7 +87,7 @@ def _add_limit_flags(parser: argparse.ArgumentParser, scope) -> None:
 #: means the same thing in every command that has it (`base` is the branch
 #: to work against, whichever pipeline is asking).
 _OPTION_HELP: dict[str, str] = {
-    "job": "Max PR units to run at once. --job 1 forces the original strictly-sequential behavior.",
+    "job": "Max PR units to run at once. --job 1 runs them one at a time, in dependency order.",
     "base": "Branch this run works against.",
     "head": "Ref this run starts from.",
     "rundir": "Where role outputs and the ledger land. Empty derives <workdir>/.reasona/log/dev/<plan>.",
@@ -136,9 +136,11 @@ def _pin_option_flags(args: argparse.Namespace, scope) -> None:
     """Record this command's `--<option>` overrides process-wide.
 
     Most options are consumed right here by `_resolved_options()` and never
-    need a pin. `gh_unresolved` does: it is re-resolved at every poll, deep
-    in `gh_review`, so its flag has to reach a resolution `cli.py` cannot
-    pass a parameter to -- the same reason the caps have `pin_flags()`."""
+    need a pin. `gh_unresolved` and `job` do: both are `config_file.
+    LIVE_OPTIONS` (docs/ARCHITECTURE.md §3.100), re-resolved deep inside
+    `gh_review`/`orchestrate` rather than threaded from `cli.py` as a
+    parameter, so their flag has to reach that resolution some other way --
+    the same reason the caps have `pin_flags()`."""
     from reasona import config_file
 
     config_file.pin_options(
@@ -495,9 +497,16 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             plan_text=plan_text,
             resolved=resolved,
             rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
-            job=opts["job"],
+            # `None`, not `opts["job"]` -- `job` is `config_file.LIVE_OPTIONS`,
+            # so the CLI takes `run_plan()`'s live-resolver branch and lets
+            # `_run_units_concurrently()` re-read it every round; `opts["job"]`
+            # above already validated `--job`/the env var/the config file at
+            # startup (a bad value is rejected here, not thirty minutes into
+            # the run), and `_pin_option_flags()` already pinned it so that
+            # live read still sees `--job` win.
+            job=None,
             base=opts["base"],
-                head=opts["head"],
+            head=opts["head"],
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
             until_pr=until_pr,

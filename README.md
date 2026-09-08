@@ -260,7 +260,7 @@ a comma inside one of them (e.g. `--review claude:opus:high,ocr`) splits
 into a second reviewer spec the same way -- `ocr` here is an ordinary
 agent name, ordered second in the list, not a special marker. `run-plan
 --job K` (default 4) runs up to `K` independent PR units concurrently;
-`--job 1` forces the original strictly-sequential behavior.
+`--job 1` runs them one at a time, in dependency order.
 
 ## Prompt profiles
 
@@ -458,9 +458,10 @@ as `run_plan: review_cycles` is `REASONA_RUN_PLAN_REVIEW_CYCLES` and
 `--review-cycles`. Caps and options share one section so everything about
 one command is in one place.
 
-They differ in one way: an option is read **once at startup**, a cap at
-every decision. `base` naming a different branch halfway through a run
-would not be a tuning change, it would be a different run.
+They differ in one way: an option is **resolved a single time, at
+startup**, a cap at every decision. `base` naming a different branch
+halfway through a run would not be a tuning change, it would be a
+different run.
 
 Two options are the exception, listed in `config_file.LIVE_OPTIONS` and
 re-read while the run is under way: `gh_unresolved`, so a watch already

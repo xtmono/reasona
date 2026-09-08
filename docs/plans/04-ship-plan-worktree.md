@@ -106,9 +106,11 @@ command works at all**, and that turns out to reach further than it looks.
 
 ### Why the move does not land in one PR
 
-An attempt at it in one pass (branch `plan-base-uniform`, commit `af61391`, kept for reference) left
-10 of 84 `ship-plan` tests red with every other suite green. The failures were not the worktree
-mechanics — those worked — but `plan_doc.preflight()`.
+It was attempted in one pass first, and that attempt is the evidence for splitting it. Reaching across
+`reasona/ship_plan.py`, `reasona/worktree.py` and `tests/test_ship_plan.py`, it left 10 of 84
+`ship-plan` tests red with every other suite green. The worktree mechanics were not what failed —
+creating the worktree, carrying the ship set into it, committing and merging from it, and retiring the
+branch-restore subsystem all worked. `plan_doc.preflight()` was.
 
 `preflight()` decides the document's **state** (`new` / `update` / `committed`), which in turn names
 the branch and the issue. It derives that from three reads of a git checkout:
@@ -121,8 +123,12 @@ the branch and the issue. It derives that from three reads of a git checkout:
 
 The old driver arranged for all three to be taken **while standing on the ship branch**, because it had
 just checked that branch out. Move the git work into a worktree and the reads happen in the operator's
-checkout instead, where all three answer differently — and reconstructing them one at a time produces a
-sequence of point fixes rather than a contract.
+checkout instead, where all three answer differently.
+
+Reconstructing them one at a time is what the failed attempt actually did, and the shape of that
+failure is the argument: parameterising `commits_ahead` alone moved the red count from 16 to 10 and
+then stopped moving it, because `tracked` and `working_tree_changed` answer the same way for the same
+reason. A fix that addresses one third of a contract looks like progress exactly once.
 
 So the state derivation is made explicit first (PR 1), while the driver is still standing on the branch
 and the answers are therefore unchanged. `worktree.py`'s run-worktree pair, keyed today by plan name
@@ -628,8 +634,7 @@ one; and a fix-role dispatch that writes a sibling file inside the worktree stil
 from the document must stop doing so — that state is unreachable once the commit happens in a
 worktree.
 
-**Rollback**: Revert the commit; `af61391` on `plan-base-uniform` is the reference for what was
-attempted, not a base to restore. Reverting this alone is enough — PR 2's parameter is defaulted, so it
+**Rollback**: Revert the commit. Reverting this alone is enough — PR 2's parameter is defaulted, so it
 keeps compiling with no caller naming `RunSegment.SHIP`, and PR 3's push-failure gate reads only the
 push result and does not depend on where the driver works. The ship worktree is disposable and the
 ledger is untouched by this change, so a revert needs no data migration; a worktree left behind by an

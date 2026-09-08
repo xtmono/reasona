@@ -134,6 +134,11 @@ class RoleRunResult:
     # the two look identical from `HEAD` alone, and only one of them means
     # dev did nothing.
     ci_discarded: str | None = None
+    # The CI output that caused that discard. Carried beside the sha
+    # because the sha alone tells a later cycle THAT the work was thrown
+    # away, never WHY -- and the retry `cycle_gate.evaluate()` grants after
+    # a discard is only worth dispatching if it can say which check failed.
+    ci_discard_tail: str | None = None
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -1143,7 +1148,7 @@ RESUME_NOTICE = (
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
     recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
-    pr_url: str | None = None,
+    pr_url: str | None = None, addendum: str = "",
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -1163,7 +1168,7 @@ def _build_fix_prompt(
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
         recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
-        pr_url=pr_url,
+        pr_url=pr_url, addendum=addendum,
     )
 
 
@@ -1839,6 +1844,7 @@ def _run_dev_fix(
     phase: str = "main",
     name_scope: str | None = None,
     pr_url: str | None = None,
+    addendum: str = "",
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1937,7 +1943,7 @@ def _run_dev_fix(
         prior_context=prior_location_context(list(findings), prior_must_fix or []),
         recurring_keys=recurring_keys,
         advisory=advisory, broaden_sweep=escalated_model is not None,
-        pr_url=pr_url,
+        pr_url=pr_url, addendum=addendum,
     )
 
     def _dispatch(prompt: str):
@@ -2002,6 +2008,7 @@ def _run_dev_fix(
             timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
         )
         result.ci_discarded = ci_run.discarded
+        result.ci_discard_tail = ci_run.tail if ci_run.discarded else None
         if not ci_run.passed:
             # An UNKNOWN run reverted nothing (`run_fast()`'s own docstring),
             # so the note must not imply it did -- an operator reading

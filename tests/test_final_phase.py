@@ -2604,3 +2604,74 @@ def test_fast_forward_base_refuses_a_diverged_local_base(tmp_path):
 
     assert ok is False
     assert _rev_parse_head(clone) == before
+
+
+def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path, rust_dev_prompts, monkeypatch):
+    """A discarded fix used to end the unit on a question dev was never
+    asked: the CI output that provoked the revert went into an operator
+    note and never into a prompt, so a re-dispatch would repeat the same
+    mistake blind. The retry `cycle_gate.evaluate()` now grants is only
+    worth dispatching if it can say which check failed."""
+    _init_repo(tmp_path)
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    # Every fix dispatch commits nothing and reports a discarded commit --
+    # the exact shape a CI-gate revert leaves behind.
+    def _fake_dev_fix(**kw):
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
+        result.ci_discard_tail = "E   assert widget_count == 3\nFAILED tests/test_widget.py"
+        prompts.append(kw.get("addendum") or "")
+        return result
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    carried = [p for p in prompts if "FAILED tests/test_widget.py" in p]
+    assert carried, "the retry after a discard carried no CI output"
+    assert "reverted away" in carried[0]
+
+
+def test_a_discard_retry_is_granted_once_not_every_cycle(tmp_path, rust_dev_prompts, monkeypatch):
+    """The bound. Each cycle re-reports the same discard, so without a
+    spent-flag the audit would hand out an informed retry forever and
+    never reach the block that ends the unit."""
+    _init_repo(tmp_path)
+    addenda: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
+        result.ci_discard_tail = "boom"
+        addenda.append(kw.get("addendum") or "")
+        return result
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is False
+    assert "repeat the same discard" in reason
+    assert len([a for a in addenda if a]) == 1

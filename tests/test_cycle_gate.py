@@ -150,6 +150,7 @@ def test_a_discarded_fix_is_reported_as_discarded_not_as_a_no_op():
     d = evaluate(
         _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
         unchanged_since_last_fix=True, last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+        discard_retry_used=True,
     )
     assert d.action == "fail"
     assert "discarded it" in d.reason
@@ -707,7 +708,7 @@ def test_a_block_names_the_round_and_the_verdict_that_produced_it():
         _result_with([_mf(), _mf(path="b.py")]), FixBudget(), "final", RecurrenceTracker(), 0,
         unchanged_since_last_fix=True,
         last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
-        round_num=2, cycle=3,
+        discard_retry_used=True, round_num=2, cycle=3,
     )
     assert d.action == "fail"
     assert "round 2 cycle 3" in d.reason
@@ -740,3 +741,46 @@ def test_a_block_without_a_round_names_no_round():
     assert d.action == "fail"
     assert "round" not in d.reason
     assert "gate=FIX_REQUIRED" in d.reason
+
+
+def test_a_first_discard_earns_one_informed_retry_instead_of_a_block():
+    """A discarded fix means dev wrote something and the CI gate threw it
+    away -- dev never learned WHAT it broke, because the CI output went
+    into an operator-facing note and never into a prompt. Blocking on the
+    first discard therefore ends the unit on a question dev was never
+    asked. One retry, carrying that output, is the cheapest way to find
+    out whether dev can close it."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+        round_num=1, cycle=2,
+    )
+    assert d.action == "spawn_fix"
+    assert "discard" in d.reason
+
+
+def test_a_second_discard_blocks():
+    """The bound. Once the informed retry has itself been discarded, a
+    third dispatch repeats a failure dev has already seen the output of,
+    so the original block stands."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+        discard_retry_used=True, round_num=2, cycle=3,
+    )
+    assert d.action == "fail"
+    assert "repeat the same discard" in d.reason
+
+
+def test_a_no_op_still_blocks_on_the_first_occurrence():
+    """Negative case: the retry is earned by a DISCARD, not by any
+    unchanged HEAD. A dev that produced nothing has nothing to be told,
+    so the no-op branch keeps blocking immediately."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, round_num=1, cycle=2,
+    )
+    assert d.action == "fail"
+    assert "no-op" in d.reason

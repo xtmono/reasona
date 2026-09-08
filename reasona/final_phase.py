@@ -289,6 +289,15 @@ SYNC_CI_FIX_LEAD = (
 )
 
 
+DISCARDED_CI_FIX_LEAD = (
+    "You committed a fix on the previous cycle and this project's fast CI check "
+    "rejected it, so the commit was reverted away -- the findings below are still "
+    "open and the work is gone. Read the CI output first and fix what it names, "
+    "then re-apply the fix for the findings, then stage and commit. Do not re-run "
+    "the CI command yourself; it runs again after you return."
+)
+
+
 def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
     """A dev-fix prompt carrying the CI output that provoked it.
 
@@ -1168,6 +1177,12 @@ def run_final_audit(
     # What the CI gate reverted away after the previous fix dispatch, when
     # it discarded a commit -- see `RoleRunResult.ci_discarded`.
     last_fix_discarded: str | None = None
+    # That discarded run's own CI output, and whether the one retry
+    # `evaluate()` grants for it has been spent. Without the output the
+    # retry re-dispatches the same prompt that was already discarded once;
+    # without the flag it would re-dispatch forever.
+    last_fix_discard_tail: str | None = None
+    discard_retry_used = False
     # See `cycle_gate.evaluate()`'s own `unchanged_since_last_fix` docstring.
     # No prior cycle to have failed on cycle 1, so this starts True (nothing
     # to report) and only flips to False right after a fix dispatch that
@@ -1288,6 +1303,7 @@ def run_final_audit(
             unchanged_since_last_fix=not last_fix_landed,
             last_fix_discarded=last_fix_discarded,
             round_num=round_num, cycle=cycle,
+            discard_retry_used=discard_retry_used,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1345,6 +1361,16 @@ def run_final_audit(
             stage_name,
             f"final audit cycle {cycle}: {len(result.review_result.must_fix)} MUST_FIX found, dispatching fix",
         )
+        # The one case where a fix dispatch gets more than the findings: the
+        # previous attempt was discarded, and `evaluate()` granted a retry on
+        # the condition that this one can say what the CI rejected. Reuses
+        # `build_ci_fix_prompt()` -- the same rendering cycle-0 and the sync
+        # conflict fix already use -- rather than a third copy of it.
+        discard_addendum = ""
+        if last_fix_discarded and last_fix_discard_tail and not discard_retry_used:
+            discard_addendum = build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
+            discard_retry_used = True
+
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=models["dev"],
@@ -1364,6 +1390,7 @@ def run_final_audit(
             # a URL, and `gh pr view` is the same source `create_pr()`
             # already trusts for "does this PR exist".
             pr_url=existing_pr_url(workdir),
+            addendum=discard_addendum,
         )
         dispatches.append(fix)
         cycles_log.record_dispatch(
@@ -1405,6 +1432,7 @@ def run_final_audit(
         if meta_moved:
             last_fix_landed = True  # a description fix, whatever HEAD did
         last_fix_discarded = fix.ci_discarded
+        last_fix_discard_tail = fix.ci_discard_tail
         if post_fix_head is not None:
             last_fix_landed = post_fix_head != pre_fix_head or meta_moved
             if post_fix_head != pre_fix_head:

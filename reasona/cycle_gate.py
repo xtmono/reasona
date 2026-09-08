@@ -602,6 +602,7 @@ def evaluate(
     last_fix_discarded: str | None = None,
     round_num: int | None = None,
     cycle: int | None = None,
+    discard_retry_used: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -723,6 +724,22 @@ def evaluate(
         # one produced.
         prefix = _block_prefix(gate, len(result.must_fix), round_num, cycle)
         if last_fix_discarded:
+            # A discard is not the same dead end as a no-op. Dev DID write
+            # something; the CI gate threw it away and told only the
+            # operator why. Blocking here ends the unit on a question dev
+            # was never asked, so the first discard earns one retry --
+            # carrying the CI output that caused it, which the caller
+            # renders into the prompt. `discard_retry_used` is the bound:
+            # once that informed attempt has itself been discarded, a third
+            # dispatch repeats a failure dev has already read.
+            if not discard_retry_used:
+                budget.spend(stage)
+                return GateDecision(
+                    "spawn_fix",
+                    f"{prefix}, and the previous fix cycle's commit was discarded by the CI "
+                    f"gate ({last_fix_discarded[:12]}) -- retrying once with that CI output "
+                    "in the prompt, which the discarded attempt never had",
+                )
             return GateDecision(
                 "fail",
                 f"{prefix}, and the previous fix cycle committed a fix and the CI gate "

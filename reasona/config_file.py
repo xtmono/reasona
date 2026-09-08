@@ -425,7 +425,8 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 #: Unlike a cap, an option is read ONCE at startup rather than at every
 #: judgment: `base` naming a different branch halfway through a run would
 #: not be a tuning change, it would be a different run. The five layers are
-#: the same either way.
+#: the same either way. `LIVE_OPTIONS` below names the exceptions -- the
+#: options whose right value is not knowable until the run is under way.
 #:
 #: A flag that selects what THIS invocation does rather than what value it
 #: uses is deliberately absent -- `--restart`, `--skip-dev`, `--no-ship`,
@@ -466,6 +467,24 @@ class LimitError(ConfigError):
     limit problems predate the wider `ConfigError`."""
 
 
+#: The options a caller re-resolves DURING a run rather than reading once.
+#: Every other option is startup-only, and the comment on `RUN_PLAN_OPTIONS`
+#: says why that is right for almost all of them.
+#:
+#: `gh_unresolved` answers "this check is never going to answer -- stop, or
+#: proceed?", which is exactly the judgment an operator wants to change on a
+#: run that is ALREADY stuck. `job` is the same shape: too low wastes wall
+#: clock, too high floods the machine, and neither is knowable until units
+#: are actually in flight.
+#:
+#: Named here rather than described in prose because the prose was wrong for
+#: a day. `job` became live in `ad7fa0e` and five separate passages -- this
+#: module, `cli._resolved_options()`, the README and two architecture
+#: sections -- went on declaring `gh_unresolved` the only exception. A set a
+#: test asserts against cannot drift from the code the way a sentence can.
+LIVE_OPTIONS: frozenset[str] = frozenset({"gh_unresolved", "job"})
+
+
 @dataclass(frozen=True)
 class LimitScope:
     """One command's caps: which `reasona.yaml` section holds them, which
@@ -477,7 +496,7 @@ class LimitScope:
     section: str  # the `reasona.yaml` top-level key
     env_prefix: str
     defaults: dict[str, int]  # caps: re-read at every judgment
-    options: dict[str, object]  # run options: read once at startup
+    options: dict[str, object]  # run options: read once at startup, except `LIVE_OPTIONS`
 
     def env_var(self, name: str) -> str:
         return f"{self.env_prefix}{name.upper()}"
@@ -752,11 +771,14 @@ def resolve_option(
 
     **Most options are read once at startup** -- `base` naming a different
     branch halfway through a run would not be a tuning change, it would be
-    a different run. `gh_unresolved` is the exception and is re-resolved at
-    every poll, so an operator can flip a watch already stalled on a broken
-    external check. That is why `flag` falls back to `option_pin()`: a live
-    resolution happens deep in `gh_review`, where a flag threaded down from
-    `cli.py` cannot reach, exactly as `flag_pin()` serves the caps.
+    a different run. `LIVE_OPTIONS` names the ones that are not:
+    `gh_unresolved`, re-resolved at every `gh_review` poll so an operator
+    can flip a watch already stalled on a broken external check, and `job`,
+    re-resolved at every scheduling round so concurrency can be retuned
+    without killing the run. That is why `flag` falls back to
+    `option_pin()`: those live resolutions happen deep in `gh_review` and
+    `orchestrate`, where a flag threaded down from `cli.py` cannot reach,
+    exactly as `flag_pin()` serves the caps.
     """
     defaults = scope.options
     if name not in defaults:

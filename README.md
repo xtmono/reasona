@@ -462,6 +462,11 @@ They differ in one way: an option is read **once at startup**, a cap at
 every decision. `base` naming a different branch halfway through a run
 would not be a tuning change, it would be a different run.
 
+Two options are the exception, listed in `config_file.LIVE_OPTIONS` and
+re-read while the run is under way: `gh_unresolved`, so a watch already
+stalled on a broken check can be told to proceed, and `job`, so
+concurrency can be retuned without killing the run.
+
 Flags that select what *this invocation does* rather than what value it
 uses — `--restart`, `--skip-dev`, `--no-ship`, `--no-merge`, `--until-pr` —
 are deliberately not options. A standing `restart: true` in a config file

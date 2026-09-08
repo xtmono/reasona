@@ -7035,7 +7035,8 @@ place.
 
 They differ in when they are read. A cap is re-resolved at every judgment, which is what makes it tunable
 mid-run; an option is read once at startup, because `base` naming a different branch halfway through a run
-would not be a tuning change but a different run. `_coerce_option()` types each value from the type its
+would not be a tuning change but a different run — except for `config_file.LIVE_OPTIONS` (§3.100), the two
+whose right value is not knowable until the run is under way. `_coerce_option()` types each value from the type its
 default declares, `bool` before `int` because `isinstance(True, int)` is `True` in Python.
 
 **`ci:` and `dev-profile-map` stay top-level, and their env vars stay `REASONA_DEV_*`.** How to build this
@@ -7439,9 +7440,10 @@ reruns and no fix could change the outcome, and the run could not converge. What
 human running `gh pr merge --squash` by hand, which skips every gate at once.
 
 **Two settings, both on the five-layer chain.** `gh_rerun_attempts` is a cap (int, re-resolved at every
-poll, so raising it reaches a watch already stalled). `gh_unresolved` is an option (`stop` | `skip`, read
-once at startup, threaded from the CLI exactly as `base` is). Both exist for `run_plan:` and `ship_plan:`
-and for neither `make_plan:`, which opens no PR.
+poll, so raising it reaches a watch already stalled). `gh_unresolved` is an option (`stop` | `skip`) and one
+of the two in `config_file.LIVE_OPTIONS`, so it too is re-resolved at every poll rather than threaded from
+the CLI the way `base` is — see §3.100. Both exist for `run_plan:` and `ship_plan:` and for neither
+`make_plan:`, which opens no PR.
 
 **`stop` is the default, and that is the whole design.** A check that silently stops counting is how a gate
 stops being a gate. `skip` is the escape hatch for a check broken outside this repository, and it is
@@ -7536,11 +7538,15 @@ local ones keep their name, because they really are about `ci:`.
 `RETIRED_SECTIONS`. Renaming without it would leave a key silently unread — a setting the operator believes
 is in force and is not, which is the failure this module refuses everywhere else.
 
-## 3.100 One option that is read live, and what that costs
+## 3.100 The options that are read live, and what that costs
 
-Every option before this was read once at startup, which is right for almost all of them: `base` naming a
+Almost every option is read once at startup, which is right for almost all of them: `base` naming a
 different branch halfway through a run would not be a tuning change, it would be a different run.
-`gh_unresolved` is the exception. It answers "this check is never going to answer — stop, or proceed?", and
+`config_file.LIVE_OPTIONS` names the two that are not, and a test asserts against that set rather than
+against any sentence here — `job` joined `gh_unresolved` in `0.1.68` (`ad7fa0e`) and five separate
+passages, this one included, went on calling `gh_unresolved` the only exception for a day.
+
+`gh_unresolved` was the first. It answers "this check is never going to answer — stop, or proceed?", and
 that is exactly the judgment an operator wants to change on a run that is ALREADY stuck, without discarding
 an hour of work to restart it.
 
@@ -7549,6 +7555,19 @@ run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` ->
 `run_gh_review`) and two for ship-plan, and a hop that forgot it did not fail — the parameter defaulted to
 `"stop"` and the operator's `skip` silently never arrived, which happened twice while writing 0.1.61. All
 seven parameters are gone; `gh_review` resolves the value beside the caps, from the same live config read.
+
+`job` is the second, and it is the same shape of judgment: too low wastes wall clock, too high floods the
+machine, and neither is knowable until units are actually in flight. `_run_units_concurrently()` re-resolves
+it at the top of every scheduling round, compares it against the in-flight count rather than consuming slot
+tokens — which is what lets a LOWERED value take effect on the next dispatch with no bookkeeping for
+capacity already handed out — and backs it with a pool sized to the plan, since a `ThreadPoolExecutor`'s
+`max_workers` is fixed at construction and a pool sized to the starting `job` would cap what a raised one
+could reach.
+
+The cost of a live option is the same both times: the value the CLI resolved is no longer the value in
+force, so every statement that an option is read once at startup has to name the exceptions or become
+false. That is why the exceptions live in a set the code reads and a test asserts, rather than in prose
+that has to be found and edited in five places.
 
 The flag needed somewhere else to live. `config_file._OPTION_PINS` mirrors `_FLAG_PINS` exactly, for the
 identical reason (§3.85): a flag IS a property of the process, and the module doing the resolving has no

@@ -615,3 +615,27 @@ def test_pinning_a_bad_option_value_fails_at_startup_not_mid_run():
 def test_one_commands_option_pin_never_reaches_another():
     config_file.pin_options(config_file.RUN_PLAN, {"gh_unresolved": "skip"})
     assert config_file.resolve_option(config_file.SHIP_PLAN, "gh_unresolved", env={}) == "stop"
+
+
+def test_every_live_option_is_named_as_one():
+    """`ad7fa0e` made `job` re-resolved at every scheduling round without
+    saying so anywhere the next reader would look: `config_file.py` still
+    declared options startup-only with `gh_unresolved` as the sole
+    exception, and so did `cli.py`, the README and the architecture. Five
+    passages describing a rule the code had already stopped following.
+
+    `LIVE_OPTIONS` is the one place that fact lives now, so a third live
+    option cannot be added without either listing it here or failing this
+    test. Asserting membership rather than prose keeps the check honest
+    under rewording."""
+    assert config_file.LIVE_OPTIONS == {"gh_unresolved", "job"}
+    for name in config_file.LIVE_OPTIONS:
+        assert name in config_file.RUN_PLAN_OPTIONS, f"{name} is not a run-plan option at all"
+
+
+def test_a_startup_only_option_is_not_listed_as_live():
+    """Negative case: the set names the exceptions, not every option.
+    `base` is the example the rule is written around -- naming a different
+    branch mid-run would be a different run, not a tuning change."""
+    assert "base" not in config_file.LIVE_OPTIONS
+    assert "head" not in config_file.LIVE_OPTIONS

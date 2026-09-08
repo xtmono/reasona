@@ -1464,15 +1464,15 @@ def _run_units_concurrently(
     # count is the true ceiling, and threads over the live cap sit idle.
     with ThreadPoolExecutor(max_workers=max(1, len(units))) as executor:
         while pending or in_flight:
-            # `job` re-resolved every round, the same way `gh_review.py`
-            # re-resolves `gh_unresolved` at every poll and for the same
-            # reason: it is the one option whose right value is not knowable
-            # until units are actually in flight, and reading it once left
-            # killing the run as the only way to change it. The `--job` flag
-            # still wins, through `config_file`'s own option pin. A cap this
-            # loop COMPARES against the in-flight count, rather than consumes
-            # from a pool of slot tokens, is what makes a lowered value take
-            # effect immediately with no bookkeeping for slots already out.
+            # `job` re-resolved every round -- one of `config_file.
+            # LIVE_OPTIONS`, and there for the same reason `gh_unresolved`
+            # is: its right value is not knowable until units are actually
+            # in flight, and reading it once left killing the run as the
+            # only way to change it. The `--job` flag still wins, through
+            # `config_file`'s own option pin. A cap this loop COMPARES
+            # against the in-flight count, rather than consumes from a pool
+            # of slot tokens, is what makes a lowered value take effect
+            # immediately with no bookkeeping for slots already out.
             job = config_file.resolve_option(
                 config_file.RUN_PLAN, "job",
                 project_cfg=config_file.load_project(workdir),

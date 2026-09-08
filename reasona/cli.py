@@ -149,8 +149,10 @@ def _pin_option_flags(args: argparse.Namespace, scope) -> None:
 def _resolved_options(args: argparse.Namespace, scope, workdir) -> dict:
     """This command's run options, through all five layers. Resolved once,
     here -- unlike a cap, an option read again mid-run would not be a tuning
-    change but a different run (`config_file.RUN_PLAN_OPTIONS`). The one
-    exception is `gh_unresolved`; see `_pin_option_flags()`."""
+    change but a different run (`config_file.RUN_PLAN_OPTIONS`). The
+    exceptions are `config_file.LIVE_OPTIONS`, which their own consumers
+    re-resolve rather than reading the value this function returns; see
+    `_pin_option_flags()` for how a flag still wins over a live read."""
     from reasona import config_file
 
     return config_file.resolve_options(

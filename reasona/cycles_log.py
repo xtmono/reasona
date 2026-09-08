@@ -210,7 +210,11 @@ def record_dispatch(
             "gate": result.gate(),
             "must_fix_count": len(result.must_fix),
             "advisory_count": len(result.advisory),
-            "contract_mismatch": result.contract_mismatch,
+            # The DIRECTION, not just the fact: a role claiming FAIL over
+            # empty sections and one claiming PASS over real findings are
+            # different events with different responses, and the boolean
+            # this replaced could not tell a later reader which happened.
+            "verdict_mismatch": result.mismatch.value,
             # Why an ERROR happened, when the caller knows. `gate` alone
             # cannot distinguish an agent that ran out of turns from one
             # whose model was unavailable, and a measurement substrate that

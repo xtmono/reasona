@@ -6,6 +6,7 @@ from reasona.finding_adapter import (
     Finding,
     RoleStatus,
     Severity,
+    VerdictMismatch,
     convergent_keys,
     merge,
     parse_kv_contract,
@@ -46,7 +47,7 @@ def test_verdict_is_anchor_not_authority():
     text = SAMPLE.replace("VERDICT: FAIL", "VERDICT: PASS")  # deliberately wrong
     r = parse_text_contract(text)
     assert r.gate() == "FIX_REQUIRED"  # section membership wins
-    assert r.contract_mismatch is True
+    assert r.mismatch is VerdictMismatch.UNDECLARED_FINDINGS
 
 
 def test_key_excludes_line_number():
@@ -265,7 +266,7 @@ def test_kv_contract_verdict_mismatch_recorded_not_trusted():
         "=== END ===\n"
     )
     r = parse_kv_contract(text)
-    assert r.contract_mismatch is True
+    assert r.mismatch is VerdictMismatch.UNDECLARED_FINDINGS
     assert r.gate() == "FIX_REQUIRED"  # section membership wins, not VERDICT
 
 
@@ -626,9 +627,9 @@ def test_a_truncated_blocking_block_is_inconclusive_not_a_pass():
 
 
 def test_a_truncated_block_is_inconclusive_even_with_no_verdict_line():
-    """The variant with no adjacent signal at all. `contract_mismatch`
-    only fires when a VERDICT line happens to disagree, and it gates
-    nothing -- so this case had no signal whatsoever."""
+    """The variant with no adjacent signal at all: the mismatch record
+    only fires when a VERDICT line happens to disagree, so this case had
+    no signal whatsoever."""
     r = parse_kv_contract(
         'BLOCKING_JSON=[{"file": "a.rs", "severity": "hi\nNON_BLOCKING_JSON=[]'
     )
@@ -665,3 +666,61 @@ def test_a_sparse_but_well_formed_element_is_still_a_finding():
     r = parse_kv_contract('BLOCKING_JSON=[{}]\nNON_BLOCKING_JSON=[]')
     assert r.gate() == "FIX_REQUIRED"
     assert len(r.must_fix) == 1
+
+
+# --- a FAIL nobody substantiated is a re-review, not a pass ---------------
+
+def _kv(blocking: str, verdict: str | None) -> str:
+    tail = f"\nVERDICT: {verdict}" if verdict else ""
+    return f"BLOCKING_JSON={blocking}\nNON_BLOCKING_JSON=[]{tail}"
+
+
+_FINDING = '[{"file": "a.rs", "line": 1, "severity": "high", "title": "t", "description": "d"}]'
+
+
+def test_a_verdict_of_fail_with_no_blocking_findings_is_inconclusive():
+    """The reviewer says it rejected the code and then lists nothing to
+    fix. Two readings, and its output cannot tell them apart: it found
+    something and failed to write it into the section (a lost MUST_FIX,
+    passed on code the reviewer rejected), or its VERDICT line is simply
+    wrong. That is the "verification did not produce a readable result"
+    condition, so it earns `INCONCLUSIVE`'s bounded re-dispatch of the
+    SAME role -- sending it to dev would dispatch a fix against nothing."""
+    r = parse_kv_contract(_kv("[]", "FAIL"))
+    assert r.gate() == "INCONCLUSIVE"
+    assert r.mismatch is VerdictMismatch.UNSUBSTANTIATED_FAIL
+
+
+def test_a_verdict_of_pass_over_real_findings_still_goes_to_dev():
+    """The other direction of the same disagreement, and it must NOT
+    change: section membership is authoritative, so findings the reviewer
+    listed are real work whatever its VERDICT line claims. Re-reviewing
+    here would discard them."""
+    r = parse_kv_contract(_kv(_FINDING, "PASS"))
+    assert r.gate() == "FIX_REQUIRED"
+    assert r.mismatch is VerdictMismatch.UNDECLARED_FINDINGS
+
+
+def test_an_agreeing_verdict_gates_on_the_sections_as_before():
+    """Both agreeing directions are unchanged."""
+    assert parse_kv_contract(_kv(_FINDING, "FAIL")).gate() == "FIX_REQUIRED"
+    assert parse_kv_contract(_kv("[]", "PASS")).gate() == "PASS"
+
+
+def test_a_missing_verdict_line_claims_nothing_and_gates_on_the_sections():
+    """No VERDICT line is no claim, so there is nothing to disagree with —
+    a clean review must not become INCONCLUSIVE for staying silent."""
+    r = parse_kv_contract(_kv("[]", None))
+    assert r.gate() == "PASS"
+    assert r.mismatch is VerdictMismatch.NONE
+
+
+def test_merge_carries_an_unsubstantiated_fail_from_any_reviewer():
+    """The scan stage merges bugbot and compliance, and `merge()` drops
+    `verdict_tail` — so without carrying the judgement itself, one
+    scanner's unsubstantiated FAIL would vanish into a clean merged pass."""
+    clean = parse_kv_contract(_kv("[]", "PASS"))
+    unsubstantiated = parse_kv_contract(_kv("[]", "FAIL"))
+
+    assert merge(clean, unsubstantiated).gate() == "INCONCLUSIVE"
+    assert merge(clean, clean).gate() == "PASS"

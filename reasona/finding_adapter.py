@@ -157,12 +157,41 @@ class Finding:
         return cls(**d)
 
 
+class VerdictMismatch(str, Enum):
+    """How a role's own `VERDICT` line disagreed with its sections.
+
+    Section membership is authoritative and stays so (dev-ralf-renewal-
+    claude.md §3.4) -- this records what the role CLAIMED alongside it,
+    because the two directions of the disagreement call for opposite
+    responses and a single boolean could not tell them apart.
+
+    `UNSUBSTANTIATED_FAIL` is the one that changes a gate. The role says
+    it rejected the code and then lists nothing to fix, and its output
+    cannot distinguish "found something and failed to write it into the
+    section" from "the VERDICT line is simply wrong". The first is a lost
+    MUST_FIX -- a pass on code the reviewer rejected, the direction this
+    module must never fail in. So it reads as `INCONCLUSIVE`: verification
+    did not produce a readable result, re-dispatch the SAME role, and
+    abort on the existing budget rather than dispatching a fix against
+    nothing.
+
+    `UNDECLARED_FINDINGS` is the reverse and changes nothing: findings the
+    role listed are real work whatever its VERDICT claimed, so the gate
+    stays `FIX_REQUIRED` and they go to dev. Re-reviewing would discard
+    them.
+    """
+
+    NONE = "none"
+    UNSUBSTANTIATED_FAIL = "unsubstantiated_fail"   # VERDICT: FAIL, no MUST_FIX listed
+    UNDECLARED_FINDINGS = "undeclared_findings"     # VERDICT: PASS, MUST_FIX listed
+
+
 @dataclass
 class ReviewResult:
     role_status: RoleStatus
     findings: list[Finding] = field(default_factory=list)
     verdict_tail: str | None = None  # parsing anchor only, never authoritative
-    contract_mismatch: bool = False
+    mismatch: VerdictMismatch = VerdictMismatch.NONE
     schema_version: int = 2
 
     @property
@@ -185,6 +214,11 @@ class ReviewResult:
             return "ERROR"
         if self.must_fix:
             return "FIX_REQUIRED"
+        # Checked only once the sections are known to be empty: with
+        # findings present the two directions agree, or the role's own
+        # VERDICT is the wrong one and the findings still stand.
+        if self.mismatch is VerdictMismatch.UNSUBSTANTIATED_FAIL:
+            return "INCONCLUSIVE"
         if self.advisory:
             return "PASS_WITH_NOTES"
         return "PASS"
@@ -244,6 +278,22 @@ _LOOSE_ITEM_RE = re.compile(
 
 _EVIDENCE_RE = re.compile(r"^\s*\|\|\s*(?P<key>contract|scenario|fix|note):\s*(?P<val>.+)$")
 _VERDICT_RE = re.compile(r"^VERDICT:\s*(PASS|FAIL)\s*$", re.MULTILINE)
+
+
+def _verdict_mismatch(verdict_tail: str | None, section_says_fail: bool) -> VerdictMismatch:
+    """Classify the role's own VERDICT against what its sections carry.
+
+    `None` is no claim, not agreement -- a role that wrote no VERDICT line
+    has nothing to disagree with, and must not be re-reviewed for staying
+    silent.
+    """
+    if verdict_tail is None:
+        return VerdictMismatch.NONE
+    if verdict_tail == "FAIL" and not section_says_fail:
+        return VerdictMismatch.UNSUBSTANTIATED_FAIL
+    if verdict_tail != "FAIL" and section_says_fail:
+        return VerdictMismatch.UNDECLARED_FINDINGS
+    return VerdictMismatch.NONE
 
 
 def parse_text_contract(text: str) -> ReviewResult:
@@ -337,16 +387,13 @@ def parse_text_contract(text: str) -> ReviewResult:
     # Section membership is authoritative; a VERDICT that disagrees is logged,
     # never trusted (dev-ralf-renewal-claude.md §3.4).
     section_says_fail = any(f.disposition is Disposition.MUST_FIX for f in findings)
-    contract_mismatch = bool(
-        verdict_tail is not None
-        and ((verdict_tail == "FAIL") != section_says_fail)
-    )
+    mismatch = _verdict_mismatch(verdict_tail, section_says_fail)
 
     return ReviewResult(
         role_status=RoleStatus.COMPLETE,
         findings=findings,
         verdict_tail=verdict_tail,
-        contract_mismatch=contract_mismatch,
+        mismatch=mismatch,
     )
 
 
@@ -453,15 +500,13 @@ def parse_kv_contract(text: str) -> ReviewResult:
     verdict_match = _VERDICT_RE.search(text)
     verdict_tail = verdict_match.group(1) if verdict_match else None
     section_says_fail = any(f.disposition is Disposition.MUST_FIX for f in findings)
-    contract_mismatch = bool(
-        verdict_tail is not None and ((verdict_tail == "FAIL") != section_says_fail)
-    )
+    mismatch = _verdict_mismatch(verdict_tail, section_says_fail)
 
     return ReviewResult(
         role_status=RoleStatus.COMPLETE,
         findings=findings,
         verdict_tail=verdict_tail,
-        contract_mismatch=contract_mismatch,
+        mismatch=mismatch,
     )
 
 
@@ -630,7 +675,13 @@ def merge(*results: ReviewResult) -> ReviewResult:
     return ReviewResult(
         role_status=RoleStatus.COMPLETE,
         findings=list(seen.values()),
-        contract_mismatch=any(r.contract_mismatch for r in results),
+        # `verdict_tail` is per-role and does not survive a merge, so the
+        # JUDGEMENT has to: one scanner's unsubstantiated FAIL would
+        # otherwise vanish into a clean merged pass.
+        mismatch=next(
+            (r.mismatch for r in results if r.mismatch is not VerdictMismatch.NONE),
+            VerdictMismatch.NONE,
+        ),
     )
 
 

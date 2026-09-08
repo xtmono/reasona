@@ -2675,3 +2675,34 @@ def test_a_discard_retry_is_granted_once_not_every_cycle(tmp_path, rust_dev_prom
     assert passed is False
     assert "repeat the same discard" in reason
     assert len([a for a in addenda if a]) == 1
+
+
+def test_a_required_check_still_reporting_classifies_as_a_race():
+    """Measured on target-repo PR #1522: every stage passed, the
+    pre-merge push landed, and `gh pr merge` was refused with
+
+        GraphQL: Repository rule violations found
+        Required status check "changes" is expected.
+
+    The check was SUCCESS minutes later -- the push had created a new
+    commit and the merge ran before its required check reported. That is
+    the exact race this classifier's own comment names ("a required check
+    still finishing its propagation when `gh pr merge` is called"), yet no
+    marker matched it, so the unit went terminal and two dependents stalled
+    behind it."""
+    assert final_phase.is_merge_race_failure(
+        'GraphQL: Repository rule violations found\nRequired status check "changes" is expected.'
+    )
+
+
+def test_a_permanent_rule_violation_still_blocks_immediately():
+    """Negative case, and the reason the marker is the specific phrase
+    rather than `rule violations found`. A ruleset can refuse a merge for
+    a condition no amount of waiting changes; classifying that as a race
+    would spend every round re-attempting something that cannot succeed."""
+    assert not final_phase.is_merge_race_failure(
+        "GraphQL: Repository rule violations found\nChanges must be made through a pull request."
+    )
+    assert not final_phase.is_merge_race_failure(
+        "GraphQL: Resource not accessible by integration"
+    )

@@ -880,7 +880,22 @@ def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
 # race (a required check still finishing its propagation when `gh pr
 # merge` is called) produces the identical text there, so it reuses this
 # classifier rather than duplicating the marker list.
-MERGE_RACE_MARKERS = ("not mergeable", "base branch was modified", "not up to date", "conflict")
+MERGE_RACE_MARKERS = (
+    "not mergeable", "base branch was modified", "not up to date", "conflict",
+    # The propagation race the paragraph above names, in GitHub's own
+    # words. Measured on target-repo PR #1522: the pre-merge push
+    # created a commit, `gh pr merge` ran before that commit's required
+    # check reported, and the refusal read `Repository rule violations
+    # found / Required status check "changes" is expected` -- with the
+    # check itself SUCCESS minutes later. Nothing matched, so a unit that
+    # had passed every stage went terminal and two dependents stalled.
+    #
+    # The marker is this phrase and not `rule violations found`: a ruleset
+    # refuses merges for permanent conditions too (`Changes must be made
+    # through a pull request`), and treating those as races would spend
+    # every round re-attempting what cannot succeed.
+    "required status check",
+)
 
 
 def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[str]:

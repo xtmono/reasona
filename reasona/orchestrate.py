@@ -825,6 +825,7 @@ def _process_unit(
     ship_gate_fn,
     final_stage_fn,
     warm_sessions_fn,
+    run_role_fn,
     plan_path: str | None = None,
     # `resolved` above is this unit's one-time snapshot (warmup targets,
     # cycle-0's dev model) -- `resolve_models_fn`, when given, is called
@@ -964,10 +965,56 @@ def _process_unit(
         cycle0_ci = ci_gate.run_fast(
             unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
         )
+        # Fix rounds before the unit is handed back. "`$CI_FAST` is green,
+        # else abort" collapses two states a reviewer treats very
+        # differently: a tree that does not build is not reviewable, but a
+        # tree that builds with an assertion red is the SHARPEST review
+        # input there is -- and aborting threw that away and handed a
+        # person work one dev round closes (project-e plan 54-2 §PR 4).
+        #
+        # Not split on which of the two it is: `ci_gate` sees an exit code,
+        # and telling a compile error from a failing test means parsing a
+        # target repo's own build output. A fix round serves both -- dev
+        # gets the compiler error or the failing assertion and acts on
+        # either -- so the gate does not need to know which it has.
+        #
+        # `dev` cannot reach this on its own: cycle-0's prompt tells it NOT
+        # to run the CI command, the gate runs it afterwards. So the only
+        # actor that sees the failure is the one that cannot act on it, and
+        # the only one that can act never learns of it. That is why the
+        # dispatch below carries the output rather than merely re-running.
+        cycle0_fix_round = 0
+        while not cycle0_ci.passed and cycle0_fix_round < CYCLE0_CI_FIX_ROUNDS:
+            cycle0_fix_round += 1
+            console.report(
+                up.stage_name,
+                f"cycle-0 CI {cycle0_ci.summary()} -- dispatching fix "
+                f"{cycle0_fix_round}/{CYCLE0_CI_FIX_ROUNDS}",
+            )
+            run_role_fn(
+                workdir=unit_workdir, role="backend", label="backend",
+                title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{cycle0_fix_round}",
+                # `ci` alone: the suffix vocabulary is pinned by
+                # docs/plans/03-run-log-naming.md, and a new value would put
+                # that authority in two places. `phase="main"` already
+                # separates this from sync's own CI fix, which carries
+                # `sync` + `ci` in the `final-preship` phase.
+                phase="main", name_scope=None, suffix=("ci",),
+                prompt=final_phase_mod.build_ci_fix_prompt(CYCLE0_CI_FIX_LEAD, cycle0_ci.tail),
+                model=resolved["dev"], rundir=log_base / up.stage_name,
+                cycle=cycle0_fix_round,
+            )
+            cycle0_ci = ci_gate.run_fast(
+                unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
+            )
+
         if not cycle0_ci.passed:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
-                reason=f"cycle-0 CI {cycle0_ci.summary()}",
+                reason=(
+                    f"cycle-0 CI {cycle0_ci.summary()} -- still failing after "
+                    f"{CYCLE0_CI_FIX_ROUNDS} fix round(s)"
+                ),
             )
             if resume:
                 ledger.mark_unit_terminal(
@@ -1188,6 +1235,21 @@ _BASE_SYNC_LOCK = threading.Lock()
 base_sync_warnings: list[str] = []
 
 
+#: Fix dispatches cycle-0 may spend before it hands the unit back. Small on
+#: purpose: a skeleton that cannot be brought green in a couple of rounds is
+#: an environment or plan problem, and the ordinary review loop is a better
+#: reader of it than a third identical retry.
+CYCLE0_CI_FIX_ROUNDS = 2
+
+#: What a cycle-0 CI-fix dispatch is told it is looking at.
+CYCLE0_CI_FIX_LEAD = (
+    "The skeleton you just committed does not pass this project's fast CI "
+    "check. Fix it in place, on top of that commit -- keep the structure the "
+    "plan asked for, then stage and commit the fix. Do not re-run the CI "
+    "command yourself; it runs again after you return."
+)
+
+
 def unit_crash_outcome(up: UnitPlan, exc: BaseException) -> UnitOutcome:
     """A `blocked` outcome for a unit whose own execution raised.
 
@@ -1234,6 +1296,7 @@ def _run_units_concurrently(
     ship_gate_fn,
     final_stage_fn,
     warm_sessions_fn,
+    run_role_fn,
     known: set[str],
     merged_pr_titles: dict[str, list[tuple[int, str, str]]],
     open_pr_titles: dict[str, list[tuple[int, str, str]]],
@@ -1416,7 +1479,7 @@ def _run_units_concurrently(
                         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
                         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
                         ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-                        warm_sessions_fn=warm_sessions_fn,
+                        warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn,
                         plan_path=plan_path, resolve_models_fn=resolve_models_fn,
                     )
                     in_flight[up.index] = (fut, unit_slot)
@@ -1480,6 +1543,7 @@ def run_plan(
     ship_gate_fn=ship_gate.evaluate,
     final_stage_fn=final_phase_mod.run_final_stage,
     warm_sessions_fn=warm_unit_sessions,
+    run_role_fn=run_role,
     plan_path: str | None = None,
     resolve_models_fn=None,
 ) -> PlanRunResult:
@@ -1636,7 +1700,7 @@ def run_plan(
             ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
             dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
             ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-            warm_sessions_fn=warm_sessions_fn, known=known,
+            warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, known=known,
             merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
             resolve_models_fn=resolve_models_fn,
         )
@@ -1733,7 +1797,7 @@ def run_plan(
                 ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
                 dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
                 ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
-                warm_sessions_fn=warm_sessions_fn, plan_path=plan_path,
+                warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, plan_path=plan_path,
                 resolve_models_fn=resolve_models_fn,
             )
         except Exception as exc:  # noqa: BLE001 -- see `unit_crash_outcome()`

@@ -280,19 +280,28 @@ def _run_conflict_fix(
     )
 
 
-def _build_sync_ci_fix_prompt(ci_tail: str) -> str:
-    return "\n".join(
-        [
-            "The merge conflict resolution you just committed does not pass "
-            "this project's fast CI check. Fix the problem in place, on top "
-            "of the commit you just made -- keep the merge and its "
-            "conflict-resolution intent, do not undo or re-open the merge, "
-            "then stage and commit the fix.",
-            "",
-            "CI output (tail):",
-            ci_tail[-2000:],
-        ]
-    )
+#: What the sync stage tells a CI-fix dispatch it is looking at.
+SYNC_CI_FIX_LEAD = (
+    "The merge conflict resolution you just committed does not pass this "
+    "project's fast CI check. Fix the problem in place, on top of the commit "
+    "you just made -- keep the merge and its conflict-resolution intent, do "
+    "not undo or re-open the merge, then stage and commit the fix."
+)
+
+
+def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
+    """A dev-fix prompt carrying the CI output that provoked it.
+
+    `lead` is the caller's own framing of what the dispatch is looking at
+    -- a merge resolution, a cycle-0 skeleton -- because the instruction
+    differs per stage while the shape does not: say what failed, then hand
+    over the failure verbatim.
+
+    That second half is the load-bearing one. A role re-dispatched without
+    the output reproduces whatever it did the first time, which is why a
+    stage that only re-runs a dispatch never converges.
+    """
+    return "\n".join([lead, "", "CI output (tail):", ci_tail[-2000:]])
 
 
 def _run_sync_ci_fix(
@@ -304,7 +313,7 @@ def _run_sync_ci_fix(
         workdir=workdir, role="backend", label=label,
         title=f"{pr_title} -- fix sync CI failure c{cycle}",
         phase=phase, name_scope=name_scope, suffix=("sync", "ci"),
-        prompt=_build_sync_ci_fix_prompt(ci_tail),
+        prompt=build_ci_fix_prompt(SYNC_CI_FIX_LEAD, ci_tail),
         model=dev_model, rundir=rundir, cycle=cycle,
     )
 

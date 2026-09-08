@@ -1,10 +1,12 @@
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from reasona import config_file, orchestrate
 from reasona.model_config import ResolvedModel, resolve
-from reasona import orchestrate
+from reasona.finding_adapter import ReviewResult, RoleStatus
+from reasona.pr_cycle import RoleRunResult
 from reasona.orchestrate import (
     PlanRunResult,
     UnitPlan,
@@ -267,10 +269,26 @@ def _fake_warm_sessions(**kw):
     return True, "ok"
 
 
+def _fake_run_role(**kwargs):
+    """Default for every test here that is not ABOUT dispatching.
+
+    `run_plan`'s `run_role_fn` defaults to the real dispatcher, so a test
+    reaching cycle-0's CI-fix loop without one launches an actual agent --
+    which is how this harness once spawned a live `claude -p` session mid
+    test run. A test that wants to observe the loop passes its own.
+    """
+    return RoleRunResult(
+        role="backend", cycle=kwargs.get("cycle", 1),
+        review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+        raw_output_path=Path("/dev/null"),
+    )
+
+
 def _run(
     tmp_path, cycle_fn, ship_fn, plan=MIXED_PLAN, workdir_override=None,
     ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
     dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+    run_role_fn=_fake_run_role,
     **kw,
 ):
     return run_plan(
@@ -279,6 +297,7 @@ def _run(
         rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
         dispatch_cycle0_fn=dispatch_cycle0_fn, warm_sessions_fn=warm_sessions_fn,
+        run_role_fn=run_role_fn,
         **kw,
     )
 
@@ -1305,8 +1324,10 @@ def test_a_failing_cycle0_dispatch_blocks_the_unit_without_running_review(tmp_pa
 def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_path):
     """N-A: worker.md's *Develop & review*, Cycle 0: "① dispatch the
     skeleton ② verify $CI_FAST is green, else PR ABORT." A skeleton that
-    dispatches cleanly but fails `$CI_FAST` must still block before review
-    ever runs -- same shape as a failing dispatch itself."""
+    dispatches cleanly and never passes `$CI_FAST` must still block before
+    review ever runs -- same shape as a failing dispatch itself. The
+    bounded fix rounds run first (`CYCLE0_CI_FIX_ROUNDS`); what this pins
+    is that they do not turn the abort into a fall-through."""
     workdir = _repo(tmp_path)
     (workdir / ".reasona" / "reasona.yaml").write_text(
         "dev-profile: rust-dev\n"
@@ -2519,3 +2540,95 @@ def test_a_unit_that_raises_becomes_a_blocked_outcome_naming_the_exception():
     assert "TypeError" in outcome.reason
     assert "NoneType" in outcome.reason
     assert outcome.stage_name == "pr-1"
+
+
+# --- cycle-0 gets fix rounds before it gives the unit back ----------------
+
+def test_a_red_cycle0_check_is_fixed_and_the_unit_proceeds_to_review(tmp_path):
+    """The skeleton compiles and leaves one assertion red. Aborting there
+    hands a person work that one dev round closes, and it hands it over
+    the cheapest signal in the pipeline: a failing assertion is the
+    sharpest review input there is, and no reviewer ever saw it.
+
+    Worse, the two actors are split so that neither can act. Cycle-0's
+    prompt tells `dev` NOT to run the CI command -- the gate runs it
+    afterwards -- so `dev` never learns its own output failed, and the
+    abort means review never gets to say so."""
+    workdir = _repo(tmp_path)
+    marker = workdir / "fixed.flag"
+    # Red until the fix dispatch writes the marker, green afterwards.
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        f'  fast: "test -f {marker}"\n'
+    )
+    cycle_fn, ship_fn = _recorder()
+
+    def _fixer(**kwargs):
+        marker.write_text("fixed\n")
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_fixer)
+
+    assert [o.status for o in result.outcomes if o.stage_name == "pr-1"] == ["shipped"]
+    assert cycle_fn.calls  # review ran, which is the point
+
+
+def test_a_cycle0_check_that_never_goes_green_still_blocks(tmp_path):
+    """The negative case: the budget is bounded, and a skeleton that
+    cannot be fixed still hands the unit back rather than looping."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        '  fast: "false"\n'
+    )
+    cycle_fn, ship_fn = _recorder()
+    attempts = {"n": 0}
+
+    def _useless(**kwargs):
+        attempts["n"] += 1
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_useless)
+
+    assert result.outcomes[0].status == "blocked"
+    assert cycle_fn.calls == []
+    # The WHOLE budget, not merely "at most": `<=` would also pass a loop
+    # that gave up after one round, which is the other way to strand a
+    # unit that one more dispatch would have closed.
+    assert attempts["n"] == orchestrate.CYCLE0_CI_FIX_ROUNDS
+
+
+def test_the_cycle0_fix_dispatch_is_told_what_failed(tmp_path):
+    """Re-dispatching with the same prompt reproduces the same no-op --
+    the failing output has to reach the role that can act on it, the way
+    later stages already feed findings into a fix dispatch."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        '  fast: "echo assertion-failed-here && false"\n'
+    )
+    cycle_fn, ship_fn = _recorder()
+    prompts: list[str] = []
+
+    def _spy(**kwargs):
+        prompts.append(kwargs.get("prompt", ""))
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_spy)
+
+    assert prompts and "assertion-failed-here" in prompts[0]

@@ -7675,3 +7675,36 @@ staying silent.
 `merge()` carries the judgement rather than recomputing it: `verdict_tail` is per-role and does not
 survive a merge, so without this one scanner's unsubstantiated FAIL would vanish into a clean merged
 pass at the scan stage.
+
+## 3.106 Cycle-0 gets fix rounds before it hands the unit back
+
+worker.md's *Develop & review* Cycle 0 reads "① dispatch the skeleton ② verify `$CI_FAST` is green,
+else PR ABORT", and `orchestrate.py` implemented it literally: any non-pass returned straight out of
+the unit, so `_dispatch_cycle()` was never reached and no review cycle ran at all.
+
+That rule is too wide. It collapses two states a reviewer treats very differently — a tree that does
+not build is not reviewable, but a tree that builds with one assertion red is the sharpest review
+input there is. Aborting on the second threw away the cheapest signal in the pipeline and handed a
+person work that one dev round closes (project-e plan `54-2` §PR 4: 13 of 14 tests green, the fourteenth
+catching a marker the skeleton never pushed; a reviewer comparing the two adapters would have named
+it in one cycle).
+
+**The two actors were split so neither could act.** Cycle-0's prompt tells `dev` NOT to run the CI
+command — the gate runs it afterwards — so the only actor that saw the failure was the one that could
+not act on it, and the only one that could act never learned of it. Either half alone is reasonable;
+together they produce a unit that cannot make progress.
+
+Cycle-0 now spends up to `CYCLE0_CI_FIX_ROUNDS` fix dispatches before blocking, and each carries the
+CI output through `final_phase.build_ci_fix_prompt()` — the same helper the sync stage's own CI fix
+uses, generalized rather than copied, since a role re-dispatched without the output reproduces
+whatever it did the first time.
+
+**Not split on build-vs-test.** `ci_gate` sees an exit code, and telling a compile error from a
+failing assertion means parsing a target repository's own build output. A fix round serves both — dev
+gets the compiler error or the failing test and acts on either — so the gate never needs to know which
+it has. The abort survives, after the budget: a skeleton that cannot be brought green in a couple of
+rounds is an environment or plan problem, and the block reason now says the rounds were spent.
+
+The dispatch carries the `ci` suffix in the `main` phase, which separates it from sync's own CI fix
+(`sync` + `ci`, `final-preship` phase) without adding to the suffix vocabulary
+`docs/plans/03-run-log-naming.md` pins.

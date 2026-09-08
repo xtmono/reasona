@@ -1042,7 +1042,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Drop this document's ship ledger and start over -- a fresh issue, "
             "branch and PR. Use it when the recorded PR no longer exists or was "
-            "closed. Nothing on GitHub is touched: whatever the ledger pointed at "
+            "closed. Also tears the ship worktree down and deletes its local "
+            "branch unconditionally, discarding any unpushed commit sitting "
+            "there. Nothing on GitHub is touched: whatever the ledger pointed at "
             "stays where it is."
         ),
     )

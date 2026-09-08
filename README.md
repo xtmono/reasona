@@ -638,25 +638,41 @@ until the local commit has passed its scope guard.
 `--restart` drops this document's ship ledger and starts over with a fresh
 issue, branch and PR. Use it when the recorded PR no longer exists or was
 closed — a plain re-run would otherwise find the same dead PR every time.
-Nothing on GitHub is touched: whatever the ledger pointed at stays where it
-is.
+It also tears the ship worktree below down and deletes its local branch
+unconditionally, discarding any unpushed commit sitting there. Nothing on
+GitHub is touched: whatever the ledger pointed at stays where it is.
 
 Only the ONE plan file named on the command line is ever staged or
 committed -- every other untracked file in the target repository (an
 ordinary state while another plan is mid-draft) is left alone, and the
 command refuses outright if a NON-MARKDOWN path is modified, or a markdown
 change outside `docs/plans/` is already COMMITTED, when it starts. The one
-exception is its own `.reasona/` runtime-state root (ledger and fix-role
-raw output/log), excluded from that check so the command's own writes never
-trip it. No worktree is created; `ship-plan` runs directly
-against `--workdir`'s own checkout, and it interrupts cleanly: a plain
-re-run of the same command resumes from wherever an earlier attempt left
-off (the ledger under `.reasona/log/dev/<plan-name>/ship-plan/` names the
-branch, the issue and the PR it already created). See
-`docs/ARCHITECTURE.md`'s own section on `ship-plan` for why it does not
-reuse `gh_pr.run_gh_pr()` whole and what it deliberately leaves for a human
-(review/scan cycles, acceptance criteria -- `make-plan` and a person already
-own those).
+exception is its own `.reasona/` runtime-state root (ledger, fix-role raw
+output/log, and its own `draft.orig.md`/`operator.pre-copyback.md`
+baselines), excluded from that check so the command's own writes never
+trip it. `ship-plan` commits, pushes and merges inside its own disposable
+ship worktree (`.worktrees/<plan-name>/_ship`, the same mechanism
+`make-plan`'s own run worktree uses) rather than `--workdir`'s own checkout:
+`HEAD` and the checked-out branch there never move, and the ONLY repository
+content this command ever writes to it is the plan file itself, once, on
+the merged path's own delivery step (below) -- and it interrupts cleanly: a
+plain re-run of the same command resumes from wherever an earlier attempt
+left off (the ledger under `.reasona/log/dev/<plan-name>/ship-plan/` names
+the branch, the issue and the PR it already created). The finished document
+is delivered back over your own copy once the merge lands, and the worktree
+removed; on a `--no-merge` stop or any failure the worktree is kept instead,
+with its path in the result, so you can inspect what shipped or resume it
+with a plain re-run. See `docs/ARCHITECTURE.md`'s own section on `ship-plan`
+for why it does not reuse `gh_pr.run_gh_pr()` whole and what it deliberately
+leaves for a human (review/scan cycles, acceptance criteria -- `make-plan`
+and a person already own those).
+
+A merged run also tries to fast-forward your own local base branch (`main`)
+to what it just shipped, best-effort: it declines when that branch is
+checked out with an uncommitted change, the same as it always does while
+you have work of your own in progress. If you see the merge succeed but
+your local `main` stay behind, run `git pull --ff-only` once your own tree
+is clean.
 
 ## License
 

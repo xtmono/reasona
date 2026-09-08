@@ -1,8 +1,9 @@
 """`reasona ship-plan` -- the equivalent of `run-plan`'s ship path, for a
 plan DOCUMENT rather than a code unit. Takes `plan_doc.preflight()`'s
 shippability decision and `plan_doc_body.build()`'s four built strings and
-performs the actual shipping: ledger resume -> preflight -> duplicate check
--> branch -> commit -> issue -> PR -> gh-review watch -> squash-merge.
+performs the actual shipping: ledger resume -> preflight -> ship worktree ->
+duplicate check -> branch -> commit -> issue -> PR -> gh-review watch ->
+squash-merge.
 
 **Why this is not `gh_pr.run_gh_pr()` called with a different unit.** That
 function takes a single `PRUnit` and runs every step -- including the branch
@@ -15,15 +16,21 @@ executable.
 
 **The ship-set delta is the one idea this whole module turns on.** A
 repository in the middle of planning normally carries several untracked plan
-drafts, and this command commits directly in the target repository's own
-checkout -- there is no per-unit worktree to isolate it the way `run-plan`
-has. `_baseline_fingerprints()` snapshots every untracked path (and its
-content hash) before this command does anything at all; `_scope_violations()`
-re-hashes those same paths against a fresh `git status --porcelain -uall` and
-hands both maps to `plan_doc.ship_set_delta()`. A sibling draft left alone is
-excluded (`current == baseline`); the same draft rewritten or deleted is not.
-This one check runs three times: at start-up, right after the commit, and
-inside the fix-role adapter's own post-dispatch check.
+drafts. This command reads and checks the document in the operator's own
+checkout (`repo_root`), but commits, pushes and merges inside a dedicated
+ship worktree (`worktree.ensure_run_worktree(..., segment=RunSegment.SHIP)`)
+-- the same isolation `make-plan`'s own run worktree gives its document, so
+neither the operator's checkout nor a sibling draft mid-edit there is ever
+touched by this driver's own git operations. `_baseline_fingerprints()`
+snapshots every untracked path (and its content hash) in a tree before this
+command does anything else to it; `_scope_violations()` re-hashes those same
+paths against a fresh `git status --porcelain -uall` and hands both maps to
+`plan_doc.ship_set_delta()`. A sibling draft left alone is excluded
+(`current == baseline`); the same draft rewritten or deleted is not. This one
+check runs three times, against two different trees: at start-up (`repo_root`,
+before the worktree exists), right after the commit (the worktree, where the
+commit actually landed), and inside the fix-role adapter's own post-dispatch
+check (the worktree, where the dispatch actually edited).
 
 **A failed `git status`/`git diff` is never read as "nothing changed".**
 `_status_porcelain()` and `_diff_against_base()` both raise `RuntimeError` on
@@ -38,14 +45,16 @@ result instead of letting it escape.
 
 from __future__ import annotations
 
+import enum
 import json
 import re
+import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from reasona import (
-    _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble, run_artifacts,
+    _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble, run_artifacts, worktree,
 )
 from reasona import final_phase as final_phase_mod
 from reasona import gh_pr as gh_pr_mod
@@ -71,8 +80,10 @@ STAGE_NAME = "ship-plan"
 #: and the issue.
 WORKING_BRANCH_PREFIX = "ship-plan/"
 
-#: This driver's own runtime-state root inside the TARGET repo's checkout --
-#: `ledger.run_dir()`/`ledger.unit_dir()` write `ledger.json` and every
+#: This driver's own runtime-state root, always inside `repo_root` -- the
+#: operator's own checkout, never the disposable ship worktree.
+#: `ledger.run_dir()`/`ledger.unit_dir()` write `ledger.json`, the
+#: `draft.orig.md`/`operator.pre-copyback.md` baselines, and every
 #: `ship-w<watch_pass>-c<cycle>-dev-{out,log}_<model>.{txt,log}` under here
 #: (the phase-first scheme, `run_artifacts.build_group()`, docs/ARCHITECTURE.md
 #: §3.93; see `ledger.py`'s own docstring). A repo with no `.gitignore`
@@ -81,11 +92,13 @@ WORKING_BRANCH_PREFIX = "ship-plan/"
 #: `ledger.save_progress()` ever runs -- so every one of this driver's own
 #: writes would otherwise show up as a brand-new untracked path in `_delta()`,
 #: tripping `scope_guard()`'s non-markdown rule (the post-commit scope check)
-#: or the fix-role adapter's own post-dispatch check on every single run.
-#: Excluded in `_delta()`, the one function both of those read through,
-#: rather than at `_baseline_fingerprints()` -- fingerprinting it too is
-#: harmless, and this is the one place the exclusion has to hold for either
-#: caller to see it.
+#: or the fix-role adapter's own post-dispatch check on every single run --
+#: whichever tree that call happens to read, since `repo_root`'s own
+#: `.reasona/` writes never appear inside the ship worktree's `git status`
+#: (a separate checkout) and vice versa. Excluded in `_delta()`, the one
+#: function every one of those reads through, rather than at
+#: `_baseline_fingerprints()` -- fingerprinting it too is harmless, and this
+#: is the one place the exclusion has to hold for every caller to see it.
 _STATE_ROOT = ".reasona/"
 
 #: Every primitive `gh_pr.run_gh_pr()` calls (its own top-level functions,
@@ -135,12 +148,6 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
         "title/skeleton the PR carries, which that check already covers."
     ),
     "repair_issue": "no validate_issue_meta() call means nothing to repair.",
-    "rename_branch_for_pr": (
-        "renames whichever branch is CURRENTLY CHECKED OUT -- calling it "
-        "from ship-plan's own starting checkout (usually main) would rename "
-        "main. This driver creates a new branch or takes over an existing "
-        "PR's head instead; see docs/ARCHITECTURE.md's ship-plan section."
-    ),
     "build_pr_body": (
         "a plan document has no PRUnit for build_pr_body() to build a "
         "fallback from -- plan_doc_body.build()'s pr_body is what this "
@@ -196,8 +203,15 @@ class ShipPlanResult:
     cleanup_warning: str | None = None
     unit_count: int = 0
     undecided_count: int = 0
-    restored_branch: str | None = None
-    restore_rule: str = ""
+    #: The ship worktree's own path, when this run kept one -- every
+    #: non-merged terminal path, per `[key: ship-worktree-lifetime]`. `None`
+    #: once a merge has removed it (or before one was ever created).
+    worktree_path: str | None = None
+    #: Set when the operator's own copy of the document changed since this
+    #: run's baseline while the ship worktree already carried an
+    #: in-progress revision -- a warning, never a reason to stop; see
+    #: `run_ship_plan()`'s own draft-baseline comparison.
+    baseline_warning: str | None = None
 
     def render(self) -> str:
         lines = [
@@ -211,8 +225,16 @@ class ShipPlanResult:
         lines.append(f"  branch: {self.branch or 'n/a'} ({'created' if self.branch_created else 'taken over' if self.branch_created is False else 'n/a'})")
         merged_line = f"  merged: {self.merged} -- {self.merge_reason}"
         lines.append(f"{merged_line} ({self.merge_sha})" if self.merge_sha else merged_line)
-        lines.append(f"  restored to: {self.restored_branch or 'n/a'} ({self.restore_rule})")
+        if self.worktree_path:
+            worktree_line = self.worktree_path
+        elif self.merged:
+            worktree_line = "removed"
+        else:
+            worktree_line = "n/a"  # never created -- a rejection before ensure_run_worktree() ran
+        lines.append(f"  ship worktree: {worktree_line}")
         lines.append(f"  units: {self.unit_count}, undecided decisions: {self.undecided_count}")
+        if self.baseline_warning:
+            lines.append(f"  baseline warning: {self.baseline_warning}")
         if self.cleanup_warning:
             lines.append(f"  cleanup warning: {self.cleanup_warning}")
         return "\n".join(lines)
@@ -253,7 +275,9 @@ def _with_recovery_hint(reason: str) -> str:
     return (
         f"{reason} -- the ledger still names this PR, so a plain re-run will "
         f"find it again. Re-run with --restart to start over from a fresh "
-        f"issue, branch and PR (nothing on GitHub is touched)."
+        f"issue, branch and PR -- this also tears the ship worktree down and "
+        f"deletes its local branch unconditionally, discarding any unpushed "
+        f"commit sitting there. Nothing on GitHub is touched."
     )
 
 
@@ -371,15 +395,62 @@ def _scope_violations(
     return plan_doc.scope_guard(diff_against_base=diff_against_base or [], delta=delta)
 
 
-def _diff_against_base(workdir: Path, base: str) -> list[str]:
+def _diff_against_base(workdir: Path, base: str, ref: str = "HEAD") -> list[str]:
     """Feeds `plan_doc.scope_guard()`'s `diff_against_base` -- the same
     fail-closed contract as `_status_porcelain()`: an empty result on a
     failed `git diff` would read as "nothing changed against base", which
-    would silently pass the very scope check this list feeds."""
-    code, out, err = _shell.run(["git", "diff", "--name-only", f"{base}...HEAD"], workdir, timeout=60)
+    would silently pass the very scope check this list feeds.
+
+    `ref` is a parameter for the same reason `_is_tracked()`'s and
+    `_commits_touching()`'s are ([key: resume-state-basis]): the START-UP
+    scope check runs against `repo_root`, whose own `HEAD` never moves and so
+    never reflects a resumed ship branch's own committed history -- passing
+    the same `ref` those two reads already take lets this ask the identical
+    question of the branch a resume actually cares about, without checking
+    it out there. Every OTHER call in this module runs against the ship
+    worktree, where `HEAD` reliably IS the checked-out branch, so the
+    default keeps their call sites unchanged."""
+    code, out, err = _shell.run(["git", "diff", "--name-only", f"{base}...{ref}"], workdir, timeout=60)
     if code != 0:
-        raise GitStatusError(f"git diff --name-only {base}...HEAD failed: {(err or out).strip()[:200]}")
+        raise GitStatusError(f"git diff --name-only {base}...{ref} failed: {(err or out).strip()[:200]}")
     return [line for line in out.splitlines() if line.strip()]
+
+
+def _baseline_copy_path(repo_root: Path, plan_name: str) -> Path:
+    """The operator's own bytes as this run first saw them -- what the
+    baseline warning compares the current copy against, `make-plan`'s own
+    `draft.orig.md` under this stage's ledger directory."""
+    return ledger.unit_dir(repo_root, plan_name, STAGE_NAME) / "draft.orig.md"
+
+
+def _drop_baseline_copy(repo_root: Path, plan_name: str) -> None:
+    """Retire that baseline, on the two paths that end this run's own
+    history (`--restart`, and the merged path's `ledger.clear()`) -- a
+    survivor would have the NEXT run compare an untouched copy against a
+    run that no longer exists and warn about an edit nobody made.
+
+    Best effort by the same reasoning the capture is: the baseline feeds an
+    advisory message, so a `.reasona/` that cannot be written costs the
+    next run's warning, never this run's result -- and `run_ship_plan()`
+    owes its caller a `ShipPlanResult` either way."""
+    try:
+        _baseline_copy_path(repo_root, plan_name).unlink(missing_ok=True)
+    except OSError as exc:
+        console.report(STAGE_NAME, f"could not drop the baseline copy for {plan_name}: {exc}")
+
+
+def _commits_touching_read(
+    workdir: Path, base: str, rel_path: str, ref: str = "HEAD",
+) -> tuple[int, list[str]]:
+    """The raw read behind `_commits_touching()`, exit code included, for
+    the one caller that cannot treat an unreadable answer as an answer:
+    the seed guard, where "no commit" and "could not tell" select opposite
+    dispositions. Every other caller reads the state, not a disposition,
+    and takes the fail-open list below."""
+    code, out, _ = _shell.run(
+        ["git", "log", "--format=%H", f"{base}..{ref}", "--", rel_path], workdir, timeout=60,
+    )
+    return code, [line.strip() for line in out.splitlines() if line.strip()]
 
 
 def _commits_touching(workdir: Path, base: str, rel_path: str, ref: str = "HEAD") -> list[str]:
@@ -389,11 +460,9 @@ def _commits_touching(workdir: Path, base: str, rel_path: str, ref: str = "HEAD"
     stop. A `ref` that does not exist makes the underlying `git log` fail,
     which reports nothing on stdout -- read here as an empty commit list,
     not a reason to raise, matching what a real ref with no qualifying
-    commit already reports."""
-    _, out, _ = _shell.run(
-        ["git", "log", "--format=%H", f"{base}..{ref}", "--", rel_path], workdir, timeout=60,
-    )
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    commit already reports. A caller that must distinguish the two reads
+    `_commits_touching_read()` instead."""
+    return _commits_touching_read(workdir, base, rel_path, ref)[1]
 
 
 def _working_tree_changed(workdir: Path, rel_path: str, ref: str = "HEAD") -> bool:
@@ -534,14 +603,38 @@ def _create_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     return True, "branch created"
 
 
-def _stage_and_commit(workdir: Path, rel_path: str, subject: str) -> tuple[bool, str]:
+class CommitOutcome(enum.Enum):
+    """`_stage_and_commit()`'s own result -- three outcomes, not two: a real
+    commit, nothing to commit, or a failure. Collapsing the first two into
+    one boolean (as this used to) reads NOTHING_STAGED as a failure, which
+    it is not once a resumed run can stand on a ship branch a previous run
+    already committed this exact revision onto -- see `_stage_and_commit()`'s
+    own docstring."""
+
+    COMMITTED = "committed"
+    NOTHING_STAGED = "nothing-staged"
+    FAILED = "failed"
+
+
+def _stage_and_commit(workdir: Path, rel_path: str, subject: str) -> tuple[CommitOutcome, str]:
+    """`git add` then `git commit`, but checked for "nothing to commit"
+    BEFORE attempting the commit -- `git diff --cached --quiet` (exit 0 =
+    nothing staged) is exact and locale-independent, unlike parsing
+    `git commit`'s own stdout for its "nothing to commit" text. `NOTHING_STAGED`
+    is the ordinary shape of a resume onto a branch a previous run (or this
+    run's own fix-role adapter) already committed this exact revision onto:
+    the working tree copy of `rel_path` and the worktree's checked-out
+    branch agree, so there is nothing left for THIS call to add."""
     code, out, err = _shell.run(["git", "add", "--", rel_path], workdir, timeout=30)
     if code != 0:
-        return False, f"git add failed: {(err or out).strip()[:200]}"
+        return CommitOutcome.FAILED, f"git add failed: {(err or out).strip()[:200]}"
+    code, _, _ = _shell.run(["git", "diff", "--cached", "--quiet"], workdir, timeout=30)
+    if code == 0:
+        return CommitOutcome.NOTHING_STAGED, "nothing staged -- the branch already carries this revision"
     code, out, err = _shell.run(["git", "commit", "-m", subject], workdir, timeout=30)
     if code != 0:
-        return False, f"git commit failed: {(err or out).strip()[:200]}"
-    return True, "committed"
+        return CommitOutcome.FAILED, f"git commit failed: {(err or out).strip()[:200]}"
+    return CommitOutcome.COMMITTED, "committed"
 
 
 def _fetch_base(workdir: Path, base: str) -> tuple[bool, str]:
@@ -736,37 +829,89 @@ def _squash_merge_with_race_retry(
     return merged, reason
 
 
-def _cleanup_after_merge(workdir: Path, *, base_branch: str, ship_branch: str) -> tuple[bool, bool, str]:
-    """Return to `base_branch`, fast-forward it, then delete the ship
-    branch remotely and locally, pruning a SECOND time afterwards -- the
-    first pull's own prune ran before the remote ref was deleted, so a
-    stale tracking ref survives it. Best-effort: a failure here is a
-    warning, never a failure -- the document is already on the base branch.
+def _cleanup_after_merge(
+    worktree_dir: Path, repo_root: Path, *, plan_name: str, ship_set_path: str, ship_branch: str, base: str,
+) -> tuple[bool, bool, Path | None, str]:
+    """The merged-path tail: delete the ship branch on `origin`, deliver the
+    shipped document into `repo_root`'s own copy, remove the ship worktree,
+    delete the local ship branch, prune, then fast-forward `repo_root`'s own
+    base branch -- in that order, because the worktree has to be gone
+    before its own branch can be deleted (git refuses to delete a branch a
+    worktree still stands on) and the delivery has to happen before the
+    worktree is removed (the shipped bytes live only in the worktree until
+    then). Best-effort throughout: the merge has already landed by the time
+    this runs, so nothing here is a reason to fail the run -- only to warn.
 
-    Returns `(base_synced, branch_deleted, reason)` -- two independent
-    facts, not one collapsed flag: a run whose `git pull --ff-only`
-    succeeded but whose later `git branch -D` failed DID sync base, and
-    `ShipPlanResult.base_synced` must say so even though the cleanup as a
-    whole is not fully clean."""
-    code, out, err = _shell.run(["git", "checkout", base_branch], workdir, timeout=30)
-    if code != 0:
-        return False, False, f"git checkout {base_branch} failed: {(err or out).strip()[:200]}"
-    code, out, err = _shell.run(["git", "pull", "-p", "--ff-only"], workdir, timeout=120, retries=2)
-    if code != 0:
-        return False, False, f"git pull --ff-only failed: {(err or out).strip()[:200]}"
-    _shell.run(["git", "push", "origin", "--delete", ship_branch], workdir, timeout=60)
-    code, out, err = _shell.run(["git", "branch", "-D", ship_branch], workdir, timeout=30)
+    **The delivery step, not a bare overwrite.** Backs up whatever
+    `repo_root`'s own copy currently holds to `operator.pre-copyback.md`
+    under `ledger.unit_dir(repo_root, ...)` before overwriting it, and notes
+    in the returned reason when the two actually differed (an operator edit
+    made while the watch ran, or a fix-role revision committed inside the
+    worktree) -- so the superseded bytes are recoverable rather than merely
+    gone, `make-plan`'s own `_finish_converged()` contract carried over
+    verbatim. A delivery failure (the operator's file made read-only, say)
+    leaves the worktree and its own local branch in place rather than
+    torn down, since `_finish_converged()`'s own "converged, but could not
+    deliver" disposition does not apply here -- the merge has already
+    shipped, so there is no reason to keep this run from reporting success.
+    The base fast-forward is still attempted regardless -- it acts on
+    `repo_root`'s own base branch, independent of whether delivery into
+    `repo_root`'s ship-set copy succeeded.
+
+    Returns `(base_synced, branch_deleted, worktree_kept, reason)`.
+    `worktree_kept` is the worktree's own path when a delivery failure left
+    it in place, `None` once delivery and removal both succeeded (whether or
+    not the later, purely cosmetic steps -- branch deletion, base
+    fast-forward -- also did)."""
+    _shell.run(["git", "push", "origin", "--delete", ship_branch], worktree_dir, timeout=60)
+
+    wt_doc = worktree_dir / ship_set_path
+    repo_doc = repo_root / ship_set_path
+    backup_dir = ledger.unit_dir(repo_root, plan_name, STAGE_NAME)
+    warnings: list[str] = []
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_dir / "operator.pre-copyback.md"
+        if repo_doc.is_file():
+            if repo_doc.read_bytes() != wt_doc.read_bytes():
+                warnings.append(
+                    f"{repo_doc} differed from the shipped revision -- the "
+                    f"superseded bytes are recoverable at {backup_path}"
+                )
+            shutil.copy(repo_doc, backup_path)
+        shutil.copy(wt_doc, repo_doc)
+    except OSError as exc:
+        warnings.append(
+            f"merged, but could not deliver the shipped document to {repo_doc} "
+            f"(it is still readable in the ship worktree at {worktree_dir}): {exc}"
+        )
+        synced, sync_reason = final_phase_mod.fast_forward_base(repo_root, base=base)
+        if not synced:
+            warnings.append(sync_reason)
+        return synced, False, worktree_dir, "; ".join(warnings)
+
+    worktree.remove_run_worktree(repo_root, plan_name, segment=worktree.RunSegment.SHIP)
+    remaining_worktree = worktree.run_worktree_path(repo_root, plan_name, segment=worktree.RunSegment.SHIP)
+    worktree_kept = remaining_worktree if remaining_worktree.is_dir() else None
+    if worktree_kept is not None:
+        warnings.append(f"ship worktree at {worktree_kept} could not be removed")
+    code, out, err = _shell.run(["git", "branch", "-D", ship_branch], repo_root, timeout=30)
     branch_deleted = code == 0
-    _shell.run(["git", "fetch", "--prune"], workdir, timeout=60, retries=2)
     if not branch_deleted:
-        return True, False, f"git branch -D {ship_branch} failed: {(err or out).strip()[:200]}"
-    return True, True, "cleaned up"
+        warnings.append(f"git branch -D {ship_branch} failed: {(err or out).strip()[:200]}")
+    _shell.run(["git", "fetch", "--prune"], repo_root, timeout=60, retries=2)
+
+    synced, sync_reason = final_phase_mod.fast_forward_base(repo_root, base=base)
+    if not synced:
+        warnings.append(sync_reason)
+
+    return synced, branch_deleted, worktree_kept, "; ".join(warnings)
 
 
 # --- fix-role adapter ---------------------------------------------------------
 
 def _dispatch_doc_fix(
-    *, workdir: Path, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
+    *, workdir: Path, config_root: Path, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
 ):
     """The real dispatch this adapter uses by default -- a `"doc"`-kind
     dispatch through `reasona.agent.dispatch` directly, NOT through
@@ -776,6 +921,15 @@ def _dispatch_doc_fix(
     own docstring). `prompt` here is already `role_preamble.prefix(...,
     "doc")`-wrapped by the caller, matching how `reasona.plan.roles`
     builds every `"doc"`-kind prompt this project dispatches.
+
+    `config_root` and `workdir` are deliberately two different paths: the
+    dispatch itself runs with `workdir` as its cwd (the ship worktree, so
+    the role edits the document there), but `dev-limits:` resolution reads
+    `config_root` (`repo_root`, the operator's own checkout) -- the same
+    `repo_workdir`-is-config-root / `workdir`-is-dispatch-cwd split
+    `gh_review.run_gh_review()` already makes, since a worktree's own
+    `.reasona/reasona.yaml` (when tracked at all) is whatever that branch
+    happens to carry, not a live config surface an operator edits.
 
     `group` is the caller's own `run_artifacts.build_group()` result
     (`_build_fix_role_adapter()`'s own adapter closure), taken as ONE
@@ -809,7 +963,7 @@ def _dispatch_doc_fix(
     log_path.parent.mkdir(parents=True, exist_ok=True)
     run_artifacts.rotate(*group.paths())
     dev_limits = config_file.resolve_limits(
-        config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+        config_file.SHIP_PLAN, project_cfg=config_file.load_project(config_root), global_cfg=config_file.load_global(),
     )
     # `agent_dispatch.role_dispatch_timeout()` only grants the longer
     # `dev_dispatch_timeout_s` budget to `role_preamble.DEV_ROLES` (just
@@ -871,7 +1025,7 @@ _BACKLOG_ONLY_PROMPT_PREFIX = "Every gating signal on this PR (CI, compliance, b
 
 def _build_fix_role_adapter(
     *, plan_file: str, ship_set: frozenset[str], baseline: dict[str, str | None],
-    dispatch_fn=_dispatch_doc_fix, watch_pass: int = 1,
+    repo_root: Path, dispatch_fn=_dispatch_doc_fix, watch_pass: int = 1,
 ):
     """Builds the callable `run_ship_plan()` passes to
     `gh_review.run_gh_review(run_role_fn=...)`. `run_gh_review()`'s own
@@ -883,6 +1037,20 @@ def _build_fix_role_adapter(
     productive `pr_cycle.RoleRunResult` or raises `FixHalted` -- see that
     exception's own docstring for why raising, not the return value, is
     what has to stop the push.
+
+    `plan_file` is the SHIP WORKTREE's own absolute path to the ship-set
+    document -- never `run_ship_plan()`'s own `plan_file` (`repo_root`-
+    absolute, from `reasona/cli.py::_cmd_ship_plan`). This dispatch's own
+    `workdir` (below) is that worktree, so a prompt naming the `repo_root`
+    path would tell the role to edit a file outside its own dispatch cwd:
+    `_delta()`/`_hash_paths()` below would then see the WORKTREE's copy
+    unchanged and halt every cycle with "changed nothing", while whatever
+    the role actually edited landed in `repo_root` instead -- the write
+    boundary this module's own docstring states.
+
+    `repo_root` is threaded through to `dispatch_fn` as its own `config_root`
+    -- see `_dispatch_doc_fix()`'s own docstring for why dev-limits
+    resolution and the dispatch cwd are two different paths here.
 
     `watch_pass` distinguishes ONE call to this function from another --
     `run_gh_review()` restarts its own cycle counter at 1 on every call, and
@@ -915,16 +1083,10 @@ def _build_fix_role_adapter(
             "completely done, give your ENTIRE output above (the markdown "
             "report, plus one `FIXED:`/`DEFERRED:` line per item as "
             "instructed) directly as your final answer -- do not write it "
-            "to a file, say it as your response text -- then stop.\n\n"
-            "Note on the STAY IN THE WORKTREE rule above: this dispatch has "
-            "no per-unit worktree to isolate it -- the path you were given "
-            "IS the target repository's own checkout (see this project's "
-            "own docs/ARCHITECTURE.md, ship-plan section), so editing "
-            f"`{plan_file}` inside it is the assignment, not a violation of "
-            "that rule.",
+            "to a file, say it as your response text -- then stop.",
             "doc",
         )
-        dispatch_result = dispatch_fn(workdir=workdir, prompt=wrapped, model=model, group=group)
+        dispatch_result = dispatch_fn(workdir=workdir, config_root=repo_root, prompt=wrapped, model=model, group=group)
 
         if not raw_output_path.is_file():
             failed = RoleRunResult(
@@ -992,10 +1154,10 @@ def _build_fix_role_adapter(
                 result,
             )
 
-        commit_ok, commit_reason = _stage_and_commit(
+        commit_outcome, commit_reason = _stage_and_commit(
             workdir, ship_set_path, f"docs: address review findings (cycle {cycle})",
         )
-        if not commit_ok:
+        if commit_outcome is not CommitOutcome.COMMITTED:
             raise FixHalted(f"fix-role dispatch could not be committed: {commit_reason}", result)
         # Same post-commit check `run_ship_plan()`'s own `_stage_and_commit()`
         # call runs right after the commit -- "confirm ... that only that one
@@ -1011,28 +1173,72 @@ def _build_fix_role_adapter(
     return _adapter
 
 
-# --- terminal branch rule ------------------------------------------------------
+# --- --restart teardown ---------------------------------------------------------
 
-def _restore_terminal_branch(workdir: Path, *, starting_branch: str | None, base_branch: str) -> tuple[str | None, str]:
-    """On every path OTHER than a successful merge, end on the branch this
-    command started on when it still exists, else on `base_branch` -- and
-    say which happened. Never called on the merged path: `_cleanup_after_merge()`
-    already left the checkout on `base_branch` by the time this would run.
+def _teardown_ship_worktree(repo_root: Path, plan_name: str) -> tuple[bool, str]:
+    """`--restart`'s own teardown: remove any ship worktree a previous run of
+    this plan left behind, and delete both branches that could be standing
+    in the way of the fresh one this run is about to create -- BEFORE
+    anything else in this run reads either. Mutates nothing on GitHub.
 
-    Reports the branch actually reached, re-read from the checkout AFTER
-    each attempted `git checkout` -- never the branch this function merely
-    intended to reach. A checkout blocked by a dirty tree (or any other
-    failure) would otherwise report success on a name the checkout never
-    landed on, which is the one thing the terminal branch rule exists to
-    make knowable."""
-    current = _current_branch(workdir)
-    if current == starting_branch:
-        return starting_branch, "already there"
-    if starting_branch and _branch_exists_locally(workdir, starting_branch):
-        _shell.run(["git", "checkout", starting_branch], workdir, timeout=30)
-        return _current_branch(workdir), "starting branch"
-    _shell.run(["git", "checkout", base_branch], workdir, timeout=30)
-    return _current_branch(workdir), "starting branch no longer exists -- base"
+    The real ship branch (the recorded one, a taken-over PR's head, or the
+    working name) is virtually never the scaffold branch
+    `worktree.ensure_run_worktree()` created the worktree on, and
+    `worktree.remove_run_worktree()` only ever deletes THAT scaffold branch
+    (`worktree.run_branch_name(..., segment=RunSegment.SHIP)`) as part of
+    its own teardown -- so the real one needs its own, separate deletion
+    here.
+
+    Three candidates are swept, and the SAME three whether or not a
+    directory is standing: the ledger's own `ship_branch` (read here, BEFORE
+    the caller's `ledger.clear()`), the working name `run_ship_plan()` falls
+    back to when the ledger names none, and -- only when there is a checkout
+    left to read it from -- the branch the worktree actually stands on, the
+    same read-it-now-rather-than-derive-it step
+    `worktree.remove_unit_worktree()` already takes. That read is one more
+    candidate rather than the only one, because it answers nothing on a
+    detached `HEAD` and answers the scaffold branch on a run that failed
+    right after creation, in both cases while a recorded ship branch is
+    still standing. Each is deleted when it exists locally, so a branch this
+    run would otherwise re-adopt or collide with cannot survive this
+    teardown.
+
+    The scaffold branch is deleted BY NAME unconditionally, whether or not a
+    worktree directory was there to read at all -- a directory removed by
+    hand leaves `remove_run_worktree()` unreached (it returns early when the
+    path is not a directory, so it never reaches its own `git branch -D`),
+    and `worktree._create_worktree_or_raise()`'s `git worktree add -b
+    <branch>` fails outright on a branch that already exists -- so without
+    this, every later run (including THIS one, right after this function
+    returns) would fail at `ensure_run_worktree()` regardless of `--restart`.
+
+    Fails closed: a worktree still present after the removal attempt ends
+    this run with a failed result naming its path, rather than resuming into
+    a tree whose `HEAD` this run did not choose -- discarding unpushed
+    commits (what `--restart` asks for) is safe, resuming blind into
+    whatever is left after a failed removal is not.
+    """
+    path = worktree.run_worktree_path(repo_root, plan_name, segment=worktree.RunSegment.SHIP)
+    scaffold_branch = worktree.run_branch_name(plan_name, segment=worktree.RunSegment.SHIP)
+    progress = ledger.load_progress(repo_root, plan_name, STAGE_NAME) or {}
+    candidates = {progress.get("ship_branch"), f"{WORKING_BRANCH_PREFIX}{plan_name}"}
+    if path.is_dir():
+        # The read-back branch is one more candidate, not a replacement for
+        # the derived two: a worktree on a detached `HEAD`, or one still on
+        # the scaffold branch because its run failed right after creation,
+        # reads back nothing deletable while a recorded ship branch stands.
+        candidates.add(_current_branch(path))
+        worktree.remove_run_worktree(repo_root, plan_name, segment=worktree.RunSegment.SHIP)
+    for candidate in candidates:
+        if candidate and candidate != scaffold_branch and _branch_exists_locally(repo_root, candidate):
+            _shell.run(["git", "branch", "-D", candidate], repo_root, timeout=30)
+    _shell.run(["git", "branch", "-D", scaffold_branch], repo_root, timeout=30)
+    if path.is_dir():
+        return False, (
+            f"--restart could not remove the existing ship worktree at {path} -- "
+            "refusing to resume into a tree this run did not choose"
+        )
+    return True, ""
 
 
 # --- main entry point ----------------------------------------------------------
@@ -1048,35 +1254,36 @@ def run_ship_plan(
     dev_flag: str | None = None,
     restart: bool = False,
 ) -> ShipPlanResult:
-    workdir = Path(workdir).resolve()
+    # `repo_root` -- never `workdir` from here on -- is the operator's own
+    # checkout: everything that belongs to it (the ledger, `reasona.yaml`,
+    # the document itself, the START-UP scope check) is bound to it
+    # explicitly throughout this function, exactly once this driver's own
+    # git/gh work moves into its own ship worktree below.
+    repo_root = Path(workdir).resolve()
     base_branch = base.split("/", 1)[1] if "/" in base else base
     plan_name = Path(plan_file).stem
 
     if resolved is None:
         from reasona.model_config import resolve_all
 
-        resolved = resolve_all(workdir=workdir, flags={"dev": dev_flag} if dev_flag else {})
+        resolved = resolve_all(workdir=repo_root, flags={"dev": dev_flag} if dev_flag else {})
 
-    # Read by `_fail()` below, set once `context` is known (right after
-    # preflight passes) -- so a rejection reached AFTER that point (a
-    # scope-guard or PR/issue failure, say) still reports the plan's own
-    # unit count and open-decision count instead of leaving both at the
-    # dataclass default of `0`, which reads as "the document had no units"
-    # rather than "this failure happened before units were ever known".
+    # Read by `_fail()` below, set once known -- `unit_count`/`undecided_count`
+    # once `context` is known (right after preflight passes), `worktree_dir`
+    # once the ship worktree exists. A rejection reached AFTER either point
+    # still reports it instead of leaving the dataclass default, which would
+    # read as "never happened" rather than "not yet known at this failure".
     unit_count = 0
     undecided_count = 0
+    worktree_dir: Path | None = None
+    baseline_warning: str | None = None
 
     def _fail(reason: str, **kw) -> ShipPlanResult:
         kw.setdefault("unit_count", unit_count)
         kw.setdefault("undecided_count", undecided_count)
+        kw.setdefault("worktree_path", str(worktree_dir) if worktree_dir is not None else None)
+        kw.setdefault("baseline_warning", baseline_warning)
         return ShipPlanResult(plan_path=plan_file, passed=False, reason=reason, **kw)
-
-    starting_branch = _current_branch(workdir)
-
-    def _terminal(outcome: ShipPlanResult) -> ShipPlanResult:
-        restored, rule = _restore_terminal_branch(workdir, starting_branch=starting_branch, base_branch=base_branch)
-        outcome.restored_branch, outcome.restore_rule = restored, rule
-        return outcome
 
     # `_baseline_fingerprints()` fails closed with a `RuntimeError` on a
     # nonzero `git status` exit (see `_status_porcelain()`'s own docstring)
@@ -1085,111 +1292,167 @@ def run_ship_plan(
     # here, at the driver, the same way the two `_scope_violations()` calls
     # and the fix-role adapter's `gh_review.run_gh_review()` calls below are.
     try:
-        baseline = _baseline_fingerprints(workdir)
+        baseline = _baseline_fingerprints(repo_root)
     except RuntimeError as exc:
-        return _terminal(_fail(f"could not read baseline git status: {exc}"))
+        return _fail(f"could not read baseline git status: {exc}")
 
-    # --- ledger read + branch restore, before the plan file is read at all -
-    # `--restart` drops the ledger HERE, above the first read of it. It used
-    # to run seventy lines further down, next to the issue/PR reads, which
-    # meant a restart still checked out the branch the ledger recorded --
-    # and failed outright when that checkout could not proceed. The whole
-    # point of the flag is that this run resolves its branch, issue and PR
-    # from scratch, so nothing it drops may have been consumed already.
-    #
+    # --- --restart: drop the ledger and tear the ship worktree down, before
+    # anything below reads either -----------------------------------------
     # Nothing on GitHub is touched: the issue and PR the ledger named stay
     # exactly where they are for a human to close or reopen.
     if restart:
-        ledger.clear(workdir, plan_name, [STAGE_NAME])
-    progress = ledger.load_progress(workdir, plan_name, STAGE_NAME) or {}
+        teardown_ok, teardown_reason = _teardown_ship_worktree(repo_root, plan_name)
+        if not teardown_ok:
+            return _fail(teardown_reason)
+        ledger.clear(repo_root, plan_name, [STAGE_NAME])
+        # `make-plan`'s own `clear_run()` unlinks `draft.orig.md` here too --
+        # without this, a stale baseline from before this restart survives
+        # it, and the very next resume compares the operator's untouched
+        # copy against a baseline from a run this restart discarded, firing
+        # the warning on a file the operator never touched.
+        _drop_baseline_copy(repo_root, plan_name)
+
+    progress = ledger.load_progress(repo_root, plan_name, STAGE_NAME) or {}
     ship_branch_from_ledger: str | None = progress.get("ship_branch")
-    if ship_branch_from_ledger:
-        if _branch_exists_locally(workdir, ship_branch_from_ledger):
-            code, out, err = _shell.run(["git", "checkout", ship_branch_from_ledger], workdir, timeout=30)
-            if code != 0:
-                return _terminal(_fail(
-                    f"could not check out recorded ship branch {ship_branch_from_ledger!r}: "
-                    f"{(err or out).strip()[:200]}"
-                ))
-        else:
-            console.report(STAGE_NAME, f"recorded ship branch {ship_branch_from_ledger!r} no longer exists -- starting fresh")
-            ship_branch_from_ledger = None
+    if ship_branch_from_ledger and not _branch_exists_locally(repo_root, ship_branch_from_ledger):
+        console.report(STAGE_NAME, f"recorded ship branch {ship_branch_from_ledger!r} no longer exists -- starting fresh")
+        ship_branch_from_ledger = None
 
     # The ref every state read below is taken against -- [key: resume-state-basis].
     # The recorded ship branch when the ledger names one and it still exists
-    # locally (verified just above, which is also what checked the worktree
-    # out onto it), `HEAD` otherwise. `HEAD` and this branch name the same
-    # commit right now because of that checkout, but the three reads below
-    # take it as an explicit ref rather than relying on that coincidence.
+    # locally, `HEAD` otherwise. Read as an explicit `ref` via git plumbing
+    # (`git ls-tree`/`git log`/`git diff` against a named ref, never a
+    # checkout) so none of these reads ever touch `repo_root`'s own checkout
+    # -- a git worktree shares its refs with every sibling worktree, so a
+    # branch standing in neither `repo_root` nor the ship worktree yet is
+    # still readable this way.
     ref = ship_branch_from_ledger or "HEAD"
 
-    # --- preflight ------------------------------------------------------------
-    ship_set_path = plan_doc._ship_set_path(plan_file, workdir)
+    # --- preflight, entirely against repo_root ---------------------------------
+    ship_set_path = plan_doc._ship_set_path(plan_file, repo_root)
     try:
-        tracked = _is_tracked(workdir, ship_set_path, ref)
+        tracked = _is_tracked(repo_root, ship_set_path, ref)
     except RuntimeError as exc:
-        return _terminal(_fail(f"could not read git tree state for {ship_set_path!r}: {exc}"))
+        return _fail(f"could not read git tree state for {ship_set_path!r}: {exc}")
     try:
-        working_tree_changed = _working_tree_changed(workdir, ship_set_path, ref)
+        working_tree_changed = _working_tree_changed(repo_root, ship_set_path, ref)
     except RuntimeError as exc:
-        return _terminal(_fail(f"could not read working tree state for {ship_set_path!r}: {exc}"))
+        return _fail(f"could not read working tree state for {ship_set_path!r}: {exc}")
     try:
-        diff_against_base = _diff_against_base(workdir, base)
+        diff_against_base = _diff_against_base(repo_root, base, ref)
     except RuntimeError as exc:
-        return _terminal(_fail(f"could not read git diff against {base!r}: {exc}"))
-    commits_ahead = _commits_touching(workdir, base, ship_set_path, ref)
-    branch_now = _current_branch(workdir)
+        return _fail(f"could not read git diff against {base!r}: {exc}")
+    commits_ahead = _commits_touching(repo_root, base, ship_set_path, ref)
 
     result = plan_doc.preflight(
-        plan_file=plan_file, repo_root=workdir, tracked=tracked,
-        working_tree_changed=working_tree_changed, commits_ahead=commits_ahead, branch=branch_now,
+        plan_file=plan_file, repo_root=repo_root, tracked=tracked,
+        working_tree_changed=working_tree_changed, commits_ahead=commits_ahead, branch=ref,
     )
     if not result.passed:
-        return _terminal(_fail(result.reason, state=result.state.value if result.state else None))
+        return _fail(result.reason, state=result.state.value if result.state else None)
 
     # `PlanDocResult` types `state` and `context` optional for its REJECTION
     # shape (`_rejected()` builds several of them with neither), so a passing
     # result carries both by contract but not by type. Bound once here, right
     # after the one branch that proves the result passed, rather than
-    # dereferenced unchecked at each of the eighteen places below.
+    # dereferenced unchecked at each of the many places below.
     if result.state is None or result.context is None:
-        return _terminal(_fail("preflight passed without a document state or a body context"))
+        return _fail("preflight passed without a document state or a body context")
     doc_state = result.state.value
     context = result.context
     unit_count, undecided_count = len(context.units), context.open_decision_undecided
     body = plan_doc_body.build(context, issue_num=0)  # issue number unknown yet; rebuilt once known below
 
-    # --- start-up scope check --------------------------------------------------
+    # --- start-up scope check, against repo_root --------------------------------
     try:
         violations = _scope_violations(
-            workdir, baseline=baseline, ship_set=result.ship_set, diff_against_base=diff_against_base,
+            repo_root, baseline=baseline, ship_set=result.ship_set, diff_against_base=diff_against_base,
         )
     except RuntimeError as exc:
-        return _terminal(_fail(f"could not read git status for the start-up scope check: {exc}", state=doc_state))
+        return _fail(f"could not read git status for the start-up scope check: {exc}", state=doc_state)
     if violations:
-        return _terminal(_fail(f"scope guard: {'; '.join(violations)}", state=doc_state))
+        return _fail(f"scope guard: {'; '.join(violations)}", state=doc_state)
+
+    # --- baseline capture, before the ship worktree is (re)created -------------
+    # `[key: resume-state-basis]`, decided (i): the operator's own copy is
+    # not authoritative once a run has committed a revision -- a resume
+    # after a fix-role cycle ALWAYS shows it differing from the branch, so a
+    # rule that STOPPED on that difference would refuse every ordinary
+    # resume. This is `make-plan`'s own `setup()` mechanism (the same file,
+    # the same comparison), with one substitution: `--restart` re-adopts the
+    # PR rather than picking the operator's edit up, so the warning below
+    # names the ship worktree as where to put bytes the operator wants
+    # shipped instead. The baseline is taken here, before the worktree
+    # exists, but the warning itself is not raised until `worktree_commits_ahead`
+    # is known below -- see that comment for why. An `OSError` on the way in
+    # (a read-only source tree, a full disk) is contained rather than
+    # raised: an advisory message is worth losing, this function's own
+    # always-return-a-`ShipPlanResult` contract is not.
+    draft_orig = _baseline_copy_path(repo_root, plan_name)
+    repo_doc_path = Path(repo_root) / ship_set_path
+    if not draft_orig.is_file() and repo_doc_path.is_file():
+        try:
+            draft_orig.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(repo_doc_path, draft_orig)
+        except OSError as exc:
+            console.report(STAGE_NAME, f"could not capture the baseline copy at {draft_orig}: {exc}")
+
+    # --- create (or resume) the ship worktree, and rebind git/gh work to it ----
+    try:
+        worktree_dir, _scaffold_branch = worktree.ensure_run_worktree(
+            repo_root, plan_name, base=base, segment=worktree.RunSegment.SHIP,
+        )
+    except RuntimeError as exc:
+        # The reachable cause is a scaffold branch left standing with no
+        # worktree on it (a directory removed by hand): `git worktree add
+        # -b` refuses a branch that already exists, and only
+        # `_teardown_ship_worktree()` deletes that name -- which is
+        # `--restart`-only by design, since reconciling it silently would
+        # discard whatever the branch carries without being asked. So the
+        # failure names the way out rather than leaving it to be found in
+        # `--help`, the same disposition `_with_recovery_hint()` takes for a
+        # PR the ledger outlived.
+        return _fail(
+            f"could not create the ship worktree: {exc} -- re-run with --restart to "
+            "tear down what is left of the previous run's ship worktree and its "
+            "branches, discarding any unpushed commit sitting there. Nothing on "
+            "GitHub is touched.",
+            state=doc_state,
+        )
+
+    # Ordering is load-bearing: the recorded branch is checked out BEFORE
+    # the ship set is ever seeded into the worktree (below), because seeding
+    # leaves the document untracked there and `git checkout` refuses to
+    # overwrite an untracked file with a tracked one of the same name.
+    if ship_branch_from_ledger:
+        code, out, err = _shell.run(["git", "checkout", ship_branch_from_ledger], worktree_dir, timeout=30)
+        if code != 0:
+            return _fail(
+                f"could not check out recorded ship branch {ship_branch_from_ledger!r} "
+                f"in the ship worktree: {(err or out).strip()[:200]}",
+                state=doc_state,
+            )
 
     # --- remaining reads, before any creation ----------------------------------
-    known_issue = ledger.known_issue_number(workdir, plan_name, STAGE_NAME)
-    known_pr_url = ledger.known_pr_url(workdir, plan_name, STAGE_NAME)
+    known_issue = ledger.known_issue_number(repo_root, plan_name, STAGE_NAME)
+    known_pr_url = ledger.known_pr_url(repo_root, plan_name, STAGE_NAME)
 
     pr_url = known_pr_url
     if pr_url is None:
-        _dup_num, dup_url = gh_pr_mod.find_duplicate_pr(workdir, title=body.pr_title, plan_name=plan_name)
+        _dup_num, dup_url = gh_pr_mod.find_duplicate_pr(worktree_dir, title=body.pr_title, plan_name=plan_name)
         if dup_url:
             pr_url = dup_url
-
 
     # --- branch: take over an existing PR, or create a new one -----------------
     branch_created: bool | None
     if pr_url is not None:
-        head, head_reason = _pr_head_branch(workdir, pr_url)
+        head, head_reason = _pr_head_branch(worktree_dir, pr_url)
         if head is None:
-            return _terminal(_fail(f"could not read PR head branch: {head_reason}", state=doc_state))
-        if _current_branch(workdir) != head:
-            ok, reason = _take_over_branch(workdir, head)
+            return _fail(f"could not read PR head branch: {head_reason}", state=doc_state)
+        if _current_branch(worktree_dir) != head:
+            ok, reason = _take_over_branch(worktree_dir, head)
             if not ok:
-                return _terminal(_fail(f"could not take over PR head {head!r}: {reason}", state=doc_state))
+                return _fail(f"could not take over PR head {head!r}: {reason}", state=doc_state)
         branch = head
         branch_created = False
     elif ship_branch_from_ledger:
@@ -1209,67 +1472,164 @@ def run_ship_plan(
         # `ledger.save_progress()`, or a manual checkout) -- `git checkout
         # -b` on a name that already exists fails outright rather than
         # picking the branch back up.
-        if _branch_exists_locally(workdir, branch):
-            code, out, err = _shell.run(["git", "checkout", branch], workdir, timeout=30)
+        if _branch_exists_locally(worktree_dir, branch):
+            code, out, err = _shell.run(["git", "checkout", branch], worktree_dir, timeout=30)
             if code != 0:
-                return _terminal(_fail(
+                return _fail(
                     f"could not check out existing local branch {branch!r}: {(err or out).strip()[:200]}",
                     state=doc_state,
-                ))
+                )
             branch_created = False
         else:
-            ok, reason = _create_branch(workdir, branch)
+            ok, reason = _create_branch(worktree_dir, branch)
             if not ok:
-                return _terminal(_fail(f"could not create branch {branch!r}: {reason}", state=doc_state))
+                return _fail(f"could not create branch {branch!r}: {reason}", state=doc_state)
             branch_created = True
+
+    # --- seed the ship set into the worktree ------------------------------------
+    # Only when the branch now checked out there does NOT already carry a
+    # revision of the document -- the same `commits_ahead` read preflight
+    # took above (PR 1's `ref`-parameterised `_commits_touching()`), asked
+    # again of the SAME question but now against whatever is actually
+    # checked out in the worktree. On a first run that is the fresh
+    # `RunSegment.SHIP` scaffold branch (or a fresh working name), which
+    # trivially carries no such commit, so this always seeds. On a resume
+    # onto a branch a previous run (or this run's own fix-role adapter)
+    # already committed the document to, this is non-empty and seeding is
+    # skipped -- an existence-only guard is not enough here: the revision
+    # that must not be discarded lives on the BRANCH, not merely at a path,
+    # so copying unconditionally would overwrite a fix-role revision the
+    # watch already committed with the operator's older bytes and push a
+    # revert onto the open PR's own head.
+    commits_read_code, worktree_commits_ahead = _commits_touching_read(
+        worktree_dir, base, ship_set_path, "HEAD",
+    )
+    # Read FAIL-CLOSED here, unlike `preflight()`'s own state classification
+    # above: `_commits_touching()` reports a failed `git log` as an empty
+    # commit list, which is a safe answer for classifying a state and an
+    # unsafe one for the guard that decides whether to OVERWRITE the
+    # worktree's copy. "Could not tell" read as "the branch carries no
+    # revision" is exactly the revert this guard exists to prevent -- a
+    # 60s timeout (`_shell.run()` maps it to exit 124, empty stdout) is the
+    # reachable way to produce it.
+    if commits_read_code != 0:
+        return _fail(
+            "could not read which commits the ship branch carries for "
+            f"{ship_set_path} (git log exited {commits_read_code}) -- refusing to "
+            "seed over a revision that may already be there",
+            state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+        )
+
+    wt_doc_path = worktree_dir / ship_set_path
+    if not worktree_commits_ahead:
+        try:
+            wt_doc_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(repo_doc_path, wt_doc_path)
+        except OSError as exc:
+            return _fail(
+                f"could not seed the ship set into the worktree at {wt_doc_path}: {exc}",
+                state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+            )
+    elif draft_orig.is_file():
+        # The warning fires on the SAME fact seeding above just decided on --
+        # `worktree_commits_ahead` non-empty means the branch, not the
+        # operator's copy, is what ships -- rather than on mere ship-worktree
+        # directory presence, which can disagree with it in both directions
+        # (a kept worktree from a failed run whose branch carries no such
+        # commit yet; a branch that survives by itself once the worktree and
+        # its scaffold branch are both gone by hand). An unreadable baseline
+        # costs the warning and nothing else, for the reason its capture
+        # above gives.
+        try:
+            current = repo_doc_path.read_bytes() if repo_doc_path.is_file() else None
+            changed_since_baseline = current != draft_orig.read_bytes()
+        except OSError as exc:
+            console.report(STAGE_NAME, f"could not read the baseline copy at {draft_orig}: {exc}")
+            changed_since_baseline = False
+        if changed_since_baseline:
+            baseline_warning = (
+                f"{repo_doc_path} has changed since this run's baseline -- this run "
+                "continues the ship worktree's in-progress revision; to ship your "
+                "own edit instead, copy it into the ship worktree at "
+                f"{worktree.run_worktree_path(repo_root, plan_name, segment=worktree.RunSegment.SHIP)}"
+            )
+
+    # Re-taken here, once the ship set is in place, rather than reusing
+    # `baseline` (`repo_root`'s own) -- the post-commit scope check and the
+    # fix-role adapter's own post-dispatch check both run against the
+    # worktree from here on, and a `repo_root` baseline would compare two
+    # different trees.
+    try:
+        worktree_baseline = _baseline_fingerprints(worktree_dir)
+    except RuntimeError as exc:
+        return _fail(
+            f"could not read baseline git status for the ship worktree: {exc}",
+            state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+        )
 
     def _identity_violation(step: str) -> str | None:
         """`ship_plan`'s own equivalent of `run_final_stage()`'s identity
         invariant: `final_phase.create_pr()` and `gh_review.run_gh_review()`
         both push `HEAD`, and `final_phase.squash_merge()` runs `gh pr merge`
-        with no PR selector -- all three act on the CURRENT checkout, so a
-        mismatch here would push to, or merge, the wrong PR. Checked
-        immediately before each."""
-        current = _current_branch(workdir)
+        with no PR selector -- all three act on the CURRENT checkout (the
+        ship worktree), so a mismatch here would push to, or merge, the
+        wrong PR. Checked immediately before each."""
+        current = _current_branch(worktree_dir)
         if current == branch:
             return None
         return f"checked-out branch {current!r} drifted from the PR's head branch {branch!r} before {step}"
 
-    ledger.save_progress(workdir, plan_name, STAGE_NAME, {"ship_branch": branch})
+    ledger.save_progress(repo_root, plan_name, STAGE_NAME, {"ship_branch": branch})
 
-    # --- stage + commit, skipped when resuming from `committed` ----------------
-    if doc_state != "committed":
-        ok, reason = _stage_and_commit(workdir, ship_set_path, body.pr_title)
-        if not ok:
-            return _terminal(_fail(reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch))
-        committed_paths = _committed_file_names(workdir)
-        if committed_paths != [ship_set_path]:
-            return _terminal(_fail(
-                f"commit carried more than the ship-set: {committed_paths}",
-                state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
-            ))
+    # --- stage + commit, skipped only when the WORKTREE's branch already
+    # carries the ship-set commit (`worktree_commits_ahead` above) -- unlike
+    # `doc_state`, which classifies `repo_root`'s `ref` and says nothing
+    # about what the ship worktree's own branch (cut from `origin/<base>`)
+    # holds. `_stage_and_commit()` treats an unchanged worktree as
+    # `NOTHING_STAGED`, a success, so running it unconditionally would be
+    # just as safe; the guard here is kept as a cheap skip.
+    if doc_state != "committed" or not worktree_commits_ahead:
+        commit_outcome, reason = _stage_and_commit(worktree_dir, ship_set_path, body.pr_title)
+        if commit_outcome is CommitOutcome.FAILED:
+            return _fail(reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch)
+        # `_committed_file_names()` is asked only of a commit THIS call
+        # actually made -- `NOTHING_STAGED` means the branch already carries
+        # this revision (a resume onto a branch a fix-role cycle already
+        # committed to, the state the old in-place driver could never
+        # reach), success here, nothing to verify a commit's own contents
+        # against.
+        if commit_outcome is CommitOutcome.COMMITTED:
+            committed_paths = _committed_file_names(worktree_dir)
+            if committed_paths != [ship_set_path]:
+                return _fail(
+                    f"commit carried more than the ship-set: {committed_paths}",
+                    state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+                )
 
     # Re-checked regardless of whether THIS run performed the commit above --
     # taking over an EXISTING PR's head branch (the branch-resolution block
-    # above) can land the checkout on a DIFFERENT branch than the one the
-    # start-up scope check ran against, whose content that earlier check
-    # never saw. Cheap when nothing changed: a fresh `_diff_against_base()`
-    # against the same branch just re-derives what the start-up check
-    # already found clean.
+    # above) can land the worktree's checkout on a DIFFERENT branch than the
+    # one seeded above, whose content the seed step never saw. Cheap when
+    # nothing changed: a fresh `_diff_against_base()` against the same
+    # branch just re-derives what the seed step already found clean. Reads
+    # the WORKTREE and the WORKTREE baseline -- the branch this check was
+    # added to inspect (a taken-over PR head) is checked out there, and the
+    # commit was made there.
     try:
         post_commit_violations = _scope_violations(
-            workdir, baseline=baseline, ship_set=result.ship_set, diff_against_base=_diff_against_base(workdir, base),
+            worktree_dir, baseline=worktree_baseline, ship_set=result.ship_set,
+            diff_against_base=_diff_against_base(worktree_dir, base),
         )
     except RuntimeError as exc:
-        return _terminal(_fail(
+        return _fail(
             f"could not read git status for the post-commit scope check: {exc}",
             state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
-        ))
+        )
     if post_commit_violations:
-        return _terminal(_fail(
+        return _fail(
             f"scope guard after commit: {'; '.join(post_commit_violations)}",
             state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
-        ))
+        )
 
     # --- issue -------------------------------------------------------------------
     # Deliberately AFTER the commit and its scope guard: this driver creates
@@ -1286,16 +1646,16 @@ def run_ship_plan(
         # guard correctly re-adopts its own PR still opens a SECOND issue,
         # and the re-adopted PR's body is rewritten to close that new one.
         dup_issue, _dup_url = gh_pr_mod.find_duplicate_issue(
-            workdir, title=body.issue_title,
+            worktree_dir, title=body.issue_title,
             identity=gh_pr_mod.title_identity("docs", context.subject),
         )
         if dup_issue is not None:
             issue_num, issue_reason = dup_issue, "issue already open"
         else:
-            issue_num, issue_reason = gh_pr_mod.create_issue(workdir, title=body.issue_title, body=body.issue_body)
+            issue_num, issue_reason = gh_pr_mod.create_issue(worktree_dir, title=body.issue_title, body=body.issue_body)
         if issue_num is None:
-            return _terminal(_fail(issue_reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch))
-        ledger.mark_issue_created(workdir, plan_name, STAGE_NAME, issue_num)
+            return _fail(issue_reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch)
+        ledger.mark_issue_created(repo_root, plan_name, STAGE_NAME, issue_num)
 
     body = plan_doc_body.build(context, issue_num=issue_num)  # `Closes #N` needs the real issue number
 
@@ -1317,25 +1677,25 @@ def run_ship_plan(
     if pr_url is None and not branch.startswith(f"issue/{issue_num}-"):
         desired = gh_pr_mod.branch_name(issue_num, context.subject)
         renamed, rename_reason = gh_pr_mod.rename_branch_for_pr(
-            workdir, issue_num=issue_num, subject=context.subject,
+            worktree_dir, issue_num=issue_num, subject=context.subject,
         )
         if renamed is None:
-            return _terminal(_fail(
+            return _fail(
                 f"could not rename {branch!r} to {desired!r}: {rename_reason}",
                 state=doc_state, branch=branch, branch_created=branch_created,
                 ship_branch=branch, issue_num=issue_num,
-            ))
+            )
         branch = renamed
         # Re-checkpointed immediately: an interrupted run must resume onto
         # the name it actually stands on, not the working one it left.
-        ledger.save_progress(workdir, plan_name, STAGE_NAME, {"ship_branch": branch})
+        ledger.save_progress(repo_root, plan_name, STAGE_NAME, {"ship_branch": branch})
 
     # --- PR ------------------------------------------------------------------------
     if (reason := _identity_violation("the PR-creating push")) is not None:
-        return _terminal(_fail(
+        return _fail(
             reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num,
-        ))
+        )
     # Base merged in BEFORE the PR-creating push, the same order
     # `run_final_stage()` uses (its pre-ship `run_sync_cycle()` runs ahead of
     # `run_gh_pr()`). Every push to this branch is a `pull_request` event that
@@ -1349,34 +1709,34 @@ def run_ship_plan(
     # A conflict here surfaces before the PR is created rather than after,
     # which is also the better place to fail: no PR is left open on a state
     # this driver could not resolve.
-    sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base)
+    sync_ok, sync_reason = final_phase_mod.sync_main(worktree_dir, base=base)
     if not sync_ok:
-        return _terminal(_fail(
+        return _fail(
             f"could not merge {base} in before opening the PR: {sync_reason}",
             state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num,
-        ))
-    push_ok, push_reason = _push_branch(workdir, branch)
+        )
+    push_ok, push_reason = _push_branch(worktree_dir, branch)
     if not push_ok:
-        return _terminal(_fail(
-            _orphaned_push_reason(workdir, branch, push_reason), state=doc_state, branch=branch,
+        return _fail(
+            _orphaned_push_reason(worktree_dir, branch, push_reason), state=doc_state, branch=branch,
             branch_created=branch_created, ship_branch=branch, issue_num=issue_num,
-        ))
+        )
     pr_url, pr_reason = final_phase_mod.create_pr(
         # `pr_url` (not `known_pr_url`, which is `None` whenever a DUPLICATE
         # check -- not the ledger -- is what found this PR) is the value
         # this driver actually holds; passing it for both sources means
         # `create_pr()`'s own remembered-URL fallback no longer depends on
         # the takeover above having already put `gh pr view` back in reach.
-        workdir, title=body.pr_title, body=body.pr_body, head=branch, base=base_branch, known_pr_url=pr_url,
+        worktree_dir, title=body.pr_title, body=body.pr_body, head=branch, base=base_branch, known_pr_url=pr_url,
     )
     if pr_url is None:
-        return _terminal(_fail(
+        return _fail(
             pr_reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num,
-        ))
+        )
     if known_pr_url is None:
-        ledger.mark_pr_created(workdir, plan_name, STAGE_NAME, pr_url)
+        ledger.mark_pr_created(repo_root, plan_name, STAGE_NAME, pr_url)
     pr_num_match = re.search(r"/pull/(\d+)\s*$", pr_url)
     if pr_num_match is None:
         # `gh_review.run_gh_review()` types `pr_num` as a plain `int` and
@@ -1384,43 +1744,44 @@ def run_ship_plan(
         # `watch.take_snapshot()` calls -- letting `None` through here would
         # not fail until one of those, far from the actual cause (an
         # unparsable `pr_url`). Failing right here names that cause instead.
-        return _terminal(_fail(
+        return _fail(
             f"could not parse a PR number out of {pr_url!r}", state=doc_state,
             branch=branch, branch_created=branch_created, ship_branch=branch,
             issue_num=issue_num, pr_url=pr_url,
-        ))
+        )
     pr_num = int(pr_num_match.group(1))
 
     dev_limits = config_file.resolve_limits(
-        config_file.SHIP_PLAN, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+        config_file.SHIP_PLAN, project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
     )
-    actual_title, actual_body, view_reason = gh_pr_mod._view_meta(workdir, kind="pr", ref=pr_url)
+    actual_title, actual_body, view_reason = gh_pr_mod._view_meta(worktree_dir, kind="pr", ref=pr_url)
     if view_reason:
         actual_title, actual_body = body.pr_title, body.pr_body
     pr_violations = gh_pr_mod.validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
     if pr_violations:
         repaired, repair_reason = gh_pr_mod.repair_pr(
-            workdir, pr_url=pr_url, title=body.pr_title, body=body.pr_body, issue_num=issue_num,
+            worktree_dir, pr_url=pr_url, title=body.pr_title, body=body.pr_body, issue_num=issue_num,
             max_attempts=dev_limits["pr_repair_attempts"],
         )
         if not repaired:
-            return _terminal(_fail(
+            return _fail(
                 f"pr-meta violation: {pr_violations}; {repair_reason}", state=doc_state,
                 branch=branch, branch_created=branch_created, ship_branch=branch,
                 issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-            ))
+            )
 
     # --- identity invariant: standing on the PR's own head branch ------------------
     if (reason := _identity_violation("gh-review")) is not None:
-        return _terminal(_fail(
+        return _fail(
             reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        ))
+        )
 
     # --- gh-review watch, with the fix-role adapter installed -----------------------
     watch_pass = 1
     adapter = _build_fix_role_adapter(
-        plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+        plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
+        repo_root=repo_root, watch_pass=watch_pass,
     )
     # Constructed fresh on every invocation of this driver, never restored
     # from the ledger: `ship_branch` alone is enough to resume (a fresh
@@ -1438,20 +1799,20 @@ def run_ship_plan(
     budget = FixBudget()
     try:
         review_result = gh_review.run_gh_review(
-            workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-            resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+            workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+            resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
             budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
             scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
             # The PR-creating push above landed this sha -- see
             # `run_gh_review()`'s own `initial_head_sha` docstring for why
             # its settle window needs it rather than starting blind.
-            initial_head_sha=_head_sha(workdir),
+            initial_head_sha=_head_sha(worktree_dir),
         )
     except FixHalted as exc:
-        return _terminal(_fail(
+        return _fail(
             f"fix-role halted: {exc.reason}", state=doc_state, branch=branch,
             branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        ))
+        )
     except RuntimeError as exc:
         # The fix-role adapter's own post-dispatch check (`_delta()`, inside
         # `_build_fix_role_adapter()`) reads `_status_porcelain()` directly,
@@ -1459,56 +1820,60 @@ def run_ship_plan(
         # on a nonzero `git status` exit, contained here for the same reason.
         # `_gh_review_runtime_error_reason()` only names that cause when the
         # exception actually IS one -- see `GitStatusError`'s own docstring.
-        return _terminal(_fail(
+        return _fail(
             _gh_review_runtime_error_reason(exc), state=doc_state, branch=branch,
             branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        ))
+        )
     if not review_result.passed:
-        return _terminal(_fail(
+        return _fail(
             _with_recovery_hint(review_result.reason), state=doc_state, branch=branch,
             branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        ))
+        )
 
     base_outcome = ShipPlanResult(
         plan_path=plan_file, passed=True, reason="",
         state=doc_state, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
         branch=branch, branch_created=branch_created, ship_branch=branch,
         unit_count=len(context.units), undecided_count=context.open_decision_undecided,
+        worktree_path=str(worktree_dir), baseline_warning=baseline_warning,
     )
 
     if not merge:
         base_outcome.reason = "merge not requested (pass merge=True or omit --no-merge to squash-merge)"
-        return _terminal(base_outcome)
+        return base_outcome
 
     # --- up-to-date gate, retried within the attempt limit --------------------------
-    fetch_ok, fetch_reason = _fetch_base(workdir, base)
+    fetch_ok, fetch_reason = _fetch_base(worktree_dir, base)
     if not fetch_ok:
         base_outcome.passed, base_outcome.reason = False, fetch_reason
-        return _terminal(base_outcome)
+        return base_outcome
     # Re-resolved here rather than read off the `dev_limits` dict above:
     # that one was loaded before `run_gh_review()`, which can watch a slow
     # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
     # edits `reasona.yaml` during that watch expects the gate below to see
     # it, the same as every other live `dev-limits` read in this project.
     final_phase_rounds = config_file.resolve_limit(
-        config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+        config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
     )
     gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
     for _ in range(final_phase_rounds):
-        fresh, gate_reason = final_phase_mod.is_up_to_date(workdir, base=base)
+        fresh, gate_reason = final_phase_mod.is_up_to_date(worktree_dir, base=base)
         if fresh:
             break
-        head_before = _head_sha(workdir)
-        sync_ok, sync_reason = final_phase_mod.sync_main(workdir, base=base)
+        head_before = _head_sha(worktree_dir)
+        sync_ok, sync_reason = final_phase_mod.sync_main(worktree_dir, base=base)
         if not sync_ok:
             base_outcome.passed, base_outcome.reason = False, f"could not merge {base} in: {sync_reason}"
-            return _terminal(base_outcome)
-        head_after = _head_sha(workdir)
-        if head_after != head_before:
+            return base_outcome
+        head_after = _head_sha(worktree_dir)
+        # A failed read on either side (`_head_sha()` returns "" on error)
+        # must not be read as "nothing changed" -- see the identical
+        # fail-open risk on `pre_merge_head` below, in this same function.
+        if not head_before or not head_after or head_after != head_before:
             if (id_reason := _identity_violation("the re-watch after syncing base in")) is not None:
                 base_outcome.passed, base_outcome.reason = False, id_reason
-                return _terminal(base_outcome)
+                return base_outcome
             # `sync_main()` just committed a merge of `base` in, locally --
             # pushed here, explicitly, rather than left for `run_gh_review()`
             # below: that call only pushes when its own fix-role adapter has
@@ -1517,10 +1882,10 @@ def run_ship_plan(
             # never push the synced merge commit at all, and the squash-merge
             # that follows would ship whatever the remote PR still holds --
             # stale, not the up-to-date tree this gate exists to guarantee.
-            push_ok, push_reason = _push_branch(workdir, branch)
+            push_ok, push_reason = _push_branch(worktree_dir, branch)
             if not push_ok:
                 base_outcome.passed, base_outcome.reason = False, push_reason
-                return _terminal(base_outcome)
+                return base_outcome
             # A fresh adapter, namespaced by the NEW `watch_pass` -- see
             # `_build_fix_role_adapter()`'s own docstring: `run_gh_review()`
             # restarts its cycle counter at 1 on every call, so reusing the
@@ -1529,28 +1894,29 @@ def run_ship_plan(
             # output/log.
             watch_pass += 1
             adapter = _build_fix_role_adapter(
-                plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+                plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
+                repo_root=repo_root, watch_pass=watch_pass,
             )
             try:
                 review_result = gh_review.run_gh_review(
-                    workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-                    resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+                    workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+                    resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
                     budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
                     scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
                     # The sync-merge push just above landed this sha -- same
                     # reasoning as the first `run_gh_review()` call above.
-                    initial_head_sha=_head_sha(workdir),
+                    initial_head_sha=_head_sha(worktree_dir),
                 )
             except FixHalted as exc:
                 base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
-                return _terminal(base_outcome)
+                return base_outcome
             except RuntimeError as exc:
                 base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
-                return _terminal(base_outcome)
+                return base_outcome
             if not review_result.passed:
                 base_outcome.passed = False
                 base_outcome.reason = _with_recovery_hint(review_result.reason)
-                return _terminal(base_outcome)
+                return base_outcome
     else:
         # Carries the gate's OWN last reason, not the round count alone --
         # `final_phase.run_final_stage()`'s equivalent exhaustion path reports
@@ -1559,7 +1925,7 @@ def run_ship_plan(
         base_outcome.passed, base_outcome.reason = False, (
             f"up-to-date gate did not converge after {final_phase_rounds} attempt(s): {gate_reason}"
         )
-        return _terminal(base_outcome)
+        return base_outcome
 
     # --- squash-merge -----------------------------------------------------------------
     # Routed through the same neutralizer `plan_doc_body._build_changes()`
@@ -1576,11 +1942,11 @@ def run_ship_plan(
     )
     if msg is None:
         base_outcome.passed, base_outcome.reason = False, msg_reason
-        return _terminal(base_outcome)
+        return base_outcome
 
     if (id_reason := _identity_violation("the merge")) is not None:
         base_outcome.passed, base_outcome.reason = False, id_reason
-        return _terminal(base_outcome)
+        return base_outcome
 
     # The last thing before the merge, unconditionally -- `squash_merge()`
     # runs `gh pr merge`, which squashes whatever ORIGIN's PR head holds, not
@@ -1594,17 +1960,17 @@ def run_ship_plan(
     # ships the remote's stale head and silently drops that fix. A push here
     # is an "Everything up-to-date" no-op whenever the earlier ones already
     # landed, and the only thing that closes the gap when they did not.
-    pre_merge_head = _head_sha(workdir)
+    pre_merge_head = _head_sha(worktree_dir)
     # Read BEFORE the push: afterwards the remote necessarily equals the
     # local head, so a comparison made then could never tell an
     # "Everything up-to-date" no-op from a push that actually moved
     # `origin` (and so raised the `pull_request` event the watch below
     # exists to read).
-    remote_before_push = _remote_branch_head(workdir, branch)
-    push_ok, push_reason = _push_branch(workdir, branch)
+    remote_before_push = _remote_branch_head(worktree_dir, branch)
+    push_ok, push_reason = _push_branch(worktree_dir, branch)
     if not push_ok:
         base_outcome.passed, base_outcome.reason = False, push_reason
-        return _terminal(base_outcome)
+        return base_outcome
 
     # That push is a `pull_request` synchronize event whenever it actually
     # moved the remote head, so it wakes the review bots on a state no watch
@@ -1616,30 +1982,35 @@ def run_ship_plan(
     #
     # Skipped when the push was an "Everything up-to-date" no-op: no event
     # was raised, so there is no new verdict to read and a watch would only
-    # re-confirm what the previous one already passed.
-    if pre_merge_head is not None and remote_before_push != pre_merge_head:
+    # re-confirm what the previous one already passed. A failed local-head
+    # read (`_head_sha()` returns "" on error) is not that no-op case --
+    # it means whether the push moved `origin` is unknown, so it watches
+    # rather than silently skipping (fail-closed, matching `_status_porcelain()`
+    # and `_diff_against_base()` elsewhere in this module).
+    if not pre_merge_head or remote_before_push != pre_merge_head:
         watch_pass += 1
         adapter = _build_fix_role_adapter(
-            plan_file=plan_file, ship_set=result.ship_set, baseline=baseline, watch_pass=watch_pass,
+            plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
+            repo_root=repo_root, watch_pass=watch_pass,
         )
         try:
             post_push_review = gh_review.run_gh_review(
-                workdir=workdir, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-                resolved=resolved, rundir=ledger.unit_dir(workdir, plan_name, STAGE_NAME),
+                workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+                resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
                 budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
                 scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
                 initial_head_sha=pre_merge_head,
             )
         except FixHalted as exc:
             base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
-            return _terminal(base_outcome)
+            return base_outcome
         except RuntimeError as exc:
             base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
-            return _terminal(base_outcome)
+            return base_outcome
         if not post_push_review.passed:
             base_outcome.passed = False
             base_outcome.reason = _with_recovery_hint(post_push_review.reason)
-            return _terminal(base_outcome)
+            return base_outcome
         # `run_gh_review()` normally pushes its own fix, but its
         # backlog-cleanup branch treats a failed push as non-fatal and
         # returns green anyway (the same hole the push above exists to
@@ -1648,40 +2019,38 @@ def run_ship_plan(
         # true AFTER the watch too, not just before it. An
         # "Everything up-to-date" no-op whenever the watch changed nothing,
         # which is the ordinary case.
-        push_ok, push_reason = _push_branch(workdir, branch)
+        push_ok, push_reason = _push_branch(worktree_dir, branch)
         if not push_ok:
             base_outcome.passed, base_outcome.reason = False, push_reason
-            return _terminal(base_outcome)
+            return base_outcome
 
-    merged, merge_reason = _squash_merge_with_race_retry(workdir, msg)
+    merged, merge_reason = _squash_merge_with_race_retry(worktree_dir, msg)
     base_outcome.merge_reason = merge_reason
     if not merged:
         base_outcome.passed = False
         base_outcome.reason = merge_reason
-        return _terminal(base_outcome)
+        return base_outcome
 
     base_outcome.merged = True
     base_outcome.reason = merge_reason
-    base_outcome.merge_sha = _merge_commit_sha(workdir, pr_url)
-    base_synced, branch_deleted, cleanup_reason = _cleanup_after_merge(
-        workdir, base_branch=base_branch, ship_branch=branch,
+    base_outcome.merge_sha = _merge_commit_sha(worktree_dir, pr_url)
+    base_synced, branch_deleted, kept_worktree, cleanup_reason = _cleanup_after_merge(
+        worktree_dir, repo_root, plan_name=plan_name, ship_set_path=ship_set_path, ship_branch=branch, base=base,
     )
     base_outcome.base_synced = base_synced
     base_outcome.branch_deleted = branch_deleted
-    if not (base_synced and branch_deleted):
+    base_outcome.worktree_path = str(kept_worktree) if kept_worktree is not None else None
+    if cleanup_reason:
         base_outcome.cleanup_warning = cleanup_reason
     # The whole ledger entry, not just `clear_progress()`'s own `progress`
     # row: `mark_issue_created()`/`mark_pr_created()` would otherwise still
     # name this now-merged PR and its now-deleted head branch, and a LATER
     # `ship-plan` run on the same document (state `update`) would read that
     # stale `pr_url` as a takeover target it can never reach.
-    ledger.clear(workdir, plan_name, [STAGE_NAME])
-    # The branch actually reached, re-read from the checkout -- the same way
-    # `_restore_terminal_branch()` reports every other terminal path. The
-    # merged path reaches base through `_cleanup_after_merge()`, whose own
-    # `git checkout` is allowed to fail (a cleanup failure is a warning),
-    # and naming `base_branch` regardless would claim a checkout this
-    # command never landed on -- the one thing the terminal branch rule
-    # exists to make knowable.
-    base_outcome.restored_branch, base_outcome.restore_rule = _current_branch(workdir), "merged"
+    ledger.clear(repo_root, plan_name, [STAGE_NAME])
+    # This run's own resume state is dropped for good on the merged path --
+    # the baseline warning's own baseline goes with it, so a LATER
+    # `ship-plan` run on the same document re-takes it fresh rather than
+    # comparing against a merge this run has already delivered.
+    _drop_baseline_copy(repo_root, plan_name)
     return base_outcome

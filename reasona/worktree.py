@@ -199,7 +199,7 @@ class RunSegment(enum.Enum):
     """
 
     MAKE = "_run"
-    #: `ship-plan`'s own segment (PR 4) -- no caller yet in this PR.
+    #: `ship-plan`'s own segment.
     SHIP = "_ship"
 
 
@@ -252,7 +252,7 @@ def ensure_run_worktree(
 ) -> tuple[Path, str]:
     """Create (or, on resume, reuse) a command's own worktree+branch for a
     non-unit stage -- `make-plan` under `RunSegment.MAKE`, `ship-plan`
-    under `RunSegment.SHIP` (PR 4, no caller here yet).
+    under `RunSegment.SHIP`.
 
     Sibling to `ensure_unit_worktree()` over shared internals
     (`_create_worktree_or_raise()`), not a call-through to it: neither

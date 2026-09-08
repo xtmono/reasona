@@ -4483,10 +4483,13 @@ protective. So the worktree had to exist before the guard could be added:
 
 - PR 1 (`reasona/worktree.py`) added `ensure_run_worktree()`/`remove_run_worktree()` as a
   sibling pair to `ensure_unit_worktree()` over the same shared internals
-  (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name alone with a fixed `_run`
-  segment -- `make-plan` has no PR units to key a stage on, and the fixed segment keeps a run
-  worktree's path/branch from colliding with a unit worktree that happens to share the plan's name
-  (this module's own top-of-file docstring, and `ensure_run_worktree()`'s own).
+  (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name plus a
+  `RunSegment` member the caller names explicitly (`RunSegment.MAKE` here) -- `make-plan`
+  has no PR units to key a stage on, and that segment keeps a run worktree's path/branch
+  from colliding with a unit worktree that happens to share the plan's name (this module's
+  own top-of-file docstring, and `ensure_run_worktree()`'s own). §3.57 has the account of
+  why a `RunSegment` member, not a hardcoded path -- `ship-plan`'s own `RunSegment.SHIP` is
+  what the enum was generalized for.
 - PR 2 (`reasona/plan/orchestrate.py`) made `setup()` create or reuse that worktree and
   redirect `RunPaths.plan_file`/`dispatch_role()`'s default `cwd` into it, branched the per-reviewer
   throwaway worktrees off it instead of off the checkout, and settled `plan-delivery` (i): copy the
@@ -5609,7 +5612,7 @@ gitignored, per-repo config so a target repository's own tuned values (model cho
 collide with this repository's example when both are cloned side by side -- the same shape project-e
 (`target-repo`) already used for its own untracked `.reasona/reasona.yaml`.
 
-## 3.57 `ship-plan` -- why `run_gh_pr()` is not reused whole, the branch-rename hazard, and the terminal branch rule
+## 3.57 `ship-plan` -- why `run_gh_pr()` is not reused whole, the branch-rename hazard, and its own ship worktree
 
 **Why this is a new driver, not `gh_pr.run_gh_pr()` called with a different unit.**
 `run_gh_pr()` takes one `PRUnit` and runs every step -- duplicate check, title/body
@@ -5628,49 +5631,69 @@ falling out of a prose list nobody re-reads.
 **The branch-rename hazard.** `gh_pr.rename_branch_for_pr()` renames whichever
 branch is CURRENTLY CHECKED OUT (`git branch -m`) -- safe under `run-plan`, which
 calls it from a unit's own dedicated worktree, always on a unit-named branch it
-just created, never on `main`. `ship-plan` starts on the target repository's own
-checkout, which is usually `main` (or whatever branch the operator happened to be
-on). Calling `rename_branch_for_pr()` from there would rename `main` itself. So
-`ship-plan` never renames: it either takes over an existing PR's head branch
-(`gh pr view --json headRefName`, fetch, checkout -- moving the checkout, not
-pushing at it) or creates a fresh `docs/<plan-name>` branch, and only stages
-anything once it is standing on one of the two.
+just created, never on `main`. `ship-plan` now starts inside its own ship
+worktree (`RunSegment.SHIP`, cut from `origin/<base>` the same way `run-plan`'s
+unit worktrees and `make-plan`'s own run worktree are) and never touches the
+target repository's own checkout at all, so a rename there can at most rename
+the `_ship` scaffold branch that worktree was created on -- never `main`. This
+driver renames only when it is standing on the working name it created
+itself inside the worktree (`ship-plan/<plan-name>`) -- never on an existing
+PR's head branch it took over (`gh pr view --json headRefName`, fetch,
+checkout -- moving the WORKTREE's own checkout, not pushing at it), since
+renaming a PR's head branch is exactly what would close that PR on GitHub.
+Staging anything only starts once the worktree is standing on one of the
+two branches, working name or taken-over head, either way.
 
 **Three reused functions act on the current checkout, not on a PR you name.**
 `gh_review.run_gh_review()` pushes `HEAD`, `final_phase.create_pr()` pushes `HEAD`,
 and `final_phase.squash_merge()` runs `gh pr merge` with no PR selector. Under
 `run-plan` that is safe because each unit owns a worktree whose only branch is
 that unit's own. `ship-plan` can legitimately end up on a branch that is not the
-PR's head -- it takes PRs over, and a takeover can start from any branch the
-operator happened to be on -- so it asserts the checked-out branch equals the PR's
-head branch immediately before each of the three, and fails out on a mismatch
-rather than risk pushing to, or merging, the wrong PR.
+PR's head -- it takes PRs over, and a takeover starts from the `RunSegment.SHIP`
+scaffold branch inside the ship worktree, never from the operator's own checkout
+-- so it asserts the checked-out branch equals the PR's head branch immediately
+before each of the three, and fails out on a mismatch rather than risk pushing
+to, or merging, the wrong PR.
+
+**Why a `RunSegment`, not a hardcoded path.** `ensure_run_worktree()`/
+`run_worktree_path()`/`run_branch_name()` (`reasona/worktree.py`) are shared
+between `make-plan` and `ship-plan` -- neither has PR units to key a stage on,
+so both need a worktree+branch pair keyed by plan name alone, sibling to a
+unit's own `pr-<index>` stage. `make-plan` was the only caller until this PR,
+so its own `_run` segment could have stayed a hardcoded literal inside
+`worktree.py`; giving it instead as one member of a `RunSegment` enum
+(`MAKE`/`SHIP`) is what lets `ship-plan` add its own `_ship` segment as a
+SIBLING rather than forcing every future non-unit command through the same
+literal path. `_segment_value()` rejects anything that is not a `RunSegment`
+member, which is the property that matters: a bare string would let `"pr-1"`,
+a `/`-bearing value, or `".."` reach the same interpolation a unit's own
+`stage_name` never gets checked against, and two commands sharing one plan
+name would otherwise be free to collide on the very same worktree path.
+`make-plan`'s own call sites name `segment=RunSegment.MAKE` explicitly;
+`ship-plan`'s `ensure_run_worktree(repo_root, plan_name, base=base,
+segment=RunSegment.SHIP)` is the first call this enum was actually added for.
 
 **The `.reasona/` state-root carve-out.** `ship-plan` writes its own ledger
 (`ledger.json`) and every fix-role dispatch's raw output/log under
-`.reasona/log/dev/<plan-name>/ship-plan/`, inside the SAME checkout the scope
-guard inspects. A target repository with no `.gitignore` entry for `.reasona/`
-would otherwise leave those writes `??` in `git status`, and the baseline
-fingerprint snapshot runs before `ledger.save_progress()` ever writes anything
--- so every one of this driver's own writes would show up as a brand-new
+`.reasona/log/dev/<plan-name>/ship-plan/`, inside the operator's own checkout
+(`repo_root`) -- config and durable history stay there even though the
+document itself is edited inside the ship worktree. `_delta()` has three
+readers and they do not all inspect the same tree: the START-UP scope check
+runs against `repo_root`, before the worktree even exists; the POST-COMMIT
+scope check and the fix-role adapter's own POST-DISPATCH check both run
+against the ship worktree, where the commit and the edit actually land. A
+target repository with no `.gitignore` entry for `.reasona/` would otherwise
+leave this driver's own writes `??` in whichever tree's `git status` a given
+check reads, and the baseline fingerprint snapshot for that tree is taken
+before `ledger.save_progress()`/the fix-role dispatch ever writes anything --
+so every one of this driver's own writes would show up as a brand-new
 untracked, non-markdown path in the ship-set delta and trip the scope guard's
 non-markdown rule on every single run. `ship_plan._delta()`, the one function
-both the start-up/post-commit scope check and the fix-role adapter's own
-post-dispatch check read through, excludes any path starting with `.reasona/`
-before either ever sees it.
-
-**The `sync_main()` config-discard carve-out.** `ship-plan`'s `workdir` is the
-target repository's own primary checkout, never a unit worktree
-`worktree._sync_reasona_config()` wrote into (§3.56) -- so an uncommitted
-`.reasona/reasona.yaml` there is an operator's own edit, not a stale synced
-copy. `run_ship_plan()` calls `final_phase.sync_main(workdir, base=base,
-discard_config=False)` for exactly this reason: the default `discard_config=
-True` would run `git checkout --` over that edit and silently drop it.
-Refusing to discard means a genuine conflict between an operator's local edit
-and `base` surfaces as a failed merge ("could not merge `<base>` in: ...")
-instead of resolving itself by erasing one side -- the correct fail-closed
-outcome here, unlike the unit-worktree case §3.56 covers, where the synced
-copy is disposable by construction.
+every one of these three checks reads through, excludes any path starting
+with `.reasona/` before any of them ever sees it -- correct regardless of
+which tree a given call reads, since `repo_root`'s own `.reasona/` writes
+never appear inside the worktree's `git status` (a separate checkout) and
+vice versa.
 
 **The BACKLOG-ONLY carve-out on the fix-role halt.** The fix-role adapter
 halts with `FixHalted("fix-role dispatch changed nothing")` when a dispatch
@@ -5700,27 +5723,19 @@ and fails out when that push does not land: an "Everything up-to-date" no-op
 whenever the earlier push already covered it, and the only thing that closes
 the gap when it did not.
 
-**The terminal branch rule.** `ship-plan` changes the target repository's own
-checkout directly -- there is no throwaway worktree to discard afterward the way
-`run-plan`'s unit worktrees are. So where the command LEAVES the checkout is a
-rule of its own, orthogonal to the identity invariant above: that invariant
-governs where the command STANDS while it pushes, watches and merges (a takeover's
-own PR head); this rule governs where it ends. On a successful merge, the ship
-branch is deleted (remote and local) and the checkout ends on the base branch,
-freshly pulled. On every other terminal path -- a preflight rejection, a scope-guard
-refusal, a `FixHalted` fix-role halt, any other failure, or a deliberate `--no-merge`
-stop at an open PR -- the checkout ends on the branch it STARTED on, when that
-branch still exists; when it does not (the rare case an interrupted earlier run's
-own cleanup, or an operator, deleted it), it ends on the base branch instead and the
-result records which of the two happened. Nothing else in this driver decides where
-the checkout is left -- one function (`_restore_terminal_branch()` for every
-non-merge exit, the merge's own cleanup step for the successful one) owns the whole
-rule, so a new failure path added later inherits it automatically rather than
-needing its own copy. Both report the branch RE-READ from the checkout after the
-attempt, never the branch they meant to reach: a `git checkout` blocked by a dirty
-tree (or a post-merge cleanup that failed before its own checkout landed) would
-otherwise have the result name a branch the command never stood on, which is the one
-thing this rule exists to make knowable.
+**The merged path's own delivery step.** `_cleanup_after_merge()` copies the
+worktree's own final bytes over `repo_root`'s copy of the document -- the one
+exception to "`repo_root`'s own checkout is never moved by this driver at
+all", and the only place this command writes repository content outside
+`_STATE_ROOT`. It backs the superseded bytes up to `operator.pre-copyback.md`
+under `ledger.unit_dir(repo_root, ...)` first, so an operator edit made while
+the watch ran, or a fix-role revision committed inside the worktree, is
+recoverable rather than merely overwritten -- `make-plan`'s own
+`_finish_converged()` carried over verbatim, copy-back and all. A delivery
+failure (the operator's own file made read-only, say) is a `cleanup_warning`,
+never a failed result: the merge has already landed by the time this runs,
+so there is nothing left to withhold, and the worktree is kept (with its
+path reported) rather than torn down over content it could not deliver.
 
 **What the ledger keeps once the merge lands.** The post-merge wipe is
 `ledger.clear()` -- the whole `ledger.json` for this stage -- and not
@@ -5737,13 +5752,17 @@ mergeCommit`, read back from the PR after the merge) -- the ledger is resume sta
 not a shipping record.
 
 **What this buys, together.** A resumed run (the ledger's own `ship_branch` marker)
-checks that branch out before the plan file is even read, because the document may
-be absent or stale on whatever branch the command happens to start on -- the commit
-that carries it exists only on the ship branch until the merge lands. A takeover
-moves onto a PR's head to do its work and the terminal rule moves back off it
-afterward; the two never compete, because the identity invariant only constrains
-where the command stands for a push/watch/merge, and the terminal rule only decides
-where it is left once none of those remain to run.
+reads the document's state against that branch -- tracked, changed, committed --
+entirely through git plumbing on `repo_root` (`git ls-tree`, `git log`, `git
+hash-object` against the named ref), without ever checking anything out there;
+only once `preflight()` has passed and the start-up scope check has cleared does
+the command create its own ship worktree and check that branch out INSIDE it. A
+takeover moves the worktree onto a PR's head to do its work, and the worktree is
+torn down once the merge lands, or kept (with its path reported) on every other
+terminal path (`[key: ship-worktree-lifetime]`); the two never compete, because
+the identity invariant only constrains where the command stands for a
+push/watch/merge, inside the worktree, and `repo_root`'s own checkout is never
+moved by this driver at all.
 
 ## 3.58 §3.56's workaround reverted -- the sync it protected never needed to exist
 
@@ -6937,8 +6956,10 @@ an existing stuck run rather than only preventing new ones — as long as no PR 
 URL still resolves, the watch reads `pr not open: CLOSED`, and re-running finds the same dead PR forever.
 `make-plan` and `run-plan` both have `--restart`; `ship-plan` had no equivalent, leaving hand-editing the
 ledger JSON as the only way out. It has one now, and the failure names it rather than leaving it to be
-found in `--help`. `--restart` drops only the ledger — the issue and PR it pointed at stay exactly where
-they are for a human to close or reopen.
+found in `--help`. `--restart` drops the ledger and tears the ship worktree down, deleting both the
+branch that worktree stood on and the `RunSegment.SHIP` scaffold branch unconditionally, which discards
+any unpushed commit sitting there; nothing on GitHub is touched, so the issue and PR it pointed at stay
+exactly where they are for a human to close or reopen.
 
 Finally, `fix-role dispatch changed nothing` now says what a human can act on: that this role may only edit
 the one document, so a failing check about anything else cannot be repaired from here.

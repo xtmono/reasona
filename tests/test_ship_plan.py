@@ -30,6 +30,32 @@ def _rev(repo: Path, ref: str) -> str:
     ).stdout.strip()
 
 
+def _branch(repo: Path) -> str:
+    """`repo`'s own currently-checked-out branch -- every caller of this
+    asserts it stays exactly what it was BEFORE `run_ship_plan()` was
+    called, since the driver's own git work happens entirely inside its
+    ship worktree and never touches `repo`'s checkout at all."""
+    return subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _repo_state(repo: Path, *, ship_set_path: str) -> list[str]:
+    """`git status --porcelain -uall` for `repo`, minus the only two paths
+    this command may write there: the ship-set file (delivered back over
+    the operator's copy on the merged path) and its own `_STATE_ROOT`.
+    Whatever is left has to be identical before and after a run -- the
+    write rule asserted rather than sampled by a sibling draft or two."""
+    out = subprocess.run(
+        ["git", "status", "--porcelain", "-uall"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    entries = (line for line in out.splitlines() if line.strip())
+    return sorted(
+        line for line in entries
+        if line[3:] != ship_set_path and not line[3:].startswith(".reasona/")
+    )
+
+
 @pytest.fixture
 def repo(tmp_path) -> Path:
     origin = tmp_path / "origin.git"
@@ -392,7 +418,8 @@ def test_failed_merge_leaves_the_ledger_markers_in_place(repo, monkeypatch):
     assert result.passed is False
     assert result.merged is False
     assert ledger.load_progress(repo, plan_name, ship_plan.STAGE_NAME) == {"ship_branch": _shipped_branch()}
-    assert result.restored_branch == "main"  # the terminal branch rule on a failure path
+    assert _branch(repo) == "main"  # repo_root's own checkout never moves
+    assert result.worktree_path is not None  # kept: this run did not merge
 
 
 def test_merge_true_reaches_the_merge(repo, monkeypatch):
@@ -544,9 +571,9 @@ def test_takeover_from_duplicate_pr_uses_no_second_branch(repo, monkeypatch):
     _git(repo, "branch", "docs/existing-pr")
     subprocess.run(["git", "push", "origin", "docs/existing-pr"], cwd=repo, check=True, capture_output=True)
     _git(repo, "branch", "-D", "docs/existing-pr")
-    # An unrelated starting branch, like the ledger takeover's own: on `main`
-    # the restored branch would equally be the base fallback, so the two
-    # halves of the terminal rule would be indistinguishable here.
+    # An unrelated starting branch -- this driver's own git work never
+    # touches `repo`'s checkout, on any path, so it must still be here
+    # after the run regardless of what the ship worktree does.
     _git(repo, "checkout", "-b", "feature/unrelated-dup")
 
     calls: list[str] = []
@@ -560,8 +587,9 @@ def test_takeover_from_duplicate_pr_uses_no_second_branch(repo, monkeypatch):
     assert result.passed is True
     assert result.branch == "docs/existing-pr"
     assert result.branch_created is False
-    # Restored to the branch it started on, since this is an open-PR success, not a merge.
-    assert result.restored_branch == "feature/unrelated-dup"
+    # repo_root's own checkout never moved -- this driver's git work happens
+    # entirely inside its ship worktree.
+    assert _branch(repo) == "feature/unrelated-dup"
 
 
 def test_takeover_commit_reaches_the_prs_remote_head(repo, monkeypatch):
@@ -635,6 +663,13 @@ def test_resume_from_committed_state_does_not_commit_again(repo, monkeypatch):
     _git(repo, "add", "docs/plans/09-sample.md")
     _git(repo, "commit", "-m", "docs: sample plan title PRD author")
     _git(repo, "checkout", "main")
+    # `repo`'s own checkout never moves once this driver runs -- `main`
+    # never tracked the plan file, so re-write it here to match what the
+    # branch above already carries. This is what a real operator's disk
+    # would still show too: they wrote the file, ship-plan committed it
+    # onto a branch of its own, and their own working copy was never
+    # touched by that.
+    _write_plan(repo)
 
     ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": f"docs/{plan_name}"})
 
@@ -655,6 +690,42 @@ def test_resume_from_committed_state_does_not_commit_again(repo, monkeypatch):
     assert "stage_and_commit" not in calls
     assert result.branch == _shipped_branch(state="update")  # renamed off the legacy name
     assert result.branch_created is False
+
+
+def test_first_run_still_commits_when_repo_roots_head_already_carries_the_doc(repo, monkeypatch):
+    """`doc_state` classifies `repo_root`'s own `ref` (`HEAD` here, no ledger
+    yet), which can read `committed` on the very FIRST run: the operator
+    committed the plan doc to their own local `main` themselves, ahead of
+    `origin/main`, and never pushed it. The ship worktree is cut from
+    `origin/main` (PR 4), so it carries none of that commit -- skipping the
+    commit step on `doc_state == "committed"` alone would leave the
+    worktree's branch with an untracked file and nothing to push."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    _git(repo, "add", "docs/plans/09-sample.md")
+    _git(repo, "commit", "-m", "docs: operator's own local commit")
+    # deliberately not pushed -- origin/main (the worktree's base) stays
+    # behind repo_root's own HEAD.
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.state == "committed"
+    branch = _shipped_branch(state="update")
+    assert result.branch == branch
+    origin = repo.parent / "origin.git"
+    touched = subprocess.run(
+        ["git", "log", "refs/heads/main..refs/heads/" + branch, "--name-only", "--pretty=format:"],
+        cwd=origin, check=True, capture_output=True, text=True,
+    ).stdout
+    assert "docs/plans/09-sample.md" in touched
 
 
 def test_ledger_checkout_failure_is_a_terminal_failure_not_a_silent_continue(repo, monkeypatch):
@@ -686,10 +757,13 @@ def test_ledger_checkout_failure_is_a_terminal_failure_not_a_silent_continue(rep
     assert "overwritten by checkout" in result.reason
 
 
-# --- terminal branch rule --------------------------------------------------------
+# --- repo_root's own checkout never moves -----------------------------------------
 
 
-def test_rejection_restores_starting_branch(repo, monkeypatch):
+def test_rejection_never_moves_repo_roots_checkout(repo, monkeypatch):
+    """`repo`'s own `HEAD` and checked-out branch never move on a rejection
+    either: this driver's git work happens entirely inside its own ship
+    worktree and never touches `repo`'s checkout at all."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     # tracked, unchanged, no commit ahead -> nothing-to-ship
@@ -698,12 +772,14 @@ def test_rejection_restores_starting_branch(repo, monkeypatch):
     _git(repo, "push", "origin", "main")
 
     _git(repo, "checkout", "-b", "feature/unrelated")
+    head_before = _rev(repo, "HEAD")
 
     result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
 
     assert result.passed is False
     assert "nothing to ship" in result.reason
-    assert result.restored_branch == "feature/unrelated"
+    assert _branch(repo) == "feature/unrelated"
+    assert _rev(repo, "HEAD") == head_before
 
 
 def test_scope_guard_refuses_a_tracked_modification_outside_the_ship_set(repo, monkeypatch):
@@ -719,7 +795,8 @@ def test_scope_guard_refuses_a_tracked_modification_outside_the_ship_set(repo, m
 
     assert result.passed is False
     assert "scope guard" in result.reason
-    assert result.restored_branch == "docs/scope-test"
+    assert _branch(repo) == "docs/scope-test"
+    assert result.worktree_path is None  # no ship worktree was created
 
 
 def test_sibling_untracked_draft_left_alone_does_not_refuse_startup(repo, monkeypatch):
@@ -742,10 +819,18 @@ def test_sibling_untracked_draft_left_alone_does_not_refuse_startup(repo, monkey
     assert second_sibling.read_text(encoding="utf-8") == "# A second draft nobody committed yet\n"
 
 
-def test_merge_success_ends_on_base(repo, monkeypatch):
+def test_merge_success_never_moves_repo_roots_checkout(repo, monkeypatch):
+    """The merge still lands, and `repo`'s own `HEAD` and checked-out
+    branch still never moved -- the write rule this driver's own module
+    docstring states, asserted rather than described."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
+    sibling = repo / "docs" / "plans" / "10-sibling-draft.md"
+    sibling.write_text("# A sibling draft nobody committed yet\n", encoding="utf-8")
     _git(repo, "checkout", "-b", "feature/unrelated-start")
+    head_before = _rev(repo, "HEAD")
+    ship_set_path = str(plan.relative_to(repo))
+    state_before = _repo_state(repo, ship_set_path=ship_set_path)
 
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
@@ -754,8 +839,13 @@ def test_merge_success_ends_on_base(repo, monkeypatch):
 
     assert result.passed is True
     assert result.merged is True
-    assert result.restored_branch == "main"
-    assert result.restore_rule == "merged"
+    assert _branch(repo) == "feature/unrelated-start"
+    assert _rev(repo, "HEAD") == head_before
+    assert result.worktree_path is None  # removed once the merge's own cleanup ran
+    # Nothing under `repo` changed except the ship-set file and `_STATE_ROOT`
+    # -- the sibling draft above is inside the compared set, not carved out
+    # of it, so a stray write anywhere else fails here too.
+    assert _repo_state(repo, ship_set_path=ship_set_path) == state_before
 
 
 # --- open-pr / merge gating ------------------------------------------------------
@@ -883,7 +973,10 @@ def test_synced_base_merge_commit_reaches_origin_even_on_a_clean_rewatch(repo, m
         captured["local_head"] = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
         ).stdout.strip()
-        origin = Path(workdir).parent / "origin.git"
+        # `workdir` here is the ship worktree, not `repo` -- the bare
+        # origin sits beside `repo` itself (`repo.parent`), regardless of
+        # which worktree this call runs from.
+        origin = repo.parent / "origin.git"
         captured["remote_head"] = subprocess.run(
             ["git", "rev-parse", f"refs/heads/{_shipped_branch()}"], cwd=origin, check=True, capture_output=True, text=True,
         ).stdout.strip()
@@ -922,7 +1015,10 @@ def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(re
         captured["local_head"] = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
         ).stdout.strip()
-        origin = Path(workdir).parent / "origin.git"
+        # `workdir` here is the ship worktree, not `repo` -- the bare
+        # origin sits beside `repo` itself (`repo.parent`), regardless of
+        # which worktree this call runs from.
+        origin = repo.parent / "origin.git"
         captured["remote_head"] = subprocess.run(
             ["git", "rev-parse", f"refs/heads/{_shipped_branch()}"], cwd=origin, check=True, capture_output=True, text=True,
         ).stdout.strip()
@@ -1221,7 +1317,7 @@ def test_dispatch_doc_fix_uses_the_dev_shaped_timeout(repo, monkeypatch, tmp_pat
             model=f"{model.adapter}:{model.model}:{model.effort}",
         ),
     )
-    ship_plan._dispatch_doc_fix(workdir=repo, prompt="do it", model=model, group=group)
+    ship_plan._dispatch_doc_fix(workdir=repo, config_root=repo, prompt="do it", model=model, group=group)
 
     assert seen["role"] == "doc"
     assert seen["timeout"] == seen["limits"]["dev_dispatch_timeout_s"]
@@ -1243,7 +1339,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
@@ -1251,7 +1347,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set(rep
         return object()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     head_before = ship_plan._head_sha(repo)
@@ -1276,7 +1372,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_del
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: something\n", encoding="utf-8")
@@ -1284,7 +1380,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_wrote_outside_the_ship_set_del
         return object()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     head_before = ship_plan._head_sha(repo)
@@ -1311,7 +1407,7 @@ def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("FIXED: closed a review finding\n", encoding="utf-8")
@@ -1319,7 +1415,7 @@ def test_fix_role_adapter_dispatches_a_full_cycle_with_untouched_sibling_drafts(
         return object()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     result = adapter(
@@ -1353,7 +1449,7 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
     rundir = repo / ".reasona" / "log" / "dev" / "sample" / "ship-plan"
 
     def _make_dispatch_fn(marker: str):
-        def _dispatch_fn(*, workdir, prompt, model, group):
+        def _dispatch_fn(*, workdir, config_root, prompt, model, group):
             raw_output_path = group.out
             raw_output_path.parent.mkdir(parents=True, exist_ok=True)
             raw_output_path.write_text(marker, encoding="utf-8")
@@ -1363,7 +1459,7 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
         return _dispatch_fn
 
     first_adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo,
         dispatch_fn=_make_dispatch_fn("first watch\n"), watch_pass=1,
     )
     first_result = first_adapter(
@@ -1371,7 +1467,7 @@ def test_fix_role_adapter_namespaces_raw_output_by_watch_pass(repo, monkeypatch)
     )
 
     second_adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo,
         dispatch_fn=_make_dispatch_fn("second watch\n"), watch_pass=2,
     )
     second_result = second_adapter(
@@ -1395,14 +1491,14 @@ def test_fix_role_adapter_halts_when_nothing_changed(repo, monkeypatch):
     baseline = ship_plan._baseline_fingerprints(repo)
     ship_set = frozenset({plan_rel})
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("DEFERRED: nothing fit at this risk\n", encoding="utf-8")
         return object()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     with pytest.raises(ship_plan.FixHalted, match="changed nothing"):
@@ -1425,11 +1521,11 @@ def test_fix_role_adapter_halts_when_the_dispatch_produced_no_output(repo, monke
     class _Dispatch:
         returncode = 1
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         return _Dispatch()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     with pytest.raises(ship_plan.FixHalted, match="no output"):
@@ -1460,7 +1556,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_failed_despite_leaving_output(
         def ok(self):
             return False
 
-    def _dispatch_fn(*, workdir, prompt, model, group):
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.parent.mkdir(parents=True, exist_ok=True)
         raw_output_path.write_text("stale output from an earlier cycle\n", encoding="utf-8")
@@ -1468,7 +1564,7 @@ def test_fix_role_adapter_halts_when_the_dispatch_failed_despite_leaving_output(
         return _Dispatch()
 
     adapter = ship_plan._build_fix_role_adapter(
-        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, dispatch_fn=_dispatch_fn,
+        plan_file=str(repo / plan_rel), ship_set=ship_set, baseline=baseline, repo_root=repo, dispatch_fn=_dispatch_fn,
     )
 
     with pytest.raises(ship_plan.FixHalted, match="dispatch failed"):
@@ -1523,7 +1619,7 @@ def test_fix_halted_from_gh_review_stops_before_any_push_and_reaches_the_result(
     _stub_gh(monkeypatch, calls=calls)
     monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
 
-    def _fake_adapter_build(*, plan_file, ship_set, baseline, dispatch_fn=None, watch_pass=1):
+    def _fake_adapter_build(*, plan_file, ship_set, baseline, repo_root, dispatch_fn=None, watch_pass=1):
         def _adapter(**kw):
             raise ship_plan.FixHalted(halt_reason, None)
         return _adapter
@@ -1546,10 +1642,19 @@ def test_fix_halted_from_gh_review_stops_before_any_push_and_reaches_the_result(
 
 
 def _local_branches(repo: Path) -> list[str]:
+    """Every local branch `repo` (and its worktrees -- branches are shared
+    repository-wide, not per-worktree) currently holds, excluding the ship
+    worktree's own `RunSegment.SHIP` scaffold branch
+    (`worktree.run_branch_name(..., segment=RunSegment.SHIP)`'s
+    `reasona/<plan>/_ship` shape) -- implementation noise every ship-plan
+    run creates via `ensure_run_worktree()` and only ever removes on
+    `--restart` or a successful merge's own cleanup, not something any of
+    these tests care about."""
     out = subprocess.run(
         ["git", "branch", "--format=%(refname:short)"], cwd=repo, check=True, capture_output=True, text=True,
     ).stdout
-    return sorted(line.strip() for line in out.splitlines() if line.strip())
+    names = (line.strip() for line in out.splitlines() if line.strip())
+    return sorted(n for n in names if not n.startswith("reasona/"))
 
 
 def _push_branch(repo: Path, branch: str) -> None:
@@ -1586,7 +1691,7 @@ def test_takeover_from_a_remembered_ledger_pr_uses_no_second_branch(repo, monkey
     assert result.branch_created is False
     assert _shipped_branch(state="update") not in _local_branches(repo)
     assert "find_duplicate_pr" not in calls  # the ledger already named the PR
-    assert result.restored_branch == "feature/unrelated"
+    assert _branch(repo) == "feature/unrelated"
 
 
 def test_a_remembered_pr_url_is_handed_to_create_pr_rather_than_re_checked(repo, monkeypatch):
@@ -1630,7 +1735,7 @@ def test_a_run_interrupted_after_the_issue_resumes_without_a_second_issue(repo, 
 
     assert first.passed is False
     assert first.issue_num == 101
-    assert first.restored_branch == "main"
+    assert _branch(repo) == "main"
     assert ledger.known_issue_number(repo, plan_name, ship_plan.STAGE_NAME) == 101
 
     second_calls: list[str] = []
@@ -1737,7 +1842,39 @@ def test_no_branch_is_created_when_the_preflight_rejects(repo, monkeypatch):
     assert result.passed is False
     assert "nothing to ship" in result.reason
     assert _local_branches(repo) == ["main"]
+    assert result.worktree_path is None  # no ship worktree was created
     assert calls == []
+
+
+def test_an_occupied_non_worktree_path_returns_a_failed_result(repo, monkeypatch):
+    """`ensure_run_worktree()` refuses to reuse an ordinary directory
+    sitting where the ship worktree belongs -- a stray copy, an editor's
+    scratch tree, a `worktree add` interrupted before registration. That
+    refusal raises, and this driver's own contract is to always RETURN a
+    result: it must not propagate, must not fall back to working in place
+    the way `make-plan`'s `setup()` does, and must leave the operator's own
+    directory exactly as it found it."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    occupied = ship_plan.worktree.run_worktree_path(
+        repo, plan.stem, segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    occupied.mkdir(parents=True)
+    (occupied / "operator-scratch.txt").write_text("someone else's directory\n", encoding="utf-8")
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert "could not create the ship worktree" in result.reason
+    assert calls == []  # nothing created on GitHub
+    assert _local_branches(repo) == ["main"]
+    # No partially-populated tree left behind: the planted directory still
+    # holds exactly the one file it started with.
+    assert sorted(p.name for p in occupied.iterdir()) == ["operator-scratch.txt"]
+    assert (occupied / "operator-scratch.txt").read_text(encoding="utf-8") == "someone else's directory\n"
 
 
 def test_a_duplicate_whose_head_cannot_be_fetched_creates_no_branch_and_no_pr(repo, monkeypatch):
@@ -1754,7 +1891,7 @@ def test_a_duplicate_whose_head_cannot_be_fetched_creates_no_branch_and_no_pr(re
     assert _local_branches(repo) == ["main"]  # no second branch for a PR that already has one
     assert "create_issue" not in calls
     assert "create_pr" not in calls
-    assert result.restored_branch == "main"
+    assert _branch(repo) == "main"
 
 
 def test_a_commit_carrying_a_second_path_fails_before_the_issue_and_the_pr(repo, monkeypatch):
@@ -1816,7 +1953,7 @@ def test_identity_mismatch_before_the_merge_fails_without_merging(repo, monkeypa
     assert "squash_merge" not in calls
 
 
-# --- the merge tail: SHA, cleanup warning, terminal branch -------------------------
+# --- the merge tail: SHA, cleanup warning, ship worktree ---------------------------
 
 
 def test_the_merge_sha_is_recorded_and_rendered_on_the_merged_path(repo, monkeypatch):
@@ -1832,51 +1969,55 @@ def test_the_merge_sha_is_recorded_and_rendered_on_the_merged_path(repo, monkeyp
 
 
 def test_a_cleanup_failure_is_a_warning_and_not_a_failed_run(repo, monkeypatch):
+    """`_cleanup_after_merge()`'s own base fast-forward
+    (`final_phase.fast_forward_base()`) refuses a checked-out base branch
+    with a dirty working tree -- exactly what an operator's own checkout
+    normally looks like. This never touches `repo`'s checkout to set up (no
+    `git checkout`/mocked shell needed): `repo` is already sitting on `main`
+    (`base_branch`) with an uncommitted change the moment the fixture hands
+    it over."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
+    (repo / "README.md").write_text("operator's own in-progress edit\n", encoding="utf-8")
     _stub_gh(monkeypatch)
-    real_run = ship_plan._shell.run
-
-    def _fake_run(cmd, workdir, **kw):
-        if cmd[:3] == ["git", "pull", "-p"]:
-            return 1, "", "fatal: Not possible to fast-forward, aborting"
-        return real_run(cmd, workdir, **kw)
-
-    monkeypatch.setattr(ship_plan._shell, "run", _fake_run)
 
     result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
 
     assert result.passed is True
     assert result.merged is True
     assert result.base_synced is False
-    assert "git pull --ff-only failed" in result.cleanup_warning
+    assert "not fast-forwarding" in result.cleanup_warning
+    # The refusal is exactly why the fast-forward declined -- the dirty
+    # tree it exists to protect is still there afterwards.
+    assert (repo / "README.md").read_text(encoding="utf-8") == "operator's own in-progress edit\n"
 
 
-def test_a_merge_whose_cleanup_never_reached_base_reports_the_branch_it_stands_on(repo, monkeypatch):
-    """The terminal branch rule reports the branch actually REACHED. A
-    post-merge cleanup whose own `git checkout <base>` failed leaves the
-    checkout on the ship branch, and the result has to say so rather than
-    name a base branch the command never landed on."""
+def test_a_delivery_failure_keeps_the_worktree_and_still_reports_a_merged_run(repo, monkeypatch):
+    """A delivery failure (the operator's own copy made read-only, say)
+    leaves the ship worktree in place (with its path reported) rather than
+    torn down over content it could not deliver -- the merge has already
+    landed, so this is a `cleanup_warning`, never a failed result. The base
+    fast-forward still runs regardless, since it acts on `repo_root`'s own
+    base branch, independent of the delivery step."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
-    plan_name = plan.stem
     _stub_gh(monkeypatch)
-    real_run = ship_plan._shell.run
-
-    def _fake_run(cmd, workdir, **kw):
-        if cmd == ["git", "checkout", "main"]:
-            return 1, "", "error: Your local changes would be overwritten by checkout"
-        return real_run(cmd, workdir, **kw)
-
-    monkeypatch.setattr(ship_plan._shell, "run", _fake_run)
-
-    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    plan.chmod(0o444)
+    try:
+        result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    finally:
+        plan.chmod(0o644)
 
     assert result.passed is True
     assert result.merged is True
-    assert result.restored_branch == _shipped_branch()
-    assert result.restore_rule == "merged"
-    assert "git checkout main failed" in result.cleanup_warning
+    assert "could not deliver the shipped document" in result.cleanup_warning
+    assert result.worktree_path is not None
+    assert Path(result.worktree_path).is_dir()
+    # the base fast-forward still ran despite the delivery failure -- its own
+    # reason (refused here since `_write_plan()` left the plan doc untracked,
+    # so `repo`'s worktree is already dirty) rides alongside the delivery
+    # warning rather than never firing at all.
+    assert "not fast-forwarding" in result.cleanup_warning
 
 
 def test_a_body_tripping_b4_merges_title_only_with_the_body_dropped(repo, monkeypatch):
@@ -2228,10 +2369,16 @@ def test_taking_over_an_existing_prs_head_never_renames_it(repo, monkeypatch):
     plan_name = plan.stem
     legacy = f"docs/{plan_name}"
     # What an older ship-plan run left behind: the document committed on the
-    # legacy name, the checkout still standing on it, a PR already open.
+    # legacy name, a PR already open. `repo`'s own checkout returns to
+    # `main` -- this driver's own ship worktree checks `legacy` out for
+    # itself, and git refuses to check the SAME branch out in two worktrees
+    # at once, so leaving `repo` standing on it would make this scenario
+    # unreachable rather than tested.
     _git(repo, "checkout", "-b", legacy)
     _git(repo, "add", "docs/plans/09-sample.md")
     _git(repo, "commit", "-m", "docs: sample plan title PRD author")
+    _git(repo, "checkout", "main")
+    _write_plan(repo)  # `repo`'s own disk copy, matching what `legacy` carries
 
     _stub_gh(monkeypatch)
     ledger.mark_pr_created(repo, plan_name, ship_plan.STAGE_NAME, "https://github.com/o/r/pull/5")
@@ -2299,14 +2446,14 @@ def test_the_changed_nothing_halt_says_why_nothing_could_change(repo, monkeypatc
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     ship_set = {str(plan.relative_to(repo))}
-    def _dispatch(*, workdir, prompt, model, group):
+    def _dispatch(*, workdir, config_root, prompt, model, group):
         raw_output_path = group.out
         raw_output_path.write_text("FIXED: nothing, actually\n", encoding="utf-8")
         return type("R", (), {"returncode": 0})()
 
     adapter = ship_plan._build_fix_role_adapter(
         plan_file=str(plan.relative_to(repo)), ship_set=ship_set,
-        baseline=ship_plan._baseline_fingerprints(repo), watch_pass=1,
+        baseline=ship_plan._baseline_fingerprints(repo), repo_root=repo, watch_pass=1,
         dispatch_fn=_dispatch,
     )
     rundir = repo / ".reasona" / "run"
@@ -2416,6 +2563,10 @@ def test_without_restart_the_recorded_branch_is_still_honoured(repo, monkeypatch
     _git(repo, "add", "docs/plans/09-sample.md")
     _git(repo, "commit", "-m", "docs: sample plan title PRD author")
     _git(repo, "checkout", "main")
+    # `repo`'s own checkout never moves once this driver runs -- re-write
+    # the file here to match what `legacy` already carries, the same as a
+    # real operator's own untouched disk copy would.
+    _write_plan(repo)
     ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": legacy})
 
     _stub_gh(monkeypatch)
@@ -2599,3 +2750,818 @@ def test_working_tree_changed_raises_when_the_on_disk_read_fails(repo, monkeypat
 
     with pytest.raises(ship_plan.GitStatusError):
         ship_plan._working_tree_changed(repo, rel)
+
+
+# --- the ship worktree: seed rule, baseline warning, --restart teardown -----------
+
+
+def _all_local_branches(repo: Path) -> list[str]:
+    """Unlike `_local_branches()`, does NOT filter the `RunSegment.SHIP`
+    scaffold branch out -- exactly what the teardown tests below need to
+    see."""
+    out = subprocess.run(
+        ["git", "branch", "--format=%(refname:short)"], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    return sorted(line.strip() for line in out.splitlines() if line.strip())
+
+
+def test_fix_role_adapter_prompt_names_the_worktrees_own_path(repo, monkeypatch):
+    """`_build_fix_role_adapter()`'s own `plan_file` must be the ship
+    WORKTREE's absolute path, never `repo_root`'s -- the pre-PR binding
+    produced a `repo_root`-absolute path that would pass any check phrased
+    on the file's basename alone. Driven against a REAL worktree distinct
+    from `repo`, so the two paths cannot coincide."""
+    plan_rel = "docs/plans/09-sample.md"
+    (repo / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (repo / plan_rel).write_text(_plan_text(), encoding="utf-8")
+    _git(repo, "add", plan_rel)
+    _git(repo, "commit", "-m", "docs: sample")
+
+    wt_path, _scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, "09-sample", base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    (wt_path / plan_rel).parent.mkdir(parents=True, exist_ok=True)
+    (wt_path / plan_rel).write_text(_plan_text(), encoding="utf-8")
+
+    baseline = ship_plan._baseline_fingerprints(wt_path)
+    ship_set = frozenset({plan_rel})
+    captured: dict[str, str] = {}
+
+    def _dispatch_fn(*, workdir, config_root, prompt, model, group):
+        captured["prompt"] = prompt
+        raw_output_path = group.out
+        raw_output_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_output_path.write_text("FIXED: closed a review finding\n", encoding="utf-8")
+        (Path(workdir) / plan_rel).write_text(_plan_text() + "\nAn extra sentence.\n", encoding="utf-8")
+        return object()
+
+    adapter = ship_plan._build_fix_role_adapter(
+        plan_file=str(wt_path / plan_rel), ship_set=ship_set, baseline=baseline,
+        repo_root=repo, dispatch_fn=_dispatch_fn,
+    )
+    result = adapter(
+        workdir=wt_path, role="backend", title="t", prompt="fix it", model=_MODEL,
+        rundir=wt_path / ".reasona" / "run", cycle=1,
+    )
+
+    assert result.raw_output_path.read_text(encoding="utf-8") == "FIXED: closed a review finding\n"
+    assert str(wt_path / plan_rel) in captured["prompt"]
+    assert str(repo / plan_rel) not in captured["prompt"]
+
+
+def test_run_ship_plan_hands_the_adapter_the_worktrees_own_path(repo, monkeypatch):
+    """The other half of the binding: the test above pins that the adapter
+    interpolates whatever path it is handed, this one pins WHICH path the
+    driver hands it. `_stub_gh()` replaces `run_gh_review()` wholesale, so
+    the closure itself never runs end to end -- the `plan_file` the builder
+    receives is what discriminates the pre-PR `repo_root`-absolute binding
+    from the worktree's own."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+
+    seen: list[str] = []
+    real_builder = ship_plan._build_fix_role_adapter
+
+    def _spy(**kw):
+        seen.append(kw["plan_file"])
+        return real_builder(**kw)
+
+    monkeypatch.setattr(ship_plan, "_build_fix_role_adapter", _spy)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    wt_doc = Path(result.worktree_path) / "docs" / "plans" / "09-sample.md"
+    assert seen == [str(wt_doc)]
+    assert str(plan) not in seen  # never `run_ship_plan()`'s own repo_root-absolute path
+
+
+def test_dev_limits_resolve_from_repo_root_not_the_worktree(repo, monkeypatch, tmp_path):
+    """`_dispatch_doc_fix()`'s own `config_root` is `repo_root` -- a
+    `reasona.yaml` present under `repo_root` only (never synced into the
+    disposable ship worktree) is what dev-limits resolution reads, even
+    though the dispatch itself runs with the worktree as its cwd."""
+    from reasona.agent import dispatch as agent_dispatch
+    from reasona.agent.dispatch import DispatchResult
+    from reasona.model_config import ResolvedModel
+
+    (repo / ".reasona").mkdir(parents=True, exist_ok=True)
+    (repo / ".reasona" / "reasona.yaml").write_text(
+        "ship_plan:\n  dev_dispatch_timeout_s: 4242\n", encoding="utf-8",
+    )
+    worktree_only = tmp_path / "worktree_only"  # never gets a reasona.yaml of its own
+    worktree_only.mkdir()
+
+    seen: dict = {}
+
+    def _fake_run_role(**kw):
+        seen.update(kw)
+        return DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", _fake_run_role)
+
+    model = ResolvedModel(role="dev", adapter="claude", model="sonnet", effort="medium", source="default")
+    group = run_artifacts.build_group(
+        run_artifacts.DispatchDescriptor(
+            rundir=tmp_path / "rundir", phase="ship", scope="w1", cycle="c1", kind="dev",
+            model=f"{model.adapter}:{model.model}:{model.effort}",
+        ),
+    )
+    ship_plan._dispatch_doc_fix(
+        workdir=worktree_only, config_root=repo, prompt="do it", model=model, group=group,
+    )
+
+    assert seen["role"] == "doc"
+    assert seen["workdir"] == worktree_only  # dispatch cwd IS the worktree
+    assert seen["timeout"] == 4242  # resolved from repo_root's own reasona.yaml
+
+
+def test_cycles_log_stays_readable_under_repo_root_after_the_worktree_is_removed(repo, monkeypatch):
+    """`gh_review.run_gh_review()`'s own dispatch history (`cycles.jsonl`)
+    is written under `repo_workdir` (`repo_root`), never inside the ship
+    worktree the merged path removes -- still readable afterwards."""
+    from reasona import cycles_log
+    from reasona.finding_adapter import ReviewResult as _RR, RoleStatus as _RS
+
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+
+    def _run_gh_review(**k):
+        cycles_log.record_dispatch(
+            workdir=k["workdir"], log_workdir=k["repo_workdir"], plan_name=k["plan_name"],
+            stage_name=k["stage_name"], stage="review", cycle=1, role="doc",
+            model="sonnet", adapter="claude", result=_RR(role_status=_RS.COMPLETE),
+        )
+        return GhReviewResult(passed=True, reason="ci green")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert result.merged is True
+    assert result.worktree_path is None  # removed once the merge's own cleanup ran
+    log_path = cycles_log.cycles_path(repo)
+    assert log_path.is_file()
+    assert '"stage": "review"' in log_path.read_text(encoding="utf-8")
+
+
+def test_resume_onto_a_base_sync_merge_commit_ships_end_to_end(repo, monkeypatch):
+    """One of the plan's own named resume states: a branch whose own `HEAD`
+    is a base-sync merge commit rather than the document's commit still
+    ships end to end. `_stage_and_commit()` finds nothing staged (the
+    worktree's own tracked copy is unchanged), so `_committed_file_names()`
+    -- which reads nothing at all for a MERGE commit -- is never asked
+    about a commit this run did not make, while the post-commit scope
+    check still runs."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    wt_path = Path(first.worktree_path)
+
+    # A commit at the ship branch's own head that carries no change to the
+    # document -- exactly what `git show --name-only` reports for a real
+    # base-sync MERGE commit too (nothing at all).
+    _git(wt_path, "commit", "--allow-empty", "-m", "chore: sync base in")
+
+    # The operator's own copy, meanwhile, looks different from what the
+    # branch carries -- doc_state resumes as `update`, not `committed`, so
+    # `_stage_and_commit()` actually runs (and finds nothing to stage,
+    # since the worktree's own tracked copy never changed).
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- unrelated operator note -->\n", encoding="utf-8")
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert second.passed is True
+    assert second.merged is True
+    assert second.state == "update"
+    assert "create_issue" not in second_calls
+
+
+def test_resume_onto_a_fix_role_revision_keeps_the_worktree_copy_and_merges(repo, monkeypatch):
+    """[key: resume-state-basis] decided (i): once a revision is committed
+    onto the ship branch, the operator's own copy is not authoritative -- a
+    resume must not overwrite what the branch carries with the operator's
+    now-stale bytes (the seed rule's own guard), and must still ship
+    successfully rather than stop on the difference (the baseline warning's
+    own disposition). Both are pinned by the ONE scenario that actually
+    produces them together: a resume after a fix-role cycle."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    assert first.baseline_warning is None  # nothing to warn about on a first run
+    wt_path = Path(first.worktree_path)
+    wt_doc = wt_path / "docs" / "plans" / "09-sample.md"
+
+    # A fix-role cycle commits a revision inside the worktree -- exactly
+    # what `_build_fix_role_adapter()`'s own adapter does.
+    fixed_text = wt_doc.read_text(encoding="utf-8") + "\n<!-- fix-role revision -->\n"
+    wt_doc.write_text(fixed_text, encoding="utf-8")
+    _git(wt_path, "add", "docs/plans/09-sample.md")
+    _git(wt_path, "commit", "-m", "docs: address review findings (cycle 1)")
+
+    # The operator, meanwhile, edits their OWN copy -- a stale edit this
+    # resume must not ship.
+    stale_text = plan.read_text(encoding="utf-8") + "\n<!-- operator's own stale edit -->\n"
+    plan.write_text(stale_text, encoding="utf-8")
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert second.passed is True
+    assert second.merged is True
+    assert "create_issue" not in second_calls  # resumed, no second issue
+    assert second.baseline_warning is not None
+    assert "changed since this run's baseline" in second.baseline_warning
+    # What shipped is the branch's own fix-role revision, delivered back
+    # over the operator's copy -- never the operator's stale edit, and no
+    # revert commit undid the fix.
+    assert plan.read_text(encoding="utf-8") == fixed_text
+    # The operator's superseded (stale) bytes are recoverable at the
+    # copy-back backup, and the delivery step names the difference in its
+    # own cleanup warning rather than silently dropping it.
+    backup = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "operator.pre-copyback.md"
+    assert backup.read_text(encoding="utf-8") == stale_text
+    assert second.cleanup_warning is not None
+    assert "differed from the shipped revision" in second.cleanup_warning
+    assert str(backup) in second.cleanup_warning
+
+
+def test_baseline_warning_fires_when_only_the_ship_branch_survives(repo, monkeypatch):
+    """The warning must key on the same fact the seed step decides on
+    (`worktree_commits_ahead`, non-empty because the branch carries a
+    fix-role revision), not on ship-worktree DIRECTORY presence -- a
+    worktree torn down between runs, with the recorded ship branch
+    surviving on its own, must not silence the one warning that exists to
+    say the operator's edit will not ship."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    wt_path = Path(first.worktree_path)
+    wt_doc = wt_path / "docs" / "plans" / "09-sample.md"
+
+    # A fix-role cycle commits a revision inside the worktree.
+    fixed_text = wt_doc.read_text(encoding="utf-8") + "\n<!-- fix-role revision -->\n"
+    wt_doc.write_text(fixed_text, encoding="utf-8")
+    _git(wt_path, "add", "docs/plans/09-sample.md")
+    _git(wt_path, "commit", "-m", "docs: address review findings (cycle 1)")
+
+    # The worktree directory AND the scaffold branch it stood on are both
+    # gone -- the state `_teardown_ship_worktree()` itself leaves behind,
+    # and the only one a plain resume can proceed from: a scaffold branch
+    # surviving with no directory is a refusal naming it, pinned by its own
+    # test below. The recorded ship branch survives on its own, which is
+    # the state this test is about.
+    import shutil as _shutil
+
+    _shutil.rmtree(wt_path)
+    subprocess.run(["git", "worktree", "prune"], cwd=repo, check=True, capture_output=True)
+    _git(repo, "branch", "-D", ship_plan.worktree.run_branch_name(
+        plan.stem, segment=ship_plan.worktree.RunSegment.SHIP,
+    ))
+    assert first.branch in _all_local_branches(repo)
+
+    # The operator, meanwhile, edits their own copy -- a stale edit this
+    # resume must not ship, and must warn about.
+    stale_text = plan.read_text(encoding="utf-8") + "\n<!-- operator's own stale edit -->\n"
+    plan.write_text(stale_text, encoding="utf-8")
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert second.passed is True
+    assert second.merged is True
+    assert second.baseline_warning is not None
+    assert "changed since this run's baseline" in second.baseline_warning
+    assert plan.read_text(encoding="utf-8") == fixed_text  # the branch's revision shipped, not the stale edit
+
+
+def test_baseline_warning_does_not_fire_on_an_untouched_resume(repo, monkeypatch):
+    """Negative: [key: resume-state-basis]'s own point is that this rule
+    must not stop the ORDINARY resume -- a fix-role cycle landing in the
+    worktree always shows the operator's copy differing from the branch,
+    so a rule keyed on that alone would refuse every resume. Untouched
+    here, so nothing to warn about."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    assert first.baseline_warning is None
+
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    assert second.passed is True
+    assert second.baseline_warning is None
+
+
+def test_a_seed_copy_that_cannot_be_written_fails_the_run_rather_than_raising(repo, monkeypatch):
+    """`run_ship_plan()`'s own contract is to always RETURN a
+    `ShipPlanResult`, never raise -- so the seed copy, which writes into a
+    tree whose document can be read-only (`shutil.copy` carries the
+    operator's own mode across), reports the failure the way every other
+    read here does rather than becoming a traceback with no `render()`."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    real_copy = ship_plan.shutil.copy
+
+    def _copy(src, dst, *a, **kw):
+        if ".worktrees" in str(dst):
+            raise PermissionError(13, "Permission denied", str(dst))
+        return real_copy(src, dst, *a, **kw)
+
+    monkeypatch.setattr(ship_plan.shutil, "copy", _copy)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is False
+    assert "could not seed the ship set" in result.reason
+    assert result.worktree_path is not None  # the tree it left behind is still named
+
+
+def test_a_baseline_capture_that_cannot_be_written_costs_the_warning_not_the_run(repo, monkeypatch):
+    """The other half: the baseline feeds an ADVISORY message, so a
+    `.reasona/` that cannot be written (a read-only source tree, a full
+    disk) skips the capture and ships anyway -- the opposite disposition to
+    the seed copy above, for the opposite reason."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    real_copy = ship_plan.shutil.copy
+
+    def _copy(src, dst, *a, **kw):
+        if Path(dst).name == "draft.orig.md":
+            raise PermissionError(13, "Permission denied", str(dst))
+        return real_copy(src, dst, *a, **kw)
+
+    monkeypatch.setattr(ship_plan.shutil, "copy", _copy)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+    assert result.baseline_warning is None
+    draft_orig = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "draft.orig.md"
+    assert not draft_orig.exists()
+
+
+def test_an_unreadable_commits_read_refuses_to_seed_rather_than_overwriting(repo, monkeypatch):
+    """`_commits_touching()` reads a FAILED `git log` as an empty commit
+    list -- safe for classifying a state, unsafe for the guard that decides
+    whether to overwrite the worktree's copy, where it would seed the
+    operator's older bytes over a revision the branch already carries. The
+    seed site reads the exit code for exactly that reason."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    monkeypatch.setattr(ship_plan, "_commits_touching_read", lambda *a, **k: (124, []))
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is False
+    assert "refusing to seed" in result.reason
+
+
+def test_baseline_resets_after_a_merge_so_the_next_ship_does_not_warn_falsely(repo, monkeypatch):
+    """The MERGED path's own half of the reset: the baseline `draft.orig.md`
+    is dropped alongside that path's `ledger.clear()`, or a document shipped
+    a second time compares the operator's untouched copy against a STALE
+    baseline left over from before the FIRST run ever started, and warns
+    about an edit the operator never made. `--restart`'s own half of the
+    same reset is pinned by the test below."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    assert first.passed is True
+    assert first.merged is True
+
+    # Ship the document a second time, with a real edit -- state `update`.
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- a second, real revision -->\n", encoding="utf-8")
+    _stub_gh(monkeypatch)
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert second.passed is True
+    assert second.baseline_warning is None  # nothing stale to warn about yet
+
+    # A plain re-run, with the operator's copy untouched since the run above.
+    _stub_gh(monkeypatch)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (second.branch, ""))
+    third = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert third.passed is True
+    assert third.baseline_warning is None
+
+
+def test_restart_resets_the_baseline_so_the_next_resume_does_not_warn_falsely(repo, monkeypatch):
+    """`--restart`'s own half of the same reset. Without the unlink beside
+    its `ledger.clear()`, the baseline from before the restart outlives it,
+    and the very next resume compares the operator's untouched copy against
+    a run this restart discarded -- warning about an edit they never made,
+    on the one flag whose whole point is starting over."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    draft_orig = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "draft.orig.md"
+
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    assert draft_orig.read_text(encoding="utf-8") == plan.read_text(encoding="utf-8")
+
+    # The operator revises their own copy, then restarts.
+    revised = plan.read_text(encoding="utf-8") + "\n<!-- the operator's own revision -->\n"
+    plan.write_text(revised, encoding="utf-8")
+
+    # Nothing on GitHub is touched by `--restart`, so the PR the first run
+    # opened is found again and taken over rather than collided with.
+    _stub_gh(monkeypatch, duplicate=(101, first.pr_url))
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (first.branch, ""))
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is True
+    assert second.baseline_warning is None
+    # Re-taken from the operator's CURRENT copy, not left at the pre-restart bytes.
+    assert draft_orig.read_text(encoding="utf-8") == revised
+
+    # And the ordinary resume after it stays quiet, on a copy untouched since.
+    _stub_gh(monkeypatch, duplicate=(101, first.pr_url))
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (second.branch, ""))
+    third = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert third.passed is True
+    assert third.baseline_warning is None
+
+
+def test_post_commit_scope_check_reads_the_worktree_not_repo_root(repo, monkeypatch):
+    """The post-commit scope check moved into the ship worktree -- a stray
+    non-markdown file planted there after the commit is caught."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    wt_path = ship_plan.worktree.run_worktree_path(repo, plan_name, segment=ship_plan.worktree.RunSegment.SHIP)
+
+    orig_stage_commit = ship_plan._stage_and_commit
+
+    def _stage_commit(workdir, rel_path, subject):
+        outcome = orig_stage_commit(workdir, rel_path, subject)
+        (Path(workdir) / "stray.txt").write_text("stray\n", encoding="utf-8")
+        return outcome
+
+    monkeypatch.setattr(ship_plan, "_stage_and_commit", _stage_commit)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is False
+    assert "scope guard after commit" in result.reason
+    assert (wt_path / "stray.txt").is_file()
+
+
+def test_post_commit_scope_check_does_not_read_repo_root(repo, monkeypatch):
+    """Mirror negative: the same stray file, planted in `repo_root` instead
+    of the worktree, is NOT caught by the post-commit check -- that is the
+    START-UP check's own tree, already past by the time this runs."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    orig_stage_commit = ship_plan._stage_and_commit
+
+    def _stage_commit(workdir, rel_path, subject):
+        outcome = orig_stage_commit(workdir, rel_path, subject)
+        (repo / "stray.txt").write_text("stray\n", encoding="utf-8")
+        return outcome
+
+    monkeypatch.setattr(ship_plan, "_stage_and_commit", _stage_commit)
+    _stub_gh(monkeypatch)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is True
+
+
+def test_teardown_ship_worktree_removes_worktree_and_both_branches(repo):
+    """`--restart`'s own primitive: the worktree, its own renamed branch
+    (`_create_branch()`'s -- what the driver actually stands on), and the
+    `RunSegment.SHIP` scaffold branch it was created on are all gone
+    afterwards."""
+    plan_name = "09-sample"
+    wt_path, scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    ship_plan._create_branch(wt_path, "issue/101-sample")
+
+    ok, reason = ship_plan._teardown_ship_worktree(repo, plan_name)
+
+    assert (ok, reason) == (True, "")
+    assert not wt_path.is_dir()
+    branches = _all_local_branches(repo)
+    assert scaffold_branch not in branches
+    assert "issue/101-sample" not in branches
+
+
+def test_teardown_ship_worktree_clears_a_leftover_branch_with_no_directory(repo):
+    """A worktree directory removed BY HAND still leaves the scaffold
+    branch behind -- `remove_run_worktree()` returns early when the path is
+    not a directory and never reaches its own `git branch -D`. Without this
+    driver's own unconditional-by-name deletion, `git worktree add -b
+    <branch>` fails outright on a branch that already exists, so every
+    later run (this teardown's own caller included) would fail at
+    `ensure_run_worktree()` forever."""
+    plan_name = "09-sample"
+    wt_path, scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    import shutil as _shutil
+
+    _shutil.rmtree(wt_path)
+    subprocess.run(["git", "worktree", "prune"], cwd=repo, check=True, capture_output=True)
+
+    ok, reason = ship_plan._teardown_ship_worktree(repo, plan_name)
+
+    assert (ok, reason) == (True, "")
+    assert scaffold_branch not in _all_local_branches(repo)
+    # And the run this teardown exists for can now create its own fresh
+    # worktree where the old one used to be.
+    ship_plan.worktree.ensure_run_worktree(repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP)
+
+
+def test_teardown_ship_worktree_clears_the_recorded_branch_on_a_detached_head(repo):
+    """The read-back branch is one candidate among three, not the only one:
+    a worktree on a detached `HEAD` reads back nothing deletable, and the
+    recorded ship branch would otherwise survive the teardown that promises
+    to clear what a fresh run would collide with."""
+    plan_name = "09-sample"
+    wt_path, scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    ship_plan._create_branch(wt_path, "issue/101-sample")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": "issue/101-sample"})
+    _git(wt_path, "checkout", "--detach")
+
+    ok, reason = ship_plan._teardown_ship_worktree(repo, plan_name)
+
+    assert (ok, reason) == (True, "")
+    branches = _all_local_branches(repo)
+    assert scaffold_branch not in branches
+    assert "issue/101-sample" not in branches
+
+
+def test_teardown_ship_worktree_clears_the_real_ship_branch_with_no_directory(repo):
+    """The scaffold branch is never what a run actually stood on -- the
+    ledger's own `ship_branch` (a taken-over PR's head, or the working name)
+    is. When the worktree directory is gone by hand, there is no `HEAD` to
+    read it from, so without a ledger-derived fallback this branch survives
+    teardown, `--restart` builds on top of it, and a diverged remote refuses
+    the take-over `_take_over_branch()` would otherwise perform cleanly."""
+    plan_name = "09-sample"
+    wt_path, scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    ship_plan._create_branch(wt_path, "issue/101-sample")
+    ledger.save_progress(repo, plan_name, ship_plan.STAGE_NAME, {"ship_branch": "issue/101-sample"})
+
+    import shutil as _shutil
+
+    _shutil.rmtree(wt_path)
+    subprocess.run(["git", "worktree", "prune"], cwd=repo, check=True, capture_output=True)
+
+    ok, reason = ship_plan._teardown_ship_worktree(repo, plan_name)
+
+    assert (ok, reason) == (True, "")
+    branches = _all_local_branches(repo)
+    assert scaffold_branch not in branches
+    assert "issue/101-sample" not in branches
+
+
+def test_teardown_that_cannot_remove_the_worktree_fails_closed(repo, monkeypatch):
+    """The other half of the teardown: a worktree still standing after the
+    removal attempt (busy, locked, held by another process) ends the run
+    rather than resuming into a tree whose `HEAD` this run never chose.
+    `make-plan`'s own `clear_run()` warns and reuses instead, which is safe
+    for a document revision and is not safe for something that pushes."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    wt_path, _scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    # The removal that does not take, at the seam every other test here
+    # already uses -- no production hook of its own.
+    monkeypatch.setattr(ship_plan.worktree, "remove_run_worktree", lambda *a, **k: None)
+
+    ok, reason = ship_plan._teardown_ship_worktree(repo, plan_name)
+
+    assert ok is False
+    assert str(wt_path) in reason
+    assert "refusing to resume" in reason  # an explanation, not a bare path
+    assert wt_path.is_dir()  # left exactly as it was, never half-cleared
+
+    # And the flag itself, end to end: the run stops there, naming the path,
+    # with nothing on GitHub reached.
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert result.passed is False
+    assert str(wt_path) in result.reason
+    assert calls == []
+
+
+def test_a_leftover_scaffold_branch_without_restart_names_it_in_the_failure(repo, monkeypatch):
+    """An operator who reaches `ensure_run_worktree()`'s `RuntimeError`
+    without `--restart` is told which ref is in the way, not only that
+    `git worktree add` failed -- the underlying git error already names it,
+    and this driver's own failure reason must not swallow that text."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+    wt_path, scaffold_branch = ship_plan.worktree.ensure_run_worktree(
+        repo, plan_name, base="origin/main", segment=ship_plan.worktree.RunSegment.SHIP,
+    )
+    import shutil as _shutil
+
+    _shutil.rmtree(wt_path)
+    subprocess.run(["git", "worktree", "prune"], cwd=repo, check=True, capture_output=True)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is False
+    assert scaffold_branch in result.reason
+
+
+def test_restart_tears_down_an_existing_ship_worktree(repo, monkeypatch):
+    """The end-to-end path: `--restart` on a plan with a ship worktree
+    already standing does not fail at `ensure_run_worktree()` -- which it
+    would if the teardown above had left the scaffold branch behind -- and
+    proceeds to ship normally."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    _stub_gh(monkeypatch)
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is True
+    wt_path = Path(first.worktree_path)
+    assert wt_path.is_dir()
+
+    # Nothing on GitHub is touched by `--restart`: the issue and PR the
+    # first run opened are still there, so a real duplicate check would
+    # find them again -- this resumed run takes that same PR's head over
+    # (re-fetching it, since teardown dropped the LOCAL branch) rather than
+    # pushing a second, colliding branch of the identical name.
+    _stub_gh(monkeypatch, duplicate=(101, first.pr_url))
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (first.branch, ""))
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is True
+    assert second.worktree_path is not None
+    assert Path(second.worktree_path).is_dir()
+    assert second.pr_url == "https://github.com/o/r/pull/5"
+    assert second.branch == first.branch
+    assert second.branch_created is False
+
+
+def test_restart_from_a_pre_issue_interruption_discards_the_old_commit(repo, monkeypatch):
+    """`--restart`'s own first named interrupted state: interrupted before
+    the issue exists, an unpushed local branch (the `WORKING_BRANCH_PREFIX`
+    working name) sits behind with the document's own commit on it. The
+    restarted run starts from a worktree cut fresh from `origin/<base>`,
+    carrying none of the old run's commits."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan_name = plan.stem
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(gh_pr, "create_issue", lambda *a, **k: (None, "gh issue create failed: network"))
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is False
+    assert first.issue_num is None
+    working_branch = f"{ship_plan.WORKING_BRANCH_PREFIX}{plan_name}"
+    assert first.branch == working_branch
+    old_commit = subprocess.run(
+        ["git", "rev-parse", working_branch], cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    # A trivial edit guarantees the restarted run's own commit is never
+    # content-identical to the discarded one -- without this, landing
+    # inside the same wall-clock second can produce the SAME commit (same
+    # tree, same parent, same author/committer timestamp), which this
+    # test's own "carries none of the old commits" assertion cannot then
+    # tell apart from a genuine carry-over.
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- restarted run -->\n", encoding="utf-8")
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is True
+    assert working_branch not in _all_local_branches(repo)  # the old local branch is gone
+    log = subprocess.run(
+        ["git", "log", "--format=%H", f"origin/main..{second.branch}"],
+        cwd=Path(second.worktree_path), check=True, capture_output=True, text=True,
+    ).stdout
+    assert old_commit not in log.split()
+
+
+def test_restart_interrupted_between_push_and_create_pr_reaches_the_push_refusal(repo, monkeypatch):
+    """`--restart`'s own third named interrupted state: an earlier run
+    pushed its branch to `origin` but was interrupted before `create_pr()`
+    ran. The teardown leaves neither the worktree nor the local branch
+    behind, and the restarted run -- landing on the identical branch name,
+    since the same issue title resolves the same way -- reaches the push
+    refusal PR 3 defines rather than silently overwriting what `origin`
+    already holds; nothing on GitHub is mutated by this driver's own
+    action."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls, pr=(None, "interrupted before create_pr"))
+    first = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
+    )
+    assert first.passed is False
+    branch_name = first.branch
+    assert branch_name is not None
+    # The interrupted run's own push landed for real, on the bare origin.
+    origin_head = subprocess.run(
+        ["git", "rev-parse", f"refs/heads/{branch_name}"], cwd=repo.parent / "origin.git",
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert origin_head
+
+    # A trivial edit between the two runs guarantees the two commits are
+    # never content-identical -- without this, a restart landing inside the
+    # same wall-clock second as the interrupted run can produce the SAME
+    # commit (same tree, same parent, same author/committer timestamp),
+    # which `git push` reports as an "up to date" no-op rather than the
+    # rejection this test exists to pin.
+    plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- restarted run -->\n", encoding="utf-8")
+
+    second_calls: list[str] = []
+    _stub_gh(monkeypatch, calls=second_calls)
+    second = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, merge=False, restart=True, resolved=_resolved(monkeypatch),
+    )
+
+    assert second.passed is False
+    assert branch_name in second.reason  # the orphaned-branch diagnosis names it
+    assert "create_pr" not in second_calls
+    assert second.worktree_path is not None  # kept: this run did not merge either

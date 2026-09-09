@@ -7452,7 +7452,8 @@ the CLI the way `base` is — see §3.100. Both exist for `run_plan:` and `ship_
 **`stop` is the default, and that is the whole design.** A check that silently stops counting is how a gate
 stops being a gate. `skip` is the escape hatch for a check broken outside this repository, and it is
 narrower than what it replaces: skipping one named check is strictly less than a human merging past all of
-them.
+them. Narrower still when the named check is one the merge REQUIRES — §3.109 is the single definition of
+what `skip` means in that case, and it is not restated here.
 
 **`OPTION_CHOICES` is checked inside `_coerce_option()`, not after the layers are walked.** A flag, an env
 var and either config file are equally capable of carrying `Skip` instead of `skip`, and validating at one
@@ -7554,9 +7555,9 @@ naming a different branch halfway through a run would not be a tuning change, it
 against any sentence here — `job` joined `gh_unresolved` in `0.1.68` (`ad7fa0e`) and five separate
 passages, this one included, went on calling `gh_unresolved` the only exception for a day.
 
-`gh_unresolved` was the first. It answers "this check is never going to answer — stop, or proceed?", and
-that is exactly the judgment an operator wants to change on a run that is ALREADY stuck, without discarding
-an hour of work to restart it.
+`gh_unresolved` was the first. It answers the judgment `GH_UNRESOLVED_ACTIONS` defines — §3.109
+qualifies it further for a required check — and that is exactly the judgment an operator wants to change on
+a run that is ALREADY stuck, without discarding an hour of work to restart it.
 
 Making it live meant deleting how it used to arrive. It was threaded by hand through five signatures for
 run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->
@@ -8050,6 +8051,54 @@ before; this consults required STATUS CHECKS only. No `config_file.py` kill-swit
 failure mode a switch would insure against — a required check that never reports holding the unit
 forever — is already closed by the bounded-release exit above, which degrades to today's behaviour
 without an operator having to intervene.
+
+### `gh_unresolved: skip` cannot force a required check green
+
+§3.96 ("An external check that never answers, and who decides what that means") named `skip` the escape
+hatch for a check broken outside this repository, and left one case unanswered: what happens when the
+check `skip` is asked to forgive is one the merge REQUIRES. GitHub still refuses to merge a PR whose
+required check is red, whatever this codebase decides, so `skip` rewriting the rollup to `passing` would
+only buy a guaranteed refusal at the merge step — `apply_skips()` (§3.96, "An external check that never
+answers, and who decides what that means") has no way to know that, since
+it reads only what the snapshot's contexts show, never what the branch requires.
+
+**`gh_review.required_among(ci, names)` is the check.** A plain membership test against `ci["required"]`
+— the mapping this section's own fetch already records on every snapshot — over the names `skip` is
+about to forgive, in the order given. Multiplicity never enters here: one required producer is enough to
+make a check unskippable, so this asks only whether the NAME is required at all. An absent key, a `None`
+answer (`[key: unreadable-required]`'s fallback), and an empty mapping all return no names — none of the
+three is positive evidence that a check is required, and only positive evidence may block a run. This is
+source-neutral by construction: `ci["required"]` already merged the rulesets and classic sources before
+this function ever sees it, so a repository on either one reaches the same wall.
+
+**Consulted before a name is ever appended to `skipped_checks`.** `run_gh_review()`'s `gh_unresolved ==
+"skip"` branch calls it first: a required name among the ones about to be skipped ends the unit right
+there, `GhReviewResult(passed=False, reason=...)` naming the check and saying no merge is possible while
+it stays red — on this FIRST observation, not after `final_phase_rounds` more refusals that would
+otherwise be misread as a merge race. No name reaches `skipped_checks` on this path, so `apply_skips()`
+never runs on a required check and needs no change of its own.
+
+**Shaped as a `blocked` unit outcome, never a raised exception**, the same shape every other refusal in
+this watch takes (`unit_crash_outcome()` documents why an exception escaping a unit's future is the one
+outcome this design avoids). `final_phase`'s existing `_blocked()` path is what turns the `passed=False`
+result into that outcome — nothing in `orchestrate.py` or `final_phase.py` changed for this. Units that
+do not depend on the blocked one still reach `shipped`; units that do are `skipped`, the existing
+contract for a dependency that did not ship. That whole sentence is one assertion in
+`tests/test_orchestrate.py`, driven through the real `run_final_stage()` rather than an injected tail:
+`blocked` is also what `unit_crash_outcome()` reports for a unit that RAISED, so the status alone cannot
+tell a returned refusal from an escaped exception — the refusal's own reason arriving intact is what
+does.
+
+**Re-decided per unit, never propagated.** The condition is read as TRANSIENT — a required check stuck
+this way is nearly always a GitHub-side outage, which resolves with time on its own — so a later unit
+reaching its own merge evaluates the same question fresh rather than inheriting an earlier unit's
+verdict. `cycles_log.record_ci_event()` is deliberately not called for this: its ledger answers whether a
+PR's green was a real green, and a refusal produces no green to explain — the blocked reason the run
+report already carries is where this fact lives.
+
+`ship_plan.run_ship_plan()` inherits this unchanged at each of its `run_gh_review()` call sites: the same
+`passed=False` folds into the reason its own tail already reports, and no ship-path branch needs to know
+why the watch refused.
 
 ### The external-validation runbook
 

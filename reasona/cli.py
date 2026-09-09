@@ -100,7 +100,9 @@ _OPTION_HELP: dict[str, str] = {
     "gh_unresolved": "What to do with a GitHub check that never produced a verdict about this PR, once "
                      "--gh-rerun-attempts re-dispatches are spent: 'stop' reports it and blocks, 'skip' "
                      "proceeds without that check and names it in the result. Use 'skip' only for a check "
-                     "broken outside this repository, where no rerun and no fix can change the outcome.",
+                     "broken outside this repository, where no rerun and no fix can change the outcome. "
+                     "'skip' cannot proceed past a check the merge requires; naming a required check "
+                     "still blocks the unit, reported rather than silently forced green.",
 }
 
 

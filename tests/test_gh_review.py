@@ -127,6 +127,30 @@ def test_apply_skips_still_forces_passing_when_every_failing_check_across_pages_
     assert forced["ci"]["state"] == "passing"
 
 
+# --- required_among: which of a skip's names the merge actually requires -----------
+
+
+def test_required_among_returns_the_names_present_as_keys_in_order():
+    ci = {"required": {"changes": 1, "lint": 2}}
+    assert gh_review.required_among(ci, ["lint", "changes", "unit-tests"]) == ["lint", "changes"]
+
+
+def test_required_among_multiplicity_does_not_matter_membership_does():
+    """One required producer is enough to make a name unskippable -- this
+    is a membership test on the mapping's keys, never a count."""
+    ci = {"required": {"changes": 1}}
+    assert gh_review.required_among(ci, ["changes"]) == ["changes"]
+
+
+@pytest.mark.parametrize("required", [None, {}, "missing"])
+def test_required_among_is_empty_when_the_answer_is_not_positive_evidence(required):
+    """An absent key, `None` (unreadable), and an empty mapping are none of
+    them positive evidence that a check is required -- only positive
+    evidence may block a run."""
+    ci = {} if required == "missing" else {"required": required}
+    assert gh_review.required_among(ci, ["changes"]) == []
+
+
 def test_parse_deferred_bullets_extracts_every_deferred_line():
     text = "report text\n\nDEFERRED: a\nnot a bullet\nDEFERRED:  b  \n"
     assert gh_review._parse_deferred_bullets(text) == ["a", "b"]

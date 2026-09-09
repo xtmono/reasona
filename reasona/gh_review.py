@@ -482,6 +482,24 @@ def apply_skips(snap: dict, skipped: list[str]) -> dict:
     return forced
 
 
+def required_among(ci: dict, names: list[str]) -> list[str]:
+    """Which of `names` the snapshot's `ci["required"]` mapping names as
+    required, in the order given -- what `run_gh_review()`'s skip branch
+    consults before it can add a name to `skipped_checks`.
+
+    Multiplicity does not enter here: one required producer is enough to
+    make the check unskippable, so this is a plain membership test on the
+    mapping's keys. An absent key, `None` (the answer was unreadable), and
+    an empty mapping all return `[]` -- none of the three is positive
+    evidence that a check is required, and only positive evidence may
+    block a run (docs/ARCHITECTURE.md §3.109).
+    """
+    required = ci.get("required")
+    if not required:
+        return []
+    return [name for name in names if name in required]
+
+
 def _failing_details(ci: dict) -> list[dict]:
     """`failing_details` when the snapshot carries it, otherwise the bare
     `failing_checks` names with no conclusion.
@@ -1744,6 +1762,30 @@ def run_gh_review(
                     names = ", ".join(ci_response.unresolved)
                     attempts = limits["gh_rerun_attempts"]
                     if gh_unresolved == "skip":
+                        blocking = required_among(snap["ci"], ci_response.unresolved)
+                        if blocking:
+                            # A required name aimed at `skip` on the FIRST
+                            # observation, not after `final_phase_rounds`
+                            # refusals misread as a merge race: GitHub will
+                            # not merge past a red required check, whatever
+                            # `skipped_checks` says, so nothing is appended
+                            # to it here.
+                            return GhReviewResult(
+                                passed=False,
+                                reason=(
+                                    # The names trail a count-neutral phrase
+                                    # rather than leading a verb: `blocking`
+                                    # can carry more than one, and "a, b is
+                                    # required" is what naming them first
+                                    # forces.
+                                    f"required and still red: {', '.join(dict.fromkeys(blocking))} -- no "
+                                    "merge is possible while a required check is red, and "
+                                    "`gh_unresolved: skip` cannot force one green."
+                                ),
+                                fix_commits=fix_commits, watcher_calls=watcher_calls,
+                                elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                                deferred_notes=deferred_notes,
+                            )
                         for name in ci_response.unresolved:
                             if name not in skipped_checks:
                                 skipped_checks.append(name)
@@ -1774,7 +1816,9 @@ def run_gh_review(
                             f"CI infrastructure keeps crashing on {names} after "
                             f"{attempts} re-dispatches -- no code defect was reported. "
                             "Re-run once GitHub is healthy, or set `gh_unresolved: skip` "
-                            "to proceed without these checks."
+                            "to proceed without these checks -- unless one of them is "
+                            "required by the merge, which `skip` blocks the unit on "
+                            "instead of proceeding past."
                         ),
                         fix_commits=fix_commits, watcher_calls=watcher_calls,
                         elapsed_sec=time.monotonic() - start, dispatches=dispatches,

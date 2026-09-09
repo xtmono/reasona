@@ -742,6 +742,54 @@ def test_a_blocked_tail_blocks_the_unit_and_skips_its_dependents(tmp_path):
     assert "merge conflict" in result.outcomes[0].reason
 
 
+def test_a_required_check_refusal_blocks_only_the_unit_that_hit_it(tmp_path, monkeypatch):
+    """`[key: skipped-required]` decided the refusal is scoped to the UNIT
+    and never propagated: a required check stuck this way is nearly always
+    a GitHub-side outage, so a later unit must evaluate it for itself
+    rather than inherit this verdict.
+
+    Driven through the REAL `run_final_stage()` for pr-1, with only the
+    remote seams stubbed, so this covers the conversion as well as the
+    propagation -- a `GhReviewResult(passed=False)` has to become a
+    `blocked` TailResult before `run_plan` can scope anything. Asserting
+    on `run_gh_review()`'s own return alone would still pass if that
+    conversion, or this scheduler, aborted the whole run instead: an
+    exception escaping the unit's future takes every other unit's
+    collected outcome with it (`unit_crash_outcome()`), which is exactly
+    what pr-3 reaching `shipped` here rules out."""
+    from reasona import final_phase
+    # The refusal verbatim, from the module that pins it against the code
+    # that builds it -- one edit point if that wording ever moves.
+    from tests.test_ci_infra_failure import REQUIRED_REFUSAL
+    from tests.test_final_phase import _stub
+
+    _stub(monkeypatch, gh_review_passed=False, gh_review_reason=REQUIRED_REFUSAL)
+
+    # pr-2 still depends on pr-1; pr-3 is cut loose from it, the same
+    # variant `test_an_independent_unit_still_runs_after_a_sibling_fails`
+    # uses -- one plan carrying a dependent and an independent at once.
+    plan = MIXED_PLAN.replace("    depends_on: [1]\n    files: [services/api/ingest.py]",
+                              "    files: [services/api/ingest.py]")
+    cycle_fn, ship_fn = _recorder()
+
+    def tail_fn(**kw):
+        if kw["stage_name"] != "pr-1":
+            return _tail_ok(kw["stage_name"])
+        return final_phase.run_final_stage(**kw)
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=plan, ship=True, final_stage_fn=tail_fn)
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses == {"pr-1": "blocked", "pr-2": "skipped", "pr-3": "shipped"}
+    # The refusal itself, verbatim -- naming the check rather than a
+    # generic stall, and NOT `unit_crash_outcome()`'s `unit crashed: ...`
+    # wrapper. That wrapper is the scheduler's safety net for an exception
+    # escaping the unit's future, and it also reports `blocked`, so the
+    # status alone cannot tell a returned refusal from a raised one.
+    blocked = next(o for o in result.outcomes if o.stage_name == "pr-1")
+    assert blocked.reason == REQUIRED_REFUSAL
+
+
 def test_the_tail_receives_the_units_type_for_the_squash_title(tmp_path):
     cycle_fn, ship_fn = _recorder()
     seen = {}

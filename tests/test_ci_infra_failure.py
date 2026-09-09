@@ -24,6 +24,12 @@ REAL_TEST_FAILURE = """
 2026-09-02T11:04:41.9Z ##[error]Process completed with exit code 101.
 """
 
+#: Distinct from `None`, which `_watch_with_unresolved_ci()`'s `required`
+#: and `required_gh` params must accept as a real, injected value -- a
+#: default of `None` itself would make "not injected" and "answered None"
+#: indistinguishable.
+_UNSET = object()
+
 
 # --- classify_ci_failure(): conclusion first, log only when it has to -----------
 
@@ -307,16 +313,138 @@ def test_skip_never_covers_a_check_that_actually_failed_on_the_code(tmp_path, mo
         _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="skip", log=REAL_TEST_FAILURE)
 
 
-def _watch_with_unresolved_ci(tmp_path, monkeypatch, *, policy, log=OCTOKIT_CRASH):
+# --- skip cannot force a check the merge REQUIRES green (docs/plans/06-required-checks.md PR 5) ---
+
+
+#: What `run_gh_review()` refuses with once `skip` names a required check.
+#: Pinned as one constant because the point of the two cases below is that
+#: the string does NOT vary with which mechanism made the check required.
+REQUIRED_REFUSAL = (
+    "required and still red: bugbot -- no merge is possible while a required check "
+    "is red, and `gh_unresolved: skip` cannot force one green."
+)
+
+
+@pytest.mark.parametrize("source", ["ruleset", "classic"])
+def test_skip_blocks_the_unit_when_the_named_check_is_required(tmp_path, monkeypatch, source):
+    """GitHub still refuses to merge a PR whose required check is red, so
+    `gh_unresolved: skip` cannot buy anything past it -- the unit blocks,
+    naming the check, on the first observation rather than forcing a
+    guaranteed merge refusal.
+
+    Both cases script the two remote sources themselves and run the real
+    `fetch_required_checks()`, because "source-neutral" is a claim about
+    the two MECHANISMS a repository can require a check through: a ruleset
+    (`integration_id`) and classic branch protection (`app_id`). A
+    repository on classic protection reaches the same wall, and an
+    assumption that only holds for the rulesets response shape would
+    silently restore this plan's own bug for every repository configured
+    the other way -- which stubbing the merged mapping could never catch.
+    The reason string is identical either way, which is what source
+    neutrality has to mean in practice."""
+    from tests.test_gh_review_watch import (
+        _CLASSIC_404, _RULESET_EMPTY, _classic_checks, _gh_for, _rule_pages, _rs_rule,
+    )
+
+    required_gh = {
+        # Required by a ruleset; the classic endpoint says the branch is
+        # not protected at all (the measured `target-repo` shape).
+        "ruleset": _gh_for(_rule_pages([_rs_rule(("bugbot", 15368))]), _CLASSIC_404),
+        # The mirror image: no ruleset targets the branch, and classic
+        # protection is what requires the check.
+        "classic": _gh_for(_RULESET_EMPTY, _classic_checks(("bugbot", 15368))),
+    }[source]
+
+    result = _watch_with_unresolved_ci(
+        tmp_path, monkeypatch, policy="skip", required_gh=required_gh,
+    )
+    assert result.passed is False
+    assert result.reason == REQUIRED_REFUSAL
+
+    import json
+
+    rows = [
+        json.loads(line)
+        for line in cycles_log.cycles_path(tmp_path).read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    skips = [r for r in rows if r.get("kind") == "ci_event" and r["event"] == "skipped"]
+    assert skips == []
+
+
+def test_skip_blocking_is_a_result_not_a_raised_exception(tmp_path, monkeypatch):
+    """A required-check refusal is a `blocked` unit outcome
+    (`GhReviewResult(passed=False, ...)`), never an exception escaping the
+    unit's future -- `unit_crash_outcome()` documents why that would cost
+    every other unit's collected outcome. `tests/test_orchestrate.py` is
+    where that result is followed the rest of the way to a `blocked` unit
+    whose dependents are skipped and whose independent siblings ship."""
+    result = _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="skip", required={"bugbot": 1})
+    assert isinstance(result, gh_review.GhReviewResult)
+    assert result.passed is False
+
+
+def test_skip_still_proceeds_past_a_check_that_is_not_the_required_one(tmp_path, monkeypatch):
+    """A required check exists on this branch, but it is not the one
+    `skip` is being asked to forgive -- the escape hatch keeps working for
+    everything it was built for."""
+    result = _watch_with_unresolved_ci(
+        tmp_path, monkeypatch, policy="skip", required={"some-other-check": 1},
+    )
+    assert result.passed is True
+    assert "bugbot" in result.reason
+
+
+def test_skip_proceeds_when_the_required_answer_is_an_empty_mapping(tmp_path, monkeypatch):
+    """A definite empty mapping -- nothing is required on this branch --
+    is not positive evidence of anything, so `skip` behaves exactly as it
+    did before required checks existed."""
+    result = _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="skip", required={})
+    assert result.passed is True
+
+
+def test_skip_proceeds_when_the_required_answer_is_unreadable(tmp_path, monkeypatch):
+    """`None` -- the answer could not be read from GitHub -- is not
+    positive evidence either. `[key: unreadable-required]`'s decided
+    fallback: today's behaviour, not a manufactured block."""
+    result = _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="skip", required=None)
+    assert result.passed is True
+
+
+def _watch_with_unresolved_ci(
+    tmp_path, monkeypatch, *, policy, log=OCTOKIT_CRASH, required=_UNSET, required_gh=_UNSET,
+):
     """Drive `run_gh_review()` against a PR whose only failing check keeps
     crashing, with the reruns spent after one attempt.
 
     Caps come from `reasona.yaml`, re-read on every poll -- so the test
     writes the file rather than injecting a dict, exercising the same
-    resolution path an operator's edit takes."""
+    resolution path an operator's edit takes.
+
+    Two ways to say what the branch requires, and they answer different
+    questions. `required` stands in for `watch.fetch_required_checks()`'s
+    ANSWER, for a case that is about the mapping's own contract (empty,
+    unreadable, a name nothing requires). `required_gh` scripts
+    `watch.run_gh` instead and lets the real fetch run, for a case that is
+    about which remote MECHANISM required the check -- a stubbed mapping
+    cannot tell a ruleset from classic protection, because the two are
+    already merged by the time it exists.
+
+    Left at their defaults, the real fetch runs against the stubbed `gh`
+    below, which parses no identities out of it and answers `None`
+    (unreadable) -- the same fallback an operator without admin rights on
+    the classic endpoint sees."""
     import yaml as _yaml
 
     from reasona import gh_review_watch as w
+
+    if required is not _UNSET:
+        monkeypatch.setattr(w, "fetch_required_checks", lambda *a, **k: required)
+    if required_gh is not _UNSET:
+        # Only `_ruleset_identities()`/`_classic_identities()` reach
+        # `run_gh` from this harness -- `take_snapshot` and `active_gates`,
+        # its other two callers, are stubbed out below.
+        monkeypatch.setattr(w, "run_gh", required_gh)
 
     cfg = tmp_path / ".reasona"
     cfg.mkdir(parents=True, exist_ok=True)

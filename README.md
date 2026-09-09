@@ -352,7 +352,8 @@ that goes:
 run_plan:
   gh_rerun_attempts: 2      # re-dispatches per check before it is unresolved
   gh_rerun_interval_s: 300  # how long to let one run before re-dispatching again
-  gh_unresolved: stop       # stop | skip -- what an unresolved check means
+  gh_unresolved: stop       # stop | skip -- skip proceeds only past a check
+                            # the merge does not require (docs/ARCHITECTURE.md §3.109)
 ship_plan:
   gh_rerun_attempts: 2
   gh_rerun_interval_s: 300
@@ -386,9 +387,11 @@ the file exactly where it was, so only GitHub can say. If the query itself
 cannot be answered the run stops rather than proceeding with no gates.
 
 `stop` (the default) ends the watch and names the unresolved checks. `skip`
-proceeds without them and names them in the result. Unlike every other
-option, this one is re-read at every poll, so flipping it in `reasona.yaml`
-reaches a watch already stalled rather than only the next run.
+proceeds without them and names them in the result — unless the merge
+requires one of them, which blocks the unit instead
+(`docs/ARCHITECTURE.md` §3.109). Unlike every other option, this one is
+re-read at every poll, so flipping it in `reasona.yaml` reaches a watch
+already stalled rather than only the next run.
 
 The `gh_` prefix is load-bearing: `gh_*` settings are about GitHub, `ci_*`
 about this repository's own `ci:` commands. `ci_fast_timeout_s` bounds a
@@ -465,8 +468,9 @@ different run.
 
 Two options are the exception, listed in `config_file.LIVE_OPTIONS` and
 re-read while the run is under way: `gh_unresolved`, so a watch already
-stalled on a broken check can be told to proceed, and `job`, so
-concurrency can be retuned without killing the run.
+stalled on a broken check can be told to proceed past it, unless the
+merge requires that check (`docs/ARCHITECTURE.md` §3.109), and `job`, so concurrency can be
+retuned without killing the run.
 
 Flags that select what *this invocation does* rather than what value it
 uses — `--restart`, `--skip-dev`, `--no-ship`, `--no-merge`, `--until-pr` —

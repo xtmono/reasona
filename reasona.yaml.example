@@ -83,7 +83,8 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   gh_review_max_cycle: 3         # fix cycles after the PR is open
   gh_rerun_attempts: 2           # re-dispatches of a check that crashed on GitHub's side
   gh_rerun_interval_s: 300       # minimum gap before re-dispatching the same check
-  gh_unresolved: stop            # once those are spent: stop (report) | skip (proceed)
+  gh_unresolved: stop            # once those are spent: stop (report) | skip (proceed,
+                                 # unless the merge requires that check -- docs/ARCHITECTURE.md §3.109)
 
   # remote, but outside that stage -- hence no prefix
   pr_repair_attempts: 3          # retries when PR title/body fails a repo rule

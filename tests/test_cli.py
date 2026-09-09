@@ -964,6 +964,18 @@ def test_every_cap_a_command_reads_has_exactly_one_flag(command, section):
         assert f"limit_{key}" not in dests
 
 
+def test_gh_unresolved_help_names_the_required_check_exception():
+    """`--help` must not go on promising that `skip` proceeds without any
+    unresolved check -- an operator reading it needs to know a required
+    check is reported and blocks instead (docs/plans/06-required-checks.md
+    PR 5)."""
+    from reasona import cli
+
+    sub = cli.build_parser()._subparsers._group_actions[0].choices["run-plan"]
+    action = next(a for a in sub._actions if a.dest == "opt_gh_unresolved")
+    assert "required" in action.help
+
+
 def test_a_limit_flag_reaches_the_resolver(tmp_path, monkeypatch):
     """End to end: the flag outranks a project reasona.yaml that sets the
     same key."""

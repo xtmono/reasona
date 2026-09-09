@@ -501,9 +501,9 @@ class LimitError(ConfigError):
 #: Every other option is startup-only, and the comment on `RUN_PLAN_OPTIONS`
 #: says why that is right for almost all of them.
 #:
-#: `gh_unresolved` answers "this check is never going to answer -- stop, or
-#: proceed?", which is exactly the judgment an operator wants to change on a
-#: run that is ALREADY stuck. `job` is the same shape, on `run_plan(job=
+#: `gh_unresolved` answers the judgment `GH_UNRESOLVED_ACTIONS`
+#: defines, which is exactly what an operator wants to change on a run
+#: that is ALREADY stuck. `job` is the same shape, on `run_plan(job=
 #: None)`'s live-resolver branch only (docs/ARCHITECTURE.md §3.108) -- a
 #: caller-given int is a cap the scheduler never re-reads.
 #:
@@ -842,7 +842,10 @@ def resolve_option(
 #:   check broken by something outside this repository (a hung upstream
 #:   action, a GitHub issue) where no number of reruns and no fix can change the
 #:   outcome, and the alternative is a human merging past every gate by
-#:   hand -- which skips far more than one check.
+#:   hand -- which skips far more than one check. Only for a check the
+#:   merge does NOT require: GitHub still refuses to merge a PR whose
+#:   required check is red, so naming one of those blocks the unit instead
+#:   of proceeding past it (docs/ARCHITECTURE.md §3.109).
 GH_UNRESOLVED_ACTIONS = ("stop", "skip")
 
 

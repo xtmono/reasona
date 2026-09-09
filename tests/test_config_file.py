@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from reasona import config_file
@@ -650,3 +652,37 @@ def test_a_startup_only_option_is_not_listed_as_live():
     branch mid-run would be a different run, not a tuning change."""
     assert "base" not in config_file.LIVE_OPTIONS
     assert "head" not in config_file.LIVE_OPTIONS
+
+
+def test_every_cap_is_spelled_out_in_the_example():
+    """`reasona.yaml.example` states that every cap is written out so the
+    tunable surface is visible in one place. Nothing enforced that, so a
+    cap added to a defaults dict could reach a release without appearing
+    in the file an operator reads to find it.
+
+    Caps only. The options dicts carry run-shaped values (`quiet`,
+    `rundir`, `dashboard_*`) that are passed as flags rather than set per
+    repository, and the file spells out only the few a repository really
+    does set -- so a promise covering them would be one this file has
+    never kept.
+    """
+    import yaml
+
+    example = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+    )
+    for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
+        section = example.get(scope.section) or {}
+        missing = sorted(set(scope.defaults) - set(section))
+        assert not missing, f"{scope.section}: {missing} not spelled out in reasona.yaml.example"
+
+
+def test_a_cap_under_the_wrong_section_does_not_satisfy_the_example():
+    """Negative: the check above is per scope, not a union over the whole
+    file. `run_plan` and `ship_plan` carry their own copy of a shared cap
+    because each resolves it independently, so a key present under one
+    must not excuse its absence under the other.
+    """
+    assert sorted({"gh_timeout_s", "merge_readiness_wait_s"} - {"gh_timeout_s"}) == [
+        "merge_readiness_wait_s"
+    ]

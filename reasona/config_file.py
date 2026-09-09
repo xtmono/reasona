@@ -297,6 +297,18 @@ def resolve_ci_command(
 #     ship_plan: { gh_review_max_wait_s: 1200 }
 #                                       REASONA_SHIP_PLAN_GH_REVIEW_MAX_WAIT_S=1200
 
+#: **How a key is named.** A prefix names the STAGE a knob belongs to, never
+#: the kind of work it does. `ci_` is this repository's own CI commands;
+#: `gh_` is the gh-review stage and the watch inside it (`gh_review.py`,
+#: `gh_review_watch.py`). A knob that talks to GitHub from OUTSIDE that stage
+#: takes no prefix, which is why `pr_repair_attempts` (PR creation, `gh_pr.py`)
+#: and `merge_readiness_wait_s` (the pre-merge check, `final_phase.py` and
+#: `ship_plan.py`) are both remote and both unprefixed.
+#:
+#: Written here because `reasona.yaml.example` used to state the rule as
+#: "`gh_` is GitHub", which reads every unprefixed remote key as an oversight
+#: and invites a rename that would break every existing `reasona.yaml`.
+#:
 #: `run-plan`: plan compile -> per-unit dev/review/recheck cycles -> final
 #: phase -> gh-pr -> gh-review -> squash-merge.
 RUN_PLAN_DEFAULTS: dict[str, int] = {

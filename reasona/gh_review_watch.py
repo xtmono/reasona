@@ -484,7 +484,11 @@ def parse_ci(pr_data: dict) -> dict:
     walks that same connection to exhaustion (`fetch_snapshot_raw()`'s
     `_paginate()` call), so it sees everything but the residue past that
     walk's page cap; it still only enriches the failing/pending name
-    lists rather than substitute for the rollup.
+    lists rather than substitute for the rollup. But the rollup can only
+    aggregate a context that EXISTS -- a required check GitHub has not yet
+    created a record for is invisible to `rollup.state` too, which
+    `apply_required()` checks for, against the mapping
+    `fetch_required_checks()` returns.
 
     `contexts` carries one entry per context node: `name`, `ok` (whether
     that record satisfies the merge, per the satisfaction table), and
@@ -799,7 +803,11 @@ def classify(snap: dict, *, configured: dict | None = None) -> str:
     source.** `parse_ci()` already has a "no CI configured on this repo ->
     treat as passing" fallback (`rollup_state is None and not contexts`),
     because a repo with no CI workflow can never produce a `SUCCESS`
-    rollup and would otherwise wait on it forever. The compliance/bugbot
+    rollup and would otherwise wait on it forever. That fallback is no
+    longer the whole rule: `apply_required()` (`gh_review.run_gh_review()`,
+    called on every poll) still holds the `passing` it produces as a
+    synthetic `pending` -- bounded by `[key: required-wait]` -- when a
+    required check named nothing here to answer for. The compliance/bugbot
     artefacts have the exact same failure mode with no equivalent
     fallback: a target repo with no compliance-review or BugBot workflow
     that GitHub will run (`active_gates()` asks GitHub, by the `Reasona -`
@@ -1149,3 +1157,118 @@ def fetch_required_checks(
         pinned = {p for p in producers if p is not _ANY}
         required[context] = len(pinned) if pinned else 1
     return required
+
+
+def required_evidence_count(contexts: list[dict], name: str) -> int:
+    """Distinct qualifying producer count for `name`, by §The satisfaction
+    test: entries whose `required` and `ok` both read `True`, counted by
+    distinct concrete `producer` identity. A `None` producer (every entry
+    with no identified producer, collapsed to one) contributes ONLY when no
+    concrete identity exists for `name` at all -- see `apply_required()`,
+    the sole caller this test is normative for.
+    """
+    producers = {
+        c.get("producer")
+        for c in contexts
+        if c.get("name") == name and c.get("required") is True and c.get("ok") is True
+    }
+    concrete = producers - {None}
+    return len(concrete) if concrete else (1 if producers else 0)
+
+
+def required_context_producers(contexts: list[dict], name: str) -> frozenset:
+    """Every distinct `producer` identity `name` has a `required=True`
+    context entry for, `ok` or not -- what `run_gh_review()`'s mid-hold
+    appearance check compares against the set it captured when the hold
+    opened. Deliberately broader than `required_evidence_count()`: a real
+    but still-unfinished record (`ok=False`) is a record that has
+    APPEARED, the concept this answers, even though it does not yet count
+    toward §The satisfaction test's `ok=True` requirement. An entry whose
+    `required` reads `False` -- the impostor that test also excludes --
+    contributes nothing here either.
+    """
+    return frozenset(
+        c.get("producer")
+        for c in contexts
+        if c.get("name") == name and c.get("required") is True
+    )
+
+
+def apply_required(snap: dict, required: dict[str, int] | None) -> dict:
+    """Rewrite an otherwise-passing `ci` into a synthetic `pending` for a
+    required check with no record at all -- `parse_ci()`'s rollup can only
+    say what checks are PRESENT, and a required check GitHub has not yet
+    created a record for is invisible to it, but not to the merge. See
+    `docs/plans/06-required-checks.md`'s PR 4 for why this exists and
+    `[key: required-wait]` for the bound the caller enforces on it; this
+    function itself takes no clock and stays a pure snapshot transform, in
+    the post-processor shape `gh_review.apply_skips()` already uses.
+
+    Records `ci["required"]` on every snapshot, including the `None`
+    (unreadable) and empty-mapping cases -- the contract PR 5 consumes.
+
+    Decides satisfaction by §The satisfaction test and by nothing beside
+    it, which is normative and is not restated here: a required NAME at
+    multiplicity `k` is met when the snapshot's `ci["contexts"]` carries
+    at least `k` entries of that name whose `required` is `True` and
+    whose `ok` is `True`, counted by DISTINCT concrete `producer`
+    identities. A `None` producer (every entry with no identified
+    producer, collapsed to one) contributes ONLY when no concrete
+    identity exists for that name at all -- an unidentified record beside
+    an identified one may be a second report from that SAME producer, so
+    it can never be counted as evidence of a second one. The conservative
+    fallback that section names can only under-count, never manufacture
+    an additional producer-pinned requirement out of a mix of identified
+    and unidentified records.
+
+    Returns a NEW snapshot -- like `apply_skips()`, never mutates the one
+    it was given, so a caller can evaluate the same snapshot against more
+    than one answer.
+
+    **Only an otherwise-`passing` rollup is ever rewritten, and only when
+    every required name is evaluable.** Three cases leave `rollup.state`
+    authoritative exactly as it is today, `ci["required"]` recorded and
+    nothing else touched:
+
+    - `ci["contexts_truncated"]` is true -- absence from a walk that could
+      not be exhausted is not evidence of absence (PR 3's page-cap
+      residue, not every full page).
+    - `ci` carries no `contexts` key at all -- a hand-built double or a
+      snapshot stored before that walk existed, where presence cannot be
+      evaluated.
+    - any context entry carries no `required` key at all -- a snapshot
+      taken before PR 2, which cannot be put through the satisfaction
+      test.
+
+    A rollup that already reads `pending` or `failing` is left alone the
+    same way: `ci["required_hold"]` is the marker for a SYNTHETIC
+    `pending` -- one this function created out of an otherwise-passing
+    rollup -- set together with `ci["required_missing"]` only on that
+    rewrite. A genuine `pending`/`failing` never carries it, which is
+    what keeps `run_gh_review()`'s bounded release from reading a real
+    unfinished or red required check as this function's own synthetic
+    hold and turning it into `passing`.
+    """
+    ci = snap.get("ci") or {}
+    forced = dict(snap)
+    forced["ci"] = new_ci = {**ci, "required": required}
+
+    if not required or new_ci.get("state") != "passing" or new_ci.get("contexts_truncated"):
+        return forced
+    if "contexts" not in ci:
+        return forced
+    contexts = ci.get("contexts") or []
+    if any("required" not in c for c in contexts):
+        return forced
+
+    missing = []
+    for name, need in required.items():
+        if required_evidence_count(contexts, name) < need:
+            missing.append(name)
+    if not missing:
+        return forced
+
+    new_ci["state"] = "pending"
+    new_ci["required_missing"] = missing
+    new_ci["required_hold"] = True
+    return forced

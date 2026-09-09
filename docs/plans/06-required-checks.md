@@ -358,9 +358,13 @@ purpose.
 
 A required name whose multiplicity is `k` is SATISFIED when the snapshot carries at least `k`
 entries with that name whose `required` is true, whose `ok` is true, and whose `producer` values are
-DISTINCT. An entry carrying the name with `required` false does NOT count towards `k`: a same-named
-status from another producer reads as exactly that, and it is the impostor a local name match would
-let through.
+DISTINCT among CONCRETE identities — an unidentified (`None`) `producer` is never one of the `k`
+values counted beside a concrete one; it contributes a count of one only when no concrete producer
+identity exists for the name at all. Concrete `15368` beside an unidentified entry therefore does NOT
+satisfy `k=2`: that pair is one concrete producer plus a fallback that yields no second identity, not
+two distinct values. An entry carrying the name with `required` false does NOT count towards `k`: a
+same-named status from another producer reads as exactly that, and it is the impostor a local name
+match would let through.
 
 **Counting entries would not answer this; counting producers does.** A multiplicity above 1 counts
 distinct PRODUCER-PINNED requirements, so the evidence that discharges it has to be distinguishable

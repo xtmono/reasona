@@ -392,6 +392,698 @@ def test_run_gh_review_a_nonempty_required_answer_does_not_change_the_verdict(tm
     assert len(result.fix_commits) == 1
 
 
+# --- required checks (PR 4: apply_required, the synthetic hold) -----------------
+
+
+def _snap_req(*, ci_state="passing", contexts=None, truncated=False, head_sha=None,
+              compliance="pass", bugbot="clean"):
+    snap = _snap(ci=ci_state, compliance=compliance, bugbot=bugbot, head_sha=head_sha)
+    snap["ci"]["contexts"] = contexts if contexts is not None else []
+    snap["ci"]["contexts_truncated"] = truncated
+    return snap
+
+
+def test_run_gh_review_no_required_checks_is_unaffected(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {})
+    result = _run(tmp_path, monkeypatch, [_snap_req()])
+    assert result.passed
+    assert result.watcher_calls == 1
+
+
+def test_run_gh_review_required_checks_all_satisfied_does_not_hold(tmp_path, monkeypatch):
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    snap = _snap_req(contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}])
+    result = _run(tmp_path, monkeypatch, [snap])
+    assert result.passed
+    assert result.watcher_calls == 1
+
+
+def test_run_gh_review_required_hold_outlasts_the_old_settle_window_poll_fallback(tmp_path, monkeypatch):
+    """A required check missing on the pushed head used to be
+    indistinguishable from a genuine SUCCESS and accepted after
+    `POST_PUSH_SETTLE_POLLS` extra matching polls (the no-cadence settle
+    window fallback `poll_interval_seconds=0` exercises). After this PR
+    the same shape is held by `apply_required()`'s own hold instead -- the
+    watch must still be polling well past where the old settle window
+    alone would have released it. This is the assertion that the PR
+    changed an outcome, not only a label."""
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    held = _snap_req(head_sha="abc1234def5678")
+    satisfied = _snap_req(
+        head_sha="abc1234def5678",
+        contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}],
+    )
+    snapshots = [held] * (gh_review.POST_PUSH_SETTLE_POLLS + 2) + [satisfied]
+    result = _run(tmp_path, monkeypatch, snapshots, initial_head_sha="abc1234")
+    assert result.passed
+    assert result.watcher_calls == len(snapshots)
+
+
+def test_run_gh_review_required_hold_releases_on_its_own_bound(tmp_path, monkeypatch):
+    """Once `REQUIRED_HOLD_SECONDS` is spent, the state is rewritten back
+    to `passing`, `classify()` reaches `terminal`, and `run_gh_review()`
+    returns `passed=True` -- the stall branch's timeout never fires, so
+    the merge is still attempted."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 0)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    result = _run(tmp_path, monkeypatch, [_snap_req(head_sha="abc1234def5678")])
+    assert result.passed
+    assert result.watcher_calls == 1
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert any(m == "gh-review: required check hold -- waiting on changes" for m in hold_lines)
+    assert any("bound" in m and "merge attempt proceeding" in m for m in hold_lines)
+
+
+def test_run_gh_review_a_released_hold_reports_once_while_a_gate_still_waits(tmp_path, monkeypatch):
+    """The release rewrites the state on EVERY poll that follows it --
+    `apply_required()` is a pure transform and re-synthesises the same
+    hold out of the same snapshot -- but reports the start and the end
+    once apiece. A watch whose compliance gate is still `missing` polls on
+    past the release, and a per-poll start/end pair there would make the
+    operator log unable to say how many holds the watch actually paid."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 0)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    waiting = _snap_req(head_sha="abc1234def5678", compliance="missing")
+    result = _run(tmp_path, monkeypatch, [waiting, waiting, _snap_req(head_sha="abc1234def5678")])
+    assert result.passed
+    assert result.watcher_calls == 3
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- 0s bound spent, merge attempt proceeding",
+    ]
+    # The rewrite itself is not latched: every poll after the release must
+    # still reach `classify()` as `passing`, or the watch would fall back
+    # behind a hold its bound already paid for.
+    assert all("ci=pending" not in m for m in reports if "state changed" in m)
+
+
+def test_run_gh_review_a_spent_hold_is_not_re_paid_when_a_no_op_push_resets_the_clock(tmp_path, monkeypatch):
+    """The bound is spent per observed HEAD, and a push that moved no head
+    is not a new head. Every real caller seeds `last_pushed_sha` with
+    GitHub's full oid while `_dispatch_fix_and_push()` reports
+    `git rev-parse --short`, so a fix dispatch that lands no commit still
+    re-pins it and zeroes `head_first_seen_at`. The settle window needs
+    that clock re-seeded; the hold must NOT read the re-seed as a new head
+    -- doing so charges the same SHA a second full `REQUIRED_HOLD_SECONDS`
+    and prints a second start/end pair for one hold."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 120)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    full_sha = "abc1234def5678901234567890123456789012ab"
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    # The hold is paid while compliance is still failing, so the release
+    # runs straight into an actionable cycle whose dispatch changes
+    # nothing -- the shape that produces the no-op push.
+    held = _snap_req(head_sha=full_sha, compliance="fail")
+    snapshots = iter([held, held, _snap_req(head_sha=full_sha)])
+    increments = iter([0.0, 200.0, 10.0])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += next(increments, 70.0)
+        return next(snapshots, _snap_req(head_sha=full_sha))
+
+    def _fake_shell(cmd, workdir, **kw):
+        # Same short sha before and after the push: the dispatch landed no
+        # commit and origin's head is where it was.
+        return (0, full_sha[:7], "") if cmd[:2] == ["git", "rev-parse"] else (0, "", "")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _fake_shell)
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=600, poll_interval_seconds=30,
+        initial_head_sha=full_sha, run_role_fn=_fn,
+    )
+    assert result.passed
+    # It does not REPORT again ...
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- 120s bound spent, merge attempt proceeding",
+    ]
+    # ... and it does not WAIT again: the two polls after the push are the
+    # settle window's own, not a second 120s bound on the same SHA.
+    assert result.watcher_calls == 4
+
+
+def test_run_gh_review_an_unparseable_poll_right_after_a_no_op_push_does_not_reopen_the_hold(
+    tmp_path, monkeypatch,
+):
+    """The push site zeroes `head_first_seen_at` (never
+    `last_observed_head_sha`) so the settle window can re-seed on a head
+    that did not move. That same re-seed condition (`not
+    head_first_seen_at`) also fires on the very next poll if it is
+    unparseable -- and if the assignment inside it is not ALSO guarded on
+    `head_sha is not None`, `last_observed_head_sha` becomes `None` even
+    though `head_changed` itself read `False`. The following real poll
+    then compares against `None` instead of the head it actually is,
+    reads as a change, and pays `REQUIRED_HOLD_SECONDS` a second time on
+    a head that never moved. A no-op push (a compliance dispatch that
+    lands no commit) is the ordinary way `head_first_seen_at` gets zeroed
+    without the head moving, so this is the realistic trigger order, not
+    a contrived one."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 120)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    full_sha = "abc1234def5678901234567890123456789012ab"
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    # Two `held` polls release the hold on its own bound and dispatch the
+    # no-op push (compliance fail, no code change landed). `unparseable`
+    # is the very next poll -- right where the push zeroed
+    # `head_first_seen_at` under an UNCHANGED head. `resolved` (the
+    # fallback, repeated) is the same real head with compliance now
+    # passing, so the run reaches `terminal` once it is reached.
+    held = _snap_req(head_sha=full_sha, compliance="fail")
+    unparseable = _snap_req(head_sha=None)
+    resolved = _snap_req(head_sha=full_sha)
+    snapshots = iter([held, held, unparseable, resolved])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += 200.0
+        return next(snapshots, resolved)
+
+    def _fake_shell(cmd, workdir, **kw):
+        # Same short sha before and after the push: the dispatch landed no
+        # commit and origin's head is where it was.
+        return (0, full_sha[:7], "") if cmd[:2] == ["git", "rev-parse"] else (0, "", "")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _fake_shell)
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=1200, poll_interval_seconds=30,
+        initial_head_sha=full_sha, run_role_fn=_fn,
+    )
+    assert result.passed
+
+    # Exactly one start/end pair -- the unparseable poll must not open a
+    # second hold on the head the push never actually moved.
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- 120s bound spent, merge attempt proceeding",
+    ]
+
+
+def test_run_gh_review_required_hold_ends_on_record_appearance(tmp_path, monkeypatch):
+    """A real, unfinished record for the awaited context is not a release --
+    the snapshot keeps its own state (`pending`, from the genuine record)
+    rather than being rewritten to `passing`, and the hold's end line names
+    record appearance."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    held = _snap_req(head_sha="abc1234def5678")
+    real_pending = _snap_req(ci_state="pending", head_sha="abc1234def5678",
+                              contexts=[{"name": "changes", "required": True, "ok": False, "producer": None}])
+    satisfied = _snap_req(
+        head_sha="abc1234def5678",
+        contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}],
+    )
+    result = _run(tmp_path, monkeypatch, [held, real_pending, satisfied])
+    assert result.passed
+    assert result.watcher_calls == 3
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- record appearance for changes",
+    ]
+    # The progress signature must have told the two `pending` polls (the
+    # synthetic hold, then the real unfinished record) apart -- otherwise
+    # `last_progress` never resets and a check that appears late is timed
+    # against a stall interval that started before it existed.
+    state_changed = [m for m in reports if "state changed" in m]
+    assert len(state_changed) == 3
+
+
+def test_run_gh_review_required_hold_ends_on_unrelated_ci_failure_not_record_appearance(tmp_path, monkeypatch):
+    """A synthetic hold can also stop appearing because the underlying
+    rollup itself turns `failing` (an unrelated check going red) --
+    `apply_required()` only ever rewrites an otherwise-`passing` rollup, so
+    a `failing` one leaves `ci["required_hold"]` unset the same way a
+    genuine record appearing does. The end line must not claim record
+    appearance for a required name that never got one."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    held = _snap_req()
+    unrelated_failure = _snap_req(ci_state="failing")
+    satisfied = _snap_req(contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}])
+    result = _run(tmp_path, monkeypatch, [held, unrelated_failure, satisfied])
+    assert result.passed
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines[0] == "gh-review: required check hold -- waiting on changes"
+    assert hold_lines[1] != "gh-review: required check hold ended -- record appearance for changes"
+    assert "ci=failing" in hold_lines[1]
+    assert "no record for changes" in hold_lines[1]
+
+
+def test_run_gh_review_required_hold_does_not_claim_appearance_for_a_pre_existing_producer(
+    tmp_path, monkeypatch,
+):
+    """At multiplicity 2, a hold can open with ONE successful required=True
+    producer already on the snapshot -- not enough on its own, but present
+    from the very first poll. `present_names`'s old bare-presence test
+    would see that same, unchanged producer on a later poll and claim
+    record appearance the moment an UNRELATED check made CI `pending` --
+    `apply_required()` no longer runs its own satisfaction test once the
+    rollup stops being otherwise-passing, so nothing re-confirms the
+    producer count actually reached 2. The end line must report the
+    snapshot's own state instead, since no NEW producer identity arrived."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 2})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    pre_existing = {"name": "changes", "required": True, "ok": True, "producer": "prodA"}
+    held = _snap_req(contexts=[pre_existing])
+    unrelated_pending = _snap_req(ci_state="pending", contexts=[pre_existing])
+    satisfied = _snap_req(contexts=[
+        pre_existing,
+        {"name": "changes", "required": True, "ok": True, "producer": "prodB"},
+    ])
+    result = _run(tmp_path, monkeypatch, [held, unrelated_pending, satisfied])
+    assert result.passed
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines[0] == "gh-review: required check hold -- waiting on changes"
+    assert hold_lines[1] != "gh-review: required check hold ended -- record appearance for changes"
+    assert "ci=pending" in hold_lines[1]
+    assert "no record for changes" in hold_lines[1]
+
+
+def test_run_gh_review_required_hold_ends_on_equal_cardinality_replacement(tmp_path, monkeypatch):
+    """At multiplicity 2, a hold can open on a producer set of size two --
+    one concrete producer plus one unidentified (`None`) entry -- since
+    `required_evidence_count()` only credits the concrete identity and
+    counts that as one. When the next snapshot replaces the `None` entry
+    with a second CONCRETE producer, the raw producer set is still size
+    two on both sides, so a cardinality comparison alone cannot tell the
+    two apart. The set difference must: `prodB` is a producer identity
+    beyond the baseline, so this is a genuine record appearance."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 2})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    held = _snap_req(contexts=[
+        {"name": "changes", "required": True, "ok": True, "producer": "prodA"},
+        {"name": "changes", "required": True, "ok": False, "producer": None},
+    ])
+    satisfied = _snap_req(contexts=[
+        {"name": "changes", "required": True, "ok": True, "producer": "prodA"},
+        {"name": "changes", "required": True, "ok": True, "producer": "prodB"},
+    ])
+    result = _run(tmp_path, monkeypatch, [held, satisfied])
+    assert result.passed
+    assert result.watcher_calls == 2
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- record appearance for changes",
+    ]
+
+
+def test_run_gh_review_required_hold_ignores_a_same_named_impostor_on_ci_pending(tmp_path, monkeypatch):
+    """A same-named context with `required=False` is the impostor §The
+    satisfaction test names -- it can sit on the snapshot completely
+    unchanged across polls while an UNRELATED check is what actually moves
+    the rollup off `passing`. The end line must not claim record
+    appearance for `changes` merely because a context NAMED `changes` is
+    present; only a context whose `required` reads `True` counts."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    impostor = {"name": "changes", "required": False, "ok": True, "producer": None}
+    held = _snap_req(contexts=[impostor])
+    unrelated_pending = _snap_req(ci_state="pending", contexts=[impostor])
+    satisfied = _snap_req(contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}])
+    result = _run(tmp_path, monkeypatch, [held, unrelated_pending, satisfied])
+    assert result.passed
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines[0] == "gh-review: required check hold -- waiting on changes"
+    assert hold_lines[1] != "gh-review: required check hold ended -- record appearance for changes"
+    assert "ci=pending" in hold_lines[1]
+    assert "no record for changes" in hold_lines[1]
+
+
+def test_run_gh_review_a_hold_superseded_by_a_new_head_reports_its_own_end_line(tmp_path, monkeypatch):
+    """A head arriving mid-hold ends the hold on the head it replaces, so
+    the new head buys its own bound instead of inheriting a start line and
+    a part-paid one. That clearing is also what would swallow the END line:
+    the `elif` that reports one cannot see a hold whose flag is already
+    down, leaving a start line the log never closes -- and the plan
+    reserves the no-end-line case for the stall-budget exit alone, where
+    the watch's own stall report says what happened. Here the watch runs
+    on to an ordinary verdict, so the head-change exit reports itself."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    held = _snap_req(head_sha="oldhead0aaaa")
+    # The new head carries a REAL, unfinished record for the awaited name,
+    # so `apply_required()` synthesises no second hold -- without an end
+    # line of its own this watch would report a start line and nothing
+    # else, the one shape the runbook cannot read.
+    real_pending = _snap_req(
+        ci_state="pending", head_sha="newhead0bbbb",
+        contexts=[{"name": "changes", "required": True, "ok": False, "producer": None}],
+    )
+    satisfied = _snap_req(
+        head_sha="newhead0bbbb",
+        contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}],
+    )
+    result = _run(tmp_path, monkeypatch, [held, real_pending, satisfied])
+    assert result.passed
+    assert result.watcher_calls == 3
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- head changed to newhead0bbbb",
+    ]
+
+
+def test_run_gh_review_blocks_when_an_external_push_replaces_a_confirmed_head(tmp_path, monkeypatch):
+    """Once the expected (pushed) head has been confirmed at least once
+    (`matching_polls > 0`), a further head change to a DIFFERENT head this
+    loop never pushed must not let `apply_required()` open a fresh hold on
+    the replacement -- that hold's own bound spending would announce a
+    merge attempt `_awaiting_verdict_for_push()` can never let proceed,
+    since nothing re-pins `last_pushed_sha` to an external push and every
+    verdict stays pinned against the head this run actually pushed. The
+    watch must stop and report the replacement instead, closing whatever
+    hold was open on the head it replaces."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    expected = "expectedhead1234567890"
+    confirmed = _snap_req(head_sha=expected)  # required record still missing -- opens a hold on the expected head
+    replaced = _snap_req(head_sha="externalpush000000001")  # a DIFFERENT head this loop never pushed
+    result = _run(tmp_path, monkeypatch, [confirmed, replaced], initial_head_sha=expected)
+
+    assert not result.passed
+    assert "blocked" in result.reason
+    assert expected in result.reason
+    assert "externalpush" in result.reason
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- head changed to externalpush",
+    ]
+
+
+def test_run_gh_review_a_replacement_before_the_pushed_head_is_confirmed_never_opens_a_hold(
+    tmp_path, monkeypatch,
+):
+    """`test_run_gh_review_blocks_when_an_external_push_replaces_a_confirmed_head`
+    covers a replacement AFTER the pushed head H was confirmed at least
+    once (`matching_polls > 0`). Before H is ever confirmed, a stale head
+    the loop never pushed can itself be replaced by a second, still
+    non-matching head -- `matching_polls` stays 0 throughout, so that
+    early-return guard never fires. Opening a required-check hold on
+    either non-matching head anyway would spend `REQUIRED_HOLD_SECONDS`,
+    report a merge attempt `_awaiting_verdict_for_push()` can never accept
+    for a head that is not H, and repeat the same synthetic pending/passing
+    rewrite every poll after -- never settling into a stable signature, so
+    only the SHA pin resolved before the hold machinery runs (not the
+    stall budget, which needs a stable signature to even measure against)
+    stops this from spinning. Neither head may report a hold start line,
+    and the watch must still end through the ordinary stall branch."""
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    from reasona import console
+
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    clock = {"t": 0.0}
+    calls = {"n": 0}
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += 40.0
+        calls["n"] += 1
+        head = "oldstalehead1" if calls["n"] == 1 else "externalnhead1"
+        return _snap_req(head_sha=head)
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=100, poll_interval_seconds=0, run_role_fn=_fn,
+        initial_head_sha="expectedhhead1",
+    )
+    assert not result.passed
+    assert "timeout" in result.reason
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == []
+
+
+def test_run_gh_review_an_unparseable_head_mid_hold_does_not_double_pay_the_bound(tmp_path, monkeypatch):
+    """`parse_ci()` yields `head_sha=None` for a snapshot whose response
+    carries no commit node -- not evidence the head moved, only that this
+    one poll could not name it. A `None` poll mid-hold must not read as a
+    head change: doing so would clear `required_hold_spent`, re-seed the
+    clock, and open a SECOND hold on the very same real head the next poll
+    returns, in violation of `required_hold_spent`'s own one-bound-per-
+    observed-head invariant. Exactly one start line and one end line for
+    one real head, however many unparseable polls interrupt it."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 300)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    # Deliberately not 0.0 -- see the sibling clocked tests above for why a
+    # fake clock starting at zero reads its own first seed as unseeded.
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    held = _snap_req(head_sha="abc1234def5678")
+    unparseable = _snap_req(head_sha=None)
+    snapshots = iter([held, unparseable, held])
+    increments = iter([0.0, 150.0, 150.0])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += next(increments)
+        return next(snapshots)
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=30, run_role_fn=_fn,
+    )
+    assert result.passed
+    assert result.watcher_calls == 3
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == [
+        "gh-review: required check hold -- waiting on changes",
+        "gh-review: required check hold ended -- 300s bound spent, merge attempt proceeding",
+    ]
+
+
+def test_run_gh_review_stall_budget_cuts_a_required_hold_short(tmp_path, monkeypatch):
+    """The watch's own stall budget, not the hold's bound, ends this run --
+    the ordinary stall branch fires, with the hold's start line reported
+    and no end line of its own (the watch's own stall report already says
+    what happened)."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    clock = {"t": 0.0}
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += 40.0
+        return _snap_req(head_sha="abc1234def5678")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=100, poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert not result.passed
+    assert "timeout" in result.reason
+
+    hold_lines = [m for m in reports if "required check hold" in m]
+    assert hold_lines == ["gh-review: required check hold -- waiting on changes"]
+
+
+def test_run_gh_review_required_hold_bound_is_reseeded_on_the_pushed_head(tmp_path, monkeypatch):
+    """`REQUIRED_HOLD_SECONDS`, like the settle window, is measured from
+    the first poll that observed the CURRENT head, re-seeded whenever the
+    observed head changes -- not only where a push landed. An OLDER head
+    observed first must not donate its own elapsed real time to the
+    pushed head's clock: without the re-seed, the pushed head's own hold
+    would read as already-spent the instant it first appears.
+
+    Both clocks are pinned here, not just the hold's: `initial_head_sha`
+    seeds `last_pushed_sha` and `poll_interval_seconds` is the real
+    cadence, so `_awaiting_verdict_for_push()`'s case 2 runs on the last
+    poll off the SAME re-seeded timestamp -- the settle window is measured
+    from the pushed head's own first sighting too, which is what makes the
+    one timestamp legitimate for both."""
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    # Deliberately not 0.0: `head_first_seen_at` uses falsiness to mean
+    # "no head observed yet", so a fake clock starting at zero would read
+    # its own first seed as unseeded.
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    snapshots = iter([
+        _snap_req(head_sha="oldhead0000"),
+        _snap_req(head_sha="pushedhead12"),
+        _snap_req(head_sha="pushedhead12"),
+        _snap_req(
+            head_sha="pushedhead12",
+            contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}],
+        ),
+    ])
+    increments = iter([0.0, 250.0, 290.0, 5.0])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += next(increments)
+        return next(snapshots)
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=30, initial_head_sha="pushedhead12", run_role_fn=_fn,
+    )
+    assert result.passed
+    # 4, not 3 -- a required-hold clock that failed to re-seed on the
+    # pushed head's own first sighting would read the OLDER head's
+    # elapsed time as its own (540s against a 300s bound) and release one
+    # poll early.
+    assert result.watcher_calls == 4
+
+
+def test_run_gh_review_a_push_that_moved_no_head_restarts_the_settle_clock(tmp_path, monkeypatch):
+    """A push site zeroes `head_first_seen_at` without touching the head
+    it last OBSERVED, so a push that landed no new commit -- or one GitHub
+    has not published yet -- leaves the observed head exactly where it
+    was. Re-seeding on a head CHANGE alone would then never restart the
+    clock, and the read is unguarded: `settle_elapsed` would be measured
+    from 0.0 -- the monotonic clock's own origin -- and read as already
+    spent on every poll, so `_awaiting_verdict_for_push()`'s case 2 would
+    accept an ambiguous `passing` the instant it appears rather than hold
+    it, the vacuous green the settle window exists to close.
+
+    Every real caller passes `initial_head_sha` as GitHub's full 40-char
+    oid (`final_phase.remote_head()`, `_head_sha()`) while
+    `_dispatch_fix_and_push()` reports `git rev-parse --short`, so a
+    no-op push re-pins `last_pushed_sha` and takes that reset on a head
+    that never moved -- this is the ordinary shape, not a corner.
+
+    The cadence must be REAL here (`poll_interval_seconds=30`): at 0 the
+    settle window falls back to counting polls and never reads the clock
+    this covers."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {})
+    monkeypatch.setattr(console, "report", lambda stage, msg: None)
+    full_sha = "abc1234def5678901234567890123456789012ab"
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    snapshots = iter([_snap(ci="failing", head_sha=full_sha)])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += 30.0
+        return next(snapshots, _snap(head_sha=full_sha))
+
+    def _fake_shell(cmd, workdir, **kw):
+        # Every `rev-parse` answers the SAME short sha: the dispatch landed
+        # no commit, so origin's head is where it was before the push.
+        return (0, full_sha[:7], "") if cmd[:2] == ["git", "rev-parse"] else (0, "", "")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _fake_shell)
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        max_wait_seconds=600, poll_interval_seconds=30,
+        initial_head_sha=full_sha, run_role_fn=_fn,
+    )
+    assert result.passed
+    assert "timeout" not in result.reason
+    # One actionable poll, then the settle window measured from the poll
+    # that re-seeded the clock: 0s, 30s, and 60s -- exhausted, accepted.
+    assert result.watcher_calls == 4
+
+
 def test_run_gh_review_passes_the_resolved_timeout_and_stripped_branch(tmp_path, monkeypatch):
     """`base`'s remote-tracking prefix comes off before the call, and the
     timeout is this scope's resolved `gh_timeout_s` -- not
@@ -963,11 +1655,71 @@ def test_backlog_cycle_floor_still_clears_after_an_ordinary_actionable_cycle():
     assert remaining_after_one_cycle > gh_review._backlog_cycle_floor(0.0)
 
 
+def test_run_gh_review_backlog_floor_ignores_a_wait_paid_by_no_push_of_this_run(tmp_path, monkeypatch):
+    """`_backlog_cycle_floor()`'s `settle_elapsed_seconds` must stay pinned
+    to what THIS run's own last push paid, never to how long the loop sat
+    waiting on a head this run never pushed (a required-check hold, or any
+    other genuinely long CI-pending wait, on the initial head). This PR
+    widened `head_first_seen_at` to seed on any observed head change, not
+    only a pushed one -- without a decoupled clock feeding the floor, a
+    long wait here would silently inflate it and skip the optional
+    backlog-only cleanup on a run that never got the chance to measure a
+    real push at all."""
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    monkeypatch.setattr(gh_review, "REQUIRED_HOLD_SECONDS", 300)
+
+    floors: list[float] = []
+    real_floor = gh_review._backlog_cycle_floor
+
+    def _spy(settle_elapsed_seconds, dispatch_and_push_seconds=0.0):
+        floors.append(settle_elapsed_seconds)
+        return real_floor(settle_elapsed_seconds, dispatch_and_push_seconds)
+
+    monkeypatch.setattr(gh_review, "_backlog_cycle_floor", _spy)
+
+    # Deliberately not 0.0: `head_first_seen_at` uses falsiness to mean "no
+    # head observed yet" (see `test_run_gh_review_required_hold_bound_is_
+    # reseeded_on_the_pushed_head`), so a fake clock starting at zero would
+    # read its own first seed as unseeded and never accumulate real time.
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(gh_review.time, "monotonic", lambda: clock["t"])
+    monkeypatch.setattr(gh_review.time, "sleep", lambda _s: None)
+
+    held = _snap_req(head_sha="abc1234def5678")
+    satisfied = _snap_req(
+        head_sha="abc1234def5678",
+        contexts=[{"name": "changes", "required": True, "ok": True, "producer": None}],
+    )
+    # ~300s of real wall-clock accrues across these polls -- with no push
+    # ever landing in this run, the OLD `head_first_seen_at` (only seeded
+    # on a head matching a push THIS run made) would have stayed 0.0
+    # throughout.
+    snapshots = iter([held, held, held, satisfied])
+    increments = iter([0.0, 100.0, 100.0, 100.0])
+
+    def _fake_snapshot(owner, name, pr, work_dir, gh_timeout=None):
+        clock["t"] += next(increments)
+        return next(snapshots)
+
+    monkeypatch.setattr(watch, "take_snapshot", _fake_snapshot)
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+
+    result = gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn,
+    )
+    assert result.passed
+    assert floors  # the floor WAS computed on the terminal poll
+    assert floors[-1] == 0.0
+
+
 def test_awaiting_verdict_never_holds_an_unambiguous_failing_or_pending_verdict():
-    """`failing`/`pending` cannot come from the no-workflow-yet shape --
-    no rollup ever produces either -- so they are unambiguous evidence CI
-    already ran for this head and are never held, even on the very first
-    matching poll."""
+    """`failing`/`pending`, whatever produced them, are unambiguous
+    evidence CI already ran for this head and are never held here, even on
+    the very first matching poll. `apply_required()`'s synthetic `pending`
+    for a required check with no record is held by its own bound, not by
+    this window."""
     on_head_failing = _snap(head_sha="abc1234def5678", ci="failing")
     on_head_pending = _snap(head_sha="abc1234def5678", ci="pending")
     assert _awaiting(on_head_failing, "abc1234", matching_polls=0) is False

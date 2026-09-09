@@ -5,7 +5,12 @@ current head SHA, dispatch dev against whatever is actionable, push once,
 re-poll -- bounded by both a wall-clock budget and a cycle-count budget.
 
 **Not every target repo has all three signals wired up.** CI's own
-`gh_review_watch.parse_ci()` already treats "no CI configured" as passing;
+`gh_review_watch.parse_ci()` already treats "no CI configured" as passing,
+conditional now on nothing being required there either --
+`gh_review_watch.apply_required()` (`[key: required-wait]`) holds that
+`passing` as a synthetic `pending` when a required check named nothing to
+answer for it, and this loop's stall budget still bounds the wait either
+way.
 `watch.active_gates()` (a reasona-only extension, asked of GitHub once
 per call) does the same for compliance/bugbot -- a gate whose workflow
 GitHub will not run cannot post an artefact and is not waited on, so a repo
@@ -146,7 +151,10 @@ snapshot on the right head is still held for up to
 on top, so a count derived from the cadence releases the ambiguous verdict
 a whole interval early), giving
 GitHub a bounded window to either resolve it into something unambiguous
-(`failing`/`pending` IS real; no rollup ever produces those) or simply
+(`failing`/`pending` IS real for the rollup's own signals; a required
+check with no record yet is the one exception, held by
+`gh_review_watch.apply_required()`'s own bound rather than this one --
+see `_awaiting_verdict_for_push()`'s case 2 comment) or simply
 exhaust the grace period, at which point it is accepted at face value --
 exactly as a `passing` snapshot with real checks already visible always
 has been. This is deliberately a small, EXPLICIT cap distinct from
@@ -204,6 +212,24 @@ DEFAULT_MAX_WAIT_SECONDS = config_file.RUN_PLAN_DEFAULTS["gh_review_max_wait_s"]
 # for it.
 POST_PUSH_SETTLE_SECONDS = 60
 
+# [key: required-wait], decided (ii): a plain module constant, not a
+# resolved config key. Bounds how long `gh_review_watch.apply_required()`'s
+# synthetic `pending` -- an otherwise-passing rollup held for a required
+# check with no record at all -- may hold this watch before its own
+# release rewrites the state back to `passing` and lets `classify()` and
+# the merge attempt proceed. Measured from the same clock as
+# `POST_PUSH_SETTLE_SECONDS` (`head_first_seen_at`, re-seeded below on
+# every OBSERVED head change, not only where a push landed) -- the
+# required-check evidence this bound waits for cannot exist before the
+# current head itself does, so the two share one starting line even
+# though they answer different questions and this one runs far longer.
+# See docs/plans/06-required-checks.md's `[key: required-wait]` for why
+# 300s and why no `config_file.py` key: the cost falls on a repository
+# whose required check was never going to run for this PR anyway (a
+# path-filtered workflow, a disabled integration) -- refused at the merge
+# either way -- and a config axis would be a deliverable of its own.
+REQUIRED_HOLD_SECONDS = 300
+
 # Degenerate fallback for a caller that does not sleep between polls at all
 # (`poll_interval_seconds <= 0` -- tests, which poll a fake watcher back to
 # back). There is no cadence there and no real time to wait on without
@@ -217,9 +243,12 @@ def _settle_window_exhausted(
 ) -> bool:
     """True once the post-push settle window has really elapsed.
 
-    The bound is WALL-CLOCK: `POST_PUSH_SETTLE_SECONDS` measured from the
-    first poll that observed the pushed head -- the earliest moment GitHub
-    is known to have published it. A poll COUNT cannot express that bound.
+    The bound is WALL-CLOCK: `POST_PUSH_SETTLE_SECONDS` measured against
+    `settle_elapsed_seconds` -- real `time.monotonic()` seconds since the
+    caller's first poll that observed the CURRENT head, which for this
+    function's own caller (`_awaiting_verdict_for_push()`'s case 2) is the
+    pushed head's own first sighting, the earliest moment GitHub is known
+    to have published it. A poll COUNT cannot express that bound.
     `n` consecutive polls span only `n - 1` sleeps, so a count sized as
     `POST_PUSH_SETTLE_SECONDS / poll_interval_seconds` releases the
     ambiguous `passing` verdict a full interval early -- at the module's
@@ -271,9 +300,16 @@ def _backlog_cycle_floor(
     and `settle_elapsed_seconds`, how long THIS run's own dispatch-and-push
     and settle window actually took -- see `dispatch_and_push_elapsed` in
     `run_gh_review()`, timed around every `_dispatch_fix_and_push()` call,
-    both call sites. Guessing either again when a real, possibly worse
-    number for the SAME repo, SAME PR, SAME fixing model is sitting right
-    there reopens the exact underestimate the guess exists to approximate,
+    both call sites, and `pushed_head_settle_elapsed` for the settle half.
+    That second name is load-bearing, not decoration: the same loop also
+    carries `settle_elapsed`, measured from the first sighting of whatever
+    head is observed now whether or not this run pushed it, so it can hold
+    a required-check hold's entire wait. Passing THAT one here prices the
+    floor off wall-clock no push of this run ever paid, and skips the
+    optional cleanup cycle on a watch that merely waited a long time.
+    Guessing either again when a real, possibly worse number for the SAME
+    repo, SAME PR, SAME fixing model is sitting right there reopens the
+    exact underestimate the guess exists to approximate,
     just moved from the constant side to the floor side: a repo (or a fix
     that touches a lot of files) that genuinely runs long already proved
     it will not be faster next round, and entering on a floor that assumes
@@ -286,20 +322,23 @@ def _backlog_cycle_floor(
     will be fast too.
 
     Not two rounds. Reserving a second one for the repair the cleanup push
-    might force reads as prudent and is in fact self-defeating: the
-    ordinary path into this branch is an actionable cycle first, which
-    itself costs a full round, so a `terminal` poll on the default
-    `max_wait_seconds` (900) arrives with roughly 600s left. A two-round
-    floor sits exactly at that figure and skips the branch essentially
-    every time -- the plan's fifth item ("a `terminal` poll with backlog
-    and budget remaining dispatches one more cycle") would be unreachable
-    in the only path that reaches it at all, and a guard that deletes the
-    behaviour it guards is worse than the contingency it was hedging. That
-    contingency is reserved where it costs nothing to reserve:
-    `cycle + 1 < max_cycles` at the entry check keeps one CYCLE for the
-    repair.
+    might force reads as prudent and is in fact redundant: that repair is
+    already reserved -- as a CYCLE, not as wall-clock -- by `cycle + 1 <
+    max_cycles` at the entry check below, so a second round of wall-clock
+    stacked on top of this floor would double-reserve the same
+    contingency rather than cover a distinct one. It also scales the
+    wrong way: `max()` above already prices this floor off whatever THIS
+    run measured, which can run well above the baseline guess (a slow
+    settle window, a fix that touches many files) -- doubling that
+    measured floor compounds an overrun instead of merely surviving one,
+    narrowing exactly the slower-than-baseline repos this branch exists
+    to still reach. The ordinary path into this branch is an actionable
+    cycle first, which itself costs a full round, so a `terminal` poll on
+    the default `max_wait_seconds` (1200) arrives with roughly 900s left
+    -- comfortably enough for the single round reserved here, without a
+    second one stacked on top of it.
 
-    One round is also one third of the default budget, which is the most
+    One round is also one quarter of the default budget, which is the most
     an optional, non-gating cleanup should be able to demand of a caller.
     Below it the branch is genuinely unaffordable: a ~30s remainder (the
     `POLL_INTERVAL_SECONDS` floor this used to carry, covering only the
@@ -655,14 +694,22 @@ def _awaiting_verdict_for_push(
        its workflow run, and a `passing` verdict from that window is
        indistinguishable, from this snapshot alone, from a genuine SUCCESS
        (both carry empty failing/pending lists). `failing`/`pending` are
-       NOT held here -- no rollup ever produces either from the
-       no-workflow-yet shape, so they are unambiguous evidence CI already
-       ran for this head. Merely matching the SHA is what made this
+       NOT held here for that reason -- unambiguous evidence CI already
+       ran for this head, whatever produced them. One shape now DOES
+       produce `pending` from the no-workflow-yet rollup:
+       `gh_review_watch.apply_required()`'s synthetic hold for a required
+       check with no record, which this function does not need to know
+       about -- it is held by that function's own bound (`[key:
+       required-wait]`), not by this settle window, so it reaches
+       `classify()` as an ordinary `pending` the same as any other.
+       Merely matching the SHA is what made this
        reachable, so matching the SHA is not on its own enough to accept a
        `passing` snapshot.
 
     `settle_elapsed_seconds` -- real `time.monotonic()` seconds since the
-    caller's first poll that saw `last_pushed_sha` at HEAD -- is what keeps
+    caller's first poll that observed the CURRENT head, re-seeded on every
+    observed `head_sha` change, so for this function's own case 2 it is
+    still the pushed head's first sighting -- is what keeps
     case 2 BOUNDED (see `POST_PUSH_SETTLE_SECONDS`): once
     `_settle_window_exhausted()` says the window is spent, a
     still-ambiguous `passing` verdict is accepted anyway rather than held
@@ -862,9 +909,19 @@ def _progress_signature(snap: dict) -> tuple:
     with the same signature learned nothing new; a changed signature is a
     genuinely new head SHA landing, a check finishing, or a bot artefact
     appearing -- see `run_gh_review()`'s own docstring for why that
-    distinction, not raw elapsed time, drives `max_wait_seconds`."""
+    distinction, not raw elapsed time, drives `max_wait_seconds`.
+
+    `ci.get("required_hold")` and the identity of `ci["required_missing"]`
+    are in here too, beside `ci["state"]`/`head_sha` rather than instead of
+    them: a synthetic required-missing `pending`
+    (`gh_review_watch.apply_required()`) becoming a REAL check record that
+    is also `pending`, on an unchanged head, would otherwise fingerprint
+    identically across the two polls and never reset `last_progress` -- a
+    check that appears late would then be timed against a stall interval
+    that started before it existed."""
     return (
         snap["ci"]["state"], snap["ci"].get("head_sha"),
+        snap["ci"].get("required_hold"), tuple(snap["ci"].get("required_missing") or ()),
         snap["compliance"]["state"], snap["compliance"].get("comment_id"),
         snap["bugbot"]["state"], snap["bugbot"].get("review_id"),
     )
@@ -1046,14 +1103,84 @@ def run_gh_review(
     # sleeps and so accrues no real time) settles on this -- see
     # `_settle_window_exhausted()`.
     matching_polls = 0
-    # `time.monotonic()` at the FIRST of those polls -- the earliest moment
-    # GitHub is known to have published the push, and what
-    # `POST_PUSH_SETTLE_SECONDS` of real wall-clock is measured from. 0.0
-    # means "the pushed head has not been observed yet". Both this and
-    # `matching_polls` reset alongside `last_pushed_sha` every time a NEW
-    # push actually lands, so a later cycle's push does not inherit an
-    # earlier push's settle progress.
+    # `time.monotonic()` at the first poll that saw `head_sha` match
+    # `last_pushed_sha`, kept separate from `head_first_seen_at` below --
+    # the ONLY clock `_backlog_cycle_floor()` may read for its
+    # `settle_elapsed_seconds` argument. `head_first_seen_at` was widened
+    # by this PR to seed on ANY observed head change, so on a watch that
+    # spends a required-check hold or a long genuine CI-pending wait on a
+    # head THIS run never pushed, it no longer means "how long this run's
+    # own last push took to settle" -- exactly the quantity the backlog
+    # floor prices. Reset alongside `matching_polls` and `last_pushed_sha`
+    # at both push sites, same lifecycle as before this PR's widening.
+    pushed_head_settle_started_at = 0.0
+    # `time.monotonic()` at the first poll that observed the CURRENT head --
+    # widened past the settle window's own use (which only ever needed the
+    # PUSHED head): `REQUIRED_HOLD_SECONDS` below measures its bound from
+    # this same timestamp, and that bound can be paid on a head no push of
+    # this run produced. 0.0 means "no head observed yet". Re-seeded, below
+    # the snapshot fetch, on EITHER of two conditions -- the observed
+    # `head_sha` changed, or this is still 0.0 -- because seeding it once
+    # and never again would start both clocks on whatever head the first
+    # poll happened to see, including an OLDER head
+    # `_awaiting_verdict_for_push()` case 1 is holding for, which reads
+    # `settle_elapsed` as already spent the moment the real pushed head
+    # appears and releases case 2's ambiguous `passing` immediately -- the
+    # vacuous-green false pass `_settle_window_exhausted()` exists to
+    # close.
+    #
+    # The second condition is what keeps the push sites' own reset below
+    # working, and it is NOT redundant with the first: a push zeroes this
+    # (with `matching_polls`, for the settle window's own no-cadence
+    # fallback) without touching `last_observed_head_sha`, and a push that
+    # landed no new commit -- or one GitHub has not published yet -- leaves
+    # the OBSERVED head exactly where it was. On a head-change test alone
+    # the clock would then never restart, and the read below is UNGUARDED:
+    # `settle_elapsed` would be measured from 0.0 -- the monotonic clock's
+    # own origin, tens of thousands of seconds back -- so every poll would
+    # read the window as already spent, and case 2 would accept an
+    # ambiguous `passing` the instant it appears instead of holding it.
+    # That is the vacuous-green false pass `_settle_window_exhausted()`
+    # exists to close, arriving through the very reset meant to keep this
+    # clock honest.
     head_first_seen_at = 0.0
+    # `head_sha` last seen, so the re-seed above can tell "still this head"
+    # from "a new one just appeared" -- a sentinel, not `None` or `""`,
+    # because `None` is ambiguous between two different starting
+    # conditions: "no head has been observed yet" and "this poll could not
+    # read one" (`parse_ci()` yields `None` for an unparseable commit
+    # node). Neither is evidence of a head CHANGE, so the comparison needs
+    # a value that cannot equal either -- `last_observed_head_sha` is
+    # itself never assigned `None` below, precisely so this sentinel is
+    # the only thing an unparseable first poll ever compares equal to.
+    last_observed_head_sha = object()
+    # Whether a synthetic required-check hold (`gh_review_watch.
+    # apply_required()`'s `ci["required_hold"]`) is in force -- across
+    # polls, so the start/end report lines below fire exactly once per
+    # hold however many polls it spans, and the release step knows there
+    # is a hold to release. `required_hold_missing` is the most recent
+    # `ci["required_missing"]` seen while it was, for the end line's own
+    # wording once the hold clears.
+    required_hold_active = False
+    required_hold_missing: list[str] = []
+    # `watch.required_context_producers()` per still-missing name, captured
+    # the instant the hold OPENS (never re-captured on a later poll of the
+    # SAME hold) -- the baseline record appearance is measured against.
+    # required=True evidence that already sat on the snapshot before the
+    # hold began is not a NEW record; only a producer identity beyond this
+    # baseline is. Overwritten wholesale, never merged, on every fresh hold
+    # -- see the open site below.
+    required_hold_evidence: dict[str, frozenset] = {}
+    # Whether the hold's own bound has already been spent on the head
+    # currently observed. `apply_required()` is a pure transform, so it
+    # re-synthesises the SAME hold out of the SAME snapshot on every poll
+    # after the release; without this the release step would rewrite the
+    # state (which it must keep doing) and report a fresh start/end pair
+    # each time, and an operator reading the log could not tell how many
+    # holds a watch actually paid. Cleared on an observed HEAD CHANGE and
+    # nowhere else -- a new head is new evidence and buys its own bound,
+    # while the clock beside it re-seeds on more occasions than that.
+    required_hold_spent = False
     # True from the instant a poll classifies `terminal` -- but ONLY until
     # either a fresh classification comes back non-`terminal`, or a NEW
     # push actually lands (both mean the head this was certified for is no
@@ -1136,6 +1263,264 @@ def run_gh_review(
             continue
 
         snap = apply_skips(snap, skipped_checks)
+        snap = watch.apply_required(snap, required_checks)
+
+        head_sha = snap.get("head_sha")
+        # `head_sha is not None` guards this: `parse_ci()` yields `None`
+        # for a snapshot whose response carries no commit node, and that
+        # is not evidence the head moved -- only that this one poll could
+        # not name it. Without the guard, one such poll mid-hold reads as
+        # a head change, clears `required_hold_spent`, and opens a SECOND
+        # hold (with its own start/end pair and its own full bound) on the
+        # very same head the next poll returns -- exactly the double-pay
+        # `required_hold_spent` exists to prevent.
+        head_changed = head_sha is not None and head_sha != last_observed_head_sha
+        # An unexpected replacement: the expected head (`last_pushed_sha`)
+        # was already confirmed on a prior poll (`matching_polls > 0`,
+        # reset to 0 only when THIS loop's own push re-pins
+        # `last_pushed_sha`), and the head just observed is a DIFFERENT
+        # one this loop never pushed -- an external push landed on the PR
+        # branch. Blocked here, before `apply_required()`'s hold can open
+        # (or release) on the replacement head: `_awaiting_verdict_for_push()`
+        # pins every verdict against `last_pushed_sha`, which nothing here
+        # re-pins to an external push, so a required-check hold on this
+        # head would eventually spend its bound, log a merge attempt, and
+        # then loop on the SHA mismatch forever instead of actually
+        # reaching `classify()`. Returned as a clear outcome instead, so
+        # the caller revalidates the replacement head rather than reading
+        # a merge attempt that can never proceed.
+        if head_changed and matching_polls > 0 and head_sha is not None and not head_sha.startswith(last_pushed_sha):
+            # Close whatever hold was open on the head being replaced --
+            # the same "head changed" end line the ordinary mid-hold
+            # replacement reports below -- so this exit still closes every
+            # start line it opened, per `docs/ARCHITECTURE.md`'s "closed by
+            # its own end line" invariant, even though the run stops here.
+            if required_hold_active:
+                required_hold_active = False
+                console.report(
+                    pr_title,
+                    "gh-review: required check hold ended -- head changed"
+                    + f" to {head_sha[:12]}",
+                )
+            return GhReviewResult(
+                passed=False,
+                reason=(
+                    f"blocked: PR head replaced by an external push after "
+                    f"{last_pushed_sha} was observed -- revalidate {head_sha[:12]}"
+                ),
+                fix_commits=fix_commits, watcher_calls=watcher_calls,
+                elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                deferred_notes=deferred_notes,
+            )
+        if head_changed or not head_first_seen_at:
+            # Guarded the SAME way and separately from the clock below --
+            # this arm also fires on an unparseable poll whenever a push
+            # site (below) already zeroed `head_first_seen_at` under an
+            # UNCHANGED head, and an unguarded assignment here would still
+            # store `None`, even though `head_changed` itself came out
+            # `False`. The clock re-seed that arm exists for still has to
+            # run every time, unparseable poll or not -- only the identity
+            # this compares against must never become a value no real head
+            # can equal. With the guard, `last_observed_head_sha` is never
+            # overwritten with `None`, so a real head returning after one
+            # or more unparseable polls compares against whatever real
+            # head it actually replaces -- a genuine change reads as one,
+            # and the SAME head returning does not.
+            if head_sha is not None:
+                last_observed_head_sha = head_sha
+            head_first_seen_at = time.monotonic()
+        if head_changed:
+            # Only a genuinely NEW head buys a new bound. The re-seed above
+            # also fires on a clock a push site zeroed under an UNCHANGED
+            # head (a push that landed no commit, or one GitHub has not
+            # published), and clearing the latch there would let one head
+            # pay `REQUIRED_HOLD_SECONDS` twice -- a second start/end pair
+            # in the log and a second full wait in the watch, both on
+            # evidence nothing about the required check had changed.
+            required_hold_spent = False
+            # Cleared beside it, not left standing: a head that arrives
+            # while a hold on the OLD head is still active (an external
+            # push to the PR branch, since this loop cannot itself push
+            # during a hold) must not inherit that hold's start line. Left
+            # `True`, the very next `if ci.get("required_hold")` block
+            # below would see `required_hold_active` already set and skip
+            # printing a start line for the NEW head's own bound, while
+            # still charging it the full wait -- one start line and one end
+            # line spanning two separate holds.
+            #
+            # Reported here rather than silently dropped, because the
+            # `elif` below can no longer see this hold once the flag is
+            # down: a start line with no end line is the one shape
+            # `[key: external-validation]`'s runbook cannot read, and the
+            # plan reserves "no end line of its own" for the stall-budget
+            # exit alone, where the watch's own stall report says what
+            # happened. Here the watch runs on to an ordinary verdict, so
+            # nothing else would record that the hold ended
+            # (`docs/ARCHITECTURE.md` §3.109's head-change exit).
+            if required_hold_active:
+                required_hold_active = False
+                # `[:12]`, matching this project's other operator-facing
+                # SHA truncations (`final_phase.py`'s `final_audit skipped
+                # (already clean at {current_head[:12]})`, `cycle_gate.py`'s
+                # commit sha) -- one length across the log an operator
+                # reads, not a third one this line would otherwise add.
+                console.report(
+                    pr_title,
+                    "gh-review: required check hold ended -- head changed"
+                    + (f" to {head_sha[:12]}" if head_sha else ""),
+                )
+        if last_pushed_sha and head_sha and head_sha.startswith(last_pushed_sha):
+            matching_polls += 1
+            if not pushed_head_settle_started_at:
+                pushed_head_settle_started_at = time.monotonic()
+
+        # Unguarded on purpose, and NOT because the seed above cannot
+        # leave a falsy value: `time.monotonic()` reading exactly 0.0
+        # seeds one, which is what the fake clocks in
+        # `tests/test_gh_review.py` start at 1000.0 to avoid. It is safe
+        # because that same falsiness re-seeds the timestamp on the very
+        # next poll (`head_changed or not head_first_seen_at` runs on
+        # every one), so the subtraction is always against a timestamp
+        # taken for the head standing now -- 0.0 minus 0.0 on the poll
+        # that seeded it, never a stale origin. Real elapsed time since
+        # the CURRENT head was first observed, then, not only since a
+        # pushed one settled.
+        settle_elapsed = time.monotonic() - head_first_seen_at
+        pushed_head_settle_elapsed = (
+            time.monotonic() - pushed_head_settle_started_at if pushed_head_settle_started_at else 0.0
+        )
+
+        # A synthetic required-check hold (`ci["required_hold"]`, set only
+        # where `apply_required()` turned an otherwise-passing rollup into
+        # a synthetic `pending` -- never on a genuine `pending`/`failing`,
+        # which carries no such key) reports its own start/end lines here
+        # and, on `REQUIRED_HOLD_SECONDS` of the SAME clock the settle
+        # window above measures, releases itself back to `passing` before
+        # `classify()` ever sees this snapshot -- one of the exits
+        # `docs/ARCHITECTURE.md` §3.109 enumerates, and the only one that
+        # is a RELEASE (`docs/plans/06-required-checks.md` PR 4 named the
+        # hold's own three; the snapshot moving under the hold forces the
+        # other two). Read `ci["required_hold"]` alone, per `[key:
+        # required-wait]`: never `ci["required_missing"]` alone and never
+        # a bare `ci["state"] == "pending"`, both of which a genuine
+        # unfinished check also produces. The record-appearance exit
+        # needs no release step of its own -- once a record exists
+        # `apply_required()` sets no `required_hold` on this snapshot, and
+        # the `elif` below only reports that the hold ended, as it does
+        # for the rollup that stopped being otherwise-passing. The
+        # stall-budget exit is not handled here either: it is the loop's
+        # own stall branch above, unchanged by this PR, and the
+        # head-change exit reports from the re-seed block above.
+        #
+        # **The state rewrite runs on every poll; the two report lines run
+        # once per head.** A released hold does not stop `apply_required()`
+        # synthesising the same `pending` from the same snapshot on the
+        # next poll -- it is a pure transform with no memory -- so the
+        # rewrite has to be re-applied for as long as the rollup stays
+        # otherwise-passing and the record stays absent, or the very next
+        # poll would put the watch back behind a hold its bound already
+        # paid for. What must NOT repeat is the reporting:
+        # `required_hold_spent` latches the bound for the current head, so
+        # a watch whose other gate is still pending after the release
+        # emits one start line and one end line rather than a pair per
+        # poll.
+        #
+        # That latch, not `settle_elapsed`, is what keeps the release
+        # applied. The clock underneath it is the settle window's as well,
+        # and a push landing between two polls re-seeds it -- reading the
+        # bound off the clock alone would put a head that already paid it
+        # back behind the full wait the moment any push zeroed the
+        # timestamp, on a head whose required check is exactly as absent as
+        # it was a poll ago.
+        #
+        # `head_pin_unresolved`, checked before any of the above is
+        # allowed to open or release a hold: `matching_polls == 0` means
+        # the pushed head H has never once been confirmed, so a
+        # non-matching `head_sha` here is not yet distinguishable from
+        # ordinary propagation lag (`_awaiting_verdict_for_push()` case 1)
+        # -- the `matching_polls > 0` guard above only catches a
+        # replacement AFTER H was confirmed. Opening a hold on such a
+        # snapshot anyway would spend `REQUIRED_HOLD_SECONDS` and report a
+        # merge attempt `_awaiting_verdict_for_push()` can never accept for
+        # a head that is not H, then repeat on the next non-matching head
+        # -- the SHA pin has to be resolved before the hold machinery ever
+        # runs, not after. Skipped here, the snapshot's `required_hold`
+        # state is left exactly as `apply_required()` produced it and the
+        # stale-head path below (`_awaiting_verdict_for_push()`) holds the
+        # loop instead, bounded by the ordinary stall budget like any other
+        # unresolved poll.
+        head_pin_unresolved = (
+            bool(last_pushed_sha)
+            and head_sha is not None
+            and not head_sha.startswith(last_pushed_sha)
+            and matching_polls == 0
+        )
+        ci = snap["ci"]
+        if head_pin_unresolved:
+            pass
+        elif ci.get("required_hold"):
+            required_hold_missing = list(ci.get("required_missing") or [])
+            if not required_hold_active and not required_hold_spent:
+                required_hold_active = True
+                required_hold_evidence = {
+                    name: watch.required_context_producers(ci.get("contexts") or [], name)
+                    for name in required_hold_missing
+                }
+                console.report(
+                    pr_title,
+                    "gh-review: required check hold -- waiting on " + ", ".join(required_hold_missing),
+                )
+            if required_hold_spent or settle_elapsed >= REQUIRED_HOLD_SECONDS:
+                released = dict(ci)
+                released["state"] = "passing"
+                released.pop("required_hold", None)
+                released.pop("required_missing", None)
+                snap = {**snap, "ci": released}
+                if not required_hold_spent:
+                    required_hold_spent = True
+                    required_hold_active = False
+                    console.report(
+                        pr_title,
+                        f"gh-review: required check hold ended -- {REQUIRED_HOLD_SECONDS}s bound "
+                        "spent, merge attempt proceeding",
+                    )
+        elif required_hold_active:
+            required_hold_active = False
+            # `ci.get("required_hold")` can go absent for more than the
+            # record actually appearing: `apply_required()` also backs off
+            # the instant the underlying rollup stops being
+            # otherwise-passing (an unrelated check turning `failing`) or
+            # `contexts_truncated` flips true mid-hold. Read the snapshot
+            # itself rather than assuming the happy exit -- and against the
+            # baseline captured when the hold opened, not against bare
+            # presence: a same-named context with `required` false is the
+            # impostor §The satisfaction test names, and a required=True
+            # producer that was ALREADY there when the hold began is not a
+            # new record either -- both can sit on the snapshot unchanged
+            # while an UNRELATED check is what actually moved the rollup
+            # off `passing`. Only a producer identity beyond that baseline
+            # is a record that just appeared.
+            still_missing = [
+                n for n in required_hold_missing
+                if not (
+                    watch.required_context_producers(ci.get("contexts") or [], n)
+                    - required_hold_evidence.get(n, frozenset())
+                )
+            ]
+            if required_hold_missing and not still_missing:
+                console.report(
+                    pr_title,
+                    "gh-review: required check hold ended -- record appearance for "
+                    + ", ".join(required_hold_missing),
+                )
+            else:
+                end_reason = f"ci={ci.get('state')}"
+                if ci.get("contexts_truncated"):
+                    end_reason += " (contexts truncated)"
+                if still_missing:
+                    end_reason += ", no record for " + ", ".join(still_missing)
+                console.report(pr_title, f"gh-review: required check hold ended -- {end_reason}")
+
         signature = _progress_signature(snap)
         if signature != last_signature:
             last_progress = time.monotonic()
@@ -1148,17 +1533,6 @@ def run_gh_review(
 
         status = watch.classify(snap, configured=configured)
         elapsed = time.monotonic() - start
-
-        head_sha = snap.get("head_sha")
-        if last_pushed_sha and head_sha and head_sha.startswith(last_pushed_sha):
-            matching_polls += 1
-            if not head_first_seen_at:
-                head_first_seen_at = time.monotonic()
-
-        # Guarded so a run that never observes its pushed head reads the
-        # clock exactly as often as it did before the settle window
-        # existed.
-        settle_elapsed = time.monotonic() - head_first_seen_at if head_first_seen_at else 0.0
 
         # A snapshot that is not yet a verdict ON our last fix push -- an
         # older head, or the right head with an ambiguous `passing` CI
@@ -1241,7 +1615,8 @@ def run_gh_review(
             # penalizing, for a purely optional cleanup cycle.
             remaining = wait_budget - stalled
             floor = max(
-                _backlog_cycle_floor(settle_elapsed, dispatch_and_push_elapsed), poll_interval_seconds
+                _backlog_cycle_floor(pushed_head_settle_elapsed, dispatch_and_push_elapsed),
+                poll_interval_seconds,
             )
             if deferred_notes and cycle + 1 < max_cycles and remaining > floor:
                 cycle += 1
@@ -1306,6 +1681,7 @@ def run_gh_review(
                     last_pushed_sha = post_sha
                     matching_polls = 0
                     head_first_seen_at = 0.0
+                    pushed_head_settle_started_at = 0.0
                     last_progress = time.monotonic()  # a push just landed -- do not charge it as a stall
                     # This push supersedes the head `reached_terminal` was
                     # certified for -- the certification does not carry
@@ -1485,6 +1861,7 @@ def run_gh_review(
             last_pushed_sha = post_sha
             matching_polls = 0
             head_first_seen_at = 0.0
+            pushed_head_settle_started_at = 0.0
             last_progress = time.monotonic()  # a push just landed -- do not charge it as a stall
             # Same invalidation as the backlog-only push site above --
             # `reached_terminal` is already False here in every reachable

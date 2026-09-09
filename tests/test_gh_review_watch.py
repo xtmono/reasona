@@ -532,7 +532,8 @@ def _contexts_page(nodes, has_next, cursor="cx"):
     }}}}), ""
 
 
-def _open_pr_payload(*, first_page_contexts, first_page_has_next=True, first_page_cursor="cx", head_sha="abc123"):
+def _open_pr_payload(*, first_page_contexts, first_page_has_next=True, first_page_cursor="cx", head_sha="abc123",
+                     rollup_state="FAILURE"):
     return {"data": {"repository": {"pullRequest": {
         "state": "OPEN",
         "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
@@ -540,7 +541,7 @@ def _open_pr_payload(*, first_page_contexts, first_page_has_next=True, first_pag
         "commits": {"nodes": [{"commit": {
             "oid": head_sha,
             "statusCheckRollup": {
-                "state": "FAILURE",
+                "state": rollup_state,
                 "contexts": {
                     "nodes": first_page_contexts,
                     "pageInfo": {"hasNextPage": first_page_has_next, "endCursor": first_page_cursor},
@@ -995,3 +996,189 @@ def test_required_checks_classic_not_protected_message_under_wrong_status_is_unr
     classic = (1, "", "gh: Branch not protected (HTTP 500)")
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
+
+
+# --- apply_required: the synthetic hold for a required check with no record ------
+
+def _entry(name, *, required=True, ok=True, producer=None, no_required_key=False):
+    entry = {"name": name, "ok": ok, "producer": producer}
+    if not no_required_key:
+        entry["required"] = required
+    return entry
+
+
+def _held_ci(state="passing", contexts=None, truncated=False):
+    return {"ci": {"state": state, "contexts": contexts if contexts is not None else [], "contexts_truncated": truncated}}
+
+
+def test_apply_required_holds_an_empty_rollup_for_a_required_context():
+    out = watch.apply_required(_held_ci(), {"changes": 1})
+    assert out["ci"]["state"] == "pending"
+    assert out["ci"]["required_missing"] == ["changes"]
+    assert out["ci"]["required_hold"] is True
+
+
+def test_apply_required_records_the_mapping_verbatim_including_none_and_empty():
+    snap = _held_ci()
+    assert watch.apply_required(snap, {"changes": 1})["ci"]["required"] == {"changes": 1}
+    assert watch.apply_required(snap, {})["ci"]["required"] == {}
+    assert watch.apply_required(snap, None)["ci"]["required"] is None
+
+
+def test_apply_required_no_required_names_leaves_passing_untouched():
+    snap = _held_ci()
+    assert watch.apply_required(snap, {})["ci"]["state"] == "passing"
+    assert watch.apply_required(snap, None)["ci"]["state"] == "passing"
+
+
+def test_apply_required_holds_when_only_unrelated_contexts_are_present():
+    snap = _held_ci(contexts=[_entry("other", required=False)])
+    assert watch.apply_required(snap, {"changes": 1})["ci"]["state"] == "pending"
+
+
+def test_apply_required_does_not_hold_on_a_truncated_walk():
+    """Absence from a walk that could not be exhausted is not evidence of
+    absence -- PR 3's page-cap residue, not every full page."""
+    snap = _held_ci(contexts=[_entry("other", required=False)], truncated=True)
+    assert watch.apply_required(snap, {"changes": 1})["ci"]["state"] == "passing"
+
+
+def test_apply_required_the_impostor_the_unfinished_and_the_met_case():
+    met = watch.apply_required(_held_ci(contexts=[_entry("changes")]), {"changes": 1})
+    assert met["ci"]["state"] == "passing"
+
+    impostor = watch.apply_required(_held_ci(contexts=[_entry("changes", required=False)]), {"changes": 1})
+    assert impostor["ci"]["state"] == "pending"
+
+    unfinished = watch.apply_required(_held_ci(contexts=[_entry("changes", ok=False)]), {"changes": 1})
+    assert unfinished["ci"]["state"] == "pending"
+
+
+def test_apply_required_cardinality_counts_distinct_producers_not_rows():
+    def state_for(contexts, need):
+        return watch.apply_required(_held_ci(contexts=contexts), {"changes": need})["ci"]["state"]
+
+    assert state_for([_entry("changes", producer=1)], 2) == "pending"
+    assert state_for([_entry("changes", producer=1), _entry("changes", producer=1)], 2) == "pending"
+    assert state_for([_entry("changes", producer=None), _entry("changes", producer=None)], 2) == "pending"
+    assert state_for([_entry("changes", producer=1), _entry("changes", producer=2)], 2) == "passing"
+    assert state_for([_entry("changes", producer=1)], 1) == "passing"
+
+
+def test_apply_required_a_concrete_producer_beside_none_stays_one():
+    """One identified producer plus one unidentified record must NOT
+    count as two distinct producers -- the unidentified record may be
+    another report from the SAME identified producer, and treating it as
+    a second one would satisfy a multiplicity the evidence never actually
+    established."""
+    def state_for(contexts, need):
+        return watch.apply_required(_held_ci(contexts=contexts), {"changes": need})["ci"]["state"]
+
+    assert state_for([_entry("changes", producer=1), _entry("changes", producer=None)], 2) == "pending"
+    # Two concrete producers beside any number of unidentified records:
+    # the concrete count alone already meets multiplicity 2, unaffected
+    # by the unidentified record sitting beside them.
+    assert state_for(
+        [_entry("changes", producer=1), _entry("changes", producer=2), _entry("changes", producer=None)], 2,
+    ) == "passing"
+
+
+def test_apply_required_leaves_a_genuine_pending_or_failing_untouched():
+    for state in ("pending", "failing"):
+        snap = _held_ci(state=state, contexts=[_entry("changes", required=False)])
+        out = watch.apply_required(snap, {"changes": 1})
+        assert out["ci"]["state"] == state
+        assert "required_hold" not in out["ci"]
+        assert "required_missing" not in out["ci"]
+        assert out["ci"]["required"] == {"changes": 1}
+
+
+def test_apply_required_no_contexts_key_at_all_is_unevaluable():
+    """A hand-built double or a snapshot stored before this walk existed --
+    presence cannot be evaluated, so `rollup.state` stays authoritative."""
+    snap = {"ci": {"state": "passing"}}
+    out = watch.apply_required(snap, {"changes": 1})
+    assert out["ci"]["state"] == "passing"
+
+
+def test_apply_required_a_context_with_no_required_key_is_unevaluable():
+    """A snapshot taken before PR 2 cannot be put through the satisfaction
+    test at all."""
+    snap = _held_ci(contexts=[_entry("changes", no_required_key=True)])
+    out = watch.apply_required(snap, {"changes": 1})
+    assert out["ci"]["state"] == "passing"
+
+
+def test_apply_required_holds_with_a_hundred_unrelated_contexts():
+    contexts = [_entry(f"c{i}", required=False) for i in range(100)]
+    out = watch.apply_required(_held_ci(contexts=contexts), {"changes": 1})
+    assert out["ci"]["state"] == "pending"
+    assert out["ci"]["required_hold"] is True
+
+
+def _required_record_snapshot(conclusion):
+    """One required `CheckRun` with that conclusion, put through the real
+    `parse_ci()` -- so `ok` is derived by the enumeration under test
+    rather than asserted into place by the fixture."""
+    contexts = [_check_run("changes", conclusion=conclusion, isRequired=True)]
+    return {"ci": watch.parse_ci(_commit("SUCCESS", contexts))}
+
+
+def test_apply_required_neutral_and_skipped_conclusions_do_not_hold():
+    """§The satisfaction test puts `NEUTRAL` and `SKIPPED` in `ok`'s true
+    column because GitHub merges on a required check that ends either way.
+    Reading them as unsatisfied would charge the hold's whole bound to
+    every repository whose required workflow ends in a skip, on a merge
+    GitHub was already willing to make."""
+    for conclusion in ("NEUTRAL", "SKIPPED"):
+        out = watch.apply_required(_required_record_snapshot(conclusion), {"changes": 1})
+        assert out["ci"]["state"] == "passing", conclusion
+        assert "required_hold" not in out["ci"], conclusion
+
+
+def test_apply_required_holds_a_required_record_outside_the_ok_column():
+    """The other half of the same enumeration: COMPLETED with a conclusion
+    in neither column is not evidence the requirement is discharged."""
+    out = watch.apply_required(_required_record_snapshot("FAILURE"), {"changes": 1})
+    assert out["ci"]["state"] == "pending"
+    assert out["ci"]["required_hold"] is True
+    assert out["ci"]["required_missing"] == ["changes"]
+
+
+def test_apply_required_counts_a_required_record_the_second_page_carried(tmp_path, monkeypatch):
+    """`apply_required()` reads a flattened `ci["contexts"]` and cannot see
+    a page boundary at all, so the multi-page positive case is only
+    evidence when the walk actually runs: a required record the
+    unpaginated query never saw satisfies the requirement, and its absence
+    from both pages holds."""
+    payload = _open_pr_payload(
+        first_page_contexts=[_check_run("lint", isRequired=False)], rollup_state="SUCCESS",
+    )
+    on_page_two = _check_run("changes", isRequired=True, checkSuite={"app": {"databaseId": 15368}})
+    monkeypatch.setattr(
+        watch, "run_gh", _dispatch_by_query(payload, contexts_pages=[_contexts_page([on_page_two], False)]),
+    )
+    satisfied = watch.apply_required(watch.take_snapshot("o", "r", 1, tmp_path), {"changes": 1})
+    assert satisfied["ci"]["state"] == "passing"
+    assert "required_hold" not in satisfied["ci"]
+
+    monkeypatch.setattr(
+        watch, "run_gh",
+        _dispatch_by_query(
+            _open_pr_payload(
+                first_page_contexts=[_check_run("lint", isRequired=False)], rollup_state="SUCCESS",
+            ),
+            contexts_pages=[_contexts_page([_check_run("labeler", isRequired=False)], False)],
+        ),
+    )
+    held = watch.apply_required(watch.take_snapshot("o", "r", 1, tmp_path), {"changes": 1})
+    assert held["ci"]["state"] == "pending"
+    assert held["ci"]["required_missing"] == ["changes"]
+
+
+def test_apply_required_returns_a_new_snapshot_never_mutates_the_one_given():
+    snap = _held_ci()
+    original_ci = snap["ci"]
+    watch.apply_required(snap, {"changes": 1})
+    assert snap["ci"] is original_ci
+    assert "required" not in original_ci

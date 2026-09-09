@@ -1009,6 +1009,21 @@ def await_merge_readiness(
 # race (a required check still finishing its propagation when `gh pr
 # merge` is called) produces the identical text there, so it reuses this
 # classifier rather than duplicating the marker list.
+#
+# `722c93c`'s own commit body called this "the symptom, not the cause" --
+# read on its own, that reads as a note to delete the marker once the
+# cause (the watch never asking what the merge requires) was fixed.
+# `docs/plans/06-required-checks.md`'s PR 4 fixes that cause, and this
+# marker is not deleted: PR 4's own bounded hold has a release exit that
+# attempts the merge WITHOUT proof a required check ever ran (a
+# path-filtered workflow, a disabled integration), and the satisfaction
+# test's own conservative fallback (unidentified producers collapsing to
+# one) prices a genuine refusal as an accepted cost rather than designing
+# it away -- see `[key: required-wait]`. Both reach `gh pr merge` before
+# the required check settles, on purpose, and this marker is what turns
+# that refusal into a retry instead of a stalled unit. Closing the cause
+# narrowed how often the symptom fires; it did not remove the reason this
+# classifier exists.
 MERGE_RACE_MARKERS = (
     "not mergeable", "base branch was modified", "not up to date", "conflict",
     # The propagation race the paragraph above names, in GitHub's own

@@ -7775,8 +7775,12 @@ whether or not their record exists yet. `gh pr view --json mergeStateStatus` is 
 to that question, on the PR's current head.
 
 A required check that has not yet been CREATED is `missing` to the first question and `BLOCKED` to
-the second, and both readings are correct about their own question — nothing was broken, the phase
-simply never asked the second one. Measured on target-repo PR #1522: review, scan,
+the second, and both readings were correct about their own question — nothing was broken, the phase
+simply never asked the second one. §3.109 removes that split as a standing property of the watch: once
+the watch also knows what is required (§3.109's own reads), a `passing` this section's first question
+answers is no longer accepted on its own — it is held, bounded, against the second question too. §3.109's
+own extension states what the watch now does with that answer; this section keeps the two questions and
+the incident that first separated them. Measured on target-repo PR #1522: review, scan,
 `final_audit` and `ship_gate` all passed, the pre-merge push landed, the post-push watch passed, and
 `gh pr merge` was refused with
 
@@ -7928,7 +7932,172 @@ spelled `name xN`), or `none` for a definite empty mapping. A `None` answer prin
 instead, never beside it — one watch emits exactly one of the two, so a run that merged without ever
 knowing what its base branch required is not a silent gap in the log.
 
-**This asks the question and nothing more.** The mapping `fetch_required_checks()` returns has no reader
-yet — `classify()` and the merge path are exactly what they were before this section, and no verdict moves
-because of it. What acts on the answer, and what an operator's `gh_unresolved: skip` means when it names a
-required check, are later sections.
+**This section asked the question and nothing more.** The mapping `fetch_required_checks()` returns had
+no reader when this section was written — `classify()` and the merge path were exactly what they were
+before it, and no verdict moved because of it. The extension below is that reader. What an operator's
+`gh_unresolved: skip` means when it names a required check is a later section still.
+
+### What the watch does with the answer, and the hold that closes §3.107's split
+
+§3.107 named the split this removes: `run_gh_review()`'s watch answered what checks are PRESENT,
+`gh pr merge` answered what the ruleset REQUIRES, and a `passing` from the first question reached
+`classify()` without ever being checked against the second. `gh_review_watch.apply_required(snap,
+required)` is that check — a post-processor `run_gh_review()` calls immediately after `apply_skips()`,
+in the same pure-snapshot-transform shape, on every poll, with the mapping this section's own fetch
+already resolved once per call.
+
+**The synthetic `pending`.** `apply_required()` decides satisfaction by `docs/plans/06-required-checks.md`'s
+"The satisfaction test" and by nothing beside it — a required NAME at multiplicity `k` is met when the
+snapshot's `ci["contexts"]` carries at least `k` entries of that name whose `isRequired` answer is `true`,
+whose outcome satisfies the merge, and whose PRODUCER identities are distinct — an unidentified producer
+collapses every such entry to one, and that one contributes ONLY when no concrete producer identity exists
+for the name at all; beside even a single concrete identity, it can never count as a second one. When a
+required name is not met, an otherwise-`passing` rollup is
+rewritten to `pending`, the unmet names are recorded in `ci["required_missing"]`, and `ci["required_hold"]`
+is set — the marker that this `pending` is SYNTHETIC, never present on a rollup that already read `pending`
+or `failing` on its own. Three cases leave the rollup untouched regardless: `ci["contexts_truncated"]` true
+(a walk that could not be exhausted — §3.107's sibling sections' own page-cap residue, not every full
+page), no `ci["contexts"]` key at all (presence cannot be evaluated), and any context entry with no
+`required` key (a snapshot taken before the per-record `isRequired` field this project added).
+
+**The hold's exits, and the bound that is `[key: required-wait]`'s own.** `docs/plans/06-required-checks.md`
+PR 4 names three ways the hold itself ends; two more follow from the snapshot moving underneath it, because
+`apply_required()` is a pure per-poll transform and the marker it synthesises is gone the moment the snapshot
+stops being the shape that produced one. Five ways in total, and an end line names which of them it was —
+the stall-budget exit being the one that prints none:
+
+- **Record appearance.** A record now exists for every context that was missing one, so there is nothing
+  left to synthesise. This is NOT a release: the snapshot keeps whatever it says on its own — `pending`
+  from the real unfinished record, or `passing` once the satisfaction test is met — and the ordinary
+  pending path takes over under the watch's stall budget, the same as any other unfinished check.
+- **The hold's own bound is spent.** `REQUIRED_HOLD_SECONDS` (`gh_review.py`, 300s, a plain module
+  constant beside `POST_PUSH_SETTLE_SECONDS` rather than a `config_file.py` key — `[key: required-wait]`'s
+  decided (ii)) is measured from `head_first_seen_at`, the same clock the post-push settle window
+  (§3.96 / the module docstring's "Matching the SHA is necessary but not sufficient" section) uses —
+  re-seeded on an observed `head_sha` change, and again wherever a landed push zeroed it, because the
+  required evidence this bound waits for cannot exist before the current head itself does. **It is paid
+  once per observed HEAD, not once per re-seed:** a latch records that the head standing now has already
+  spent it, so a push that landed no commit — which re-pins `last_pushed_sha` and restarts that shared
+  clock without moving the head — leaves the hold spent rather than charging the same SHA a second full
+  wait and a second start/end pair. Once spent, the state is rewritten back to `passing` on every poll
+  for as long as the record stays absent, `classify()` proceeds, and the merge is attempted — a required check
+  that never runs (a path-filtered workflow, a disabled integration) costs one bounded wait rather than a
+  blocked unit, and `final_phase.MERGE_RACE_MARKERS`' `required status check` marker is what catches the
+  refusal GitHub still gives and retries it.
+- **The watch's stall budget is spent first.** `run_gh_review()`'s existing stall branch, unchanged by
+  this section: `passed=False` when `reached_terminal` is `False`, which `run_final_stage()` turns into
+  `_blocked()` before any merge is attempted. This exit emits no end line of the hold's own — the watch's
+  own stall report already says what happened.
+- **The rollup stops being otherwise-passing.** `apply_required()` rewrites a `passing` rollup and no other,
+  and none of the three untouched cases above, so an unrelated check turning the rollup `failing` mid-hold —
+  or `ci["contexts_truncated"]` flipping true, which withdraws the "this record is absent" reading the hold
+  rested on — leaves `ci["required_hold"]` unset while the awaited record is still missing.
+  Nothing is released and no state is rewritten: the snapshot's own verdict stands and `classify()` takes it,
+  ordinarily straight into a fix cycle for the check that went red. The end line therefore names the SNAPSHOT
+  rather than an exit the hold chose — `ci=<state>`, `(contexts truncated)` when that is what withdrew the
+  reading, and the names that still have no record — because reporting record appearance here would claim a
+  confirmed record for a run that never had one, which is exactly what the runbook below reads the log for.
+- **A new head is observed.** The bound is paid per observed HEAD (above), so a head arriving mid-hold — an
+  external push to the PR branch, since this loop cannot push while a hold holds it — ends the hold on the
+  head that is being replaced rather than letting the new head inherit its start line and its already-part-paid
+  bound. What happens to the replacement head next depends on whether `last_pushed_sha` — the head THIS run's
+  own push last confirmed, via `matching_polls > 0` — was ever actually observed before the replacement landed:
+  if it was not (the pushed head had not yet been confirmed at all), the replacement is not yet distinguishable
+  from ordinary propagation lag on the pushed head — the SHA pin is resolved before the hold machinery is ever
+  allowed to run, so this head opens no hold of its own and reports no end line: it is held on the stale-head
+  path (`_awaiting_verdict_for_push()`'s case 1) like any other non-matching poll, bounded by the watch's
+  ordinary stall budget the same as any other unresolved poll. If it WAS — the pushed head had already been
+  confirmed and a DIFFERENT head then displaced it — `run_gh_review()` detects the mismatch before any hold on
+  the replacement head can open or release and returns a blocked/revalidation outcome immediately instead:
+  simply repinning `last_pushed_sha` to
+  the externally pushed head and continuing would risk carrying the merge past code this run's own local review
+  and final audit never examined, and a required-check hold released on that head would announce a merge
+  attempt that could never actually proceed, since nothing repins `last_pushed_sha` to an external push and
+  every verdict stays pinned against the head this run pushed. The caller must revalidate the replacement head
+  as a fresh run rather than have this one carry it forward.
+
+**Reads `ci["required_hold"]` alone, never a proxy for it.** The release step — its own step in
+`run_gh_review()`'s poll loop, reading `ci["required_hold"]` before `classify()` runs — never triggers on
+`ci["required_missing"]` alone or on a bare `ci["state"] == "pending"`, both of which a genuine unfinished
+required check also produces; reading either would turn a real pending or a real red required check into
+`passing`; the false green the whole marker exists to prevent. `apply_required()` itself is never where
+the release happens — it takes no clock and stays a pure snapshot transform.
+
+**The operator lines.** `console.report()` prints exactly one start line when a hold begins —
+`gh-review: required check hold -- waiting on ` followed by `ci["required_missing"]` — and at most one
+end line when it ends, naming which of the exits above ended it, however many polls the hold
+spanned. The stall-budget exit prints none of its own, since the watch's own stall report already
+covers it. Without these lines the only operator-visible trace would be the generic
+`gh-review: state changed -- ci=pending`, which does not say WHY the watch is not moving.
+
+Per HOLD, not per watch: a watch that observes more than one head can pay more than one bound and
+therefore print more than one pair, each start line closed by its own end line before the next start
+line appears — the one exception being a final start line the stall-budget exit leaves open, above.
+An operator reading a log that carries two pairs is reading two holds, not a repeated report of one:
+`gh-review: required check hold ended -- head changed to <sha>` is the line that separates them.
+
+**Record appearance counts as progress.** `gh_review._progress_signature()` fingerprints
+`ci.get("required_hold")` and the identity of `ci["required_missing"]` beside `ci["state"]`/`head_sha`:
+a synthetic required-missing `pending` becoming a REAL check record that is also `pending`, on an
+unchanged head, would otherwise fingerprint identically across two polls and never reset
+`last_progress` — a check that appears late would then be timed against a stall interval that started
+before it existed.
+
+**What this does not take.** `strict_required_status_checks_policy: true` (the measured ruleset) and
+every other rule that refuses a merge without producing a check record — a required review, a required
+deployment, a merge queue — stay owned by `await_merge_readiness()`/`is_merge_race_failure()` exactly as
+before; this consults required STATUS CHECKS only. No `config_file.py` kill-switch was added either: the
+failure mode a switch would insure against — a required check that never reports holding the unit
+forever — is already closed by the bounded-release exit above, which degrades to today's behaviour
+without an operator having to intervene.
+
+### The external-validation runbook
+
+Every acceptance test in `docs/plans/06-required-checks.md` runs against a stub — `<reasona-owner>/reasona`
+cannot require a check at all, so nothing in this repository's own test suite can observe the behaviour
+this section exists to produce. This runbook is what closes that gap, run against `target-repo`
+on its `main` branch, the repository §Measured inputs in the plan was measured against.
+
+1. **Prove the run about to be observed executes THIS revision.** reasona is an installed package
+   operating against a target repository (§0.1), so a `target-repo` run can be driven by an
+   older build and observe nothing while looking like a clean result. Reinstall from a checkout synced to
+   the merged trunk (`docs/INSTALL.md` §0's `uv pip install -e .`), then confirm the module the
+   interpreter actually loads carries this section's code:
+   `python -c "from reasona import gh_review_watch as w; print(w.__file__); assert hasattr(w, 'apply_required')"`.
+   That assertion is a post-condition, not a version pin — it fails on any build predating this change and
+   needs no edit when the version number moves.
+2. **The rulesets source names `changes` as required** — the read `fetch_required_checks()` itself
+   makes, spelled against the concrete target and runnable as written:
+
+   ```
+   gh api repos/example-org/target-repo/rules/branches/main --paginate --slurp
+   ```
+
+   The response must carry a `required_status_checks` rule whose `parameters.required_status_checks[]`
+   names the context `changes` (the plan's own §Measured inputs reading pins it beside
+   `integration_id` 15368). A `200 []` instead means no ruleset targets `main`, and the observation is
+   void rather than negative — the run about to be watched requires nothing, so it can show nothing.
+3. **A PERMISSION probe, not a second source:** the same token gets a readable answer from the classic
+   source rather than a refusal it cannot classify:
+
+   ```
+   gh api repos/example-org/target-repo/branches/main/protection/required_status_checks
+   ```
+
+   The expected answer is the classified `gh: Branch not protected (HTTP 404)` — the row that
+   contributes nothing and leaves the rulesets source's `changes` standing on its own. Any other
+   failure, a `403` above all, is the unreadable row instead: the classic endpoint is admin-gated, and
+   an unreadable source makes the whole answer `None`, so a run without that right would leave the
+   consultation inert while still looking configured. Reading `changes` out of this endpoint is not
+   what the step is for — the requirement is carried by a ruleset, and this is the probe that says the
+   token could have read a classic one had there been any.
+4. The run log carries `gh-review: required checks -- changes`, and then the hold's own start line naming
+   the context it is waiting for.
+5. The post-push watch reports a `pending` state on the empty rollup instead of terminating, and the
+   hold's end line names which of the exits above ended it — on a healthy run that is record appearance,
+   since `changes` does report.
+6. `[key: external-validation]` decides who runs this, when, and what happens if it fails: the operator
+   who runs the next `target-repo` plan performs this runbook on that run and records the result
+   as a comment on the tracking issue this PR's own `/gh-pr` run opened
+   (`gh issue comment <N> --repo <reasona-owner>/reasona --body-file -`); a contradicted observation opens
+   a new plan against the same cause rather than reverting a green tree.

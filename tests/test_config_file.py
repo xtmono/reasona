@@ -654,17 +654,16 @@ def test_a_startup_only_option_is_not_listed_as_live():
     assert "head" not in config_file.LIVE_OPTIONS
 
 
-def test_every_cap_is_spelled_out_in_the_example():
-    """`reasona.yaml.example` states that every cap is written out so the
+def test_every_tunable_key_is_spelled_out_in_the_example():
+    """`reasona.yaml.example` states that every value is written out so the
     tunable surface is visible in one place. Nothing enforced that, so a
-    cap added to a defaults dict could reach a release without appearing
-    in the file an operator reads to find it.
+    key added to a defaults or options dict could reach a release without
+    appearing in the file an operator reads to find it.
 
-    Caps only. The options dicts carry run-shaped values (`quiet`,
-    `rundir`, `dashboard_*`) that are passed as flags rather than set per
-    repository, and the file spells out only the few a repository really
-    does set -- so a promise covering them would be one this file has
-    never kept.
+    Caps AND options. Every option resolves through the same five layers a
+    cap does, so one absent from this file is tunable from `reasona.yaml`
+    and discoverable only by reading `config_file.py` -- `ship_plan.base`
+    was exactly that, settable and unlisted.
     """
     import yaml
 
@@ -673,8 +672,26 @@ def test_every_cap_is_spelled_out_in_the_example():
     )
     for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
         section = example.get(scope.section) or {}
-        missing = sorted(set(scope.defaults) - set(section))
+        missing = sorted((set(scope.defaults) | set(scope.options)) - set(section))
         assert not missing, f"{scope.section}: {missing} not spelled out in reasona.yaml.example"
+
+
+def test_the_example_states_each_shipped_default_value():
+    """Spelling a key out with the wrong value is the same defect as
+    omitting it: the file is read to learn what the default IS, not only
+    that one exists.
+    """
+    import yaml
+
+    example = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+    )
+    for scope in (config_file.RUN_PLAN, config_file.MAKE_PLAN, config_file.SHIP_PLAN):
+        section = example.get(scope.section) or {}
+        for key, value in {**scope.defaults, **scope.options}.items():
+            assert section.get(key) == value, (
+                f"{scope.section}.{key}: example says {section.get(key)!r}, default is {value!r}"
+            )
 
 
 def test_a_cap_under_the_wrong_section_does_not_satisfy_the_example():

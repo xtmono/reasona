@@ -6,9 +6,10 @@
 # Caps are re-read at every judgment, so editing one reaches a run already in
 # flight. Options are resolved a single time at startup -- `gh_unresolved` and
 # `job` are the exceptions and are live too (docs/ARCHITECTURE.md §3.100). Every
-# cap below is the default; they are spelled out so the tunable surface is
-# visible in one place. Run options appear only where a repository really sets
-# one -- `quiet` and `rundir` are flags, not settings.
+# value below is the default -- caps and run options alike, spelled out so the
+# tunable surface is visible in one place. An option resolves through the same
+# five layers a cap does, so one missing from here would be settable and
+# findable only by reading the source.
 #
 # Prefixes name the STAGE a knob belongs to, not the kind of work it does.
 # `ci_` is this repository's own commands (below); `gh_` is the gh-review stage
@@ -90,7 +91,14 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
 
   # --- how the run is laid out --------------------------------------------
   base: origin/main              # branch every unit diverges from
+  head: HEAD                     # ref this run starts from
   job: 4                         # PR units in flight at once
+  rundir: ""                     # where logs go; empty = derive from the workdir
+
+  # --- what the run reports ------------------------------------------------
+  quiet: false                   # suppress per-stage progress lines
+  dashboard_host: 0.0.0.0        # live dashboard bind address
+  dashboard_port: 8765           # live dashboard port
 
 make_plan:                       # models: `plan-models:` above
   cycles: 8                      # dev <-> review rounds over the document
@@ -99,7 +107,15 @@ make_plan:                       # models: `plan-models:` above
   dev_dispatch_timeout_s: 3600   # one authoring dispatch
   review_dispatch_timeout_s: 1800  # one review/audit dispatch
 
+  # --- what the run reports ------------------------------------------------
+  quiet: false
+  dashboard_host: 0.0.0.0
+  dashboard_port: 8765
+
 ship_plan:                       # models: `dev-models:` above, `dev` role only
+  # --- how the run is laid out ---------------------------------------------
+  base: origin/main              # branch the plan document's PR targets
+
   # --- local ---------------------------------------------------------------
   total_fix_cycles: 16           # shared ceiling for this document's fixes
   final_phase_rounds: 16         # backstop against a non-terminating final loop

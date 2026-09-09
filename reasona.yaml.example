@@ -73,7 +73,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- REMOTE -- GitHub ----------------------------------------------------
   gh_timeout_s: 30               # one `gh` call
   gh_review_max_wait_s: 1200     # stall budget: no progress for this long ends the watch
-  merge_readiness_wait_s: 120    # pre-merge: wait for mergeStateStatus to clear BLOCKED
+  merge_readiness_wait_s: 120    # pre-merge: wait for mergeStateStatus to settle
   gh_review_max_cycle: 3         # fix cycles after the PR is open
   pr_repair_attempts: 3          # retries when PR title/body fails a repo rule
   gh_rerun_attempts: 2           # re-dispatches of a check that crashed on GitHub's side

@@ -7796,15 +7796,28 @@ attempted at all**, narrowing the window `722c93c` widened the retry for rather 
 `merge_state()` is `gh pr view <n> --json mergeStateStatus`, returning the status string or `None`
 when `gh` cannot answer (a non-zero exit, unparsable output, an empty body, or a well-formed object
 missing the key) — an unreadable state is "cannot tell", never "ready". `await_merge_readiness()`
-polls that state, on a fixed `_MERGE_READINESS_POLL_SECONDS` (10s) interval, until it reads anything
-other than `BLOCKED` or its budget (`merge_readiness_wait_s`, default 120s) runs out, returning the
-last state observed and whether the wait ended on exhaustion.
+polls that state, on a fixed `_MERGE_READINESS_POLL_SECONDS` (10s) interval, until it reads a settled
+state or its budget (`merge_readiness_wait_s`, default 120s) runs out, returning the last state
+observed and whether the wait ended on exhaustion.
 
-**`BLOCKED` is waited on, never treated as a failure.** GitHub uses it for both a required check that
-has not reported yet (which resolves on its own, usually within seconds) and a permanent condition
-such as an unfulfilled required review (which never will) — `mergeStateStatus` alone cannot tell the
-two apart. So the wait always ends by attempting the merge regardless of which one it was, with
-`is_merge_race_failure()` behind it as the backstop that already exists for a wait that guessed wrong.
+`_PENDING_MERGE_STATES` names the two states that mean "GitHub has not settled this yet": `BLOCKED`,
+a required check that has not reported, and `UNKNOWN`, GitHub still recomputing mergeability — which
+is precisely what the pre-merge push just provoked. Every other value is a settled answer that time
+does not improve: `DIRTY` is a real conflict, `UNSTABLE` is already mergeable with a non-required
+check red, `BEHIND` needs a push rather than a wait.
+
+**A pending state is waited on, never treated as a failure.** GitHub uses `BLOCKED` for both a
+required check that has not reported yet (which resolves on its own, usually within seconds) and a
+permanent condition such as an unfulfilled required review (which never will) — `mergeStateStatus`
+alone cannot tell the two apart. So the wait always ends by attempting the merge regardless of which
+one it was, with `is_merge_race_failure()` behind it as the backstop that already exists for a wait
+that guessed wrong.
+
+That backstop is what makes waiting safe; it is not a reason to skip the wait. It stands behind both
+pending states equally, so it cannot be the thing that distinguishes them — the distinction is cost.
+`UNKNOWN` resolves in seconds, so waiting spends two polls where returning immediately spends a whole
+final-phase round (sync, ship gate, another bounded `gh-review` poll) out of a finite
+`final_phase_rounds`.
 A budget exhaustion is reported through `console.report()` (the unit path) or folded into the returned
 reason (the ship path's single-shot tail) and the merge is attempted anyway — the wait narrows a race,
 it must never become a second gate able to block a mergeable PR.

@@ -1278,6 +1278,26 @@ def test_a_readiness_wait_exhaustion_is_reported_but_does_not_block_the_merge(tm
     assert any("readiness" in msg.lower() and "BLOCKED" in msg for _, msg in reports)
 
 
+def test_a_readiness_exhaustion_names_the_state_it_ended_on(tmp_path, monkeypatch):
+    """The two pending states mean different things to whoever reads the
+    log -- a required check that never reported, versus GitHub never
+    settling the merge at all -- so the message carries the one the wait
+    actually ended on rather than naming `BLOCKED` for both."""
+    from reasona import console
+
+    _stub(monkeypatch)
+    monkeypatch.setattr(
+        final_phase, "await_merge_readiness",
+        lambda w, n, *, max_wait_seconds, sleep_fn=None: ("UNKNOWN", True),
+    )
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert any("readiness" in msg.lower() and "UNKNOWN" in msg for _, msg in reports)
+    assert not any("BLOCKED" in msg for _, msg in reports)
+
+
 def test_squash_message_uses_the_llm_generated_pr_title_when_available(tmp_path, monkeypatch):
     """`gh_pr_result.title` (LLM-generated via `generate_pr_summary()`, see
     docs/ARCHITECTURE.md) drives the squash-merge commit title too -- the
@@ -2930,16 +2950,50 @@ def test_await_merge_readiness_does_not_wait_on_a_dirty_state(monkeypatch):
     assert (state, exhausted) == ("DIRTY", False)
 
 
-def test_await_merge_readiness_does_not_wait_on_unknown(monkeypatch):
-    """Negative: `UNKNOWN` -- GitHub's answer while it is still recomputing
-    mergeability -- is the state closest to the race this function
-    narrows, and is deliberately not waited on: `is_merge_race_failure()`
-    backstops a merge attempted while GitHub is still resolving it."""
+def test_await_merge_readiness_polls_until_unknown_resolves(monkeypatch):
+    """Positive: `UNKNOWN` -- GitHub's answer while it is still recomputing
+    mergeability -- is waited on exactly like `BLOCKED`.
+
+    It is the state closest to the race this function narrows: the
+    pre-merge push has just moved the head, and GitHub has not finished
+    deciding what that head means. It also resolves on its own within
+    seconds, where a wait costs two polls and NOT waiting costs a whole
+    final-phase round (sync, ship gate, another bounded `gh-review` poll)
+    out of `final_phase_rounds`.
+    """
+    states = iter(["UNKNOWN", "UNKNOWN", "CLEAN"])
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: next(states))
+    sleeps: list[float] = []
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=120, sleep_fn=sleeps.append,
+    )
+    assert (state, exhausted) == ("CLEAN", False)
+    assert sleeps == [final_phase._MERGE_READINESS_POLL_SECONDS] * 2
+
+
+def test_await_merge_readiness_exhausts_its_budget_while_still_unknown(monkeypatch):
+    """A state that never resolves ends the wait on the budget, the same
+    as a permanent `BLOCKED` -- the caller reaches `squash_merge()` either
+    way and `is_merge_race_failure()` backstops the refusal."""
     monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "UNKNOWN")
+    sleeps: list[float] = []
+    state, exhausted = final_phase.await_merge_readiness(
+        Path("/x"), 1, max_wait_seconds=25, sleep_fn=sleeps.append,
+    )
+    assert (state, exhausted) == ("UNKNOWN", True)
+    assert sleeps == [final_phase._MERGE_READINESS_POLL_SECONDS] * 3
+
+
+def test_await_merge_readiness_does_not_wait_on_a_settled_unmergeable_state(monkeypatch):
+    """Negative, the boundary the two pending states are drawn against:
+    `UNSTABLE` is GitHub's settled answer that the PR IS mergeable with a
+    non-required check red. Waiting on it would spend the whole budget on
+    a state that is not going to change into anything better."""
+    monkeypatch.setattr(final_phase, "merge_state", lambda w, n: "UNSTABLE")
     state, exhausted = final_phase.await_merge_readiness(
         Path("/x"), 1, max_wait_seconds=120, sleep_fn=lambda s: pytest.fail("must not sleep"),
     )
-    assert (state, exhausted) == ("UNKNOWN", False)
+    assert (state, exhausted) == ("UNSTABLE", False)
 
 
 def test_await_merge_readiness_does_not_loop_on_an_unreadable_state(monkeypatch):

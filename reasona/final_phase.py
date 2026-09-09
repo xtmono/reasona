@@ -940,12 +940,21 @@ def merge_state(workdir: Path, pr_num: int | str) -> str | None:
 # sits in front of.
 _MERGE_READINESS_POLL_SECONDS = 10
 
+#: The `mergeStateStatus` values that mean "GitHub has not settled this
+#: yet", as opposed to a settled answer that happens not to be `CLEAN`.
+#: `BLOCKED` is a required check that has not reported; `UNKNOWN` is
+#: GitHub still recomputing mergeability, which is what the pre-merge
+#: push just provoked. Every other value is settled and waiting on it
+#: only spends the budget: `DIRTY` is a real conflict, `UNSTABLE` is
+#: already mergeable, `BEHIND` needs a push rather than time.
+_PENDING_MERGE_STATES = frozenset({"BLOCKED", "UNKNOWN"})
+
 
 def await_merge_readiness(
     workdir: Path, pr_num: int | str, *, max_wait_seconds: int, sleep_fn=time.sleep,
 ) -> tuple[str | None, bool]:
-    """Poll `merge_state()` until it reads anything other than `BLOCKED`, or
-    `max_wait_seconds` runs out.
+    """Poll `merge_state()` until it reads a settled state
+    (`_PENDING_MERGE_STATES`), or `max_wait_seconds` runs out.
 
     This narrows, rather than closes, the race `is_merge_race_failure()`
     already backstops: a required check whose RECORD GitHub has not
@@ -954,14 +963,22 @@ def await_merge_readiness(
     the ruleset REQUIRES) -- `mergeStateStatus` is GitHub's own answer to
     the second question, on the PR's current head.
 
-    **`BLOCKED` is waited on, never treated as a failure.** It covers both
-    a required check that has not reported yet (which resolves on its own)
-    and a permanent condition such as an unfulfilled required review
-    (which never will), and this function cannot tell the two apart from
-    the outside. So it waits up to its budget either way and lets the
-    merge attempt that follows -- with `is_merge_race_failure()` behind it
-    -- settle which one it was, rather than becoming a second gate that
-    could block a mergeable PR on a state it misread as permanent.
+    **A pending state is waited on, never treated as a failure.**
+    `BLOCKED` covers both a required check that has not reported yet
+    (which resolves on its own) and a permanent condition such as an
+    unfulfilled required review (which never will), and this function
+    cannot tell the two apart from the outside. So it waits up to its
+    budget either way and lets the merge attempt that follows -- with
+    `is_merge_race_failure()` behind it -- settle which one it was, rather
+    than becoming a second gate that could block a mergeable PR on a state
+    it misread as permanent.
+
+    That backstop is the reason the wait is safe, never a reason to skip
+    it: it applies identically to both pending states, so it cannot be
+    what tells them apart. What does is cost. `UNKNOWN` resolves on its
+    own in seconds; waiting spends two polls, while returning immediately
+    spends a whole final-phase round (sync, ship gate, another bounded
+    `gh-review` poll) out of a finite `final_phase_rounds`.
 
     Returns the last state observed (`None` if `gh` never answered) and
     whether the wait ended on budget exhaustion rather than the state
@@ -969,11 +986,11 @@ def await_merge_readiness(
     """
     state = merge_state(workdir, pr_num)
     waited = 0
-    while state == "BLOCKED" and waited < max_wait_seconds:
+    while state in _PENDING_MERGE_STATES and waited < max_wait_seconds:
         sleep_fn(_MERGE_READINESS_POLL_SECONDS)
         waited += _MERGE_READINESS_POLL_SECONDS
         state = merge_state(workdir, pr_num)
-    return state, state == "BLOCKED"
+    return state, state in _PENDING_MERGE_STATES
 
 
 # `gh pr merge`'s own text for the two race shapes worker.md names ("not
@@ -2270,16 +2287,21 @@ def run_final_stage(
             config_file.RUN_PLAN, "merge_readiness_wait_s",
             project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
-        _readiness_state, readiness_exhausted = await_merge_readiness(
+        readiness_state, readiness_exhausted = await_merge_readiness(
             workdir, gh_pr_result.pr_num, max_wait_seconds=readiness_wait_s,
         )
         if readiness_exhausted:
             # The wait narrows a race; it must never become a second gate
             # that can block a mergeable PR -- `is_merge_race_failure()`
             # already handles the refusal if this wait guessed wrong.
+            # Naming the state the wait ended on tells the two pending
+            # cases apart in the log: a required check that never reported
+            # (`BLOCKED`) reads nothing like GitHub never settling the
+            # merge at all (`UNKNOWN`).
             console.report(
                 stage_name,
-                f"merge readiness wait: still BLOCKED after {readiness_wait_s}s -- attempting the merge anyway",
+                f"merge readiness wait: still {readiness_state} after {readiness_wait_s}s "
+                "-- attempting the merge anyway",
             )
 
         # BEFORE the merge: `orchestrate.py` removes a merged unit's

@@ -1823,6 +1823,23 @@ def run_final_phase(
     final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
     while round_ < final_phase_rounds:
         round_ += 1
+        # Checked at the ROUND boundary, not only inside sync/final_audit/
+        # ship_gate below: each of those three only fires when its own step
+        # is about to spend a FIX cycle, so a round whose audit is skipped
+        # (already clean at this head) and whose ship gate passes first try
+        # meets none of them. See `ledger.request_stop()`'s module comment
+        # for the mechanism; only meaningful with `plan_name`.
+        # A `--after-pr`-scoped request (non-empty `targets`) is not for
+        # this loop -- only `run_plan()`'s own unit-boundary check knows
+        # whether THIS unit is inside that closure, so a scoped request is
+        # left untouched here for that check to consume.
+        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+            console.report(
+                stage_name,
+                f"stop honored -- stopping before final phase round {round_} "
+                f"(after {round_ - 1} completed)",
+            )
+            return None, "stopped", dispatches, "stop requested -- resume with a plain re-run"
         console.report(stage_name, f"final phase: round {round_} starting (sync)")
         # Re-resolved every round -- `final_phase_rounds` itself is read
         # fresh here too (a `for round_ in range(...)` cannot do that, the
@@ -2291,6 +2308,27 @@ def run_final_stage(
                                 final_audit=audit, role_results=dispatches, ship_decision=decision)
             if _head_sha(workdir) != local_sha and outer_round < outer_rounds_cap:
                 continue  # gh-review committed a fix -- re-verify it, then merge
+
+        # The LAST stop point in a unit, and the only one that guards an
+        # irreversible step. Every other check in this file sits on a
+        # failure path -- a unit clean at every gate runs from its final
+        # scan cycle straight into `gh pr merge`. Measured on plan 06: a
+        # stop requested at 23:16 was honored at 00:00, two units later,
+        # because both were clean throughout. Placed BEFORE the readiness
+        # wait below so a unit about to stop never pays
+        # `merge_readiness_wait_s` first. Stopping here leaves an open,
+        # green PR -- the state `orchestrate.run_plan()` resumes cheapest
+        # from, since its `known_pr_url` branch skips review/scan outright.
+        # A `--after-pr`-scoped request (non-empty `targets`) is not for
+        # this loop -- only `run_plan()`'s own unit-boundary check knows
+        # whether THIS unit is inside that closure, so a scoped request is
+        # left untouched here for that check to consume.
+        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+            console.report(stage_name, "stop honored -- stopping before the squash merge")
+            return _stopped(
+                "stop requested -- resume with a plain re-run",
+                pr_url=url, final_audit=audit, role_results=dispatches, ship_decision=decision,
+            )
 
         # Ask GitHub whether it will actually merge, immediately before
         # `gh pr merge` is called -- on EVERY path, not only `pushed_now`:

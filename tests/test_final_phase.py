@@ -21,6 +21,7 @@ from reasona.final_phase import (
     BLOCKED,
     MERGED,
     PR_OPEN,
+    STOPPED,
     build_squash_message,
     is_up_to_date,
     run_final_stage,
@@ -1226,6 +1227,39 @@ def test_merge_is_opt_in_and_stops_at_the_open_pr(tmp_path, monkeypatch):
     assert "merge not requested" in r.reason
 
 
+def test_a_stop_that_lands_during_the_final_phase_holds_the_merge(tmp_path, monkeypatch):
+    """The merge is the only irreversible step in a unit, and every other
+    stop check sits on a FAILURE path -- a unit clean at every gate used to
+    run from its last scan cycle straight through `squash_merge()` with no
+    stop point at all. Measured on plan 06: a stop requested at 23:16 was
+    honored at 00:00, two units later, because both were clean throughout.
+    Checked BEFORE the readiness wait, so a unit about to stop never pays
+    `merge_readiness_wait_s` first."""
+    from reasona import ledger
+
+    _stub(monkeypatch)
+
+    def _phase(**kw):
+        # The realistic shape: the operator hits stop while gh-review is
+        # polling, i.e. after this unit's own gates have all passed.
+        ledger.request_stop(tmp_path, "plan", reason="pausing")
+        return _ship_fn()(tmp_path, "pr-1", cycle_verdict="PASS"), "passed", [], "ok"
+
+    monkeypatch.setattr(final_phase, "run_final_phase", _phase)
+    monkeypatch.setattr(
+        final_phase, "merge_state", lambda w, n: pytest.fail("must not wait on merge readiness"),
+    )
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_name="plan")
+
+    assert r.status == STOPPED
+    # The PR stays open and green -- the state an operator who asked to
+    # stop wants to inspect, and the one `orchestrate.run_plan()` resumes
+    # cheapest from (its `known_pr_url` branch skips review/scan entirely).
+    assert r.pr_url == "https://gh/pr/1"
+
+
 def test_merge_true_squash_merges(tmp_path, monkeypatch):
     _stub(monkeypatch)
     r = _tail(tmp_path, merge=True)
@@ -1813,6 +1847,33 @@ def test_run_final_phase_reports_stopped_not_blocked_when_final_audit_honors_a_s
     # that clears it now, once every unit in the run has settled, so it
     # stays visible to any other in-flight or not-yet-ready unit that
     # still needs to see it this run.
+    assert ledger.stop_requested(tmp_path, "plan") is not None
+
+
+def test_run_final_phase_stops_at_a_round_boundary_before_any_step_runs(
+    tmp_path, monkeypatch,
+):
+    """The round loop's own entry check, distinct from the three inside
+    sync/final_audit/ship_gate: each of those only fires when its step is
+    about to spend a FIX cycle, so a round whose audit is skipped (already
+    clean at this head) and whose ship gate passes first try reaches the
+    merge without meeting any of them."""
+    from reasona import ledger
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: pytest.fail("must not sync"))
+
+    ledger.request_stop(tmp_path, "plan", reason="pausing")
+
+    decision, status, dispatches, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=lambda **kw: pytest.fail("must not dispatch"),
+        plan_name="plan",
+    )
+
+    assert status == "stopped"
+    assert decision is None and dispatches == []
     assert ledger.stop_requested(tmp_path, "plan") is not None
 
 

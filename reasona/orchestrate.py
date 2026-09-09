@@ -1086,6 +1086,26 @@ def _process_unit(
 
         tail: TailResult | None = None
         if ship:
+            # The boundary between "this unit's code is done and clean" and
+            # "this unit starts creating things on GitHub". `run_pr_cycle()`
+            # already checks before every review/scan cycle, but a unit
+            # clean on its FIRST cycle passes that last check long before it
+            # reaches here -- and a stop honored one step later has already
+            # opened an issue and a PR. See `ledger.request_stop()`'s own
+            # module comment for the mechanism.
+            # A `--after-pr`-scoped request (non-empty `targets`) is not for
+            # this seam -- only `run_plan()`'s own unit-boundary check knows
+            # whether THIS unit is inside that closure, so a scoped request
+            # is left untouched here for that check to consume.
+            _stop = ledger.stop_requested(workdir, plan_name) if (resume and plan_name) else None
+            if _stop and not _stop.get("targets"):
+                console.report(up.stage_name, "stop honored -- stopping before the ship stage")
+                outcome = UnitOutcome(
+                    unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
+                    reason="ship stage: stop requested -- resume with a plain re-run",
+                    cycle_result=cycle,
+                )
+                break
             # ship_gate itself now runs INSIDE the final stage, after
             # sync and final_audit have both settled -- see
             # final_phase.run_final_phase() on why it can no longer be

@@ -5460,24 +5460,44 @@ logs and `kill`-ing the process once it looked far enough along. That can cut a 
 mid-turn -- wasting whatever fix-budget cycle it spent -- and leaves no record of WHY the run
 ended where it did, only that it did.
 
-**The mechanism: a marker every already-existing cycle boundary checks.** Every loop in this
-project that re-resolves `dev-limits:` fresh at the top of each cycle -- `orchestrate.run_plan()`'s
-per-unit scheduler (`_run_units_concurrently()`, for every `job` value, §3.108),
+**The mechanism: a marker checked at every point already safe to stop at.** Every loop that
+re-resolves `dev-limits:` fresh at the top of each cycle -- `orchestrate.run_plan()`'s per-unit
+scheduler (`_run_units_concurrently()`, for every `job` value, §3.108),
 `pr_cycle.run_pr_cycle()`'s review and scan loops, and `final_phase.py`'s `run_sync_cycle()`/
-`run_final_audit()`/`run_ship_cycle()` loops -- now also checks `ledger.stop_requested(workdir,
-plan_name)` at that same point, right before what would otherwise be its next dispatch. Nothing new
-to build for resumability: the unit's existing per-cycle checkpoint (already written for
-interruption recovery) is exactly where a graceful stop leaves it, so a plain re-run of `run-plan`
-afterward resumes precisely where it stopped, the same as any other interruption -- `reasona
-stop` needed no new resume logic of its own. `request_stop()`/`stop_requested()`/`clear_stop()`
-live under `.reasona/log/dev/<plan_name>/stop.json`, one level up from any single unit's own
-ledger -- a plan-wide concept, not a per-PR one. The request is one-shot: whichever loop first
-observes it clears it immediately, before honoring it, so a later run of the same plan does not
-stop again for no reason.
+`run_final_audit()`/`run_ship_cycle()` loops -- checks `ledger.stop_requested(workdir, plan_name)`
+at that same point, right before what would otherwise be its next dispatch. Nothing new to build
+for resumability: the unit's existing per-cycle checkpoint (already written for interruption
+recovery) is exactly where a graceful stop leaves it, so a plain re-run of `run-plan` afterward
+resumes precisely where it stopped, the same as any other interruption -- `reasona stop` needed no
+new resume logic of its own. `request_stop()`/`stop_requested()`/`clear_stop()` live under
+`.reasona/log/dev/<plan_name>/stop.json`, one level up from any single unit's own ledger -- a
+plan-wide concept, not a per-PR one. The marker is NOT one-shot at the check sites:
+`orchestrate.run_plan()` clears it once, after every unit in the run has settled, so it stays
+visible to any other in-flight or not-yet-ready unit that still needs to see it this run.
 
-**Granularity: bounded by "the next cycle," never mid-dispatch.** An in-flight LLM turn cannot be
-interrupted safely, so every check sits at a point already safe to stop at -- before a role
-dispatch, never during one. Two different return shapes carry that signal depending on what the
+**Cycle boundaries alone were not enough, and the reason is worth stating.** Every check listed
+above sits before a *fix* cycle -- a sync conflict just confirmed, a `final_audit` about to
+dispatch, a ship gate that just failed. A unit that is CLEAN at every gate meets none of them. It
+runs from its last review/scan cycle through the ship stage, `gh-pr`, `gh-review`, a final phase
+whose audit is skipped (already clean at this head) and whose ship gate passes first try, and
+straight into `gh pr merge`. Measured on plan 06: a stop requested at 23:16 was honored at 00:00,
+two units later, because both were clean throughout -- and by then the thing the stop existed to
+prevent had already merged twice. Three checks close that path, and none of them is a fix-cycle
+boundary:
+
+| Where | Why there |
+| --- | --- |
+| `orchestrate._process_unit()`, before `entering ship stage` | The boundary between "this unit's code is done and clean" and "this unit starts creating things on GitHub". Honored here, no issue and no PR exist yet. |
+| `run_final_phase()`'s round-loop entry | Covers a round whose audit is skipped and whose ship gate passes first try -- the shape that meets no inner check at all. |
+| `run_final_stage()`, before `squash_merge()` | The merge is the only irreversible step in a unit. Placed BEFORE the readiness wait so a unit about to stop never pays `merge_readiness_wait_s` first. Leaves an open, green PR -- the state `run_plan()` resumes cheapest from, since its `known_pr_url` branch skips review/scan outright. |
+
+A stop request and a check are still inherently racy: more check points narrow the window, they
+never close it. Plan 06's own scan cycle 1 landed inside that window (marker written 23:16:44, the
+cycle's prompt written the same second). That is a property of a polled marker, not a defect.
+
+**Granularity: bounded by the next check point, never mid-dispatch.** An in-flight LLM turn cannot
+be interrupted safely, so every check sits at a point already safe to stop at -- before a role
+dispatch or an irreversible step, never during one. Two different return shapes carry that signal depending on what the
 function already returns: `pr_cycle`'s `CycleResult`/`orchestrate`'s `UnitOutcome` already carry a
 `verdict`/`status` string, so `"STOPPED"`/`"stopped"` is just one more value alongside `PASS`/
 `FAIL`/`blocked`. `run_sync_cycle()`'s first return element is already a bare status string too
@@ -5493,11 +5513,10 @@ intermediate caller's own return shape).
 
 **Whatever `job` is, only NOT-YET-SUBMITTED units are suppressed by the scheduler itself (§3.108)** --
 `_run_units_concurrently()`'s `_resolve_immediately()` never touches a `Future` already handed to
-the executor. An already in-flight unit stops itself, independently, at its own next cycle
-boundary inside `pr_cycle`/`final_phase`'s own loops above -- the same check, the same marker, just
+the executor. An already in-flight unit stops itself, independently, at its own next check
+point inside `pr_cycle`/`final_phase`'s own loops above -- the same check, the same marker, just
 reached from a different call site. So the wait after `reasona stop` is bounded by whichever
-in-flight unit's own current cycle takes longest, never by how many units happen to still be
-running.
+in-flight unit takes longest to reach one, never by how many units happen to still be running.
 
 **Not yet covered: `gh_review.run_gh_review()`'s own poll-and-fix loop.** It can dispatch CI/bot
 fix cycles across a real wall-clock wait (`DEFAULT_MAX_WAIT_SECONDS`), the same shape as the loops

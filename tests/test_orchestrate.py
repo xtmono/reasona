@@ -855,11 +855,11 @@ def test_job_one_ignores_a_wider_live_value(tmp_path, monkeypatch):
 
 def test_job_three_ignores_a_narrower_live_value(tmp_path, monkeypatch):
     """Fixed-int branch (§3.108), the shrinking direction: an explicit
-    `job=3` (`N > 1`) is now the cap the scheduler actually uses, where the
-    deleted fork discarded it and ran `_run_units_concurrently()`'s own
-    live-read value instead. `_live_job()` answers `1` for every read; if
-    that reached the scheduler, pr-2/pr-3 (siblings on `FAN_PLAN`) could
-    never meet at the barrier below. They do, because the fixed `3` wins."""
+    `job=3` (`N > 1`) is the cap the scheduler uses verbatim, and a
+    narrower live value never overrides it. `_live_job()` answers `1` for
+    every read; if that reached the scheduler, pr-2/pr-3 (siblings on
+    `FAN_PLAN`) could never meet at the barrier below. They do, because
+    the fixed `3` wins."""
     import threading
 
     barrier = threading.Barrier(2, timeout=5)
@@ -878,14 +878,12 @@ def test_job_three_ignores_a_narrower_live_value(tmp_path, monkeypatch):
 
 
 def test_a_job_below_one_is_floored_to_one(tmp_path):
-    """A cap under `1` dispatches one unit at a time, never nothing -- the
-    deleted `job > 1` fork gave this for free, since every `job<=1` value
-    went down the per-unit loop this scheduler replaced. Without the floor,
-    `len(in_flight) < job` is false forever: no unit is ever submitted, and
-    a plan that already passed the cycle check dies on `PlanError(
-    "internal: no unit became ready this round")` -- a broken-invariant
-    message for what is really an operator's own `--job 0` or `run_plan:
-    job: 0`."""
+    """A cap under `1` dispatches one unit at a time, never nothing.
+    Without the floor, `len(in_flight) < job` is false forever: no unit is
+    ever submitted, and a plan that already passed the cycle check dies on
+    `PlanError("internal: no unit became ready this round")` -- a
+    broken-invariant message for what is really an operator's own
+    `--job 0` or `run_plan: job: 0`."""
     cycle_fn, ship_fn = _recorder()
     result = _run(tmp_path, cycle_fn, ship_fn, job=0)
     assert result.passed
@@ -893,13 +891,12 @@ def test_a_job_below_one_is_floored_to_one(tmp_path):
 
 
 def test_job_one_result_order_matches_topological_order(tmp_path):
-    """The deleted per-unit loop `_run_units_concurrently()` replaced
-    built `result.outcomes` by appending in dispatch order, which happened
-    to be topological order because dispatch there always was. The one
-    scheduler that replaced it settles outcomes into a pre-sized list
-    indexed by the plan's own topological order instead (`index_of`) --
-    this pins that a cap of 1, on a plan whose units fan out, still
-    produces the identical order the deleted loop did."""
+    """`result.outcomes` is settled into a pre-sized list indexed by the
+    plan's own topological order (`index_of`), never appended in dispatch
+    order -- so a cap of `1`, on a plan whose units fan out, reports them
+    in that same order. The `N > 1` case is the sibling test below; this
+    one pins that the property does not quietly come from dispatch order
+    happening to be topological whenever only one unit runs at a time."""
     cycle_fn, ship_fn = _recorder()
     result = _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=1)
     assert result.passed
@@ -2788,10 +2785,9 @@ def test_raising_job_mid_run_widens_concurrency(tmp_path, monkeypatch):
     """Live-resolver branch only (§3.108: `job=None`) -- `job` is the one
     option an operator wants to change while watching a run: too low
     wastes wall clock, too high floods the machine, and neither is
-    knowable until units are actually in flight. On the fixed-int branch
-    this PR added, a caller-given `job` is now the cap verbatim and this
-    would not happen -- that branch is exactly what this test used to be a
-    casualty of, before `run_plan()`'s own `job` argument was honored.
+    knowable until units are actually in flight. A caller-given `job` is
+    the cap verbatim, so `job=None` is the only branch that reads the live
+    value at all.
 
     Started at 2 and raised to 3 while the root unit is still running. All
     three leaves must then reach a barrier together, which a cap that never

@@ -5,7 +5,10 @@ from reasona import gh_review_watch as watch
 
 # --- parse_ci -------------------------------------------------------------------
 
-def _commit(rollup_state, contexts=None):
+def _commit(rollup_state, contexts=None, page_info=None):
+    contexts_conn = {"nodes": contexts or []}
+    if page_info is not None:
+        contexts_conn["pageInfo"] = page_info
     return {
         "commits": {
             "nodes": [{
@@ -13,7 +16,7 @@ def _commit(rollup_state, contexts=None):
                     "oid": "abc123",
                     "statusCheckRollup": {
                         "state": rollup_state,
-                        "contexts": {"nodes": contexts or []},
+                        "contexts": contexts_conn,
                     },
                 },
             }],
@@ -151,6 +154,33 @@ def test_contexts_do_not_move_existing_verdict_fields():
 def test_no_contexts_yields_empty_contexts_list():
     result = watch.parse_ci(_commit("SUCCESS"))
     assert result["contexts"] == []
+
+
+# --- parse_ci: ci["contexts_truncated"] --------------------------------------------
+
+def test_no_pageinfo_at_all_is_not_truncated():
+    """A hand-built double, or a snapshot stored before this walk existed,
+    carries no `pageInfo` -- it must read as not truncated, not as unknown."""
+    result = watch.parse_ci(_commit("SUCCESS"))
+    assert result["contexts_truncated"] is False
+
+
+def test_exhausted_full_page_is_not_truncated():
+    """100 nodes with `hasNextPage` false is EXHAUSTED, not truncated --
+    reading a page length of 100 as truncation is the boundary this PR
+    exists to avoid re-introducing."""
+    contexts = [_check_run(f"c{i}") for i in range(100)]
+    result = watch.parse_ci(_commit("SUCCESS", contexts, page_info={"hasNextPage": False, "endCursor": "x"}))
+    assert result["contexts_truncated"] is False
+
+
+def test_hasnextpage_true_on_final_pageinfo_is_truncated():
+    """The walk's own final `pageInfo` (as `_paginate()` returns it after
+    hitting its 50-page cap) still reads `hasNextPage: True` -- that is
+    exactly the residue `contexts_truncated` exists to mark."""
+    contexts = [_check_run("c")]
+    result = watch.parse_ci(_commit("SUCCESS", contexts, page_info={"hasNextPage": True, "endCursor": "y"}))
+    assert result["contexts_truncated"] is True
 
 
 # --- parse_compliance_review -----------------------------------------------------
@@ -392,6 +422,247 @@ def test_split_repo_rejects_a_malformed_string():
     import pytest
     with pytest.raises(ValueError):
         watch.split_repo("not-a-repo-string")
+
+
+# --- _paginate (mocked gh) ----------------------------------------------------------
+
+def _page_response(kind, nodes, has_next, cursor="c"):
+    return 0, json.dumps({"data": {"repository": {"pullRequest": {
+        kind: {"nodes": nodes, "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}},
+    }}}}), ""
+
+
+def test_paginate_walks_pages_until_exhausted(tmp_path, monkeypatch):
+    pages = [_page_response("comments", [{"n": 2}], True, "c2"), _page_response("comments", [{"n": 3}], False)]
+
+    def _fake_run(args, work_dir, timeout=None):
+        return pages.pop(0)
+
+    monkeypatch.setattr(watch, "run_gh", _fake_run)
+    nodes, page = watch._paginate(
+        "o", "r", 1, tmp_path, watch.MORE_COMMENTS_QUERY,
+        {"nodes": [{"n": 1}], "pageInfo": {"hasNextPage": True, "endCursor": "c1"}}, "comments",
+    )
+    assert nodes == [{"n": 1}, {"n": 2}, {"n": 3}]
+    assert page["hasNextPage"] is False
+
+
+def test_paginate_stops_at_cap_with_hasnextpage_still_true(tmp_path, monkeypatch):
+    """The 50-page cap this generalization must not move: a connection
+    that never runs out keeps walking exactly 50 follow-up pages, and its
+    returned `pageInfo` still says more remain."""
+    def _fake_run(args, work_dir, timeout=None):
+        return _page_response("comments", [{}], True, "same")
+
+    monkeypatch.setattr(watch, "run_gh", _fake_run)
+    nodes, page = watch._paginate(
+        "o", "r", 1, tmp_path, watch.MORE_COMMENTS_QUERY,
+        {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "c0"}}, "comments",
+    )
+    assert len(nodes) == 50
+    assert page["hasNextPage"] is True
+
+
+def test_paginate_raises_fetcherror_on_failed_page(tmp_path, monkeypatch):
+    def _fake_run(args, work_dir, timeout=None):
+        return 1, "", "502 Bad Gateway"
+
+    monkeypatch.setattr(watch, "run_gh", _fake_run)
+    try:
+        watch._paginate(
+            "o", "r", 1, tmp_path, watch.MORE_COMMENTS_QUERY,
+            {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "c0"}}, "comments",
+        )
+        assert False, "expected FetchError"
+    except watch.FetchError:
+        pass
+
+
+def test_paginate_uses_custom_extractor_for_a_nested_connection(tmp_path, monkeypatch):
+    """`contexts` sits under `commits.nodes[].commit.statusCheckRollup`,
+    not directly on `pullRequest` -- the shape the generalized
+    `_paginate()` must reach via `extract=` rather than its `kind`
+    default."""
+    def _fake_run(args, work_dir, timeout=None):
+        return 0, json.dumps({"data": {"repository": {"pullRequest": {
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+                "contexts": {"nodes": [{"name": "second"}], "pageInfo": {"hasNextPage": False, "endCursor": "x"}},
+            }}}]},
+        }}}}), ""
+
+    monkeypatch.setattr(watch, "run_gh", _fake_run)
+    nodes, page = watch._paginate(
+        "o", "r", 1, tmp_path, watch.MORE_CONTEXTS_QUERY,
+        {"nodes": [{"name": "first"}], "pageInfo": {"hasNextPage": True, "endCursor": "c0"}}, "contexts",
+        extract=watch._contexts_connection,
+    )
+    assert nodes == [{"name": "first"}, {"name": "second"}]
+    assert page["hasNextPage"] is False
+
+
+# --- fetch_snapshot_raw: contexts pagination (mocked gh) -----------------------------
+
+def _dispatch_by_query(snapshot_payload, *, contexts_pages=(), comments_pages=(), reviews_pages=()):
+    """Routes a `watch.run_gh(args, ...)` call to the scripted page queue
+    matching which connection's `MORE_*_QUERY` the call names -- the
+    initial `SNAPSHOT_QUERY` call (no `after=` argument) always returns
+    `snapshot_payload`, and each follow-up call consumes its queue in
+    order, one call per page."""
+    queues = {
+        "contexts": list(contexts_pages), "comments": list(comments_pages), "reviews": list(reviews_pages),
+    }
+
+    def _fake(args, work_dir, timeout=None):
+        query = next(a for a in args if a.startswith("query="))
+        if not any(a.startswith("after=") for a in args):
+            return 0, json.dumps(snapshot_payload), ""
+        for kind in queues:
+            if f"{kind}(first: 100, after:" in query:
+                return queues[kind].pop(0)
+        raise AssertionError(f"unrouted follow-up query: {query[:80]}")
+
+    return _fake
+
+
+def _contexts_page(nodes, has_next, cursor="cx"):
+    return 0, json.dumps({"data": {"repository": {"pullRequest": {
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+            "contexts": {"nodes": nodes, "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}},
+        }}}]},
+    }}}}), ""
+
+
+def _open_pr_payload(*, first_page_contexts, first_page_has_next=True, first_page_cursor="cx", head_sha="abc123"):
+    return {"data": {"repository": {"pullRequest": {
+        "state": "OPEN",
+        "comments": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+        "reviews": {"nodes": [], "pageInfo": {"hasNextPage": False}},
+        "commits": {"nodes": [{"commit": {
+            "oid": head_sha,
+            "statusCheckRollup": {
+                "state": "FAILURE",
+                "contexts": {
+                    "nodes": first_page_contexts,
+                    "pageInfo": {"hasNextPage": first_page_has_next, "endCursor": first_page_cursor},
+                },
+            },
+        }}]},
+    }}}}
+
+
+def test_contexts_connection_paginates_across_pages(tmp_path, monkeypatch):
+    """The two-page contexts connection this walk exists for -- every node
+    of both pages lands in `ci["contexts"]`, which the unpaginated query
+    could not produce."""
+    payload = _open_pr_payload(first_page_contexts=[_check_run("first")])
+    fake = _dispatch_by_query(payload, contexts_pages=[_contexts_page([_check_run("second")], False)])
+    monkeypatch.setattr(watch, "run_gh", fake)
+
+    snap = watch.take_snapshot("o", "r", 1, tmp_path)
+    names = [e["name"] for e in snap["ci"]["contexts"]]
+    assert names == ["first", "second"]
+
+
+def test_second_page_fields_and_verdict_effects(tmp_path, monkeypatch):
+    """A record on the SECOND page carrying `isRequired` and an app id
+    gets the same `required`/`producer` treatment a first-page record
+    would (the negative case for a `MORE_CONTEXTS_QUERY` selecting fewer
+    fields, where the entry would still exist and still be wrong), and a
+    failing/pending check on that same page reaches `failing_checks`
+    and `pending_checks` exactly as a first-page one would."""
+    second_page = [
+        _check_run("required-on-page-2", isRequired=True, checkSuite={"app": {"databaseId": 42}}),
+        _check_run("failing-on-page-2", conclusion="FAILURE"),
+        _check_run("pending-on-page-2", status="IN_PROGRESS", conclusion=""),
+    ]
+    payload = _open_pr_payload(first_page_contexts=[_check_run("first", conclusion="FAILURE")])
+    fake = _dispatch_by_query(payload, contexts_pages=[_contexts_page(second_page, False)])
+    monkeypatch.setattr(watch, "run_gh", fake)
+
+    snap = watch.take_snapshot("o", "r", 1, tmp_path)
+    ci = snap["ci"]
+    entries = {e["name"]: e for e in ci["contexts"]}
+    assert entries["required-on-page-2"]["required"] is True
+    assert entries["required-on-page-2"]["producer"] == 42
+    assert "failing-on-page-2" in ci["failing_checks"]
+    assert "pending-on-page-2" in ci["pending_checks"]
+    assert ci["contexts_truncated"] is False
+
+
+def test_walk_hitting_page_cap_marks_contexts_truncated(tmp_path, monkeypatch):
+    payload = _open_pr_payload(first_page_contexts=[_check_run("first")])
+
+    def _fake(args, work_dir, timeout=None):
+        if not any(a.startswith("after=") for a in args):
+            return 0, json.dumps(payload), ""
+        return _contexts_page([_check_run("more")], True, cursor="same")
+
+    monkeypatch.setattr(watch, "run_gh", _fake)
+    snap = watch.take_snapshot("o", "r", 1, tmp_path)
+    ci = snap["ci"]
+    assert ci["contexts_truncated"] is True
+    # 1 (initial) + 50 (cap) = 51 records walked
+    assert len(ci["contexts"]) == 51
+
+
+def test_contexts_page_fetch_failure_raises_fetcherror(tmp_path, monkeypatch):
+    payload = _open_pr_payload(first_page_contexts=[_check_run("first")])
+
+    def _fake(args, work_dir, timeout=None):
+        if not any(a.startswith("after=") for a in args):
+            return 0, json.dumps(payload), ""
+        return 1, "", "502 Bad Gateway"
+
+    monkeypatch.setattr(watch, "run_gh", _fake)
+    try:
+        watch.take_snapshot("o", "r", 1, tmp_path)
+        assert False, "expected FetchError"
+    except watch.FetchError:
+        pass
+
+
+def test_head_sha_stays_first_pages_commit_across_a_moving_head(tmp_path, monkeypatch):
+    """`MORE_CONTEXTS_QUERY` re-reads `commits(last: 1)` per page, so a
+    push landing mid-walk makes a later page describe a different commit.
+    The snapshot's `head_sha` still comes from the FIRST page's commit --
+    the existing stale-head guards then see one snapshot on that head."""
+    payload = _open_pr_payload(first_page_contexts=[_check_run("first")], head_sha="original-sha")
+
+    def _fake(args, work_dir, timeout=None):
+        if not any(a.startswith("after=") for a in args):
+            return 0, json.dumps(payload), ""
+        return 0, json.dumps({"data": {"repository": {"pullRequest": {
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {
+                "contexts": {"nodes": [_check_run("second")], "pageInfo": {"hasNextPage": False, "endCursor": "x"}},
+            }}}]},
+        }}}}), ""
+
+    monkeypatch.setattr(watch, "run_gh", _fake)
+    snap = watch.take_snapshot("o", "r", 1, tmp_path)
+    assert snap["head_sha"] == "original-sha"
+
+
+def test_comments_and_reviews_still_paginate_through_generalized_paginate(tmp_path, monkeypatch):
+    """The generalization must not move `comments`/`reviews` behaviour.
+    The compliance/bugbot verdicts only exist on the SECOND page here, so
+    a `snap` reading them proves both connections were actually walked,
+    not just their first page."""
+    payload = {"data": {"repository": {"pullRequest": {
+        "state": "OPEN",
+        "comments": {"nodes": [_comment("hello")], "pageInfo": {"hasNextPage": True, "endCursor": "c1"}},
+        "reviews": {"nodes": [], "pageInfo": {"hasNextPage": True, "endCursor": "r1"}},
+        **_commit("SUCCESS"),
+    }}}}
+    fake = _dispatch_by_query(
+        payload,
+        comments_pages=[_page_response("comments", [_comment("project-e PR Compliance Review\nVERDICT: PASS")], False)],
+        reviews_pages=[_page_response("reviews", [_review("## 🟢 [Claude] BugBot Analysis\nNo bugs found.")], False)],
+    )
+    monkeypatch.setattr(watch, "run_gh", fake)
+
+    snap = watch.take_snapshot("o", "r", 1, tmp_path)
+    assert snap["compliance"]["state"] == "pass"
+    assert snap["bugbot"]["state"] == "clean"
 
 
 # --- fetch_required_checks (mocked gh) ---------------------------------------------

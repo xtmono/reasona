@@ -193,6 +193,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                     isRequired(pullRequestNumber: $number)
                   }
                 }
+                pageInfo { hasNextPage, endCursor }
               }
             }
           }
@@ -243,8 +244,65 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
 """
 
 
-def _paginate(owner, name, pr, work_dir, query, initial_page, kind, *, timeout: int = GH_TIMEOUT):
-    """Walk a connection's pageInfo until exhausted (capped at 50 pages)."""
+MORE_CONTEXTS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    name
+                    status
+                    conclusion
+                    isRequired(pullRequestNumber: $number)
+                    checkSuite { app { databaseId } }
+                  }
+                  ... on StatusContext {
+                    context
+                    state
+                    isRequired(pullRequestNumber: $number)
+                  }
+                }
+                pageInfo { hasNextPage, endCursor }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"""
+
+
+def _contexts_connection(pull_request: dict) -> dict:
+    """Locate the rollup's `contexts` connection inside a `pullRequest`
+    body -- it sits under `commits.nodes[].commit.statusCheckRollup`
+    rather than directly on `pullRequest`, unlike `comments`/`reviews`."""
+    commits = (pull_request.get("commits") or {}).get("nodes") or []
+    if not commits:
+        return {}
+    commit = commits[0].get("commit") or {}
+    rollup = commit.get("statusCheckRollup") or {}
+    return rollup.get("contexts") or {}
+
+
+def _paginate(owner, name, pr, work_dir, query, initial_page, kind, *,
+              timeout: int = GH_TIMEOUT, extract=None):
+    """Walk a connection's pageInfo until exhausted (capped at 50 pages).
+
+    `extract(pull_request)` locates the connection inside each page's
+    response body. It defaults to `pull_request[kind]`, the shape
+    `comments`/`reviews` sit in; a connection nested deeper -- `contexts`,
+    under `commits.nodes[].commit.statusCheckRollup` -- passes its own.
+    """
+    if extract is None:
+        extract = lambda pull_request: pull_request.get(kind) or {}
     nodes = list(initial_page.get("nodes") or [])
     page = initial_page.get("pageInfo") or {}
     fetched = 0
@@ -273,10 +331,11 @@ def _paginate(owner, name, pr, work_dir, query, initial_page, kind, *, timeout: 
             raise FetchError(
                 f"graphql errors ({kind} page): {first.get('message', '?')[:200]}"
             )
-        conn = (
+        pull_request = (
             ((data.get("data") or {}).get("repository") or {})
             .get("pullRequest") or {}
-        ).get(kind) or {}
+        )
+        conn = extract(pull_request) or {}
         nodes.extend(conn.get("nodes") or [])
         page = conn.get("pageInfo") or {}
         fetched += 1
@@ -284,9 +343,12 @@ def _paginate(owner, name, pr, work_dir, query, initial_page, kind, *, timeout: 
 
 
 def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path, *, timeout: int = GH_TIMEOUT) -> dict:
-    """Single snapshot fetch + comments/reviews pagination. Returns the
-    pullRequest dict with `comments.nodes`, `reviews.nodes` containing all
-    pages concatenated."""
+    """Single snapshot fetch + comments/reviews/contexts pagination.
+    Returns the pullRequest dict with `comments.nodes`, `reviews.nodes`
+    containing all pages concatenated, and the rollup's
+    `contexts.nodes`/`contexts.pageInfo` holding the walk's nodes and its
+    final page -- `parse_ci()` reads that `pageInfo` for
+    `contexts_truncated`."""
     rc, out, err = run_gh([
         "api", "graphql",
         "-f", f"query={SNAPSHOT_QUERY}",
@@ -318,6 +380,18 @@ def fetch_snapshot_raw(owner: str, name: str, pr: int, work_dir: str | Path, *, 
         MORE_REVIEWS_QUERY, pr_data.get("reviews") or {}, "reviews", timeout=timeout,
     )
     pr_data["reviews"] = {"nodes": reviews_nodes}
+
+    commit_nodes = (pr_data.get("commits") or {}).get("nodes") or []
+    if commit_nodes:
+        commit = commit_nodes[0].get("commit") or {}
+        rollup = commit.get("statusCheckRollup")
+        if rollup is not None:
+            context_nodes, context_page = _paginate(
+                owner, name, pr, work_dir,
+                MORE_CONTEXTS_QUERY, rollup.get("contexts") or {}, "contexts",
+                timeout=timeout, extract=_contexts_connection,
+            )
+            rollup["contexts"] = {"nodes": context_nodes, "pageInfo": context_page}
 
     return pr_data
 
@@ -397,7 +471,7 @@ def classify_ci_failure(conclusion: str, log: str) -> CiFailure:
 
 
 def parse_ci(pr_data: dict) -> dict:
-    """Return {state, failing_checks, failing_details, pending_checks, head_sha, contexts}.
+    """Return {state, failing_checks, failing_details, pending_checks, head_sha, contexts, contexts_truncated}.
 
     `failing_details` carries each failing check's CONCLUSION beside its
     name. `failing_checks` alone -- bare strings -- made the
@@ -405,9 +479,12 @@ def parse_ci(pr_data: dict) -> dict:
     act on a failure, the one field saying whether the job had even run
     was already thrown away.
 
-    `rollup.state` is authoritative -- GitHub aggregates ALL contexts, not
-    just the first-100 window. Per-context iteration only enriches the
-    failing/pending name lists.
+    `rollup.state` is authoritative -- GitHub aggregates ALL contexts
+    regardless of what this record could walk. Per-context iteration now
+    walks that same connection to exhaustion (`fetch_snapshot_raw()`'s
+    `_paginate()` call), so it sees everything but the residue past that
+    walk's page cap; it still only enriches the failing/pending name
+    lists rather than substitute for the rollup.
 
     `contexts` carries one entry per context node: `name`, `ok` (whether
     that record satisfies the merge, per the satisfaction table), and
@@ -416,15 +493,28 @@ def parse_ci(pr_data: dict) -> dict:
     value to key on). `required` carries the record's own `isRequired`
     answer and is present only when the node actually carried that field --
     its absence is not a negative answer.
+
+    `contexts_truncated` is true when and only when the walked
+    connection's FINAL `pageInfo.hasNextPage` is still true -- the page
+    cap was reached and contexts remain unread. A full page whose
+    `hasNextPage` is false is exhausted, not truncated, and a snapshot
+    carrying no `pageInfo` at all -- a hand-built double, one stored
+    before this walk existed -- reads as not truncated.
     """
     commits = (pr_data.get("commits") or {}).get("nodes") or []
     if not commits:
-        return {"state": "unknown", "failing_checks": [], "pending_checks": [], "head_sha": None, "contexts": []}
+        return {
+            "state": "unknown", "failing_checks": [], "pending_checks": [], "head_sha": None,
+            "contexts": [], "contexts_truncated": False,
+        }
     commit = commits[0].get("commit") or {}
     head_sha = commit.get("oid")
     rollup = commit.get("statusCheckRollup") or {}
     rollup_state = rollup.get("state")
-    contexts = (rollup.get("contexts") or {}).get("nodes") or []
+    contexts_conn = rollup.get("contexts") or {}
+    contexts = contexts_conn.get("nodes") or []
+    contexts_page_info = contexts_conn.get("pageInfo")
+    contexts_truncated = bool(contexts_page_info and contexts_page_info.get("hasNextPage"))
 
     failing = []
     failing_details = []
@@ -485,6 +575,7 @@ def parse_ci(pr_data: dict) -> dict:
     return {
         "state": state, "failing_checks": failing, "failing_details": failing_details,
         "pending_checks": pending, "head_sha": head_sha, "contexts": context_entries,
+        "contexts_truncated": contexts_truncated,
     }
 
 

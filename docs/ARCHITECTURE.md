@@ -7464,9 +7464,11 @@ the way every other setting reads it: exporting an empty variable is how a shell
 skip and continuing is not enough: the same check fails on the next poll, gets skipped again, and resets the
 stall clock — a loop with no exit, which is exactly what the first implementation did until the test hung.
 Skipping has to REMOVE the check from the gate. That means overriding `rollup.state`, which `parse_ci()`
-documents as authoritative precisely because GitHub aggregates contexts beyond the first-100 window this
-snapshot sees. The override is therefore bounded: it applies only when every failing check the snapshot DOES
-see was explicitly named and skipped, never on a bare rollup failure with no visible context.
+documents as authoritative precisely because GitHub aggregates ALL contexts. The snapshot itself walks
+that whole connection now, so the override masks a failing check only when it sits past that walk's page
+cap -- the residue `ci["contexts_truncated"]` marks. The override is therefore bounded: it applies only
+when every failing check the snapshot DOES see was explicitly named and skipped, never on a bare rollup
+failure with no visible context.
 
 **The threading was pinned by a test, at the time.** `gh_unresolved` passed through five signatures for
 run-plan (`cli` -> `run_plan` -> `_run_units_concurrently` -> `_process_unit` -> `run_final_stage` ->

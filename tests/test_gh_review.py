@@ -101,6 +101,32 @@ def test_parse_fixed_bullets_empty_when_none_present():
     assert gh_review._parse_fixed_bullets("just a report, no FIXED lines") == []
 
 
+# --- apply_skips: the verdict change PR 3's contexts walk produces ------------------
+
+def _ci(state, failing_checks):
+    return {"state": state, "failing_checks": failing_checks}
+
+
+def test_apply_skips_declines_when_a_failing_check_beyond_the_old_window_is_unskipped():
+    """Before the contexts connection was walked to exhaustion, a failing
+    check beyond the first page was invisible to `failing_checks`, so
+    `apply_skips()` could force `passing` past it. After the walk it is
+    visible and named here, and the override must decline -- this is the
+    fix that walk owns, not a behavioural regression."""
+    snap = {"ci": _ci("failing", ["lint", "check-from-a-later-page"])}
+    forced = gh_review.apply_skips(snap, skipped=["lint"])
+    assert forced["ci"]["state"] == "failing"
+
+
+def test_apply_skips_still_forces_passing_when_every_failing_check_across_pages_is_skipped():
+    """The escape hatch keeps working once told the truth about what it
+    covers: naming every visible failing check, wherever the walk found
+    it, still terminates the watch."""
+    snap = {"ci": _ci("failing", ["lint", "check-from-a-later-page"])}
+    forced = gh_review.apply_skips(snap, skipped=["lint", "check-from-a-later-page"])
+    assert forced["ci"]["state"] == "passing"
+
+
 def test_parse_deferred_bullets_extracts_every_deferred_line():
     text = "report text\n\nDEFERRED: a\nnot a bullet\nDEFERRED:  b  \n"
     assert gh_review._parse_deferred_bullets(text) == ["a", "b"]

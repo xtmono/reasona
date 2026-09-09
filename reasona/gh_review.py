@@ -419,14 +419,16 @@ def apply_skips(snap: dict, skipped: list[str]) -> dict:
     not merely forgive it once.
 
     **This overrides `rollup.state`, which `parse_ci()` documents as
-    authoritative because GitHub aggregates ALL contexts, not just the
-    first-100 window this snapshot can see.** So a failing check outside
-    that window is masked here. That is the price of the escape hatch and
-    it is bounded on purpose: the override applies only when every failing
-    check the snapshot DOES see was explicitly named and skipped, never on
-    a bare rollup failure with no visible context. A run using this is
-    already one where a human would otherwise merge past every gate by
-    hand, which masks strictly more.
+    authoritative because GitHub aggregates ALL contexts.** The snapshot
+    itself now walks that whole connection (`fetch_snapshot_raw()`'s
+    `_paginate()` call), so a failing check is masked here only when it
+    sits past that walk's page cap -- the residue `ci["contexts_truncated"]`
+    marks. That is the price of the escape hatch and it is bounded on
+    purpose: the override applies only when every failing check the
+    snapshot DOES see was explicitly named and skipped, never on a bare
+    rollup failure with no visible context. A run using this is already
+    one where a human would otherwise merge past every gate by hand, which
+    masks strictly more.
     """
     ci = snap.get("ci") or {}
     if not skipped or ci.get("state") != "failing":

@@ -30,8 +30,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Hashable
 from enum import Enum
 from pathlib import Path
+from urllib.parse import quote
 
 from reasona import _shell
 from reasona.config_file import RUN_PLAN_DEFAULTS
@@ -812,3 +814,216 @@ def active_gates(owner: str, name: str, work_dir: str | Path, *, timeout: int = 
         if gate and str(entry.get("state") or "") == _WORKFLOW_ACTIVE:
             gates[gate] = True
     return gates
+
+
+# --- Required checks -----------------------------------------------------
+#
+# Answers a different question than `active_gates()` above: not which
+# workflows GitHub will run, but which of their checks the MERGE actually
+# requires. See docs/plans/06-required-checks.md's "Measured inputs" and
+# "Classification and aggregation" sections, which the functions below are
+# the executable form of and do not restate.
+
+#: GitHub's own message text -- checked together with its matching status
+#: code below, never alone, since a differently-worded OR differently-
+#: statused failure (a permissions problem, a renamed branch, this same
+#: copy fronting a `500`) must fall through to the unreadable case instead
+#: of silently reading as "nothing required" or "nothing can be required".
+_BRANCH_NOT_PROTECTED = "Branch not protected"
+_FEATURE_UNAVAILABLE = "Upgrade to GitHub Pro or make this repository public to enable this feature"
+
+#: `gh api`'s own failure shape is `"gh: <message> (HTTP <code>)"`.
+_HTTP_STATUS_RE = re.compile(r"\(HTTP (\d+)\)\s*$")
+
+
+def _http_status(err: str) -> int | None:
+    match = _HTTP_STATUS_RE.search(err)
+    return int(match.group(1)) if match else None
+
+#: A requirement's identity is `(context, producer)`; this stands in for
+#: `producer` where the source pins none. Absorbed at aggregation time --
+#: see `fetch_required_checks()`.
+_ANY = object()
+
+#: Sentinel returned by the two source readers below for the settling
+#: `403`: this repository's plan cannot enforce checks at all, which wins
+#: over a `None` from the other source rather than losing to it.
+_UNAVAILABLE = object()
+
+
+def _identity(check: object, producer_key: str):
+    """One `(context, producer)` identity out of a source's own check
+    entry, or `None` when the entry's shape matches no normative row.
+
+    The two sources spell the producer differently -- `integration_id` in
+    a ruleset entry, `app_id` in a classic one -- and mean the same thing
+    by it, so what a valid entry looks like is decided here once rather
+    than at each source. An identity is a SET member, so a context that
+    is not a non-empty string, and a producer JSON gave as an array or an
+    object, are not values to normalize around: they are a body matching
+    no row, which the table's last row makes `None`.
+    """
+    if not isinstance(check, dict):
+        return None
+    context = check.get("context")
+    if not isinstance(context, str) or not context:
+        return None
+    producer = check.get(producer_key)
+    if producer is None:
+        return context, _ANY
+    if not isinstance(producer, Hashable):
+        return None
+    return context, producer
+
+
+def _ruleset_identities(owner: str, name: str, branch: str, work_dir: str | Path, *, timeout: int):
+    """The rulesets source, read to exhaustion. Returns a set of
+    `(context, producer)` identities, `_UNAVAILABLE` for the settling
+    `403`, or `None` for anything else this fetch could not read.
+
+    **`--slurp` makes the answer one DOCUMENT; the flattening is this
+    function's own.** Under `--paginate --slurp`, `gh` wraps every page
+    of this paginated source in an OUTER array -- `[[rule, ...], [rule,
+    ...]]` -- so one `json.loads()` reads the whole answer and the pages
+    are concatenated into ONE rule list here, before a single row of the
+    normative table is applied. `active_gates()`'s own `--jq` shape must
+    not be copied for exactly that reason: a `--jq` filter runs per PAGE
+    and emits one document per page, which a single parse cannot read.
+    A page that is not an array is a source read only in part, and the
+    table's last row makes that `None` rather than the partial answer the
+    pages before it carried.
+    """
+    rc, out, err = run_gh(
+        ["api", f"repos/{owner}/{name}/rules/branches/{quote(branch, safe='')}", "--paginate", "--slurp"],
+        work_dir, timeout=timeout,
+    )
+    if rc != 0:
+        if _FEATURE_UNAVAILABLE in err and _http_status(err) == 403:
+            return _UNAVAILABLE
+        return None
+    try:
+        pages = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(pages, list):
+        return None
+
+    rules: list = []
+    for page in pages:
+        if not isinstance(page, list):
+            return None
+        rules.extend(page)
+
+    identities = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        parameters = rule.get("parameters")
+        if not isinstance(parameters, dict):
+            return None
+        checks = parameters.get("required_status_checks")
+        if not isinstance(checks, list):
+            return None
+        for check in checks:
+            identity = _identity(check, "integration_id")
+            if identity is None:
+                return None
+            identities.add(identity)
+    return identities
+
+
+def _classic_identities(owner: str, name: str, branch: str, work_dir: str | Path, *, timeout: int):
+    """The classic source's `required_status_checks` sub-resource -- one
+    document, not a connection, so nothing here paginates. Same return
+    contract as `_ruleset_identities()`.
+
+    Reads the SUB-RESOURCE, not the `/protection` root: `checks`/
+    `contexts` sit at the top level of this body, and the root nests them
+    under a `required_status_checks` object instead, which would parse as
+    a `200` matching no known shape and collapse the whole answer to
+    `None`.
+    """
+    rc, out, err = run_gh(
+        ["api", f"repos/{owner}/{name}/branches/{quote(branch, safe='')}/protection/required_status_checks"],
+        work_dir, timeout=timeout,
+    )
+    if rc != 0:
+        status = _http_status(err)
+        if _FEATURE_UNAVAILABLE in err and status == 403:
+            return _UNAVAILABLE
+        if _BRANCH_NOT_PROTECTED in err and status == 404:
+            return set()
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    # `checks` is the current shape and, when present, is read INSTEAD of
+    # `contexts` -- the latter is `checks`'s deprecated mirror in the same
+    # body, not a second source of identities.
+    if "checks" in data:
+        checks = data["checks"]
+        if not isinstance(checks, list):
+            return None
+        identities = set()
+        for check in checks:
+            identity = _identity(check, "app_id")
+            if identity is None:
+                return None
+            identities.add(identity)
+        return identities
+
+    if "contexts" in data:
+        contexts = data["contexts"]
+        if not isinstance(contexts, list) or not all(isinstance(c, str) and c for c in contexts):
+            return None
+        return {(context, _ANY) for context in contexts}
+
+    return None
+
+
+def fetch_required_checks(
+    owner: str, name: str, branch: str, work_dir: str | Path, *, timeout: int = GH_TIMEOUT,
+) -> dict[str, int] | None:
+    """Which checks GitHub's merge actually requires on `branch`, and how
+    many distinct producers each one needs -- a mapping of context NAME to
+    MULTIPLICITY, or `None` when the answer could not be read.
+
+    Two remote reads about the branch's own configuration, combined by
+    docs/plans/06-required-checks.md's "Classification and aggregation":
+    the union of both sources' identities, grouped by name, with a
+    producer-less identity absorbed into a pinned one under the same name
+    rather than counted beside it. `None` wins over any contribution
+    except the settling `403`, which means neither source can require
+    anything and wins over a `None` beside it.
+
+    **Returning `None` is not this function failing.** A token without
+    admin rights on the classic endpoint reads this way, and so does a
+    genuine outage -- both fall back to today's behaviour in the caller,
+    which reports the fact once rather than treating it as fatal. This is
+    why `fetch_required_checks()` does not raise where `active_gates()`
+    does: that sibling raises because a gate it cannot ask about must
+    never read as "not configured", while an unreadable required-check
+    answer is `[key: unreadable-required]`'s decided fallback, a value
+    rather than a failure.
+    """
+    ruleset = _ruleset_identities(owner, name, branch, work_dir, timeout=timeout)
+    classic = _classic_identities(owner, name, branch, work_dir, timeout=timeout)
+
+    if ruleset is _UNAVAILABLE or classic is _UNAVAILABLE:
+        return {}
+    if ruleset is None or classic is None:
+        return None
+
+    by_name: dict[str, set] = {}
+    for context, producer in ruleset | classic:
+        by_name.setdefault(context, set()).add(producer)
+
+    required: dict[str, int] = {}
+    for context, producers in by_name.items():
+        pinned = {p for p in producers if p is not _ANY}
+        required[context] = len(pinned) if pinned else 1
+    return required

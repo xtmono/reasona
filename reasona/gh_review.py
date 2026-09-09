@@ -971,6 +971,32 @@ def run_gh_review(
         "gh-review: GitHub gates active -- " + (", ".join(live) if live else "none"),
     )
 
+    # Asked once too, for the same reason as `active_gates()` above -- a
+    # ruleset or branch-protection change is an operator action between
+    # runs, not a signal that moves mid-watch. Limits are resolved fresh
+    # here (rather than reusing `watch.GH_TIMEOUT`, `active_gates()`'s own
+    # fallback) so the operator's configured `gh_timeout_s` actually
+    # reaches this call; the poll loop below re-resolves the same scope
+    # for the same reason. Unlike `active_gates()`, an unreadable answer
+    # does not stop the run -- see `watch.fetch_required_checks()`'s own
+    # docstring for why the two differ on purpose.
+    required_limits = config_file.resolve_limits(
+        scope, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+    )
+    required_checks = watch.fetch_required_checks(
+        owner_repo[0], owner_repo[1],
+        base.split("/", 1)[1] if "/" in base else base,
+        workdir, timeout=required_limits["gh_timeout_s"],
+    )
+    if required_checks is None:
+        console.report(pr_title, "gh-review: required checks -- could not be read from GitHub")
+    else:
+        names = ", ".join(
+            f"{name} x{required_checks[name]}" if required_checks[name] > 1 else name
+            for name in sorted(required_checks)
+        )
+        console.report(pr_title, "gh-review: required checks -- " + (names or "none"))
+
     # No attempt is made to match a FAILING CI check to a disabled workflow.
     # A check run's name is its JOB's name, which the workflow list does not
     # give, so any mapping here would be a guess. It costs little: a disabled

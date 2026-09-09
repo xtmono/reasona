@@ -7886,3 +7886,47 @@ already had this property, including every CLI run that leaves `--job` at its de
 library call and a `run-plan --job 1` CLI run are the cases this section changes it for. An interrupt is
 deferred to the pool's `shutdown(wait=True)` on the way out of `_run_units_concurrently()`'s `with`
 block, same as any other worker-thread dispatch in this project.
+
+## 3.109 What checks GitHub actually requires, asked once per watch
+
+§3.107 narrowed the window between a required check reporting and a merge being attempted; it never asked
+what "required" means for this branch — only `parse_ci()`'s own rollup, which can only say what checks are
+PRESENT, never what the merge itself will enforce. `run_gh_review()` now asks the second question too,
+once per call, beside the `active_gates()` read it sits next to: `watch.fetch_required_checks(owner, name,
+branch, ...)` returns which context NAMES the merge requires and at what MULTIPLICITY — how many distinct
+producers must each report one, for a name required through more than one mechanism or rule.
+
+**Two sources, because a repository can configure either.** The rulesets source —
+`GET repos/{owner}/{name}/rules/branches/{branch}`, PAGINATED and read to exhaustion with `gh api ...
+--paginate --slurp` rather than `active_gates()`'s own per-page `--jq` shape, which cannot survive more
+than one page intact — and the classic source, `GET repos/{owner}/{name}/branches/{branch}/protection/
+required_status_checks`, one sub-resource document with nothing to paginate. Reading only one would
+silently restore the bug this section exists to close, for whichever repositories use the mechanism not
+read; reading both costs one more remote call, made once per `run_gh_review()` call rather than once per
+poll — a ruleset does not change mid-watch, the same reasoning `active_gates()` already applies to the
+workflow list.
+
+**How a response becomes a name and a multiplicity is normative in the plan, not restated here.**
+`docs/plans/06-required-checks.md`'s "Classification and aggregation" table is the only definition: which
+response shapes contribute an identity, how the two sources' identities combine (a union, never a sum or a
+per-source maximum), and how a producer-less identity is absorbed into a same-named pinned one rather than
+counted beside it. `fetch_required_checks()` is that table's executable form.
+
+**`None` is a value, not a failure.** Unlike `active_gates()`, which raises when it cannot ask about a
+gate, `fetch_required_checks()` returns `None` for a source it could not read — a token without admin
+rights on the classic endpoint, a genuine outage — and the caller falls back to today's behaviour: the
+watch classifies exactly as it did before this section existed. The one exception is a `403` naming the
+feature itself unavailable (a private, free-plan repository), which settles the repository at an empty
+mapping and wins over a `None` from the other source, because nothing can be required where neither
+mechanism is even purchasable.
+
+**The report.** `run_gh_review()` prints exactly one line about this per watch, beside `GitHub gates
+active`: `gh-review: required checks -- ` followed by the required context names (a multiplicity above 1
+spelled `name xN`), or `none` for a definite empty mapping. A `None` answer prints a different line
+instead, never beside it — one watch emits exactly one of the two, so a run that merged without ever
+knowing what its base branch required is not a silent gap in the log.
+
+**This asks the question and nothing more.** The mapping `fetch_required_checks()` returns has no reader
+yet — `classify()` and the merge path are exactly what they were before this section, and no verdict moves
+because of it. What acts on the answer, and what an operator's `gh_unresolved: skip` means when it names a
+required check, are later sections.

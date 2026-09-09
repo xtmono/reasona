@@ -309,6 +309,85 @@ def test_run_gh_review_threads_its_own_base_into_the_dispatched_sweep(tmp_path, 
     assert "origin/main" not in captured_prompts[0]
 
 
+# --- required checks (PR 1: watch.fetch_required_checks, asked once per call) -----
+
+
+def test_run_gh_review_reports_required_checks_once_when_readable(tmp_path, monkeypatch):
+    """Beside `GitHub gates active`, the readable non-empty answer -- and
+    exactly once, even though this run polls twice."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    result = _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()])
+    assert result.passed
+    required_msgs = [m for _, m in reports if "required checks" in m]
+    assert required_msgs == ["gh-review: required checks -- changes"]
+
+
+def test_run_gh_review_reports_none_for_a_definite_empty_required_mapping(tmp_path, monkeypatch):
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {})
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    result = _run(tmp_path, monkeypatch, [_snap()])
+    assert result.passed
+    required_msgs = [m for _, m in reports if "required checks" in m]
+    assert required_msgs == ["gh-review: required checks -- none"]
+
+
+def test_run_gh_review_reports_unreadable_required_checks_instead_of_the_answer(tmp_path, monkeypatch):
+    """`fetch_required_checks()` returning `None` reports the unreadable
+    line INSTEAD of the readable one, once, and changes nothing else --
+    the run still reaches the outcome it would reach without this fetch."""
+    from reasona import console
+
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: None)
+    reports: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    result = _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()])
+    assert result.passed
+    required_msgs = [m for _, m in reports if "required checks" in m]
+    assert required_msgs == ["gh-review: required checks -- could not be read from GitHub"]
+
+
+def test_run_gh_review_a_nonempty_required_answer_does_not_change_the_verdict(tmp_path, monkeypatch):
+    """This PR changes no verdict -- `classify()` and the merge path see
+    exactly what they see today, whatever `fetch_required_checks()` says."""
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 2})
+    result = _run(tmp_path, monkeypatch, [_snap(ci="failing"), _snap()])
+    assert result.passed
+    assert result.watcher_calls == 2
+    assert len(result.fix_commits) == 1
+
+
+def test_run_gh_review_passes_the_resolved_timeout_and_stripped_branch(tmp_path, monkeypatch):
+    """`base`'s remote-tracking prefix comes off before the call, and the
+    timeout is this scope's resolved `gh_timeout_s` -- not
+    `watch.GH_TIMEOUT`, `active_gates()`'s own fallback."""
+    calls = []
+
+    def _fake_required(owner, name, branch, work_dir, *, timeout):
+        calls.append((owner, name, branch, timeout))
+        return {}
+
+    monkeypatch.setattr(watch, "fetch_required_checks", _fake_required)
+    cfg = tmp_path / ".reasona"
+    cfg.mkdir(parents=True, exist_ok=True)
+    cfg_file = cfg / "reasona.yaml"
+    cfg_file.write_text("run_plan:\n  gh_timeout_s: 77\n")
+
+    result = _run(tmp_path, monkeypatch, [_snap()], base="origin/main")
+    assert result.passed
+    assert calls == [("o", "r", "main", 77)]
+    assert watch.GH_TIMEOUT != 77
+
+
 def test_run_gh_review_dispatches_one_fix_covering_both_actionable_signals(tmp_path, monkeypatch):
     """A round where BOTH compliance and bugbot are actionable in the same
     snapshot must dispatch ONE fix and do ONE push, not two."""

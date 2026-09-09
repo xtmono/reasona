@@ -60,6 +60,99 @@ def test_parse_ci_pending_check_run_is_pending_not_failing():
     assert result["failing_checks"] == []
 
 
+# --- parse_ci: ci["contexts"] -----------------------------------------------------
+
+def _check_run(name, status="COMPLETED", conclusion="SUCCESS", **extra):
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, **extra}
+
+
+def _status_context(context, state, **extra):
+    return {"__typename": "StatusContext", "context": context, "state": state, **extra}
+
+
+def test_context_entries_carry_isrequired_true_false_or_absent():
+    contexts = [
+        _check_run("changes", isRequired=True),
+        _check_run("labeler", isRequired=False),
+        _check_run("no-answer"),
+    ]
+    entries = watch.parse_ci(_commit("SUCCESS", contexts))["contexts"]
+    assert entries[0]["required"] is True
+    assert entries[1]["required"] is False
+    assert "required" not in entries[2]
+
+
+def test_status_context_entry_uses_context_name_state_and_no_producer():
+    contexts = [_status_context("legacy", "SUCCESS")]
+    entry = watch.parse_ci(_commit("SUCCESS", contexts))["contexts"][0]
+    assert entry == {"name": "legacy", "ok": True, "producer": None}
+
+
+def test_check_run_producer_is_check_suite_app_id_or_none():
+    with_app = _check_run("changes", checkSuite={"app": {"databaseId": 15368}})
+    no_suite = _check_run("labeler")
+    no_app = _check_run("linter", checkSuite={"app": None})
+    entries = watch.parse_ci(_commit("SUCCESS", [with_app, no_suite, no_app]))["contexts"]
+    assert entries[0]["producer"] == 15368
+    assert entries[1]["producer"] is None
+    assert entries[2]["producer"] is None
+    assert all("producer" in e for e in entries)
+
+
+def test_check_run_ok_enumeration():
+    ok_conclusions = ("SUCCESS", "NEUTRAL", "SKIPPED")
+    fail_conclusions = ("FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE")
+    for conclusion in ok_conclusions:
+        contexts = [_check_run("c", conclusion=conclusion)]
+        assert watch.parse_ci(_commit("SUCCESS", contexts))["contexts"][0]["ok"] is True
+    for conclusion in fail_conclusions:
+        contexts = [_check_run("c", conclusion=conclusion)]
+        assert watch.parse_ci(_commit("FAILURE", contexts))["contexts"][0]["ok"] is False
+
+
+def test_check_run_not_completed_is_never_ok():
+    contexts = [_check_run("c", status="IN_PROGRESS", conclusion="SUCCESS")]
+    assert watch.parse_ci(_commit("PENDING", contexts))["contexts"][0]["ok"] is False
+
+
+def test_status_context_ok_enumeration():
+    for state in ("EXPECTED", "PENDING", "ERROR", "FAILURE"):
+        contexts = [_status_context("c", state)]
+        assert watch.parse_ci(_commit("FAILURE", contexts))["contexts"][0]["ok"] is False
+    contexts = [_status_context("c", "SUCCESS")]
+    assert watch.parse_ci(_commit("SUCCESS", contexts))["contexts"][0]["ok"] is True
+
+
+def test_unpublished_conclusion_or_state_is_not_ok():
+    contexts = [_check_run("c", conclusion=None)]
+    assert watch.parse_ci(_commit("FAILURE", contexts))["contexts"][0]["ok"] is False
+    contexts = [_status_context("c", None)]
+    assert watch.parse_ci(_commit("FAILURE", contexts))["contexts"][0]["ok"] is False
+
+
+def test_skipped_and_stale_stay_out_of_failing_and_pending():
+    contexts = [_check_run("skipped-job", conclusion="SKIPPED"), _check_run("stale-job", conclusion="STALE")]
+    result = watch.parse_ci(_commit("SUCCESS", contexts))
+    assert [e["ok"] for e in result["contexts"]] == [True, False]
+    assert result["failing_checks"] == []
+    assert result["pending_checks"] == []
+
+
+def test_contexts_do_not_move_existing_verdict_fields():
+    contexts = [_check_run("changes", isRequired=True, checkSuite={"app": {"databaseId": 1}})]
+    result = watch.parse_ci(_commit("SUCCESS", contexts))
+    assert result["state"] == "passing"
+    assert result["failing_checks"] == []
+    assert result["failing_details"] == []
+    assert result["pending_checks"] == []
+    assert result["head_sha"] == "abc123"
+
+
+def test_no_contexts_yields_empty_contexts_list():
+    result = watch.parse_ci(_commit("SUCCESS"))
+    assert result["contexts"] == []
+
+
 # --- parse_compliance_review -----------------------------------------------------
 
 def _comment(body, login="claude", typename="Bot", created="2026-01-01T00:00:00Z"):

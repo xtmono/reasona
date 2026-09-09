@@ -184,10 +184,13 @@ query($owner: String!, $name: String!, $number: Int!) {
                     name
                     status
                     conclusion
+                    isRequired(pullRequestNumber: $number)
+                    checkSuite { app { databaseId } }
                   }
                   ... on StatusContext {
                     context
                     state
+                    isRequired(pullRequestNumber: $number)
                   }
                 }
               }
@@ -325,6 +328,12 @@ CI_FAIL_CONCLUSIONS = {
     "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE",
 }
 
+#: Conclusions a COMPLETED `CheckRun` satisfies the merge with. `NEUTRAL` and
+#: `SKIPPED` sit here because GitHub treats a required check run ending
+#: either way as discharging the requirement -- reading them as unsatisfied
+#: would hold a watch against a requirement GitHub has already cleared.
+CI_OK_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+
 
 class CiFailure(str, Enum):
     """Why a check failed, which decides who is asked to do something.
@@ -388,7 +397,7 @@ def classify_ci_failure(conclusion: str, log: str) -> CiFailure:
 
 
 def parse_ci(pr_data: dict) -> dict:
-    """Return {state, failing_checks, failing_details, pending_checks, head_sha}.
+    """Return {state, failing_checks, failing_details, pending_checks, head_sha, contexts}.
 
     `failing_details` carries each failing check's CONCLUSION beside its
     name. `failing_checks` alone -- bare strings -- made the
@@ -399,10 +408,18 @@ def parse_ci(pr_data: dict) -> dict:
     `rollup.state` is authoritative -- GitHub aggregates ALL contexts, not
     just the first-100 window. Per-context iteration only enriches the
     failing/pending name lists.
+
+    `contexts` carries one entry per context node: `name`, `ok` (whether
+    that record satisfies the merge, per the satisfaction table), and
+    `producer` (the check suite's app id, or `None` when the record names
+    no app -- always present, since counting DISTINCT producers needs a
+    value to key on). `required` carries the record's own `isRequired`
+    answer and is present only when the node actually carried that field --
+    its absence is not a negative answer.
     """
     commits = (pr_data.get("commits") or {}).get("nodes") or []
     if not commits:
-        return {"state": "unknown", "failing_checks": [], "pending_checks": [], "head_sha": None}
+        return {"state": "unknown", "failing_checks": [], "pending_checks": [], "head_sha": None, "contexts": []}
     commit = commits[0].get("commit") or {}
     head_sha = commit.get("oid")
     rollup = commit.get("statusCheckRollup") or {}
@@ -412,6 +429,7 @@ def parse_ci(pr_data: dict) -> dict:
     failing = []
     failing_details = []
     pending = []
+    context_entries = []
     for c in contexts:
         tn = c.get("__typename")
         if tn == "CheckRun":
@@ -423,6 +441,8 @@ def parse_ci(pr_data: dict) -> dict:
             elif conclusion in CI_FAIL_CONCLUSIONS:
                 failing.append(name)
                 failing_details.append({"name": name, "conclusion": conclusion})
+            ok = status == "COMPLETED" and conclusion in CI_OK_CONCLUSIONS
+            producer = ((c.get("checkSuite") or {}).get("app") or {}).get("databaseId")
         elif tn == "StatusContext":
             name = c.get("context") or "<unnamed>"
             ctx_state = c.get("state") or ""
@@ -434,6 +454,17 @@ def parse_ci(pr_data: dict) -> dict:
                 failing_details.append({"name": name, "conclusion": ctx_state})
             elif ctx_state in ("PENDING", "EXPECTED"):
                 pending.append(name)
+            ok = ctx_state == "SUCCESS"
+            producer = None
+        else:
+            continue
+
+        entry = {"name": name}
+        if "isRequired" in c:
+            entry["required"] = bool(c["isRequired"])
+        entry["ok"] = ok
+        entry["producer"] = producer
+        context_entries.append(entry)
 
     if rollup_state == "SUCCESS":
         state = "passing"
@@ -453,7 +484,7 @@ def parse_ci(pr_data: dict) -> dict:
 
     return {
         "state": state, "failing_checks": failing, "failing_details": failing_details,
-        "pending_checks": pending, "head_sha": head_sha,
+        "pending_checks": pending, "head_sha": head_sha, "contexts": context_entries,
     }
 
 

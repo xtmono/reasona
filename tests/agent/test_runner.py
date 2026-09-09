@@ -193,3 +193,42 @@ def test_nonexistent_executable_is_reported_as_exit_code_not_an_exception(tmp_pa
         ["/nonexistent/binary-xyz-does-not-exist"], cwd=str(tmp_path), timeout=5, outfile=str(outfile), mode=Mode.PIPE
     )
     assert rc == 127
+
+
+def test_a_log_that_merely_quotes_the_marker_is_not_a_timeout():
+    """The marker is written by the runner AFTER the child's own output is
+    closed, so it can only ever be the last thing before `DONE`. Anywhere
+    else it is the agent quoting it, and the agent's transcript carries
+    whatever files the agent read. `docs/ARCHITECTURE.md` documents this
+    very marker, so a role that reads that file -- routine for any unit
+    touching it -- used to report itself killed for wall clock while
+    exiting 0 well inside its budget. Downstream that is not cosmetic:
+    `pr_cycle`'s dev-fix loop re-dispatches a timed-out fix with a notice
+    telling it to resume work it had in fact finished."""
+    quoted = (
+        "read docs/ARCHITECTURE.md\n"
+        "When `timed_out`, `[TIMED OUT after {timeout}s]` is written to the log.\n"
+        "\n=== REASONA-AGENT DONE 0 ===\n"
+    )
+    assert runner.was_timed_out(quoted) is False
+
+
+def test_a_real_kill_is_still_read_as_a_timeout_even_when_quoted_earlier():
+    """The positive case, and the one that pins WHICH occurrence counts: a
+    log that both quotes the marker and ends with a real one is a real
+    timeout. Reading the last occurrence rather than any occurrence is the
+    whole rule."""
+    both = (
+        "the doc says `[TIMED OUT after {timeout}s]` is the marker\n"
+        "\n[TIMED OUT after 3600s]\n"
+        "\n=== REASONA-AGENT DONE 124 ===\n"
+    )
+    assert runner.was_timed_out(both) is True
+
+
+def test_a_kill_whose_log_lost_its_done_marker_still_reads_as_a_timeout():
+    """A truncated log -- the process died before `DONE` was written -- has
+    no completion marker to anchor on. The timeout marker is still the last
+    thing in it, so the tail rule holds without the anchor."""
+    truncated = "partial work\n\n[TIMED OUT after 1800s]\n"
+    assert runner.was_timed_out(truncated) is True

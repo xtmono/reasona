@@ -58,8 +58,14 @@ _DONE_MARKER = DONE_MARKER_PREFIX + " {rc} ==="
 #: without cross-referencing `role_dispatch_timeout()`'s own defaults by hand.
 _TIMEOUT_MARKER = "[TIMED OUT after {timeout}s]"
 
-#: The marker without its formatted duration -- what a reader matches on.
-_TIMEOUT_MARKER_PREFIX = "[TIMED OUT after "
+#: The marker at the very END of the text it terminates -- the only position
+#: this module ever writes it in, and therefore the only one that means a
+#: kill. Matching it ANYWHERE instead reads the agent's own transcript as
+#: evidence about the agent: a dispatch log carries whatever files the role
+#: read, and `docs/ARCHITECTURE.md` documents this marker verbatim, so any
+#: role that opens that file reported itself killed while exiting 0 well
+#: inside its budget.
+_TIMEOUT_MARKER_TAIL_RE = re.compile(r"\[TIMED OUT after \d+s\]\s*\Z")
 
 
 def was_timed_out(log_text: str) -> bool:
@@ -71,8 +77,18 @@ def was_timed_out(log_text: str) -> bool:
     long" from "exited 124 immediately" -- and those call for opposite
     responses. The marker is written only on the branch that actually
     killed the child.
+
+    POSITION is what makes it evidence. Every write site closes the child's
+    output sink first, then writes this marker, then `_DONE_MARKER` -- so a
+    real one is always the last thing before the completion line, and never
+    anything else. Everything ahead of that line came from the child, which
+    is an agent quoting whatever it read.
     """
-    return _TIMEOUT_MARKER_PREFIX in log_text
+    head, sep, _ = log_text.rpartition(DONE_MARKER_PREFIX)
+    # No completion line: a log truncated before `DONE` was written. The
+    # marker is still the last thing in it, so the same tail rule applies
+    # to the whole text.
+    return bool(_TIMEOUT_MARKER_TAIL_RE.search(head if sep else log_text))
 
 # A read()-boundary-safe grace period: a child that exits without closing a
 # pipe it leaked to a grandchild never produces EOF, so waiting for EOF alone

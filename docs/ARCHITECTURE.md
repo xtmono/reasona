@@ -7845,11 +7845,26 @@ sync's on purpose: by the time it runs the unit has passed review, scan, sync an
 the instruction is "the accumulated work does not build or test clean, and what failed is something
 none of those look at", not "the thing you just committed does not".
 
-**Not addressed here, and worth deciding separately:** whether a local gate should tell a repeated
-identical failure from a changing one. Both budgeted loops will otherwise spend the whole allowance
-re-dispatching `dev` against a failure no edit can fix. `cycle_gate`'s `ConvergenceTracker` already
-answers that question for review findings ("no net reduction over the window") and the same signal
-reads cleanly against a CI tail that does not change between rounds.
+**A failure that does not change is not one more round's work.** All three budgeted CI loops --
+cycle-0's, sync's, and the pre-PR gate's — stop when the gate re-runs and prints the byte-identical
+output it printed last round (`ci_gate.is_repeat_failure()`). The fix changed nothing the check can
+see, so the rounds after it are the same round again. A loop whose failures keep CHANGING keeps
+earning rounds, because each one closed something and revealed the next — that is what plan 55's
+cycle-0 was doing when its private counter cut it off.
+
+Byte identity is deliberate and makes the rule conservative. A tail carrying a duration, a temp path
+or a run id never compares equal even when the underlying failure is the same, so this UNDER-reports:
+it can fail to notice a repeat and can never invent one. The cost of a false positive is ending a
+unit that one more round would have closed, which is the exact failure this whole section exists to
+stop, so the asymmetry points the right way. Anything looser — normalizing numbers, fuzzy matching —
+buys a little detection for the risk of that.
+
+**Order mattered, and it is why this landed after the reverted-fix fix.** Until a discarded fix's CI
+output reached the next dispatch, a repeating tail meant only that `dev` was never told what
+happened. target-repo plan 55 §PR 7 repeated one clippy failure across five review cycles
+for exactly that reason, and it was fixable — a human added one type alias and the next run converged
+9 → 1 → 0. Reading that as "unfixable" would have abandoned it. With the discard notice in place, an
+unchanged tail means the role saw the failure and could not fix it.
 
 **Not split on build-vs-test.** `ci_gate` sees an exit code, and telling a compile error from a
 failing assertion means parsing a target repository's own build output. A fix round serves both — dev

@@ -492,7 +492,17 @@ def run_sync_cycle(
         ci_run = ci_gate.run_fast(
             workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
         )
+        # The previous round's output -- a merge whose CI failure never
+        # changes ends this exchange instead of spending the rest of the
+        # sync budget reproducing it (`ci_gate.is_repeat_failure()`).
+        previous_ci_tail: str | None = None
         while not ci_run.passed:
+            if ci_gate.is_repeat_failure(previous_ci_tail, ci_run.tail):
+                return (
+                    "blocked",
+                    f"sync CI {ci_run.summary()} and unchanged by the last fix",
+                    dispatches, changed, substantive,
+                )
             if not budget.can_spend("sync", limits=dev_limits):
                 return (
                     "blocked", f"sync CI {ci_run.summary()} and budget exhausted",
@@ -517,6 +527,7 @@ def run_sync_cycle(
                     timed_out=ci_fix_result.timed_out,
                 )
             console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
+            previous_ci_tail = ci_run.tail
             ci_run = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
             )

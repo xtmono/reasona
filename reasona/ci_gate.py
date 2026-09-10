@@ -272,6 +272,45 @@ def _git(workdir: Path, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def is_repeat_failure(previous_tail: str | None, current_tail: str) -> bool:
+    """Whether a CI loop just produced the SAME failure it produced last
+    round -- the signal that one more dev dispatch is one more of the round
+    that just failed.
+
+    **Why the loops need it.** Every budgeted CI loop here dispatches `dev`
+    with the failing output and re-runs the gate. That converges when each
+    round closes something and surfaces the next, and it burns the whole
+    allowance for nothing when the failure cannot be fixed by an edit at
+    all -- a flaky test, an environment fault, or a defect the role keeps
+    not seeing. Identity separates the two, and it is the operator's own
+    rule: a failure that repeats unchanged fails; one that keeps changing
+    keeps earning rounds.
+
+    **Byte identity, deliberately, and that makes it conservative.** A tail
+    carrying a duration, a temp path or a run id never compares equal even
+    when the underlying failure is the same, so this UNDER-reports: it can
+    fail to notice a repeat, and can never invent one. The failure mode of
+    a false positive is ending a unit that one more round would have closed
+    -- exactly what issue #21 measured -- so the asymmetry is the right way
+    round. Anything looser (normalizing numbers, fuzzy matching) buys a
+    little detection for the risk of that.
+
+    **Order matters against issue #33.** Until a discarded fix's CI output
+    reached the next dispatch, a repeating tail meant only that `dev` was
+    never told what happened -- target-repo plan 55 PR 7 repeated
+    one clippy failure five times for that reason, and it was fixable. That
+    gap is closed first; only after it does an unchanged tail mean the role
+    saw the failure and could not fix it.
+
+    An empty tail is never a repeat: two runs that printed nothing say
+    nothing about each other, and ending a unit on absent evidence is not
+    the same as ending it on evidence.
+    """
+    if not previous_tail or not current_tail:
+        return False
+    return previous_tail == current_tail
+
+
 def run_fast(
     workdir: Path, command: str | None, *, pre_fix_head: str | None,
     timeout: int = DEFAULT_FAST_TIMEOUT, preserve_dir: Path | None = None,

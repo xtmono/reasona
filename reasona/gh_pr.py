@@ -1543,6 +1543,12 @@ def run_gh_pr(
     # behaviour exactly: one run, no fix, block. The loop is opt-in with the
     # budget that pays for it.
     ci_fix_cycle = 0
+    # The previous round's output. A failure that never changes ends the
+    # loop rather than spending the rest of the allowance reproducing it --
+    # see `ci_gate.is_repeat_failure()`. This gate is where a flake is most
+    # likely to land (a loaded runner running the full suite), and a flake
+    # is exactly the failure no dev edit changes.
+    previous_ci_tail: str | None = None
     while not full_ci.passed and budget is not None:
         # Re-resolved every round, the same live-tuning property every other
         # cap has (ARCHITECTURE.md 3.46).
@@ -1567,7 +1573,15 @@ def run_gh_pr(
             prompt=final_phase.build_ci_fix_prompt(PRESHIP_CI_FIX_LEAD, full_ci.tail),
             model=(resolved or {})["dev"], rundir=rundir, cycle=ci_fix_cycle,
         )
+        previous_ci_tail = full_ci.tail
         full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
+        if not full_ci.passed and ci_gate.is_repeat_failure(previous_ci_tail, full_ci.tail):
+            console.report(
+                stage_name,
+                f"gh-pr: full CI failed unchanged after fix {ci_fix_cycle} "
+                "-- stopping rather than spending the rest of the budget on it",
+            )
+            break
 
     if not full_ci.passed:
         return GhPrResult(

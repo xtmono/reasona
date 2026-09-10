@@ -1588,17 +1588,25 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
 
 def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tmp_path, monkeypatch):
     """The negative: a fix round is not a licence to loop. The block
-    survives, it just costs the budget first, and the reason says so."""
+    survives, it just costs the budget first.
+
+    Each run fails DIFFERENTLY, which is the shape that earns every round:
+    a loop whose failures keep changing is converging, one round closing
+    something and revealing the next. An unchanging one stops earlier --
+    that is `is_repeat_failure()`'s own case above."""
     _stub_shell(monkeypatch)
     (tmp_path / ".reasona").mkdir()
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
         "ci:\n  full: whatever\n"
         "run_plan:\n  ship_cycles: 2\n"
     )
-    monkeypatch.setattr(
-        gh_pr.ci_gate, "run_full",
-        lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"),
-    )
+    runs = {"n": 0}
+
+    def _differently_red(workdir, command, **kw):
+        runs["n"] += 1
+        return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, f"build failed at step {runs['n']}")
+
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _differently_red)
     create_pr_calls = []
     monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: create_pr_calls.append(1) or (None, "no"))
     dispatched = []
@@ -1622,6 +1630,45 @@ def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tm
     assert "full CI failed" in result.reason
     assert create_pr_calls == []
     assert len(dispatched) == 2 and budget.ship_cycles == 2
+
+
+def test_a_full_ci_failure_that_never_changes_stops_before_the_budget_is_gone(tmp_path, monkeypatch):
+    """Same rule as cycle-0's loop: a fix ran, the gate re-ran, and the
+    output is byte-identical, so the rounds after it are the same round
+    again. This gate is where a flake is most likely to land -- a loaded
+    runner executing the full suite -- and a flake is exactly the failure
+    no dev edit changes."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "ci:\n  full: whatever\n"
+        "run_plan:\n  ship_cycles: 6\n"
+    )
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "the same flake every time"),
+    )
+    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: (None, "should not be reached"))
+    dispatched = []
+
+    def _useless(**kwargs):
+        if kwargs.get("suffix") == ("ship", "ci"):
+            dispatched.append(kwargs)
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget()
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None,
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_useless, budget=budget,
+    )
+
+    assert result.passed is False
+    assert len(dispatched) == 1  # one round, then the repeat is seen -- not six
+    assert budget.ship_cycles == 1
 
 
 def test_a_full_ci_failure_with_no_budget_left_blocks_without_dispatching(tmp_path, monkeypatch):

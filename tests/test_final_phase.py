@@ -2417,9 +2417,18 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
 
 
 def test_sync_cycle_blocks_when_ci_fast_never_passes_after_resolution(tmp_path, monkeypatch):
+    """Each run fails DIFFERENTLY, which is the shape that earns every
+    round: a loop whose failures keep changing is converging. An unchanging
+    one now stops earlier -- `ci_gate.is_repeat_failure()`, and the test
+    below it."""
     work = _repo_with_conflicting_origin(tmp_path)
+    runs = {"n": 0}
 
-    monkeypatch.setattr(final_phase.ci_gate, "run_fast", lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "still broken"))
+    def _differently_broken(*a, **kw):
+        runs["n"] += 1
+        return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, f"still broken, step {runs['n']}")
+
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", _differently_broken)
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if "resolve merge conflict" in title:
@@ -2440,6 +2449,36 @@ def test_sync_cycle_blocks_when_ci_fast_never_passes_after_resolution(tmp_path, 
     assert budget.sync_cycles == MAX_SYNC_CYCLES
     # the resolution commit is untouched -- a CI-gate revert never ran
     assert (work / "a.txt").read_text() == "resolved\n"
+
+
+def test_sync_cycle_stops_when_the_merge_ci_failure_never_changes(tmp_path, monkeypatch):
+    """The repeat rule at the sync gate. A merge whose CI failure is
+    byte-identical after a fix is not going to be fixed by the next one,
+    and the sync budget is shared with everything after it."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda *a, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "the same failure every time"),
+    )
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if "resolve merge conflict" in title:
+            (workdir / "a.txt").write_text("resolved\n")
+            _git(["add", "a.txt"], workdir)
+            _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    budget = FixBudget()
+    status, reason, dispatches, changed, substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=budget, run_role_fn=_resolve,
+    )
+    assert status == "blocked"
+    assert "unchanged by the last fix" in reason
+    # One CI fix spent, not the whole sync allowance.
+    assert budget.sync_cycles < MAX_SYNC_CYCLES
 
 
 def test_sync_cycle_gives_up_after_its_budget_is_exhausted(tmp_path):

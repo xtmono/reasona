@@ -356,3 +356,37 @@ def test_nothing_is_pinned_when_no_commit_is_actually_discarded(tmp_path):
         cwd=repo, capture_output=True, text=True, check=True,
     ).stdout.strip()
     assert refs == ""
+
+
+# --- a failure that does not change is not one more round's work ------------
+
+def test_the_same_ci_output_twice_reads_as_a_repeat():
+    """The rule both budgeted CI loops now stop on: a fix ran, the gate
+    re-ran, and the output is byte-identical -- so the fix changed nothing
+    the check can see, and the rounds after it are the same round again."""
+    tail = "error: could not compile `target-engine`\nmake: *** [clippy] Error 101"
+    assert ci_gate.is_repeat_failure(tail, tail) is True
+
+
+def test_a_changing_ci_output_is_not_a_repeat():
+    """The other half of the decision, and the one that matters more: a
+    loop whose failures keep CHANGING is converging -- each round closed
+    something and surfaced the next. Measured on target-repo plan
+    55 PR 7, whose two cycle-0 rounds each fixed a real defect and revealed
+    another; stopping that loop early is what stranded the unit."""
+    first = "error[E0599]: no method named `push_window`"
+    second = "error: test failed, to rerun pass `-p target-engine --lib`"
+    assert ci_gate.is_repeat_failure(first, second) is False
+
+
+def test_the_first_failure_is_never_a_repeat():
+    """Nothing to compare against -- a first red run always earns its
+    round."""
+    assert ci_gate.is_repeat_failure(None, "boom") is False
+
+
+def test_an_empty_output_is_never_read_as_a_repeat():
+    """Two runs that printed nothing say nothing about each other. Reading
+    that as 'the fix changed nothing' would end a unit on the absence of
+    evidence rather than on evidence."""
+    assert ci_gate.is_repeat_failure("", "") is False

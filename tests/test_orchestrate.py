@@ -2815,6 +2815,38 @@ def test_the_cycle0_ci_budget_is_the_operators_to_widen(tmp_path):
     assert attempts["n"] == 4
 
 
+def test_a_cycle0_failure_that_never_changes_stops_before_the_budget_is_gone(tmp_path):
+    """A fix ran, the gate re-ran, and the output is byte-identical -- the
+    fix changed nothing the check can see, so the rounds after it are the
+    same round again. Stop there rather than spending the rest of the
+    allowance reproducing it."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        '  fast: "echo the-same-failure-every-time && false"\n'
+        "run_plan:\n"
+        "  cycle0_cycles: 6\n"
+    )
+    cycle_fn, ship_fn = _recorder()
+    attempts = {"n": 0}
+
+    def _useless(**kwargs):
+        attempts["n"] += 1
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_useless)
+
+    assert result.outcomes[0].status == "blocked"
+    # One round spent, then the repeat is seen -- not six.
+    assert attempts["n"] == 1
+    assert "unchanged" in result.outcomes[0].reason
+
+
 def test_the_cycle0_ci_budget_is_bounded_by_the_shared_total(tmp_path):
     """Routing through `FixBudget` is what makes `total_fix_cycles` the
     ceiling it was always meant to be: a per-stage cap raised past the

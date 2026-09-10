@@ -1006,6 +1006,12 @@ def _process_unit(
             else FixBudget()
         )
         cycle0_fix_round = 0
+        # The previous round's output, so a failure that never changes can
+        # end the loop instead of spending the rest of the allowance
+        # reproducing it -- see `ci_gate.is_repeat_failure()` for why byte
+        # identity, and why it under-reports on purpose.
+        cycle0_previous_tail: str | None = None
+        cycle0_repeat = False
         while not cycle0_ci.passed:
             # Re-resolved every round, the same live-tuning property every
             # other cap in this pipeline has (§3.46) -- a `reasona.yaml`
@@ -1038,16 +1044,26 @@ def _process_unit(
                 model=resolved["dev"], rundir=log_base / up.stage_name,
                 cycle=cycle0_fix_round,
             )
+            cycle0_previous_tail = cycle0_ci.tail
             cycle0_ci = ci_gate.run_fast(
                 unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
             )
+            if not cycle0_ci.passed and ci_gate.is_repeat_failure(cycle0_previous_tail, cycle0_ci.tail):
+                cycle0_repeat = True
+                console.report(
+                    up.stage_name,
+                    f"cycle-0 CI failed unchanged after fix {cycle0_fix_round} "
+                    "-- stopping rather than spending the rest of the budget on it",
+                )
+                break
 
         if not cycle0_ci.passed:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=(
                     f"cycle-0 CI {cycle0_ci.summary()} -- still failing after "
-                    f"{cycle0_fix_round} fix round(s), budget exhausted"
+                    f"{cycle0_fix_round} fix round(s), "
+                    + ("unchanged by the last one" if cycle0_repeat else "budget exhausted")
                 ),
             )
             if resume:

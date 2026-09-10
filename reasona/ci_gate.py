@@ -214,6 +214,10 @@ class CiRun:
     #: nothing. The commit was already pinned under `DISCARDED_REF_PREFIX`;
     #: this is the other half of the same forensic pair.
     discard_log: str | None = None
+    #: Whether a `format_command` actually changed this fix's commit before
+    #: the gate ran. Reported, never gating -- it exists so an operator can
+    #: see that a round was saved rather than spent.
+    formatted: bool = False
 
     @property
     def passed(self) -> bool:
@@ -311,9 +315,63 @@ def is_repeat_failure(previous_tail: str | None, current_tail: str) -> bool:
     return previous_tail == current_tail
 
 
+def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: int) -> bool:
+    """Run `command`, and fold whatever it changed into the fix commit that
+    HEAD already holds. Returns whether anything changed.
+
+    **Why before the gate, not as a fix round.** A project's CI is normally
+    a fail-fast chain -- `fmt-check -> clippy -> check-test-groups -> test`
+    in the repository this was measured against -- so a formatting break
+    hides every layer behind it, and N independent problems cost N fix
+    rounds no matter how capable the role is. Across target-repo
+    plan 55, `fmt-check` caused 6 of 17 reverts: the single largest cause of
+    discarded work, and the only one a COMMAND rather than judgment can
+    clear. Telling the role to run the formatter itself did not work --
+    that repository's own agent guide already says to, in the role's
+    context, and dispatches still ended unformatted (issue #36).
+
+    **Amended, never a second commit.** A stray "apply formatting" beside
+    the fix is noise in the squash message this pipeline builds, and it
+    would make the fix two commits for the recheck route to reason about.
+
+    **Only when this fix actually committed something.** `--amend` rewrites
+    whatever HEAD happens to be; with no commit of this fix's there is
+    nothing of this fix's to amend, and reformatting somebody else's commit
+    is not this gate's business.
+
+    **Best-effort throughout.** Formatting is a convenience this gate
+    offers. A formatter that is missing, broken or slow must leave the run
+    exactly as it would have been without one -- never a failure of its
+    own, which is why every failure path here returns False rather than
+    raising.
+    """
+    head = _git(workdir, "rev-parse", "HEAD")
+    if not head or head == pre_fix_head:
+        return False
+    try:
+        proc = subprocess.run(
+            command, shell=True, cwd=str(workdir),
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    if proc.returncode != 0:
+        return False
+
+    dirty = _git(workdir, "status", "--porcelain")
+    if not dirty:
+        return False
+    if _git(workdir, "add", "-A") is None:
+        return False
+    amended = _git(workdir, "-c", "user.email=reasona@local", "-c", "user.name=reasona",
+                   "commit", "--amend", "--no-edit")
+    return amended is not None
+
+
 def run_fast(
     workdir: Path, command: str | None, *, pre_fix_head: str | None,
     timeout: int = DEFAULT_FAST_TIMEOUT, preserve_dir: Path | None = None,
+    format_command: str | None = None,
 ) -> CiRun:
     """Run the fast CI check right after a dev fix commits. On FAILURE,
     revert to `pre_fix_head` -- worker.md: "revert on failure". A fix that
@@ -339,13 +397,21 @@ def run_fast(
     A no-op PASS when `command` is `None` (the gate is not configured) --
     callers do not need their own "is this configured" branch.
     """
+    # Before the gate and before the early return: an unconfigured `ci.fast`
+    # still leaves a fix commit worth formatting, and the next gate that
+    # DOES run (`run_full()` before the PR) reads the same tree.
+    formatted = (
+        _apply_formatter(format_command, workdir, pre_fix_head, timeout)
+        if (format_command and pre_fix_head) else False
+    )
+
     if not command:
-        return CiRun(CiOutcome.PASS, "")
+        return CiRun(CiOutcome.PASS, "", formatted=formatted)
 
     outcome, full = _run(command, workdir, timeout)
     tail = full[-TAIL_BYTES:]
     if outcome is not CiOutcome.FAIL or not pre_fix_head:
-        return CiRun(outcome, tail)
+        return CiRun(outcome, tail, formatted=formatted)
 
     # Only a commit is worth pinning. A failure over an uncommitted working
     # tree drops edits `reset --hard` was always going to drop, and there is
@@ -372,7 +438,7 @@ def run_fast(
             discard_log = None
 
     _git(workdir, "reset", "--hard", pre_fix_head)
-    return CiRun(outcome, tail, discarded=discarded, discard_log=discard_log)
+    return CiRun(outcome, tail, discarded=discarded, discard_log=discard_log, formatted=formatted)
 
 
 def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:

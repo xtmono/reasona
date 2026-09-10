@@ -2568,6 +2568,28 @@ ci:
 
 Unconfigured (no `ci:` key -- the default) is a no-op on both gates: this is opt-in, and upgrading
 reasona with no config change leaves every existing repo's behavior byte-for-byte unchanged.
+
+**`ci.format` is a fourth key and NOT a gate.** It runs before `fast`, and whatever it changes is
+folded into the fix commit with `--amend` rather than becoming a commit of its own. The reason is
+arithmetic: a CI command is normally a fail-fast chain (`fmt-check -> clippy -> check-test-groups ->
+test` in the repository this was measured against), so a formatting break hides every layer behind
+it and N independent problems cost N fix rounds. Across target-repo plan `55`, `fmt-check`
+caused **6 of 17 reverts** -- the single largest cause of discarded work in that tree, and the only
+one a command rather than judgment can clear. Telling the role to run the formatter itself does not
+work: that repository's own agent guide already instructs it to, in the role's context, and
+dispatches still ended unformatted (issue #36).
+
+Three properties bound it. It runs only when the fix actually committed something -- `--amend`
+rewrites whatever HEAD happens to be, and reformatting somebody else's commit is not this gate's
+business. It is best-effort throughout: a formatter that is missing, broken or slow leaves the run
+exactly as it would have been without one, never a failure of its own. And `CiRun.formatted` reports
+whether it changed anything, so an operator can see a round that was saved rather than spent.
+
+**Every CI-fix prompt now says the gate is fail-fast.** The output a fix dispatch receives is the
+FIRST gate that failed, not the only one that would have, and a role handed one error reasonably
+reads it as THE problem -- clears it, returns, and the next round reveals the next. plan `55`'s
+`pr-8` cycle-0 hit three layers with a budget of two and blocked one round short of the only real
+defect. One sentence stops a clean round from reading as a finished job.
 `run_fast()` reverts (`git reset --hard <pre_fix_head>`) on failure so a fix that does not even
 compile never survives into the next cycle's recheck-route diff. Only on a FAILURE: a run that timed
 out or never launched (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting on it

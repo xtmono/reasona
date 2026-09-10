@@ -299,6 +299,16 @@ DISCARDED_CI_FIX_LEAD = (
 )
 
 
+#: Said on every CI-fix prompt, because the shape is the same at every
+#: stage: the output below is the FIRST gate that failed, not the only one
+#: that would have.
+_FAIL_FAST_NOTE = (
+    "Note: this project's CI command stops at the first failing gate, so the output "
+    "below shows one layer. More failures may be waiting behind it -- a round that "
+    "ends with this one cleared is not necessarily a finished job."
+)
+
+
 def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
     """A dev-fix prompt carrying the CI output that provoked it.
 
@@ -310,8 +320,16 @@ def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
     That second half is the load-bearing one. A role re-dispatched without
     the output reproduces whatever it did the first time, which is why a
     stage that only re-runs a dispatch never converges.
+
+    `_FAIL_FAST_NOTE` is on every one of them, whatever the stage. A CI
+    command is normally a chain that stops at its first failing gate, so
+    the output below shows ONE layer and a role reasonably reads it as THE
+    problem -- clears it, returns, and the next round reveals the next.
+    Measured: target-repo plan 55 `pr-8` cycle-0 hit three layers
+    with a budget of two and blocked one round short of the only real
+    defect (issue #36).
     """
-    return "\n".join([lead, "", "CI output (tail):", ci_tail[-2000:]])
+    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", "CI output (tail):", ci_tail[-2000:]])
 
 
 def _run_sync_ci_fix(

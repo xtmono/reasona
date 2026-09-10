@@ -390,3 +390,91 @@ def test_an_empty_output_is_never_read_as_a_repeat():
     that as 'the fix changed nothing' would end a unit on the absence of
     evidence rather than on evidence."""
     assert ci_gate.is_repeat_failure("", "") is False
+
+
+# --- the formatter runs before the gate, not through a fix round ------------
+
+def test_a_formatter_fixes_the_commit_in_place_before_the_gate_sees_it(tmp_path):
+    """Measured across target-repo plan 55: of 17 reverts,
+    `fmt-check` caused 6 -- the single largest cause of discarded work, and
+    the only one a command rather than judgment can clear. A project's CI
+    is a fail-fast chain (`fmt-check -> clippy -> check-test-groups ->
+    test`), so a formatting break hides everything behind it and N problems
+    cost N fix rounds. Running the formatter first spends none of them."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "a.txt").write_text("unformatted\n")
+    _commit(repo, "unformatted\n")
+    fixed = repo / "a.txt"
+
+    run = ci_gate.run_fast(
+        repo, "true", pre_fix_head=pre,
+        format_command=f"printf 'formatted\\n' > {fixed}",
+    )
+
+    assert run.passed
+    assert fixed.read_text() == "formatted\n"
+    assert run.formatted is True
+    # Amended, not a second commit: the fix is one commit, and a stray
+    # "apply formatting" beside it is noise in the squash message.
+    depth = subprocess.run(
+        ["git", "rev-list", "--count", f"{pre}..HEAD"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert depth == "1"
+
+
+def test_a_formatter_that_changes_nothing_leaves_the_commit_alone(tmp_path):
+    """The common case, and the one that must stay free: already-formatted
+    code produces no amend, no reported line, and no evidence of having
+    run."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "already fine\n")
+    head_before = _head(repo)
+
+    run = ci_gate.run_fast(repo, "true", pre_fix_head=pre, format_command="true")
+
+    assert run.passed and run.formatted is False
+    assert _head(repo) == head_before
+
+
+def test_a_formatter_never_runs_when_the_fix_committed_nothing(tmp_path):
+    """`--amend` rewrites whatever HEAD happens to be. With no commit from
+    this fix there is nothing of this fix's to amend, and reformatting
+    somebody else's commit is not this gate's business."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)  # no commit made after this
+
+    run = ci_gate.run_fast(
+        repo, "true", pre_fix_head=pre,
+        format_command="printf 'formatted\\n' > " + str(repo / "a.txt"),
+    )
+
+    assert run.formatted is False
+    assert _head(repo) == pre
+
+
+def test_a_failing_formatter_never_fails_the_gate(tmp_path):
+    """Best-effort: formatting is a convenience the gate offers, and a
+    formatter that is missing or broken must leave the run exactly as it
+    would have been without one."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "content\n")
+
+    run = ci_gate.run_fast(
+        repo, "true", pre_fix_head=pre, format_command="exit 3",
+    )
+
+    assert run.passed and run.formatted is False
+
+
+def test_no_format_command_keeps_the_gate_exactly_as_it_was(tmp_path):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "content\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded is not None and run.formatted is False

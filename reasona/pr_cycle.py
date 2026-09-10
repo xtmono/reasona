@@ -1886,6 +1886,7 @@ def _run_dev_fix(
     pre_fix_head: str | None = None,
     ci_fast_command: str | None = None,
     ci_doc_command: str | None = None,
+    ci_format_command: str | None = None,
     ci_timeout: int | None = None,
     timeout_resumes: int = 0,
     base_branch: str | None = None,
@@ -2059,6 +2060,10 @@ def _run_dev_fix(
         ci_run = ci_gate.run_fast(
             workdir, command, pre_fix_head=pre_fix_head,
             timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
+            # Folded into the fix commit before the gate reads it -- a
+            # formatting break otherwise costs a whole fix round and hides
+            # every layer behind it in a fail-fast CI chain (issue #36).
+            format_command=ci_format_command,
             # Beside this dispatch's own logs, where an operator reading the
             # run is already looking. `tail` below is what a PROMPT can
             # carry; this is what a person can read afterwards, and only a
@@ -2415,6 +2420,11 @@ def run_pr_cycle(
     )
     ci_doc_command = config_file.resolve_ci_command(
         "doc", config_file.load_project(log_workdir), config_file.load_global(),
+    )
+    # Not a gate: run before `fast` and folded into the fix commit, so the
+    # one class of failure a command can clear never costs a fix round.
+    ci_format_command = config_file.resolve_ci_command(
+        "format", config_file.load_project(log_workdir), config_file.load_global(),
     )
 
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if (resume and plan_name) else None
@@ -2831,6 +2841,7 @@ def run_pr_cycle(
                 dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
+                ci_format_command=ci_format_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"],
                 timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
                 files=files, prior_must_fix=prior_must_fix,
@@ -3092,6 +3103,7 @@ def run_pr_cycle(
                 dev_model=models["dev"], escalated_model=decision.escalated_model,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
+                ci_format_command=ci_format_command,
                 ci_timeout=dev_limits["ci_fast_timeout_s"],
                 timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base_branch,
                 files=files, prior_must_fix=scan_prior_must_fix,

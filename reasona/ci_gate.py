@@ -204,6 +204,16 @@ class CiRun:
     outcome: CiOutcome
     tail: str
     discarded: str | None = None
+    #: Path to this run's output IN FULL, written only when it discarded a
+    #: commit and the caller named a `preserve_dir`. `tail` keeps the last
+    #: `TAIL_BYTES` and `summary()` cuts that again, so a suite whose
+    #: failing assertion scrolled out of that window left nothing to
+    #: diagnose from afterwards -- measured on a target-repo scan
+    #: cycle reverted by `audit_target_selection`, where which of its 13
+    #: tests failed was gone and 180 later reruns under load reproduced
+    #: nothing. The commit was already pinned under `DISCARDED_REF_PREFIX`;
+    #: this is the other half of the same forensic pair.
+    discard_log: str | None = None
 
     @property
     def passed(self) -> bool:
@@ -224,7 +234,17 @@ class CiRun:
         return f"{verb}{kept}: {self.tail[-500:]}"
 
 
+#: How much of a CI run's output `CiRun.tail` keeps. Enough to name a
+#: failing assertion, small enough to sit inside a prompt beside findings.
+#: What it drops is why a DISCARDED run's full output is written to a file
+#: as well -- see `run_fast()`'s `preserve_dir`.
+TAIL_BYTES = 2000
+
+
 def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
+    """Returns the run's outcome and its output IN FULL -- callers truncate
+    for `CiRun.tail`. Full because a discarded run's output is preserved on
+    disk, and truncating here would leave nothing to preserve."""
     try:
         proc = subprocess.run(
             command, shell=True, cwd=str(workdir),
@@ -234,7 +254,7 @@ def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
         return CiOutcome.UNKNOWN, f"timed out after {timeout}s"
     except OSError as exc:
         return CiOutcome.UNKNOWN, str(exc)
-    tail = (proc.stdout + proc.stderr)[-2000:]
+    full = proc.stdout + proc.stderr
     outcome = CiOutcome.PASS if proc.returncode == 0 else CiOutcome.FAIL
     # A shell reports "could not start the program" as 126/127 rather than
     # by failing to spawn -- the OSError above never sees it, because the
@@ -242,7 +262,7 @@ def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
     # run, so it said nothing about the code.
     if proc.returncode in (126, 127):
         outcome = CiOutcome.UNKNOWN
-    return outcome, tail
+    return outcome, full
 
 
 def _git(workdir: Path, *args: str) -> str | None:
@@ -252,7 +272,10 @@ def _git(workdir: Path, *args: str) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def run_fast(workdir: Path, command: str | None, *, pre_fix_head: str | None, timeout: int = DEFAULT_FAST_TIMEOUT) -> CiRun:
+def run_fast(
+    workdir: Path, command: str | None, *, pre_fix_head: str | None,
+    timeout: int = DEFAULT_FAST_TIMEOUT, preserve_dir: Path | None = None,
+) -> CiRun:
     """Run the fast CI check right after a dev fix commits. On FAILURE,
     revert to `pre_fix_head` -- worker.md: "revert on failure". A fix that
     does not even compile must not survive into the next cycle's diff,
@@ -280,7 +303,8 @@ def run_fast(workdir: Path, command: str | None, *, pre_fix_head: str | None, ti
     if not command:
         return CiRun(CiOutcome.PASS, "")
 
-    outcome, tail = _run(command, workdir, timeout)
+    outcome, full = _run(command, workdir, timeout)
+    tail = full[-TAIL_BYTES:]
     if outcome is not CiOutcome.FAIL or not pre_fix_head:
         return CiRun(outcome, tail)
 
@@ -292,8 +316,24 @@ def run_fast(workdir: Path, command: str | None, *, pre_fix_head: str | None, ti
     if discarded:
         _git(workdir, "update-ref", f"{DISCARDED_REF_PREFIX}/{discarded}", discarded)
 
+    # The output that condemned it, kept whole and named for the commit, so
+    # an operator holding the rescue ref can read why it was dropped. Only
+    # on an actual discard: a file explaining a revert that never happened
+    # is noise. Best-effort -- a preserved log is forensics, and failing to
+    # write one must never turn into a failure of the CI gate itself.
+    discard_log = None
+    if discarded and preserve_dir is not None:
+        try:
+            preserve_dir = Path(preserve_dir)
+            preserve_dir.mkdir(parents=True, exist_ok=True)
+            path = preserve_dir / f"ci-discard-{discarded[:12]}.log"
+            path.write_text(full, encoding="utf-8", errors="replace")
+            discard_log = str(path)
+        except OSError:
+            discard_log = None
+
     _git(workdir, "reset", "--hard", pre_fix_head)
-    return CiRun(outcome, tail, discarded=discarded)
+    return CiRun(outcome, tail, discarded=discarded, discard_log=discard_log)
 
 
 def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:
@@ -306,5 +346,5 @@ def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_
     """
     if not command:
         return CiRun(CiOutcome.PASS, "")
-    outcome, tail = _run(command, workdir, timeout)
-    return CiRun(outcome, tail)
+    outcome, full = _run(command, workdir, timeout)
+    return CiRun(outcome, full[-TAIL_BYTES:])

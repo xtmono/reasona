@@ -139,6 +139,13 @@ class RoleRunResult:
     # away, never WHY -- and the retry `cycle_gate.evaluate()` grants after
     # a discard is only worth dispatching if it can say which check failed.
     ci_discard_tail: str | None = None
+    # Where that CI output was written IN FULL. `ci_discard_tail` is bounded
+    # by `ci_gate.TAIL_BYTES` because it goes into a prompt; this path is not
+    # bounded at all, because it goes to a person. A scan cycle reverted by
+    # a 13-test binary left no record of WHICH test failed once the tail
+    # window cut it, and 180 later reruns under load reproduced nothing --
+    # there was no original assertion left to compare against.
+    ci_discard_log: str | None = None
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -2052,9 +2059,15 @@ def _run_dev_fix(
         ci_run = ci_gate.run_fast(
             workdir, command, pre_fix_head=pre_fix_head,
             timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
+            # Beside this dispatch's own logs, where an operator reading the
+            # run is already looking. `tail` below is what a PROMPT can
+            # carry; this is what a person can read afterwards, and only a
+            # discard produces one.
+            preserve_dir=rundir,
         )
         result.ci_discarded = ci_run.discarded
         result.ci_discard_tail = ci_run.tail if ci_run.discarded else None
+        result.ci_discard_log = ci_run.discard_log
         if not ci_run.passed:
             # An UNKNOWN run reverted nothing (`run_fast()`'s own docstring),
             # so the note must not imply it did -- an operator reading

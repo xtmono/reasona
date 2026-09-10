@@ -281,6 +281,66 @@ def test_a_reverted_commit_is_kept_under_a_rescue_ref(tmp_path):
     assert kept == discarded
 
 
+def test_a_discarded_runs_full_output_is_written_beside_the_dispatch_log(tmp_path):
+    """The commit was already pinned; its CI OUTPUT was not. `CiRun.tail`
+    keeps the last `TAIL_BYTES`, and `summary()` cuts that again, so a
+    suite whose failing assertion scrolled past the window left nothing to
+    diagnose from. Measured: a target-repo scan cycle reverted on
+    `audit_target_selection` and which of its 13 tests failed, and why, was
+    gone -- 180 later reruns under load reproduced nothing, and there was no
+    original assertion left to compare against."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+    discarded = _head(repo)
+    preserve = tmp_path / "run"
+    preserve.mkdir()
+
+    # Longer than the tail window, so the head of it is what truncation loses.
+    marker = "FIRST-LINE-OF-THE-FAILURE"
+    run = ci_gate.run_fast(
+        repo, f"echo {marker}; python3 -c \"print('x' * 5000)\"; exit 1",
+        pre_fix_head=pre, preserve_dir=preserve,
+    )
+
+    assert run.discarded == discarded
+    assert run.discard_log is not None
+    saved = Path(run.discard_log).read_text()
+    assert marker in saved, "the head of the output is exactly what the tail window drops"
+    assert marker not in run.tail, "guard: the marker must be outside the tail, or this proves nothing"
+    # Named for the commit it belongs to, so an operator holding the rescue
+    # ref can find the output that condemned it.
+    assert discarded[:12] in Path(run.discard_log).name
+
+
+def test_no_discard_log_is_written_when_nothing_was_discarded(tmp_path):
+    """The negative: a passing run, or a failure over an uncommitted tree,
+    leaves no file behind. The log exists to explain a revert; with no
+    revert there is nothing to explain."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    preserve = tmp_path / "run"
+    preserve.mkdir()
+
+    run = ci_gate.run_fast(repo, "true", pre_fix_head=pre, preserve_dir=preserve)
+
+    assert run.discarded is None and run.discard_log is None
+    assert list(preserve.iterdir()) == []
+
+
+def test_a_discard_without_a_preserve_dir_still_reverts(tmp_path):
+    """`preserve_dir=None` -- every caller that does not have a run
+    directory -- keeps the old behaviour exactly: pin, revert, no file."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded is not None and run.discard_log is None
+    assert _head(repo) == pre
+
+
 def test_nothing_is_pinned_when_no_commit_is_actually_discarded(tmp_path):
     """Negative case: CI failed on an uncommitted working tree, so the
     revert drops no commit and there is nothing to rescue."""

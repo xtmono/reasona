@@ -324,6 +324,19 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "final_cycles": 6,
     "sync_cycles": 3,
     "ship_cycles": 3,
+    # cycle-0's own CI gate, which runs before review exists to catch
+    # anything. Was `orchestrate.CYCLE0_CI_FIX_ROUNDS`, a module constant no
+    # `reasona.yaml` could reach and no `FixBudget` counted -- so a unit
+    # blocked here left every other cap on this list at 0% used, and an
+    # operator who had deliberately widened all of them could not widen the
+    # one that actually bound (project-e plan 55 §PR 7, issue #21). The default
+    # keeps that constant's value and its reasoning: a skeleton that cannot
+    # be brought green in a couple of rounds is usually an environment or
+    # plan problem, and the ordinary review loop reads that better than a
+    # third identical retry. What changed is only that the number is now
+    # the operator's -- and, on a workspace where one compile error hides
+    # the next, two is measurably short.
+    "cycle0_cycles": 2,
     "total_fix_cycles": 16,
     "escalations": 3,
     "convergence_window": 5,

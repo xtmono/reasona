@@ -7785,10 +7785,28 @@ command — the gate runs it afterwards — so the only actor that saw the failu
 not act on it, and the only one that could act never learned of it. Either half alone is reasonable;
 together they produce a unit that cannot make progress.
 
-Cycle-0 now spends up to `CYCLE0_CI_FIX_ROUNDS` fix dispatches before blocking, and each carries the
-CI output through `final_phase.build_ci_fix_prompt()` — the same helper the sync stage's own CI fix
-uses, generalized rather than copied, since a role re-dispatched without the output reproduces
-whatever it did the first time.
+Cycle-0 now spends fix dispatches from the unit's own shared `FixBudget` before blocking, and each
+carries the CI output through `final_phase.build_ci_fix_prompt()` — the same helper the sync stage's
+own CI fix uses, generalized rather than copied, since a role re-dispatched without the output
+reproduces whatever it did the first time.
+
+**The rounds are the operator's, because a private counter is not a budget.** They were
+`CYCLE0_CI_FIX_ROUNDS = 2`, a module constant, and the loop never called `budget.spend()`. So a unit
+blocked here left every configured cap at **0% used** — `review_cycles`, `scan_cycles`,
+`final_cycles`, `total_fix_cycles`, `escalations`, none of them reachable, because the block happens
+before the stage that would spend them. An operator who had deliberately widened all of them could
+not widen the one that actually bound. Measured on target-repo plan `55` §PR 7 (issue #21):
+two rounds spent, each closing a REAL defect and surfacing the next, cut off one round short of the
+last one — a converging loop stopped by a number nobody could raise. Two dependent units were skipped
+for want of it, and a plain re-run closed it with a fresh pair of rounds.
+
+The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 2, the constant's own value and
+reasoning preserved), and the spend counts toward `total_fix_cycles` like every other stage's. The
+budget is loaded from the ledger the way `run_pr_cycle()` loads it, so a resumed unit does not get a
+fresh allowance for free, and it is handed on as that call's `carried_budget` so one ceiling bounds
+the unit rather than each loop separately. One case is deliberately left alone: a unit blocked at
+cycle-0 before review ever checkpointed a `progress` dict has nothing to persist the spend into, so
+it does start over on the next run. That is what the measured incident actually wanted.
 
 **Not split on build-vs-test.** `ci_gate` sees an exit code, and telling a compile error from a
 failing assertion means parsing a target repository's own build output. A fix round serves both — dev

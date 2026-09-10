@@ -55,6 +55,7 @@ MAX_REVIEW_CYCLES = RUN_PLAN_DEFAULTS["review_cycles"]
 MAX_SCAN_CYCLES = RUN_PLAN_DEFAULTS["scan_cycles"]
 MAX_FINAL_CYCLES = RUN_PLAN_DEFAULTS["final_cycles"]
 MAX_SYNC_CYCLES = RUN_PLAN_DEFAULTS["sync_cycles"]
+MAX_CYCLE0_CYCLES = RUN_PLAN_DEFAULTS["cycle0_cycles"]
 MAX_TOTAL_FIX_CYCLES = RUN_PLAN_DEFAULTS["total_fix_cycles"]
 
 # Widened from worker.md's original "ONE escalation per PR" and
@@ -210,6 +211,7 @@ class FixBudget:
     final_cycles: int = 0
     sync_cycles: int = 0
     ship_cycles: int = 0
+    cycle0_cycles: int = 0
     total_used: int = 0
 
     def can_spend(self, stage: str, limits: dict | None = None) -> bool:
@@ -225,11 +227,12 @@ class FixBudget:
             "final": limits.get("final_cycles", MAX_FINAL_CYCLES),
             "sync": limits.get("sync_cycles", MAX_SYNC_CYCLES),
             "ship": limits.get("ship_cycles", MAX_SHIP_CYCLES),
+            "cycle0": limits.get("cycle0_cycles", MAX_CYCLE0_CYCLES),
         }[stage]
         used = {
             "review": self.review_cycles, "scan": self.scan_cycles,
             "final": self.final_cycles, "sync": self.sync_cycles,
-            "ship": self.ship_cycles,
+            "ship": self.ship_cycles, "cycle0": self.cycle0_cycles,
         }[stage]
         total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
         return used < cap and self.total_used < total_cap
@@ -245,6 +248,8 @@ class FixBudget:
             self.sync_cycles += 1
         elif stage == "ship":
             self.ship_cycles += 1
+        elif stage == "cycle0":
+            self.cycle0_cycles += 1
         else:
             raise KeyError(f"unknown fix-budget stage {stage!r}")
         self.total_used += 1
@@ -271,7 +276,7 @@ class FixBudget:
         return {
             "review_cycles": self.review_cycles, "scan_cycles": self.scan_cycles,
             "final_cycles": self.final_cycles, "sync_cycles": self.sync_cycles,
-            "ship_cycles": self.ship_cycles,
+            "ship_cycles": self.ship_cycles, "cycle0_cycles": self.cycle0_cycles,
             "total_used": self.total_used,
         }
 
@@ -281,6 +286,10 @@ class FixBudget:
             review_cycles=d.get("review_cycles", 0), scan_cycles=d.get("scan_cycles", 0),
             final_cycles=d.get("final_cycles", 0), sync_cycles=d.get("sync_cycles", 0),
             ship_cycles=d.get("ship_cycles", 0),
+            # Absent from any ledger written before cycle-0 joined the
+            # shared budget; those rounds were never counted anywhere, so
+            # 0 is the honest reading, not a loss.
+            cycle0_cycles=d.get("cycle0_cycles", 0),
             # A ledger written while gh-review had its own sixth stage
             # carries `gh_review_cycles`; those cycles are already inside
             # `total_used`, so dropping the field loses no accounting.

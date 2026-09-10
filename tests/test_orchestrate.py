@@ -625,7 +625,14 @@ def test_a_substantive_sync_conflict_re_runs_review_before_the_final_stage_retri
     pr1_calls = [c for c in cycle_calls if c["stage_name"] == "pr-1"]
     assert len(pr1_calls) == 2  # re-reviewed once after the substantive resync
     assert tail_calls.count("pr-1") == 2  # final stage retried once
-    assert pr1_calls[0]["carried_budget"] is None  # first dispatch, nothing to carry yet
+    # An EMPTY budget, not `None`: cycle-0's own CI gate now spends from the
+    # unit's shared `FixBudget` and hands it on, so the first dispatch always
+    # receives one. Empty is what "nothing to carry yet" looks like now, and
+    # `run_pr_cycle()` treats the two identically (`carried_budget or
+    # FixBudget()`).
+    from reasona.cycle_gate import FixBudget
+
+    assert pr1_calls[0]["carried_budget"] == FixBudget()
     assert pr1_calls[1]["carried_budget"] is spent_budget  # resync carries the prior cycle's own budget forward
 
 
@@ -1495,8 +1502,8 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     skeleton ② verify $CI_FAST is green, else PR ABORT." A skeleton that
     dispatches cleanly and never passes `$CI_FAST` must still block before
     review ever runs -- same shape as a failing dispatch itself. The
-    bounded fix rounds run first (`CYCLE0_CI_FIX_ROUNDS`); what this pins
-    is that they do not turn the abort into a fall-through."""
+    bounded fix rounds run first (the shared budget's `cycle0` stage); what
+    this pins is that they do not turn the abort into a fall-through."""
     workdir = _repo(tmp_path)
     (workdir / ".reasona" / "reasona.yaml").write_text(
         "dev-profile: rust-dev\n"
@@ -2774,7 +2781,69 @@ def test_a_cycle0_check_that_never_goes_green_still_blocks(tmp_path):
     # The WHOLE budget, not merely "at most": `<=` would also pass a loop
     # that gave up after one round, which is the other way to strand a
     # unit that one more dispatch would have closed.
-    assert attempts["n"] == orchestrate.CYCLE0_CI_FIX_ROUNDS
+    assert attempts["n"] == config_file.RUN_PLAN_DEFAULTS["cycle0_cycles"]
+
+
+def test_the_cycle0_ci_budget_is_the_operators_to_widen(tmp_path):
+    """Measured on project-e plan 55 §PR 7: a unit blocked here with every
+    configured cap at 0% used, because this loop counted its rounds in a
+    module constant no `reasona.yaml` could reach. The two rounds it did
+    spend each closed a REAL defect and surfaced the next -- a converging
+    loop cut off at a number the operator had no way to raise."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        '  fast: "false"\n'
+        "run_plan:\n"
+        "  cycle0_cycles: 4\n"
+    )
+    cycle_fn, ship_fn = _recorder()
+    attempts = {"n": 0}
+
+    def _useless(**kwargs):
+        attempts["n"] += 1
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_useless)
+
+    assert result.outcomes[0].status == "blocked"
+    assert attempts["n"] == 4
+
+
+def test_the_cycle0_ci_budget_is_bounded_by_the_shared_total(tmp_path):
+    """Routing through `FixBudget` is what makes `total_fix_cycles` the
+    ceiling it was always meant to be: a per-stage cap raised past the
+    shared total must not let this one loop spend more than the unit's
+    whole allowance."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "ci:\n"
+        '  fast: "false"\n'
+        "run_plan:\n"
+        "  cycle0_cycles: 9\n"
+        "  total_fix_cycles: 3\n"
+    )
+    cycle_fn, ship_fn = _recorder()
+    attempts = {"n": 0}
+
+    def _useless(**kwargs):
+        attempts["n"] += 1
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, run_role_fn=_useless)
+
+    assert result.outcomes[0].status == "blocked"
+    assert attempts["n"] == 3
 
 
 def test_the_cycle0_fix_dispatch_is_told_what_failed(tmp_path):

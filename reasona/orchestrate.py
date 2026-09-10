@@ -905,6 +905,12 @@ def _process_unit(
                 )
             return outcome
 
+    # Whatever cycle-0's own CI gate spends below, carried into review/scan
+    # so one shared ceiling bounds the unit. Empty on the paths that never
+    # reach that gate (`--skip-dev`, a unit whose cycle-0 already ran on an
+    # earlier run) -- `run_pr_cycle()` prefers the ledger's own `progress`
+    # over a carried budget anyway, so an empty one changes nothing there.
+    cycle0_budget = FixBudget()
     dev_needed = not skip_dev and not (
         resume and ledger.dev_already_dispatched(workdir, plan_name, up.stage_name)
     )
@@ -983,13 +989,41 @@ def _process_unit(
         # actor that sees the failure is the one that cannot act on it, and
         # the only one that can act never learns of it. That is why the
         # dispatch below carries the output rather than merely re-running.
+        # Spent from the unit's SHARED `FixBudget`, not a private counter.
+        # A unit blocked here used to leave every configured cap at 0% used
+        # -- the ceiling meant to bound exactly this kind of spend could not
+        # see these rounds, and no `reasona.yaml` could widen them (project-e plan
+        # 55 §PR 7, issue #21). Loaded from the ledger the same way
+        # `run_pr_cycle()` loads it, so a resumed unit does not get a fresh
+        # allowance for free -- the incident `_persist_final_stage_budget()`
+        # records, arriving here by the same route.
+        cycle0_progress = (
+            ledger.load_progress(workdir, plan_name, up.stage_name) if (resume and plan_name) else None
+        )
+        cycle0_budget = (
+            FixBudget.from_dict(cycle0_progress["budget"])
+            if cycle0_progress and cycle0_progress.get("budget")
+            else FixBudget()
+        )
         cycle0_fix_round = 0
-        while not cycle0_ci.passed and cycle0_fix_round < CYCLE0_CI_FIX_ROUNDS:
+        while not cycle0_ci.passed:
+            # Re-resolved every round, the same live-tuning property every
+            # other cap in this pipeline has (§3.46) -- a `reasona.yaml`
+            # edit reaches the very next decision.
+            cycle0_limits = config_file.resolve_limits(
+                config_file.RUN_PLAN,
+                project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+            )
+            if not cycle0_budget.can_spend("cycle0", limits=cycle0_limits):
+                break
+            cycle0_budget.spend("cycle0")
             cycle0_fix_round += 1
             console.report(
                 up.stage_name,
                 f"cycle-0 CI {cycle0_ci.summary()} -- dispatching fix "
-                f"{cycle0_fix_round}/{CYCLE0_CI_FIX_ROUNDS}",
+                f"{cycle0_fix_round} (cycle0 {cycle0_budget.cycle0_cycles}/"
+                f"{cycle0_limits['cycle0_cycles']}, total {cycle0_budget.total_used}/"
+                f"{cycle0_limits['total_fix_cycles']})",
             )
             run_role_fn(
                 workdir=unit_workdir, role="backend", label="backend",
@@ -1013,7 +1047,7 @@ def _process_unit(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=(
                     f"cycle-0 CI {cycle0_ci.summary()} -- still failing after "
-                    f"{CYCLE0_CI_FIX_ROUNDS} fix round(s)"
+                    f"{cycle0_fix_round} fix round(s), budget exhausted"
                 ),
             )
             if resume:
@@ -1065,7 +1099,19 @@ def _process_unit(
             reason=f"resume-merge: PR already open ({known_pr_url}), pre-ship gates already passed",
         )
     else:
-        cycle = _dispatch_cycle()
+        # cycle-0's own spend rides into review/scan, so `total_fix_cycles`
+        # bounds the unit rather than each loop separately. On a resume
+        # `run_pr_cycle()` prefers the ledger's `progress` over this, which
+        # is right: `cycle0_budget` was loaded from that same progress.
+        #
+        # What this deliberately does NOT do is persist the spend for a unit
+        # blocked at cycle-0 before review ever checkpointed a `progress`
+        # dict -- there is nothing to merge into, and inventing a partial one
+        # would hand `run_pr_cycle()` a progress record with no phase or
+        # cycle counts. So such a unit does get a fresh cycle-0 allowance on
+        # the next run. That is the behaviour the incident in issue #21
+        # actually wanted: the re-run's fresh rounds are what closed it.
+        cycle = _dispatch_cycle(carried_budget=cycle0_budget)
     outcome: UnitOutcome | None = None
     while outcome is None:
         if cycle.verdict not in ("PASS", "PASS_WITH_NOTES"):
@@ -1254,12 +1300,6 @@ _BASE_SYNC_LOCK = threading.Lock()
 #: leaving it to be noticed later.
 base_sync_warnings: list[str] = []
 
-
-#: Fix dispatches cycle-0 may spend before it hands the unit back. Small on
-#: purpose: a skeleton that cannot be brought green in a couple of rounds is
-#: an environment or plan problem, and the ordinary review loop is a better
-#: reader of it than a third identical retry.
-CYCLE0_CI_FIX_ROUNDS = 2
 
 #: What a cycle-0 CI-fix dispatch is told it is looking at.
 CYCLE0_CI_FIX_LEAD = (

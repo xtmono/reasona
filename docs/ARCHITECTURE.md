@@ -6355,9 +6355,27 @@ local `timed_out` flag, set ONLY on the branch that actually kills the child for
 -- never derived from `rc == 124` after the fact, since a child's OWN exit code can coincidentally BE
 124 (`exit(124)`, nothing to do with a timeout) and reading rc alone cannot tell the two apart (caught by
 a dedicated negative test before this landed). When `timed_out`, `[TIMED OUT after {timeout}s]` is
-written to the log right before the existing DONE marker. `agent_dispatch.run_role()` and `warmup.warm()`
+written to the log right before the existing DONE marker, and `run()` returns it to its caller as
+`RunResult.timed_out`. `agent_dispatch.run_role()` and `warmup.warm()`
 -- the two places a `DispatchResult`/`WarmupOutcome` return with `rc == 124` -- now also call
-`console.report()` with that same message, live, distinct from an ordinary failure's report. Nine
+`console.report()` with that same message, live, distinct from an ordinary failure's report.
+
+**The log marker is punctuation for a reader; it is never data for a caller.** This is the invariant
+the fix above has to be read with, and it was learned the expensive way. `run_role()`/`warm()`
+originally recovered `timed_out` by SEARCHING the log for the marker -- and a dispatch log carries
+whatever files the role read. This document documents the marker verbatim, so every role that opened
+this file quoted it into its own stream and was then reported killed while exiting 0 well inside its
+budget. Downstream that is not cosmetic: `pr_cycle`'s dev-fix loop re-dispatches a timed-out fix with a
+notice telling it to resume work it had in fact finished, up to `inconclusive_attempts` times. Measured
+on plan 06, whose every unit declared this file. The general rule, which any new marker must follow:
+
+> **reasona never learns a fact about its OWN actions by reading text an agent can write.** The runner
+> performed the kill, so the runner states it. A marker in the child's stream may punctuate that record
+> for a person reading the file; nothing may parse it back.
+
+`was_timed_out()` -- the tail-anchored parser that was the first attempt at a fix -- was deleted with
+its three tests once `RunResult` left it with no callers. Hardening a parse that should not exist is
+not the same as removing the parse. Nine
 regression tests (three run modes' positive case, the merge_logs and PTY variants, the coincidental
 exit-124 negative case, `run_role()`'s positive/negative console cases, and `warmup.warm()`'s) confirm
 each, verified absent without its own fix first.
@@ -6415,11 +6433,12 @@ could group or filter on without re-parsing that string and knowing 124 means ti
 
 **The fix.** `agent_dispatch.DispatchResult` gains `duration_seconds` (real `time.monotonic()` elapsed
 around the `run()` call -- a DIFFERENT measurement than the child's own self-reported `duration_ms`
-inside its stream-json, which does not exist for a killed or empty dispatch) and `timed_out` (read from the runner's own
-`[TIMED OUT after …]` marker via `runner.was_timed_out()`, computed once in `run_role()` rather than
-left for every caller to re-derive — this field said `rc == 124` until it was corrected to consult the
-marker §3.72 exists to write, which is the only thing that separates a kill from a child's own
-`exit(124)`; `warmup.warm()` read the raw code the same way and now reads the marker too). `pr_cycle.RoleRunResult` gains the same three fields
+inside its stream-json, which does not exist for a killed or empty dispatch) and `timed_out` (carried straight through from
+`runner.RunResult.timed_out`, computed once by the runner rather than left for every caller to
+re-derive — this field said `rc == 124` until it was corrected, since only the runner can separate a
+kill from a child's own `exit(124)`; `warmup.warm()` read the raw code the same way and now reads the
+runner's answer too. It briefly read the log's own marker instead, which §3.72's invariant records as
+the wrong source). `pr_cycle.RoleRunResult` gains the same three fields
 (`returncode`/`duration_seconds`/`timed_out`), set at every point a `DispatchResult` becomes a
 `RoleRunResult` -- both text-extraction paths (`_collect_stdout_result()`/`_collect_extracted_text_
 result()`), the `ModelUnavailableAbort` path, and the `provider is None` test-double file-wait fallback

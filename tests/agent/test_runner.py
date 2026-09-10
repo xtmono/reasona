@@ -28,7 +28,7 @@ def test_normal_exit_writes_output_and_returns_exit_code(tmp_path):
         timeout=10,
         outfile=str(outfile),
         mode=Mode.PIPE,
-    )
+    ).rc
     assert rc == 3
     text = _read(outfile)
     assert "hello" in text
@@ -42,7 +42,7 @@ def test_pty_mode_strips_ansi_and_carriage_returns(tmp_path):
         "sys.stdout.write('\\x1b[31mHELLO\\x1b[0m\\r\\n'); "
         "sys.stdout.flush()"
     )
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PTY)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PTY).rc
     assert rc == 0
     text = _read(outfile)
     assert "\x1b" not in text
@@ -53,7 +53,7 @@ def test_pty_mode_strips_ansi_and_carriage_returns(tmp_path):
 def test_pty_reports_configured_window_size(tmp_path):
     outfile = tmp_path / "out.log"
     code = "import os, sys; sz = os.get_terminal_size(sys.stdout.fileno()); print(f'columns={sz.columns} lines={sz.lines}')"
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PTY)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PTY).rc
     assert rc == 0
     text = _read(outfile)
     assert "columns=200 lines=50" in text
@@ -69,7 +69,7 @@ def test_merge_logs_interleaves_stderr_as_json_and_keeps_long_stdout_line_whole(
     )
     rc = runner.run(
         _py(code), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PIPE, merge_logs=True
-    )
+    ).rc
     assert rc == 0
     lines = [ln for ln in _read(outfile).splitlines() if ln]
     stdout_lines = [ln for ln in lines if ln == long_payload]
@@ -82,7 +82,7 @@ def test_merge_logs_interleaves_stderr_as_json_and_keeps_long_stdout_line_whole(
 def test_korean_output_crossing_read_boundaries_is_not_corrupted_pipe(tmp_path):
     outfile = tmp_path / "out.log"
     code = "import sys; sys.stdout.write('가나다라마바사아자차' * 40000); sys.stdout.flush()"
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PIPE)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PIPE).rc
     assert rc == 0
     text = _read(outfile)
     assert text.count("�") == 0
@@ -91,7 +91,7 @@ def test_korean_output_crossing_read_boundaries_is_not_corrupted_pipe(tmp_path):
 def test_korean_output_crossing_read_boundaries_is_not_corrupted_pty(tmp_path):
     outfile = tmp_path / "out.log"
     code = "import sys; sys.stdout.write('가나다라마바사아자차' * 40000); sys.stdout.flush()"
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PTY)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PTY).rc
     assert rc == 0
     text = _read(outfile)
     assert text.count("�") == 0
@@ -107,7 +107,7 @@ def test_timeout_is_reported_as_124(tmp_path):
     outfile = tmp_path / "out.log"
     rc = runner.run(
         _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PIPE
-    )
+    ).rc
     assert rc == 124
     text = _read(outfile)
     assert f"{_DONE_RE_PREFIX} 124 ===" in text
@@ -119,7 +119,7 @@ def test_timeout_marker_also_written_under_merge_logs(tmp_path):
     rc = runner.run(
         _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile),
         mode=Mode.PIPE, merge_logs=True,
-    )
+    ).rc
     assert rc == 124
     assert "[TIMED OUT after 1s]" in _read(outfile)
 
@@ -128,7 +128,7 @@ def test_timeout_marker_also_written_under_pty(tmp_path):
     outfile = tmp_path / "out.log"
     rc = runner.run(
         _py("import time; time.sleep(30)"), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PTY,
-    )
+    ).rc
     assert rc == 124
     assert "[TIMED OUT after 1s]" in _read(outfile)
 
@@ -140,7 +140,7 @@ def test_a_normal_nonzero_exit_of_124_gets_no_timeout_marker(tmp_path):
     outfile = tmp_path / "out.log"
     rc = runner.run(
         _py("import sys; sys.exit(124)"), cwd=str(tmp_path), timeout=10, outfile=str(outfile), mode=Mode.PIPE,
-    )
+    ).rc
     assert rc == 124
     assert "TIMED OUT" not in _read(outfile)
 
@@ -153,7 +153,7 @@ def test_timeout_kills_grandchild_processes(tmp_path):
         "sys.stdout.write(str(gc.pid)); sys.stdout.flush(); "
         "time.sleep(30)"
     )
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PIPE)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=1, outfile=str(outfile), mode=Mode.PIPE).rc
     assert rc == 124
 
     text = _read(outfile)
@@ -181,7 +181,7 @@ def test_returns_promptly_when_child_exits_but_leaks_a_fd_to_a_grandchild(tmp_pa
         "sys.exit(0)"
     )
     start = time.monotonic()
-    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PIPE)
+    rc = runner.run(_py(code), cwd=str(tmp_path), timeout=30, outfile=str(outfile), mode=Mode.PIPE).rc
     elapsed = time.monotonic() - start
     assert rc == 0
     assert elapsed < 5, "runner waited for the full timeout instead of draining within the exit grace"
@@ -191,44 +191,53 @@ def test_nonexistent_executable_is_reported_as_exit_code_not_an_exception(tmp_pa
     outfile = tmp_path / "out.log"
     rc = runner.run(
         ["/nonexistent/binary-xyz-does-not-exist"], cwd=str(tmp_path), timeout=5, outfile=str(outfile), mode=Mode.PIPE
-    )
+    ).rc
     assert rc == 127
 
 
-def test_a_log_that_merely_quotes_the_marker_is_not_a_timeout():
-    """The marker is written by the runner AFTER the child's own output is
-    closed, so it can only ever be the last thing before `DONE`. Anywhere
-    else it is the agent quoting it, and the agent's transcript carries
-    whatever files the agent read. `docs/ARCHITECTURE.md` documents this
-    very marker, so a role that reads that file -- routine for any unit
-    touching it -- used to report itself killed for wall clock while
-    exiting 0 well inside its budget. Downstream that is not cosmetic:
-    `pr_cycle`'s dev-fix loop re-dispatches a timed-out fix with a notice
-    telling it to resume work it had in fact finished."""
-    quoted = (
-        "read docs/ARCHITECTURE.md\n"
-        "When `timed_out`, `[TIMED OUT after {timeout}s]` is written to the log.\n"
-        "\n=== REASONA-AGENT DONE 0 ===\n"
-    )
-    assert runner.was_timed_out(quoted) is False
+# --- the runner reports its own actions; it never reads them back ----------
+
+def test_run_reports_a_kill_it_performed_without_consulting_the_log():
+    """`run()` KILLED the child -- it holds that fact directly, so it says
+    so. The caller never re-derives it from text, which is the whole point:
+    the log carries whatever files the agent read, and one of them
+    documents this very marker."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        outfile = os.path.join(tmp, "out.log")
+        result = runner.run(
+            _py("import time; time.sleep(30)"),
+            cwd=tmp, timeout=1, outfile=outfile, mode=Mode.PIPE,
+        )
+    assert result.rc == 124
+    assert result.timed_out is True
 
 
-def test_a_real_kill_is_still_read_as_a_timeout_even_when_quoted_earlier():
-    """The positive case, and the one that pins WHICH occurrence counts: a
-    log that both quotes the marker and ends with a real one is a real
-    timeout. Reading the last occurrence rather than any occurrence is the
-    whole rule."""
-    both = (
-        "the doc says `[TIMED OUT after {timeout}s]` is the marker\n"
-        "\n[TIMED OUT after 3600s]\n"
-        "\n=== REASONA-AGENT DONE 124 ===\n"
-    )
-    assert runner.was_timed_out(both) is True
+def test_run_does_not_report_a_childs_own_124_as_a_kill():
+    """The negative that `rc` alone can never answer: 124 is also a code a
+    child may return by itself, and the two call for opposite responses
+    downstream (`pr_cycle._status_for_failed_dispatch()`)."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        outfile = os.path.join(tmp, "out.log")
+        result = runner.run(
+            _py("import sys; sys.exit(124)"),
+            cwd=tmp, timeout=10, outfile=outfile, mode=Mode.PIPE,
+        )
+    assert result.rc == 124
+    assert result.timed_out is False
 
 
-def test_a_kill_whose_log_lost_its_done_marker_still_reads_as_a_timeout():
-    """A truncated log -- the process died before `DONE` was written -- has
-    no completion marker to anchor on. The timeout marker is still the last
-    thing in it, so the tail rule holds without the anchor."""
-    truncated = "partial work\n\n[TIMED OUT after 1800s]\n"
-    assert runner.was_timed_out(truncated) is True
+def test_a_missing_executable_is_not_reported_as_a_kill():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        outfile = os.path.join(tmp, "out.log")
+        result = runner.run(
+            ["/nonexistent/binary-xyz-does-not-exist"],
+            cwd=tmp, timeout=5, outfile=outfile, mode=Mode.PIPE,
+        )
+    assert result.rc == 127
+    assert result.timed_out is False

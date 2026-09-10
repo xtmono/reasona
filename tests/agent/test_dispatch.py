@@ -6,7 +6,7 @@ import pytest
 from reasona import session_store
 from reasona.agent import dispatch, warmup
 from reasona.agent.env import filtered_env
-from reasona.agent.runner import DONE_MARKER_PREFIX, Mode
+from reasona.agent.runner import DONE_MARKER_PREFIX, Mode, RunResult
 from reasona.model_config import ResolvedModel
 
 
@@ -19,17 +19,22 @@ class _Spy:
     writes `outfile` unless told not to (simulating the defensive "no
     output" branch)."""
 
-    def __init__(self, rc=0, write_outfile=True, outfile_text="ok\n"):
+    def __init__(self, rc=0, write_outfile=True, outfile_text="ok\n", timed_out=False):
         self.rc = rc
         self.write_outfile = write_outfile
         self.outfile_text = outfile_text
+        # The real `runner.run()` reports the kill it performed; `outfile`
+        # is the agent's own stream and is never where the fact comes from.
+        # Scripting the two independently is what lets a test write the
+        # marker into the log WITHOUT the runner having killed anything.
+        self.timed_out = timed_out
         self.calls: list[dict] = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append({"cmd": cmd, **kwargs})
         if self.write_outfile:
             Path(kwargs["outfile"]).write_text(self.outfile_text)
-        return self.rc
+        return RunResult(rc=self.rc, timed_out=self.timed_out)
 
 
 # ---- role timeouts ----------------------------------------------------------
@@ -87,13 +92,14 @@ def test_run_role_reports_a_timeout_via_console_distinct_from_an_ordinary_failur
     `error_detail`'s own `dispatch exit=124` requires knowing 124 is this
     module's own timeout convention, by hand, to mean anything at all.
 
-    The log carries the runner's own kill marker, which is what actually
-    identifies a timeout (`runner.was_timed_out()`)."""
+    `runner.run()` reports the kill it performed (`RunResult.timed_out`);
+    the log's own marker is punctuation for a human reading the file, and
+    is never what this classification is taken from."""
     from reasona import console
 
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
-    spy = _Spy(rc=124, outfile_text="partial\n[TIMED OUT after 9000s]\n")
+    spy = _Spy(rc=124, outfile_text="partial\n[TIMED OUT after 9000s]\n", timed_out=True)
     dispatch.run_role(
         role="backend", prompt="hi", model=_model(adapter="claude", effort="high"),
         workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
@@ -556,7 +562,7 @@ def test_run_role_tracker_key_defaults_to_the_bare_role(tmp_path):
     class _AlwaysEmpty:
         def __call__(self, cmd, **kwargs):
             Path(kwargs["outfile"]).write_text(f"\n{DONE_MARKER_PREFIX} 1 ===\n")
-            return 1
+            return RunResult(rc=1, timed_out=False)
 
     dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
@@ -1353,12 +1359,12 @@ def test_resolve_session_a_later_dispatch_in_a_different_phase_never_reads_this_
 
 def test_a_child_that_merely_exits_124_is_not_reported_as_timed_out(tmp_path):
     """`runner.py`'s own note: a child's exit code can coincidentally BE
-    124 with nothing to do with a timeout, and rc alone cannot tell the
-    two apart -- which is why the runner writes a marker into the log when
-    it actually kills one. Reading rc here ignored that marker."""
+    124 with nothing to do with a timeout, and rc alone cannot tell the two
+    apart -- which is why `RunResult` carries the runner's own answer
+    beside it. Reading rc here ignored that answer."""
     def _exits_124(cmd, **kwargs):
         Path(kwargs["outfile"]).write_text("ran fast, chose to exit 124\n")
-        return 124
+        return RunResult(rc=124, timed_out=False)
 
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
@@ -1370,11 +1376,10 @@ def test_a_child_that_merely_exits_124_is_not_reported_as_timed_out(tmp_path):
 
 
 def test_a_dispatch_the_runner_killed_for_time_is_reported_as_timed_out(tmp_path):
-    """The positive case: the runner's marker is present, so this really
-    was a wall-clock kill."""
+    """The positive case: the runner says it performed the kill."""
     def _killed(cmd, **kwargs):
         Path(kwargs["outfile"]).write_text("partial work\n[TIMED OUT after 3600s]\n")
-        return 124
+        return RunResult(rc=124, timed_out=True)
 
     result = dispatch.run_role(
         role="reviewer", prompt="hi", model=_model(),
@@ -1382,3 +1387,29 @@ def test_a_dispatch_the_runner_killed_for_time_is_reported_as_timed_out(tmp_path
         prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert result.timed_out is True
+
+
+def test_a_log_quoting_the_kill_marker_is_not_a_kill(tmp_path):
+    """The defect this closes, kept as a case. A role that opens
+    `docs/ARCHITECTURE.md` -- routine, and every unit of plan 06 declared
+    it -- quotes the kill marker verbatim into its own stream. When the
+    fact was recovered by searching that stream, the role reported itself
+    killed while exiting 0 well inside budget, and `pr_cycle`'s dev-fix
+    loop re-dispatched finished work as unfinished up to three times.
+    Nothing reads the marker back any more; the runner reports what it
+    did, so the quote decides nothing wherever it appears."""
+    def _quotes_the_doc(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text(
+            "read docs/ARCHITECTURE.md\n"
+            "when timed_out, `[TIMED OUT after 3600s]` is written to the log\n"
+            "\n[TIMED OUT after 3600s]\n"
+            f"\n{DONE_MARKER_PREFIX} 0 ===\n"
+        )
+        return RunResult(rc=0, timed_out=False)
+
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=_quotes_the_doc,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
+    )
+    assert result.timed_out is False

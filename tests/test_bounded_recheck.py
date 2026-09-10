@@ -313,6 +313,7 @@ def test_model_unavailable_classification_raises_with_role_model_and_marker(tmp_
     the unit's caller (`run_pr_cycle`) can abort at once instead of routing
     it through `cycle_gate` like an ordinary ERROR."""
     from reasona.agent import dispatch as agent_dispatch
+    from reasona.agent.runner import RunResult
     from reasona import pr_cycle as pc
     import pytest
 
@@ -353,12 +354,13 @@ def test_model_unavailable_from_a_second_consecutive_empty_dispatch_names_the_co
     `DispatchClassification` a test injected directly (which is true
     regardless of whether the tracker plumbing works at all)."""
     from reasona.agent import dispatch as agent_dispatch
+    from reasona.agent.runner import RunResult
     from reasona import pr_cycle as pc
     import pytest
 
     def fake_run_process(cmd, *, cwd, timeout, outfile, mode, merge_logs=False, env=None):
         Path(outfile).write_text("x")  # <= ESSENTIALLY_EMPTY_LOG_BYTES -- "essentially empty"
-        return 0
+        return RunResult(rc=0, timed_out=False)
 
     monkeypatch.setattr(agent_dispatch, "run_process", fake_run_process)
 

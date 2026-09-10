@@ -29,7 +29,6 @@ from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import strip_done_marker
 from reasona.agent.runner import run as run_process
-from reasona.agent.runner import was_timed_out
 from reasona.model_config import ResolvedModel
 
 #: The sources' own warmup budget -- independent of `dispatch.py`'s
@@ -238,7 +237,7 @@ def warm(
     log_path.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = provider.build_warmup_command(prompt=_WARMUP_PROMPT, model=model.model, effort=model.effort)
-    returncode = run(
+    result = run(
         cmd,
         cwd=str(workdir),
         timeout=WARMUP_TIMEOUT_SECONDS,
@@ -256,11 +255,12 @@ def warm(
     raw_output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
     tail = raw_output.strip()[-400:] or f"no output at {log_path.name}: warmup produced no log file"
 
-    # The runner's own marker, never `returncode == 124`: a child can exit
+    # The runner's own report, never `result.rc == 124`: a child can exit
     # 124 of its own accord, and calling that a timeout misnames the
-    # failure in the reason this returns (`dispatch.run_role()` reads the
-    # same marker for the same reason).
-    if was_timed_out(raw_output):
+    # failure in the reason this returns. Taken from `RunResult`, never
+    # recovered from `raw_output` -- that stream is the agent's, and an
+    # agent that read the file documenting the marker quotes it verbatim.
+    if result.timed_out:
         console.report(tool, f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s")
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,
@@ -268,7 +268,7 @@ def warm(
             raw_tail=tail,
         )
 
-    if returncode != 0:
+    if result.rc != 0:
         # A nonzero, non-timeout exit (e.g. `agent create-chat` failing with
         # "Error: not logged in") is a failed dispatch regardless of what it
         # printed -- `cursor`'s extractor in particular has no id-shaped
@@ -276,7 +276,7 @@ def warm(
         # if it were a session id.
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,
-            reason=f"warmup exited {returncode}",
+            reason=f"warmup exited {result.rc}",
             raw_tail=tail,
         )
 

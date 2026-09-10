@@ -31,7 +31,6 @@ from reasona.agent import warmup
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import UnknownProviderError
 from reasona.agent.runner import run as run_process
-from reasona.agent.runner import was_timed_out
 from reasona.model_config import ResolvedModel
 
 # Comfortably under any platform's single-argument limit (POSIX ARG_MAX is
@@ -388,9 +387,9 @@ class DispatchResult:
     call, not the child's own self-reported `duration_ms` from inside its
     stream-json -- that number is unavailable for a killed/empty dispatch,
     and is a different clock's measurement of a different span) and
-    `timed_out` (this module's own `rc == 124` classification, computed
-    once here rather than left for every caller to re-derive) exist so a
-    dispatch's actual timing survives past this function's return, into
+    `timed_out` (`runner.RunResult.timed_out`, carried through so no caller
+    re-derives it -- 124 is also a code a child may return by itself) exist
+    so a dispatch's actual timing survives past this function's return, into
     `RoleRunResult` and `cycles_log.record_dispatch()`'s durable record --
     see `docs/ARCHITECTURE.md` §3.72/§3.73 for the incident neither of
     these existed to answer.
@@ -682,7 +681,7 @@ def run_role(
     )
 
     dispatch_started_at = time.monotonic()
-    rc = run(
+    result = run(
         cmd,
         cwd=str(workdir),
         timeout=effective_timeout,
@@ -692,18 +691,23 @@ def run_role(
         env=env_mod.filtered_env(),
     )
     duration_seconds = time.monotonic() - dispatch_started_at
-    # From the runner's own marker, never from `rc == 124` alone: a child
+    # From the runner's own report, never from `rc == 124` alone: a child
     # can return 124 on its own, and the two cases call for opposite
     # responses downstream (`pr_cycle._status_for_failed_dispatch()`).
+    # And never from the log either -- `log_text` below is the AGENT's
+    # stream, which carries whatever files the role read; recovering the
+    # fact by searching it for `runner`'s own marker reported roles killed
+    # while they exited 0 well inside budget, because
+    # `docs/ARCHITECTURE.md` documents that marker verbatim. `run()`
+    # performed the kill, so `run()` states it.
     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-    timed_out = was_timed_out(log_text)
-    if timed_out:
+    if result.timed_out:
         # Distinct from an ordinary nonzero-exit dispatch, which reads
         # identically otherwise (`error_detail`'s own `dispatch exit=124`
         # requires knowing 124 is this module's own timeout convention, by
-        # hand, to actually mean anything). `runner.run()` itself already
-        # writes `[TIMED OUT after {timeout}s]` into the log for the same
-        # reason -- this is the live, console-visible half of that.
+        # hand, to actually mean anything). `runner.run()` itself also
+        # writes `[TIMED OUT after {timeout}s]` into the log -- punctuation
+        # for a human reading the file, not the source read here.
         console.report(role, f"dispatch timed out after {effective_timeout}s")
 
     tracker = tracker if tracker is not None else DispatchTracker()
@@ -718,16 +722,18 @@ def run_role(
         return DispatchResult(
             returncode=1,
             stderr_tail=f"no output at {log_path.name}: dispatch produced no log file",
-            duration_seconds=duration_seconds, timed_out=timed_out,
+            duration_seconds=duration_seconds, timed_out=result.timed_out,
             classification=DispatchClassification(_empty_kind(count), consecutive_empty=count),
         )
 
-    # The read above serves the timeout marker, the diagnostic tail, and
-    # the classification alike -- `classify_dispatch()` still does its own
+    # The read above serves the diagnostic tail and the classification --
+    # the timeout fact is `run()`'s, not this text's. `classify_dispatch()`
+    # still does its own
     # read for a standalone caller that has no `run_role()` result to reuse.
     classification = _classify_log_text(log_text, tracker_key=key, adapter=model.adapter, tracker=tracker)
     tail = log_text.strip()[-400:]
     return DispatchResult(
-        returncode=rc, stderr_tail=tail, duration_seconds=duration_seconds, timed_out=timed_out,
+        returncode=result.rc, stderr_tail=tail, duration_seconds=duration_seconds,
+        timed_out=result.timed_out,
         classification=classification,
     )

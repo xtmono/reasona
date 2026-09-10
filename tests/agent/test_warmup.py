@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from reasona.agent import warmup
-from reasona.agent.runner import Mode
+from reasona.agent.runner import Mode, RunResult
 from reasona.model_config import ResolvedModel
 
 
@@ -18,17 +18,22 @@ class _Spy:
     `_Spy`, the pattern this project already uses to test a dispatch
     without spawning a real CLI)."""
 
-    def __init__(self, rc=0, write_outfile=True, outfile_text="ok\n"):
+    def __init__(self, rc=0, write_outfile=True, outfile_text="ok\n", timed_out=False):
         self.rc = rc
         self.write_outfile = write_outfile
         self.outfile_text = outfile_text
+        # The real `runner.run()` reports the kill it performed; `outfile`
+        # is the agent's own stream and is never where the fact comes from.
+        # Scripting the two independently is what lets a test write the
+        # marker into the log WITHOUT the runner having killed anything.
+        self.timed_out = timed_out
         self.calls: list[dict] = []
 
     def __call__(self, cmd, **kwargs):
         self.calls.append({"cmd": cmd, **kwargs})
         if self.write_outfile:
             Path(kwargs["outfile"]).write_text(self.outfile_text)
-        return self.rc
+        return RunResult(rc=self.rc, timed_out=self.timed_out)
 
 
 # ---- per-tool extraction: captured real warmup samples ---------------------
@@ -279,7 +284,7 @@ def test_warm_timeout_reported_as_a_failure_naming_the_timeout(tmp_path, monkeyp
 
     reports: list[tuple[str, str]] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
-    spy = _Spy(rc=124, outfile_text="\n[TIMED OUT after 60s]\n=== REASONA-AGENT DONE 124 ===\n")
+    spy = _Spy(rc=124, outfile_text="\n[TIMED OUT after 60s]\n=== REASONA-AGENT DONE 124 ===\n", timed_out=True)
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
         run_process_fn=spy,
@@ -301,11 +306,11 @@ def test_warm_failure_never_retries_on_a_timeout(tmp_path):
 
 
 def test_a_warmup_child_that_merely_exits_124_is_not_called_a_timeout(tmp_path):
-    """Same rule as `dispatch.run_role()`: the runner's marker identifies a
-    timeout, not the exit code, which a child can return on its own."""
+    """Same rule as `dispatch.run_role()`: the runner reports the kill it
+    performed, and 124 is also a code a child returns on its own."""
     def _exits_124(cmd, **kwargs):
         Path(kwargs["outfile"]).write_text("Error: not logged in\n")
-        return 124
+        return RunResult(rc=124, timed_out=False)
 
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path,
@@ -320,7 +325,7 @@ def test_a_warmup_the_runner_killed_is_called_a_timeout(tmp_path):
     """The positive case."""
     def _killed(cmd, **kwargs):
         Path(kwargs["outfile"]).write_text("[TIMED OUT after 120s]\n")
-        return 124
+        return RunResult(rc=124, timed_out=True)
 
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path,
@@ -328,3 +333,23 @@ def test_a_warmup_the_runner_killed_is_called_a_timeout(tmp_path):
     )
     assert outcome.ok is False
     assert "timed out" in outcome.reason
+
+
+def test_a_warmup_log_quoting_the_kill_marker_is_not_a_timeout(tmp_path):
+    """The same defect `dispatch.run_role()` carried: the log is the
+    agent's own stream, and a tool whose output happens to contain the
+    marker -- an error message quoting it, a doc the agent printed -- must
+    not turn a plain failure into a reported kill."""
+    def _quotes_it(cmd, **kwargs):
+        Path(kwargs["outfile"]).write_text(
+            "Error: the runner writes `[TIMED OUT after 120s]` on a kill\n"
+        )
+        return RunResult(rc=1, timed_out=False)
+
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path,
+        log_path=tmp_path / "w.log", run_process_fn=_quotes_it,
+    )
+    assert outcome.ok is False
+    assert "timed out" not in outcome.reason
+    assert "exited 1" in outcome.reason

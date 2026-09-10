@@ -36,6 +36,7 @@ import struct
 import subprocess
 import termios
 import time
+from typing import NamedTuple
 
 #: Public so a provider's result extraction (PR 2) can strip the marker line
 #: without duplicating the literal -- a second copy of this string would be
@@ -45,50 +46,39 @@ DONE_MARKER_PREFIX = "=== REASONA-AGENT DONE"
 _DONE_MARKER = DONE_MARKER_PREFIX + " {rc} ==="
 
 #: Written right before the DONE marker whenever this call's own wall-clock
-#: `timeout` elapsed and the child was killed for it -- gated on each
-#: function's own local `timed_out` flag, set ONLY on that branch, never on
-#: `rc == 124` directly: the child's own exit code can coincidentally BE 124
-#: (`exit(124)`, nothing to do with a timeout), and reading rc alone cannot
-#: tell the two apart. Without this marker, a killed dispatch's log ends
-#: exactly like any other failure: `DONE 124` names the SAME numeric code an
-#: ordinary exit-124 child would produce, and nothing in the log itself says
-#: which happened -- a real incident (a peer session's forensic read of an
-#: 8-hour ship stage) had no way to tell "this dispatch was actually killed
-#: for running long" from "the process just happened to exit 124 quickly"
-#: without cross-referencing `role_dispatch_timeout()`'s own defaults by hand.
+#: `timeout` elapsed and the child was killed for it. Without it a killed
+#: dispatch's log ends exactly like any other failure -- `DONE 124` names
+#: the SAME numeric code an ordinary exit-124 child would produce -- so a
+#: person reading the file (a peer session's forensic read of an 8-hour ship
+#: stage, the incident that added it) cannot tell "killed for running long"
+#: from "exited 124 immediately".
+#:
+#: ⚠ **Punctuation for a reader, never data for a caller.** This module
+#: writes it into the CHILD's own output stream, and that stream carries
+#: whatever files the agent read -- `docs/ARCHITECTURE.md` documents this
+#: very marker, so any role that opens that file quotes it verbatim. Code
+#: that recovered the fact by searching for it therefore reported roles
+#: killed while they exited 0 well inside budget, and `pr_cycle`'s dev-fix
+#: loop re-dispatched finished work as unfinished. `run()` returns
+#: `RunResult.timed_out` instead: the runner performed the kill, so it
+#: states the fact rather than reading it back out of the agent's transcript.
 _TIMEOUT_MARKER = "[TIMED OUT after {timeout}s]"
 
-#: The marker at the very END of the text it terminates -- the only position
-#: this module ever writes it in, and therefore the only one that means a
-#: kill. Matching it ANYWHERE instead reads the agent's own transcript as
-#: evidence about the agent: a dispatch log carries whatever files the role
-#: read, and `docs/ARCHITECTURE.md` documents this marker verbatim, so any
-#: role that opens that file reported itself killed while exiting 0 well
-#: inside its budget.
-_TIMEOUT_MARKER_TAIL_RE = re.compile(r"\[TIMED OUT after \d+s\]\s*\Z")
 
+class RunResult(NamedTuple):
+    """What `run()` observed about the child it just supervised.
 
-def was_timed_out(log_text: str) -> bool:
-    """Whether this dispatch's log says the runner killed it for wall clock.
-
-    The only reliable test. `rc == 124` is this module's timeout convention
-    AND a code a child can return on its own (see `_TIMEOUT_MARKER`'s own
-    note), so a caller reading rc alone cannot tell "killed for running
-    long" from "exited 124 immediately" -- and those call for opposite
-    responses. The marker is written only on the branch that actually
-    killed the child.
-
-    POSITION is what makes it evidence. Every write site closes the child's
-    output sink first, then writes this marker, then `_DONE_MARKER` -- so a
-    real one is always the last thing before the completion line, and never
-    anything else. Everything ahead of that line came from the child, which
-    is an agent quoting whatever it read.
+    `timed_out` is the fact `rc` alone cannot carry: 124 is this module's
+    timeout convention AND a code a child may return by itself, and the two
+    call for opposite responses downstream
+    (`pr_cycle._status_for_failed_dispatch()`). The runner holds it as a
+    local on the branch that actually killed the process, so it is reported
+    here directly -- never recovered from the log, which the agent also
+    writes into. See `_TIMEOUT_MARKER`'s own note for what that cost.
     """
-    head, sep, _ = log_text.rpartition(DONE_MARKER_PREFIX)
-    # No completion line: a log truncated before `DONE` was written. The
-    # marker is still the last thing in it, so the same tail rule applies
-    # to the whole text.
-    return bool(_TIMEOUT_MARKER_TAIL_RE.search(head if sep else log_text))
+
+    rc: int
+    timed_out: bool
 
 # A read()-boundary-safe grace period: a child that exits without closing a
 # pipe it leaked to a grandchild never produces EOF, so waiting for EOF alone
@@ -176,8 +166,8 @@ def run(
     mode: Mode = Mode.PIPE,
     merge_logs: bool = False,
     env: dict[str, str] | None = None,
-) -> int:
-    """Run `cmd`, writing its output to `outfile`, and return its exit code.
+) -> RunResult:
+    """Run `cmd`, writing its output to `outfile`; report what happened.
 
     mode=PIPE (default) -- capture stdout via a pipe; PTY-only corruption
                             does not apply.
@@ -200,19 +190,18 @@ def run(
     """
     try:
         if mode is Mode.PTY:
-            rc = _run_pty(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
-        elif merge_logs:
-            rc = _run_pipe_merged(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
-        else:
-            rc = _run_pipe(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+            return _run_pty(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+        if merge_logs:
+            return _run_pipe_merged(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+        return _run_pipe(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
     except FileNotFoundError:
         with open(outfile, "a") as fout:
             fout.write(f"\n{_DONE_MARKER.format(rc=127)}\n")
-        return 127
-    return rc
+        # Never launched, so never killed for wall clock.
+        return RunResult(rc=127, timed_out=False)
 
 
-def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> int:
+def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> RunResult:
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -271,12 +260,12 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
             fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
-    return rc
+    return RunResult(rc=rc, timed_out=timed_out)
 
 
 def _run_pipe_merged(
     cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None
-) -> int:
+) -> RunResult:
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
@@ -362,10 +351,10 @@ def _run_pipe_merged(
             fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
-    return rc
+    return RunResult(rc=rc, timed_out=timed_out)
 
 
-def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> int:
+def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> RunResult:
     import pty
 
     master_fd, slave_fd = pty.openpty()
@@ -433,7 +422,7 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
                 fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
             fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
-    return rc
+    return RunResult(rc=rc, timed_out=timed_out)
 
 
 def _kill_tree(pid: int) -> None:

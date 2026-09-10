@@ -18,7 +18,7 @@ This is a SEPARATE cascade from the former framework's own six-layer one
 `REASONA_DEV_*`-equivalent role->model defaults; it never touches
 `legacy.yaml` itself.
 
-File format -- each value is either a bare model name or dev-ralf's own
+File format -- each value is either a bare model name or the
 `tool:model:effort` composite (`reasona.model_config._split_composite`
 parses either shape identically to a flag or env var):
 
@@ -191,7 +191,7 @@ def ci_command(kind: str, cfg: dict) -> str | None:
 
         ci:
           fast: "cargo check --workspace --all-targets"   # after every dev fix
-          full: "make ci"                                  # once before /gh-pr
+          full: "make ci"                                  # once, before the PR opens
           doc: "make lint-md"                               # markdown-only units only
           format: "cargo fmt --all"                         # before `fast`, folded into the fix commit
 

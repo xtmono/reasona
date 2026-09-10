@@ -594,13 +594,13 @@ pr_units:
 **Rollback**: revert
 """
 
-_MAKE_PLAN_REVIEW_PASS = """=== plan-ralf-review RESULT ===
+_MAKE_PLAN_REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
 
-_MAKE_PLAN_DEV_PASS = """=== plan-ralf-dev RESULT ===
+_MAKE_PLAN_DEV_PASS = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed it
 CONFLICT: none

@@ -21,6 +21,35 @@ It is measured, not guessed.
 > `legacy.yaml`/`.legacy/` file, or a `--port` flag describes a module or file
 > that no longer exists in this repository.
 
+> **2026-09-10 — the skill names this package grew out of are history, not interface.**
+> `dev-ralf`, `plan-ralf`, `/gh-plan`, `/gh-pr` and `/gh-review` were Claude Code skills.
+> They are retired; nothing invokes them and nothing in reasona depends on one. They still
+> appear throughout this document and in module docstrings, in **provenance** notes
+> recording where a behaviour was ported from, and those are worth keeping — they are the
+> measured reasoning behind decisions this codebase still runs on. This table is the single
+> authority for reading them:
+>
+> | retired skill | what does it now |
+> | --- | --- |
+> | `/plan-ralf` | `reasona make-plan` |
+> | `/dev-ralf` | `reasona run-plan` |
+> | `/gh-plan` | `reasona ship-plan` |
+> | `/gh-pr` | the PR-creation stage inside `run-plan` / `ship-plan` (`reasona/gh_pr.py`) |
+> | `/gh-review` | the CI + review watch inside `run-plan` / `ship-plan` (`reasona/gh_review.py`) |
+>
+> **`gh-pr` and `gh-review` without the slash are NOT retired.** They are live stage names
+> — the `stage` field in `cycles.jsonl`, and the label on the console lines those stages
+> print. Only the slash-command form named a skill.
+>
+> The text a model or an operator reads as describing the CURRENT system was renamed
+> (issue #28): `plan/reference/plan-format.md`, the `rust-plan` prompts and both halves of
+> their output contract (`=== reasona-plan-dev RESULT ===` and
+> `=== reasona-plan-review RESULT ===`), `config_file.py` and `open_decisions.py`.
+> A plan authored under the old rule inherited the name into a project deliverable, which
+> is the cost this closes. Provenance notes were deliberately left alone: a per-site
+> disclaimer on 400-plus occurrences would be worse than one table, and a blanket
+> search-and-replace would have destroyed the history it is worth keeping.
+
 ## 0. What this document is
 
 `reasona` is the successor to the existing `dev-ralf` (a Claude Code skill, LLM-scheduler
@@ -4834,7 +4863,7 @@ summary block the model writes unprompted, which no prompt here asks for.
                           - not_fixed: 0/1
 
 The habit is easy to explain -- every other role in this pipeline ends on a RESULT block (a reviewer's
-`VERDICT:`, the plan half's `=== plan-ralf-dev RESULT ===`), so a model told to state in one line
+`VERDICT:`, the plan half's `=== reasona-plan-dev RESULT ===`), so a model told to state in one line
 whether it fixed each finding reaches for a structured summary and names its fields after the words the
 instruction used. The parser's keyword-and-colon match could not tell that from the real thing, and
 `re.IGNORECASE` guaranteed the collision.

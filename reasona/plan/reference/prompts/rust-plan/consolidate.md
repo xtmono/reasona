@@ -4,7 +4,7 @@ WHOLE draft plan IN PLACE at:
 Repo root (read sibling code/docs for accurate files/symbols/deps): $repo_root
 Touch ONLY $plan_file. Do not edit repo code, do not stage/commit, do not run git.
 
-Output format note: you will end this pass with a `=== plan-ralf-dev RESULT ===` block carrying
+Output format note: you will end this pass with a `=== reasona-plan-dev RESULT ===` block carrying
 RESULT/CHANGES/CONFLICT/ESCALATED — exact shape repeated in full at the end of this prompt.
 
 $plan_format_block
@@ -54,7 +54,7 @@ Standing rules (same as any plan revision):
   prose): before naming a path, OPEN it in $repo_root and confirm it is real.
 
 End with:
-=== plan-ralf-dev RESULT ===
+=== reasona-plan-dev RESULT ===
 RESULT: PASS|FAIL
 CHANGES: <one line: PR count before -> after; which PRs merged into which; which were SPLIT and along
   which deliverable boundary; which depends_on/files edges were removed or re-scoped for parallelism>

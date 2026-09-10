@@ -97,13 +97,13 @@ BROKEN_PLAN = VALID_PLAN.replace('title: "Add a feature"', 'title: "Add a featur
     "## PR 1: Add a feature\n", "## PR 1: Add a feature.\n"
 )
 
-REVIEW_PASS = """=== plan-ralf-review RESULT ===
+REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
 
-DEV_PASS = """=== plan-ralf-dev RESULT ===
+DEV_PASS = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed it
 CONFLICT: none
@@ -111,7 +111,7 @@ ESCALATED: none
 SCOPE: n/a
 === END ==="""
 
-DEV_FAIL = """=== plan-ralf-dev RESULT ===
+DEV_FAIL = """=== reasona-plan-dev RESULT ===
 RESULT: FAIL
 CHANGES: could not apply the change
 CONFLICT: none
@@ -122,7 +122,7 @@ SCOPE: n/a
 
 def review_fail(desc: str, ref: str | None = None) -> str:
     ref_part = f"{ref} — " if ref else ""
-    return f"""=== plan-ralf-review RESULT ===
+    return f"""=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - {ref_part}{desc}
@@ -450,7 +450,7 @@ def test_an_escalated_key_is_dropped_on_the_next_review_cycle(tmp_path, monkeypa
         if role == "plan_reviewer" and label == "final":
             return REVIEW_PASS
         if role == "dev" and label == "dev" and cycle == 0:
-            return f"""=== plan-ralf-dev RESULT ===
+            return f"""=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: escalated the recurring nit
 CONFLICT: none
@@ -547,7 +547,7 @@ def test_review_all_logs_demoted_repo_scope_findings_so_codedepth_can_reach_the_
 
 def _review_fail_lines(*lines: str) -> str:
     body = "\n".join(f"- {ln}" for ln in lines)
-    return f"""=== plan-ralf-review RESULT ===
+    return f"""=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 {body}
@@ -625,14 +625,14 @@ def test_unaddressed_non_blocking_accumulates_across_review_cycles(tmp_path, mon
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-"):
             if cycle == 0:
-                return """=== plan-ralf-review RESULT ===
+                return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
 NON_BLOCKING:
 - suggestion A
 === END ==="""
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
@@ -665,7 +665,7 @@ def test_this_cycles_non_blocking_is_threaded_into_the_dev_fix_prompt_not_the_ba
             dev_prompts_by_cycle[cycle] = prompt
             return DEV_PASS
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -673,7 +673,7 @@ NON_BLOCKING:
 - suggestion A
 === END ==="""
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 1:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something else to fix
@@ -718,7 +718,7 @@ def test_non_blocking_closed_is_recorded_on_the_result_and_named_in_the_report(t
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
-            return """=== plan-ralf-dev RESULT ===
+            return """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed the blocking item
 CONFLICT: none
@@ -727,7 +727,7 @@ SCOPE: n/a
 NON_BLOCKING_CLOSED: folded suggestion A into PR 1
 === END ==="""
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -765,7 +765,7 @@ def test_non_blocking_closed_survives_a_resumed_run_after_max_cycles(tmp_path, m
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
-            return """=== plan-ralf-dev RESULT ===
+            return """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed the blocking item
 CONFLICT: none
@@ -774,7 +774,7 @@ SCOPE: n/a
 NON_BLOCKING_CLOSED: folded suggestion A into PR 1
 === END ==="""
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -809,7 +809,7 @@ def test_a_restart_clears_the_non_blocking_closed_log_too(tmp_path, monkeypatch)
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
-            return """=== plan-ralf-dev RESULT ===
+            return """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed the blocking item
 CONFLICT: none
@@ -818,7 +818,7 @@ SCOPE: n/a
 NON_BLOCKING_CLOSED: folded suggestion A into PR 1
 === END ==="""
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -844,7 +844,7 @@ def test_non_blocking_closed_never_affects_dev_result_or_retry_behavior(tmp_path
     plan.write_text(VALID_PLAN, encoding="utf-8")
     _no_lint(monkeypatch)
     dev_calls = []
-    fail_with_non_blocking_closed = """=== plan-ralf-dev RESULT ===
+    fail_with_non_blocking_closed = """=== reasona-plan-dev RESULT ===
 RESULT: FAIL
 CHANGES: could not apply the change
 CONFLICT: none
@@ -858,7 +858,7 @@ NON_BLOCKING_CLOSED: folded suggestion A into PR 1
             dev_calls.append(1)
             return fail_with_non_blocking_closed
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -1072,7 +1072,7 @@ def test_a_present_but_unparseable_result_block_still_retries_instead_of_returni
     group = _group(paths.logdir, "bolded-verdict")
     result_path = group.out
 
-    UNPARSEABLE_VERDICT = """=== plan-ralf-review RESULT ===
+    UNPARSEABLE_VERDICT = """=== reasona-plan-review RESULT ===
 **VERDICT: FAIL**
 BLOCKING:
 - plan.md:9 — a real finding the reviewer actually raised
@@ -1159,7 +1159,7 @@ def test_a_dev_block_with_an_unreadable_result_line_also_spends_all_three_attemp
     group = _group(paths.logdir, "bolded-result")
     result_path = group.out
 
-    UNPARSEABLE_RESULT = """=== plan-ralf-dev RESULT ===
+    UNPARSEABLE_RESULT = """=== reasona-plan-dev RESULT ===
 **RESULT: PASS**
 CHANGES: rewrote PR 3's Tests section
 CONFLICT: none
@@ -1557,7 +1557,7 @@ def test_dispatch_role_never_recreates_a_claude_session_on_a_retry_within_the_sa
         lambda **kw: warmup_mod.WarmupOutcome(ok=True, tool="claude", spec="claude:opus:high", session_id=SESSION_ID),
     )
 
-    UNPARSEABLE_RESULT = """=== plan-ralf-dev RESULT ===
+    UNPARSEABLE_RESULT = """=== reasona-plan-dev RESULT ===
 **RESULT: PASS**
 CHANGES: rewrote something
 CONFLICT: none

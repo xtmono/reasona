@@ -64,10 +64,10 @@ def test_every_declared_role_resolves_to_something(tmp_path):
 
 
 _RESULT_BACK_ANCHOR = {
-    "review": "=== plan-ralf-review RESULT ===",
-    "consolidate": "=== plan-ralf-dev RESULT ===",
-    "dev_fix": "=== plan-ralf-dev RESULT ===",
-    "final_review": "=== plan-ralf-review RESULT ===",
+    "review": "=== reasona-plan-review RESULT ===",
+    "consolidate": "=== reasona-plan-dev RESULT ===",
+    "dev_fix": "=== reasona-plan-dev RESULT ===",
+    "final_review": "=== reasona-plan-review RESULT ===",
 }
 
 

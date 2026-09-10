@@ -3,7 +3,7 @@ You are the FINAL holistic reviewer. Every incremental reviewer has PASSed the p
 Read-only. Your job is the last-line audit: find anything OMITTED or MIS-AUTHORED that per-cycle review
 missed.
 
-Output format note: you will end this review with a `=== plan-ralf-review RESULT ===` block
+Output format note: you will end this review with a `=== reasona-plan-review RESULT ===` block
 carrying VERDICT/BLOCKING/NON_BLOCKING — exact shape repeated in full at the end of this prompt.
 
 $plan_format_block
@@ -71,7 +71,7 @@ block on one, and do not propose a corrected value.
 $confirm_regression_block
 
 End with this exact RESULT format:
-=== plan-ralf-review RESULT ===
+=== reasona-plan-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
 - <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>

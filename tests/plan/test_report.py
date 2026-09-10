@@ -25,13 +25,13 @@ pr_units:
 **Rollback**: revert
 """
 
-REVIEW_PASS = """=== plan-ralf-review RESULT ===
+REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
 
-DEV_PASS = """=== plan-ralf-dev RESULT ===
+DEV_PASS = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed it
 CONFLICT: none
@@ -41,7 +41,7 @@ SCOPE: n/a
 
 
 def review_fail(desc: str) -> str:
-    return f"""=== plan-ralf-review RESULT ===
+    return f"""=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - {desc}
@@ -72,7 +72,7 @@ def test_a_converged_run_reports_the_consolidation_summary(tmp_path, monkeypatch
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if label == "consolidate":
-            return """=== plan-ralf-dev RESULT ===
+            return """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: PR count 2 -> 1; merged PR 2 into PR 1
 CONFLICT: none
@@ -98,7 +98,7 @@ def test_a_reported_non_blocking_closure_is_named_under_the_unaddressed_section(
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "dev" and label == "dev":
-            return """=== plan-ralf-dev RESULT ===
+            return """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed the blocking item
 CONFLICT: none
@@ -107,7 +107,7 @@ SCOPE: n/a
 NON_BLOCKING_CLOSED: folded the nit into PR 1
 === END ==="""
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix
@@ -134,7 +134,7 @@ def test_no_closure_line_when_every_cycle_reported_none(tmp_path, monkeypatch):
 
     def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
         if role == "plan_reviewer" and label.startswith("review-") and cycle == 0:
-            return """=== plan-ralf-review RESULT ===
+            return """=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - something to fix

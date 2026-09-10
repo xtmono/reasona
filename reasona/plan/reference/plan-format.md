@@ -1,6 +1,6 @@
 ---
 name: plan-format
-description: Detail plans / PRDs under docs/plans/ must be dev-ralf-parseable (YAML manifest + per-PR prose) AND complete. Covers both authoring a new plan (e.g. from an architecture doc) and editing an existing one.
+description: Detail plans / PRDs under docs/plans/ must be run-plan-parseable (YAML manifest + per-PR prose) AND complete. Covers both authoring a new plan (e.g. from an architecture doc) and editing an existing one.
 paths:
   - "docs/plans/*.md"
   - "docs/plans/**/*.md"
@@ -8,13 +8,13 @@ paths:
   - "**/docs/plans/**/*.md"
 ---
 
-# Plan / PRD format & authoring (dev-ralf-parseable)
+# Plan / PRD format & authoring (run-plan-parseable)
 
-Files under `docs/plans/` are development PRDs consumed by **dev-ralf**. Whether you are **authoring** a
+Files under `docs/plans/` are development PRDs consumed by **`reasona run-plan`**. Whether you are **authoring** a
 new one (e.g. deriving a detail plan from an architecture/design doc) or **editing** an existing one,
 the result MUST be both:
 
-1. **Machine-parseable** — a YAML frontmatter manifest gives dev-ralf's scheduler the PR DAG
+1. **Machine-parseable** — a YAML frontmatter manifest gives `run-plan`'s scheduler the PR DAG
    deterministically (~zero tokens) while dev agents read the prose; and
 2. **Complete** — every shippable unit in the source (feature, contract, metric, test, risk, rollback,
    runbook) is covered by some PR. Silent scope loss is the #1 failure mode of plan authoring.
@@ -38,7 +38,7 @@ an **already-written, free-form** PRD into the strict format below.
        type: feat                  # CC type: feat|fix|docs|refactor|chore|test|ci|deps|perf|build|style|revert
        depends_on: []              # other indices that must merge first
        files: [crates/.../x.rs]    # repo-relative paths this PR creates/edits
-       acceptance:                 # OPTIONAL -- executable acceptance criteria, dev-ralf's ship gate runs these
+       acceptance:                 # OPTIONAL -- executable acceptance criteria, `run-plan`'s ship gate runs these
          - id: AC-1-1
            cmd: "cargo test -p mycrate parse_config_compat"
            expect: exit0            # exit0 | exit_nonzero | stdout_matches (+ pattern:)
@@ -78,12 +78,12 @@ an **already-written, free-form** PRD into the strict format below.
      - decided: (i) — 0 cross-category pairs among the 28 dispatched, so nothing breaks today
    ```
 
-   Both this skill's format gate and `/dev-ralf`'s Open Decisions Gate parse the section with
+   Both `make-plan`'s format gate and `run-plan`'s Open Decisions Gate parse the section with
    `reasona/plan/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule earns
    its place: a section written as a **table** reports **zero** entries, because the rows are invisible to
    the parser and every decision in them goes uncounted — `check_plan.py` rejects column-0 table rows for
    exactly that reason. `[key: …]` exists because the escalation-drop string-matches that tag. `decided:`
-   exists because a silently-unmarked default is not a decision, and `/dev-ralf` refuses to start while any
+   exists because a silently-unmarked default is not a decision, and `run-plan` refuses to start while any
    entry lacks it. A **"resolved" subsection** is banned because a decided entry keeping its place is what
    makes the section a complete ledger — open and closed alike — whereas a sibling list re-creates the
    "which list does this belong in" judgment the bullet rule exists to remove.
@@ -107,7 +107,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   notes** / **Tests** (positive + negative) / a **Rollback** note.
 - depends_on references only existing intra-plan indices; the graph is ACYCLIC. Cross-plan prerequisites stay
   in prose, never in depends_on.
-- `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is dev-ralf's parallelism
+- `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is `run-plan`'s parallelism
   basis: PRs with disjoint files run concurrently, so under-declaring risks two PRs editing one file. When two
   PRs might share a file, either widen `files` or add an explicit depends_on to serialize them.
 - PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
@@ -164,7 +164,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 <!-- END ROLE-INVARIANTS -->
 
 Why `files` is a superset rather than an exact list: the dev agent is NOT hard-limited to it (it may touch
-more), so a superset is what keeps the parallelism DAG safe. dev-ralf has a merge-time backstop — its
+more), so a superset is what keeps the parallelism DAG safe. `run-plan` has a merge-time backstop — its
 §5.6.1.1 up-to-date gate — but that fires late; declaring well avoids it. When unsure, over-list or add an
 explicit `depends_on`.
 
@@ -241,7 +241,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      and the three shapes that stay whole; this step only applies it while decomposing.
    - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
-   - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under dev-ralf, so maximize disjoint ones.
+   - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
    - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs; if two PRs might share a file, **declare the `depends_on`** so they serialize instead of racing under K>1.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
 4. **Reconcile with already-shipped code.** For schema/contracts that already exist in the repo,

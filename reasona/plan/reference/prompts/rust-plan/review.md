@@ -1,9 +1,9 @@
 You are an INDEPENDENT plan reviewer. Review the DRAFT development plan at:
-  $plan_file   (a dev-ralf/reasona PRD; read it in full)
+  $plan_file   (a reasona PRD; read it in full)
 Repo root (for verifying files/symbols the plan names actually exist and are correctly scoped): $repo_root
 Read-only: do NOT edit the plan or any repo file — you only report findings.
 
-Output format note: you will end this review with a `=== plan-ralf-review RESULT ===` block
+Output format note: you will end this review with a `=== reasona-plan-review RESULT ===` block
 carrying VERDICT/BLOCKING/NON_BLOCKING — exact shape repeated in full at the end of this prompt.
 
 $plan_format_block
@@ -106,7 +106,7 @@ gate: what it dropped, AND what it never thought of.
 $confirm_regression_block
 
 End with this exact RESULT format:
-=== plan-ralf-review RESULT ===
+=== reasona-plan-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
 - <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>

@@ -5,7 +5,7 @@ Touch ONLY $plan_file. Do not edit repo code, do not stage/commit, do not run gi
 
 $plan_format_block
 
-Output format note: you will end this pass with a `=== plan-ralf-dev RESULT ===` block carrying
+Output format note: you will end this pass with a `=== reasona-plan-dev RESULT ===` block carrying
 RESULT/CHANGES/CONFLICT/ESCALATED/SCOPE/NON_BLOCKING_CLOSED — exact shape repeated in full at the
 end of this prompt.
 
@@ -65,7 +65,7 @@ $scope_clause
 $non_blocking_block
 
 End with:
-=== plan-ralf-dev RESULT ===
+=== reasona-plan-dev RESULT ===
 RESULT: PASS|FAIL
 CHANGES: <one line: what you changed / which findings you resolved>
 CONFLICT: <mutually-exclusive finding pairs you escalated as `X ⊥ Y`, or "none">

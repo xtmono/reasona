@@ -1,21 +1,25 @@
-"""B-1: the Open Decisions Gate -- dev-ralf's own hard blocker, ported.
+"""B-1: the Open Decisions Gate -- `run-plan`'s hard blocker on an
+undecided plan.
 
-worker.md refuses to start a PR unit while its plan's `## Open decisions
+`run-plan` refuses to start a PR unit while its plan's `## Open decisions
 (human)` section carries any entry lacking an explicit `decided: <choice>`
-tag, even when the choice would equal the printed default -- "deciding is
-the human's step, after convergence" (plan-ralf's own SKILL.md, the
-producer of this section, states the identical rule from the other side:
-"plan-ralf never adds that tag"). reasona-plan's `check_plan._open_decisions()`
-already implements this parsing (column-0 `-` bullets own their indented
-continuation lines; a column-0 line that is not a bullet ends the entry; a
-markdown table row is not a bullet, so it is simply invisible to this
-parser -- not flagged, not rejected, just never counted as an entry, so a
-decision written as a table row would go silently unchecked). This module
-ports that same parsing into reasona, the
-consumer side of the contract plan-ralf's own Report already describes to
-the human ("reasona refuses to start while this entry lacks an
-explicit decided: <choice> tag") -- until now, nothing here actually
+tag, even when the choice would equal the printed default -- deciding is
+the human's step, after convergence. `make-plan`, which PRODUCES that
+section, holds the identical rule from the other side: it never adds the
+tag itself. `check_plan._open_decisions()` already implements this parsing
+(column-0 `-` bullets own their indented continuation lines; a column-0
+line that is not a bullet ends the entry; a markdown table row is not a
+bullet, so it is simply invisible to this parser -- not flagged, not
+rejected, just never counted as an entry, so a decision written as a table
+row would go silently unchecked). This module is the consumer side of the
+contract `make-plan`'s own report already describes to the human
+("reasona refuses to start while this entry lacks an explicit
+decided: <choice> tag") -- until this landed, nothing here actually
 refused.
+
+(The rule and its parsing were ported from the retired `dev-ralf` and
+`plan-ralf` skills; see `docs/ARCHITECTURE.md` on why those names still
+appear in provenance notes and nowhere else.)
 
 Absent entirely: a plan with no `## Open decisions (human)` section at all
 has nothing to check here (a well-authored plan may legitimately need no

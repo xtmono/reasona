@@ -86,7 +86,7 @@ _REASON_SPLIT_RE = re.compile(r"\s+(?:--|—|–)\s+")
 #:
 #: The habit is not hard to explain -- every other role in this pipeline
 #: ends on a RESULT block (a reviewer's `VERDICT:`, the plan half's
-#: `=== plan-ralf-dev RESULT ===`), so a model told to "state in one line
+#: `=== reasona-plan-dev RESULT ===`), so a model told to "state in one line
 #: whether you fixed it" reaches for a structured summary and happens to
 #: name its fields after the words the instruction used.
 #:

@@ -114,7 +114,7 @@ def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
 def test_parse_review_result_extracts_verdict_and_blocking():
     text = """some agent chatter
 
-=== plan-ralf-review RESULT ===
+=== reasona-plan-review RESULT ===
 VERDICT: FAIL
 BLOCKING:
 - plan.md:10 — missing rollback — add one
@@ -131,7 +131,7 @@ NON_BLOCKING:
 
 
 def test_parse_review_result_with_empty_blocking_passes():
-    text = """=== plan-ralf-review RESULT ===
+    text = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
@@ -158,7 +158,7 @@ def test_parse_review_result_a_block_with_no_verdict_line_is_also_inconclusive()
     """A present RESULT block with an unreadable VERDICT line is the SAME
     "no answer" shape as a missing block entirely -- both must stay a
     non-finding."""
-    text = """=== plan-ralf-review RESULT ===
+    text = """=== reasona-plan-review RESULT ===
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
@@ -169,7 +169,7 @@ NON_BLOCKING:
 
 
 def test_parse_dev_result_extracts_all_fields():
-    text = """=== plan-ralf-dev RESULT ===
+    text = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: added rollback note to PR 1
 CONFLICT: none
@@ -184,7 +184,7 @@ SCOPE: mechanical
 
 
 def test_parse_dev_result_reads_non_blocking_closed_when_present():
-    text = """=== plan-ralf-dev RESULT ===
+    text = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: added rollback note to PR 1
 CONFLICT: none
@@ -203,7 +203,7 @@ def test_parse_dev_result_defaults_non_blocking_closed_to_none_when_absent():
     -- report-only, so its absence must never demote a real RESULT/CHANGES
     answer to INCONCLUSIVE, matching CONFLICT/ESCALATED's own default."""
     r = parse_dev_result(
-        """=== plan-ralf-dev RESULT ===
+        """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: added rollback note to PR 1
 CONFLICT: none
@@ -239,7 +239,7 @@ def test_parse_dev_result_present_block_with_an_unreadable_result_line_is_inconc
     bolded, so no verdict was actually delivered. `parsed` must say so --
     otherwise `_parsed_ok()` ends the retry loop after 1 attempt and the
     caller reads the fallback `FAIL` as the dev's real answer."""
-    text = """=== plan-ralf-dev RESULT ===
+    text = """=== reasona-plan-dev RESULT ===
 **RESULT: PASS**
 CHANGES: added rollback note to PR 1
 CONFLICT: none
@@ -253,7 +253,7 @@ SCOPE: substantive
 
 
 def test_parse_dev_result_present_block_with_no_result_line_at_all_is_inconclusive():
-    text = """=== plan-ralf-dev RESULT ===
+    text = """=== reasona-plan-dev RESULT ===
 CHANGES: rewrote PR 3's Tests section
 CONFLICT: none
 === END ==="""

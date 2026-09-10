@@ -24,13 +24,13 @@ pr_units:
 **Rollback**: revert
 """
 
-REVIEW_PASS = """=== plan-ralf-review RESULT ===
+REVIEW_PASS = """=== reasona-plan-review RESULT ===
 VERDICT: PASS
 BLOCKING:
 NON_BLOCKING:
 === END ==="""
 
-DEV_PASS = """=== plan-ralf-dev RESULT ===
+DEV_PASS = """=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: fixed it
 CONFLICT: none

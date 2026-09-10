@@ -1820,6 +1820,52 @@ def _is_docs_only(files: list[str] | None) -> bool:
     return all(Path(f).suffix.lower() in _DOCS_ONLY_EXTENSIONS for f in files)
 
 
+#: What a fix dispatch is told when the PREVIOUS cycle's fix was reverted
+#: by the CI gate. Mirrors `final_phase.DISCARDED_CI_FIX_LEAD`, which the
+#: final-audit loop has carried since that loop learned the same lesson --
+#: this is the review/scan half, which recorded the discard and then threw
+#: it away.
+DISCARDED_CI_FIX_LEAD = (
+    "You committed a fix on the previous cycle and this project's fast CI check "
+    "rejected it, so the commit was reverted away -- the findings below are still "
+    "open and that work is gone. Read the CI output first and fix what it names, "
+    "then re-apply the fix for the findings, then stage and commit. Do not re-run "
+    "the CI command yourself; it runs again after you return."
+)
+
+
+def _discard_notice(previous_fix) -> str:
+    """The addendum this cycle's fix dispatch needs when the last one was
+    reverted, or `""` when it was not.
+
+    **The gap this closes.** `_run_dev_fix()` already recorded
+    `ci_discarded`/`ci_discard_tail` on its result, and `final_phase.py` was
+    the only reader -- the review and scan loops dropped both. So a dev whose
+    fix the CI gate reverted was re-dispatched against the SAME findings with
+    no word that its work was gone or what rejected it, and it started from
+    the same place every cycle. Measured on target-repo plan 55
+    §PR 7: five review cycles, one byte-identical clippy failure, five spent
+    escalations, then `stop-the-world`. A human added one type alias and the
+    next run converged 9 -> 1 -> 0 (issue #33).
+
+    Built EVERY time a discard happened, not once per stage: the final-audit
+    loop's own `discard_retry_used` flag bounds a retry `cycle_gate.evaluate()`
+    grants, which is a different thing from telling a dispatch what it is
+    looking at. A dev that keeps having fixes reverted keeps needing to know.
+    """
+    if previous_fix is None or not previous_fix.ci_discarded or not previous_fix.ci_discard_tail:
+        return ""
+    # Imported lazily, not at module level: `final_phase.py` imports THIS
+    # module (`RoleRunResult`, `_run_dev_fix`, ...), so a top-level import
+    # here would be circular -- the same reason and the same idiom
+    # `gh_pr.run_final_stage()`'s own `final_phase` import already uses.
+    # Reused rather than re-rendered: a second copy of that two-line format
+    # is one more place a CI tail can start looking different per stage.
+    from reasona.final_phase import build_ci_fix_prompt
+
+    return build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
+
+
 def _run_dev_fix(
     *,
     workdir: Path,
@@ -2459,6 +2505,13 @@ def run_pr_cycle(
         # role_results` is informational (nothing downstream gates on it),
         # so an incomplete list on a resumed run is a real but
         # non-correctness-affecting gap, not silently pretended otherwise.
+        # The previous cycle's fix, kept only so `_discard_notice()` can tell
+        # this cycle's dispatch that CI reverted it. Per RUN, not per resume:
+        # a resumed run restarts from the checkpoint and the interrupted
+        # run's last fix is not in it. The measured case (five cycles inside
+        # one run) is covered; a discard straddling a resume is not, and
+        # persisting it would mean a `progress` schema field for a hint.
+        last_review_fix: RoleRunResult | None = None
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
         route = progress["route"] if (progress and not resuming_into_scan) else "FULL"
         pending_confirm: list[Finding] = (
@@ -2734,7 +2787,9 @@ def run_pr_cycle(
                 files=files, prior_must_fix=prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
+                addendum=_discard_notice(last_review_fix),
             )
+            last_review_fix = fix_result
             role_results.append(fix_result)
             _log("review", cycle, fix_result, models["dev"])
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
@@ -2776,6 +2831,9 @@ def run_pr_cycle(
         # than a stored route string. False on cycle 1: no fix has happened
         # yet for a route to describe.
         scan_route_full = False
+        # Same carrier as the review loop's, scoped to this stage: a scan
+        # fix's discard is what the NEXT scan cycle needs to hear about.
+        last_scan_fix: RoleRunResult | None = None
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
@@ -2972,6 +3030,7 @@ def run_pr_cycle(
                 files=files, prior_must_fix=scan_prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
+                addendum=_discard_notice(last_scan_fix),
                 # One phase for the whole scan stage's fix, both cases. The
                 # findings driving it are already merged across bugbot and
                 # compliance, and the `phase` vocabulary
@@ -2992,6 +3051,7 @@ def run_pr_cycle(
             # scan -- so a resumed scan starts its first cycle with no
             # prior context, the same as cycle 1.
             scan_prior_must_fix = list(merged.must_fix)
+            last_scan_fix = fix_result
             role_results.append(fix_result)
             _log("scan", cycle, fix_result, models["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":

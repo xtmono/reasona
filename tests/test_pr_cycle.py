@@ -2518,3 +2518,81 @@ def test_no_resume_budget_keeps_the_single_dispatch(tmp_path):
     _fix(spy, tmp_path)
 
     assert len(spy.prompts) == 1
+
+
+# --- a discarded fix has to reach the next cycle's dispatch (issue #33) ------
+
+def test_a_discarded_review_fix_tells_the_next_cycle_what_ci_rejected(tmp_path, rust_dev_prompts, monkeypatch):
+    """Measured on target-repo plan 55 §PR 7: review cycles 1
+    through 5 produced the byte-identical `error_detail` -- the same file,
+    the same clippy lint, the same line -- and burned all five escalations
+    before failing. `_run_dev_fix()` RECORDED the discard and its CI output
+    on the result, and `final_phase.py` was the only reader; the review and
+    scan loops threw it away, so dev restarted from the same place every
+    cycle knowing neither that its fix had been reverted nor why. A human
+    added one type alias and the next run converged 9 -> 1 -> 0."""
+    addenda: list[str] = []
+    script = [
+        parse_text_contract(MUST_FIX_TEXT),   # review c1
+        parse_text_contract(MUST_FIX_TEXT),   # review c2
+        parse_text_contract(PASS_TEXT),       # review c3
+        parse_text_contract(PASS_TEXT),       # scan
+        parse_text_contract(PASS_TEXT),
+    ]
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        addenda.append(kw.get("addendum") or "")
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
+        result.ci_discard_tail = "error: could not compile `target-engine`\nmake: *** [clippy] Error 101"
+        return result
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _fake_dev_fix)
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert addenda[0] == "", "cycle 1 has no prior discard to report"
+    assert "make: *** [clippy] Error 101" in addenda[1], (
+        "cycle 2's dispatch never learned what CI rejected the cycle-1 fix"
+    )
+    assert "reverted away" in addenda[1]
+
+
+def test_a_review_fix_that_was_kept_adds_no_discard_notice(tmp_path, rust_dev_prompts, monkeypatch):
+    """The negative. A fix that passed CI is still on HEAD, so telling the
+    next cycle it was 'reverted away' would send dev looking for work that
+    is right there."""
+    addenda: list[str] = []
+    script = [parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
+              parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        addenda.append(kw.get("addendum") or "")
+        return RoleRunResult(role="backend", cycle=kw["cycle"],
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _fake_dev_fix)
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+    assert all(a == "" for a in addenda)

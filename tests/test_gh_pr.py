@@ -6,7 +6,15 @@ import pytest
 
 from reasona import ci_gate  # noqa: F401
 from reasona import final_phase, gh_pr, squash
+from reasona.cycle_gate import FixBudget
+from reasona.finding_adapter import ReviewResult, RoleStatus
+from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
+from reasona.pr_cycle import RoleRunResult
+
+#: The one role `run_gh_pr()`'s own dispatches need (`dev`), shared by the
+#: pre-PR CI fix tests below.
+_RESOLVED = {"dev": ResolvedModel("dev", "sonnet", "claude", "high", "default")}
 
 def guard_title_ok(title: str) -> bool:
     """`squash.guard()`'s own verdict on a title -- the builder and both
@@ -1525,6 +1533,150 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     assert result.passed is False
     assert "full CI failed" in result.reason
     assert create_pr_calls == []
+
+
+def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, monkeypatch):
+    """The harshest gate in the pipeline guarded the tree in its BEST
+    state -- review clean, scan clean, sync merged, final audit converged --
+    and had no fix round at all. One red run ended the unit while whatever
+    budget it had not needed earlier sat unreachable (issue #21). Now it
+    spends from the same `FixBudget` the sync gate already does."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+
+    runs = {"n": 0}
+
+    def _red_then_green(workdir, command, **kw):
+        runs["n"] += 1
+        if runs["n"] == 1:
+            return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "assertion failed at line 9")
+        return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok")
+
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _red_then_green)
+    monkeypatch.setattr(
+        final_phase, "create_pr",
+        lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
+    )
+    # `generate_pr_summary()` drives the same `run_role_fn`, so the CI-fix
+    # dispatches are identified by their own suffix rather than counted raw.
+    dispatched = []
+
+    def _fix(**kwargs):
+        if kwargs.get("suffix") == ("ship", "ci"):
+            dispatched.append(kwargs)
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget()
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None,
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=budget,
+    )
+
+    assert result.passed is True
+    assert runs["n"] == 2  # the gate was re-run after the fix, not trusted blind
+    assert len(dispatched) == 1
+    # The failure has to REACH the role that can act on it -- a re-dispatch
+    # without it reproduces whatever the role did the first time.
+    assert "assertion failed at line 9" in dispatched[0]["prompt"]
+    assert budget.ship_cycles == 1 and budget.total_used == 1
+
+
+def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tmp_path, monkeypatch):
+    """The negative: a fix round is not a licence to loop. The block
+    survives, it just costs the budget first, and the reason says so."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "ci:\n  full: whatever\n"
+        "run_plan:\n  ship_cycles: 2\n"
+    )
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"),
+    )
+    create_pr_calls = []
+    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: create_pr_calls.append(1) or (None, "no"))
+    dispatched = []
+
+    def _useless(**kwargs):
+        if kwargs.get("suffix") == ("ship", "ci"):
+            dispatched.append(kwargs)
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget()
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None,
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_useless, budget=budget,
+    )
+
+    assert result.passed is False
+    assert "full CI failed" in result.reason
+    assert create_pr_calls == []
+    assert len(dispatched) == 2 and budget.ship_cycles == 2
+
+
+def test_a_full_ci_failure_with_no_budget_left_blocks_without_dispatching(tmp_path, monkeypatch):
+    """A unit that spent its allowance earlier gets the old behaviour --
+    the gate blocks, and nothing is dispatched it cannot pay for."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "ci:\n  full: whatever\n"
+        "run_plan:\n  ship_cycles: 1\n"
+    )
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed"),
+    )
+
+    def _no_ci_fix_dispatch(**kwargs):
+        if kwargs.get("suffix") == ("ship", "ci"):
+            pytest.fail("must not dispatch a CI fix on an exhausted budget")
+        return RoleRunResult(
+            role="backend", cycle=1,
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget(ship_cycles=1, total_used=1)
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None,
+        resolved=_RESOLVED, rundir=tmp_path / "r",
+        run_role_fn=_no_ci_fix_dispatch,
+        budget=budget,
+    )
+
+    assert result.passed is False
+    assert "full CI failed" in result.reason
+
+
+def test_a_full_ci_failure_with_no_budget_object_blocks_as_before(tmp_path, monkeypatch):
+    """`budget=None` -- every caller outside `run_final_stage()`, and every
+    existing test -- keeps the pre-#21 behaviour exactly: one run, no fix,
+    block. The fix loop is opt-in with the budget that pays for it."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    runs = {"n": 0}
+
+    def _always_red(workdir, command, **kw):
+        runs["n"] += 1
+        return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "build failed")
+
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _always_red)
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+
+    assert result.passed is False and runs["n"] == 1
 
 
 def test_run_gh_pr_uses_ci_doc_instead_of_ci_full_when_the_live_diff_is_markdown_only(tmp_path, monkeypatch):

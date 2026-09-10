@@ -7808,6 +7808,49 @@ the unit rather than each loop separately. One case is deliberately left alone: 
 cycle-0 before review ever checkpointed a `progress` dict has nothing to persist the spend into, so
 it does start over on the next run. That is what the measured incident actually wanted.
 
+**The pre-PR full-CI gate got the same treatment, and it needed it more.** `gh_pr.run_gh_pr()`'s
+`run_full()` call had no fix round *at all* — one red run returned `refusing to open a PR` and
+`run_final_stage()` turned that straight into `blocked`. This is the harshest gate in the pipeline
+and it guards the tree in its **best** state: review clean, scan clean, sync merged, final audit
+converged. Whatever budget the unit had not needed earlier sat unreachable. And unlike
+`pr_cycle._run_dev_fix()`'s own `ci.fast` check, there is nothing here to revert — so the only
+recovery was an operator re-running the whole thing.
+
+It also converted **any** non-deterministic failure into a terminal one. The pipeline does not
+assume determinism elsewhere: `gh_review_watch.classify_ci_failure()` splits GitHub-side failures
+into `CODE` and `INFRA` and re-dispatches the latter up to `gh_rerun_attempts`. Local gates had no
+equivalent, and this one's failure mode was the worst of the four, because a local flake got no
+rerun **and** no fix round. Where a flake lands decided the unit's fate rather than anything about
+the unit:
+
+| where it fails | cost |
+|---|---|
+| post-merge base CI | reporting only — nothing blocks |
+| review / scan dev fix | the fix commit is reverted; the next cycle continues |
+| cycle-0 | one round of `cycle0_cycles` |
+| pre-PR full CI | **the unit ended** |
+
+Unlike cycle-0 this one has **no measured block**: 67 `stage=gh-pr` records across three
+target-repo plans are all `gate=PASS`. What is measured is one step removed — a
+wall-clock-dependent test in that tree passed 65/65 locally and failed GitHub CI after a merge.
+That landed on post-merge CI, which is reporting-only, so it cost nothing. On this gate the same
+flake would have ended the unit, with no revert to undo and no rerun to try. Three more flaky tests
+were found in the same tree; one reproduced 5 times in 15 runs under 3× CPU load. A loaded runner
+executing the full suite is exactly where those surface, and exactly where this gate runs.
+
+The loop spends `ship_cycles` — this **is** the ship gate's CI — and is opt-in with the budget that
+pays for it: `budget=None`, which is every caller but `run_final_stage()`, keeps the old
+block-on-first-failure behaviour byte for byte. `PRESHIP_CI_FIX_LEAD` differs from cycle-0's and
+sync's on purpose: by the time it runs the unit has passed review, scan, sync and final audit, so
+the instruction is "the accumulated work does not build or test clean, and what failed is something
+none of those look at", not "the thing you just committed does not".
+
+**Not addressed here, and worth deciding separately:** whether a local gate should tell a repeated
+identical failure from a changing one. Both budgeted loops will otherwise spend the whole allowance
+re-dispatching `dev` against a failure no edit can fix. `cycle_gate`'s `ConvergenceTracker` already
+answers that question for review findings ("no net reduction over the window") and the same signal
+reads cleanly against a CI tail that does not change between rounds.
+
 **Not split on build-vs-test.** `ci_gate` sees an exit code, and telling a compile error from a
 failing assertion means parsing a target repository's own build output. A fix round serves both — dev
 gets the compiler error or the failing test and acts on either — so the gate never needs to know which

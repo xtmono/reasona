@@ -69,6 +69,7 @@ from pathlib import Path
 
 from reasona import _shell, ci_gate, config_file, console, final_phase, ledger
 from reasona.model_config import ResolvedModel
+from reasona.cycle_gate import FixBudget
 from reasona.plan_compile import PRUnit
 from reasona.pr_cycle import ModelUnavailableAbort
 
@@ -1325,6 +1326,22 @@ def repair_issue(
     return False, f"issue-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
 
 
+#: What the pre-PR full-CI gate tells a fix dispatch it is looking at.
+#: Deliberately different from `SYNC_CI_FIX_LEAD`/`CYCLE0_CI_FIX_LEAD`: by
+#: the time this runs the unit has already passed review, scan, sync and
+#: final audit, so the instruction is "the accumulated work does not build
+#: or test clean", not "the thing you just committed does not".
+PRESHIP_CI_FIX_LEAD = (
+    "Everything this unit has accumulated does not pass this project's FULL "
+    "CI check, which runs once here before a PR is opened. Review, scan and "
+    "the final audit have all already passed, so what the output below names "
+    "is something none of them look at -- a test that only fails under the "
+    "full suite, or one whose result depends on timing or load. Fix it in "
+    "place, then stage and commit. Do not re-run the CI command yourself; it "
+    "runs again after you return."
+)
+
+
 def run_gh_pr(
     *,
     workdir: str | Path,
@@ -1336,6 +1353,7 @@ def run_gh_pr(
     resolved: dict[str, ResolvedModel] | None = None,
     rundir: str | Path | None = None,
     run_role_fn=None,
+    budget: FixBudget | None = None,
 ) -> GhPrResult:
     """`duplicate check -> summarize actual diff -> create issue -> rename
     branch -> push + create PR -> validate/repair`.
@@ -1501,6 +1519,56 @@ def run_gh_pr(
         "source": ci_full_command, "doc": ci_doc_command, "neither": None,
     }[ship_change_kind]
     full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
+    # A bounded fix loop, spending the unit's own `ship_cycles` -- this IS
+    # the ship gate's CI, so it draws on the ship stage's budget (issue #21).
+    #
+    # This is the harshest gate in the pipeline and it guards the tree in its
+    # BEST state: review clean, scan clean, sync merged, final audit
+    # converged. It used to end the unit on one red run while whatever budget
+    # the unit had not needed earlier sat unreachable -- and, unlike
+    # `pr_cycle._run_dev_fix()`'s own CI check, there is nothing to revert
+    # here, so the only recovery was an operator re-running the whole thing.
+    #
+    # It also converted any NON-DETERMINISTIC failure into a terminal one.
+    # The pipeline does not assume determinism elsewhere:
+    # `gh_review_watch.classify_ci_failure()` splits GitHub-side failures into
+    # CODE and INFRA and re-dispatches the latter. Local gates had no
+    # equivalent, and this one's failure mode was the worst of them -- no
+    # rerun AND no fix round. Measured nearby: a wall-clock-dependent test in
+    # target-repo passed 65/65 locally and failed GitHub CI after a
+    # merge. That landed on post-merge CI, which is reporting-only. On this
+    # gate the same flake would have ended the unit.
+    #
+    # `budget=None` (every caller but `run_final_stage()`) keeps the old
+    # behaviour exactly: one run, no fix, block. The loop is opt-in with the
+    # budget that pays for it.
+    ci_fix_cycle = 0
+    while not full_ci.passed and budget is not None:
+        # Re-resolved every round, the same live-tuning property every other
+        # cap has (ARCHITECTURE.md 3.46).
+        ship_limits = config_file.resolve_limits(
+            config_file.RUN_PLAN,
+            project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+        )
+        if not budget.can_spend("ship", limits=ship_limits):
+            break
+        budget.spend("ship")
+        ci_fix_cycle += 1
+        console.report(
+            stage_name,
+            f"gh-pr: full CI {full_ci.summary()} -- dispatching fix "
+            f"{ci_fix_cycle} (ship {budget.ship_cycles}/{ship_limits['ship_cycles']}, "
+            f"total {budget.total_used}/{ship_limits['total_fix_cycles']})",
+        )
+        run_role_fn(
+            workdir=workdir, role="backend", label="backend",
+            title=f"{unit.title} -- fix pre-PR full CI failure c{ci_fix_cycle}",
+            phase="final-preship", name_scope=None, suffix=("ship", "ci"),
+            prompt=final_phase.build_ci_fix_prompt(PRESHIP_CI_FIX_LEAD, full_ci.tail),
+            model=(resolved or {})["dev"], rundir=rundir, cycle=ci_fix_cycle,
+        )
+        full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
+
     if not full_ci.passed:
         return GhPrResult(
             passed=False, reason=f"full CI {full_ci.summary()} -- refusing to open a PR",

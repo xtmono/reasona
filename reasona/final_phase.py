@@ -2119,6 +2119,12 @@ def run_final_stage(
     gh_pr_result = gh_pr.run_gh_pr(
         workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, unit=unit, plan_name=plan_name, base=base,
         resolved=resolved, rundir=rundir, run_role_fn=run_role_fn,
+        # The SAME budget `run_gh_review()` below spends from, so the pre-PR
+        # full-CI gate's own fix rounds are bounded by the unit's `ship_cycles`
+        # rather than being unbudgeted (issue #21). Passing it is what turns
+        # that gate's fix loop on at all -- `budget=None` keeps the old
+        # block-on-first-failure behaviour for every other caller.
+        budget=budget,
     )
     if not gh_pr_result.passed:
         return _blocked(gh_pr_result.reason, pr_url=gh_pr_result.pr_url, role_results=dispatches)

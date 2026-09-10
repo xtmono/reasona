@@ -160,6 +160,13 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
     ),
     "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
     "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
+    "build_ci_fix_prompt": (
+        "reachable only from the fix loop that runs when run_full() fails "
+        "(issue #21) -- and run_full() never runs here, per its own entry "
+        "above. A markdown lint failure on this path is answered by "
+        "plan.format_gate.gate() inside plan_doc.preflight(), which has its "
+        "own bounded fix rounds and its own prompt."
+    ),
 }
 
 

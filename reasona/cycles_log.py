@@ -136,6 +136,7 @@ def record_dispatch(
     returncode: int | None = None,
     duration_seconds: float | None = None,
     timed_out: bool = False,
+    ci_discard_log: str | None = None,
 ) -> None:
     """Append one role dispatch's outcome. Never raises.
 
@@ -230,6 +231,16 @@ def record_dispatch(
             "returncode": returncode,
             "duration_seconds": duration_seconds,
             "timed_out": timed_out,
+            # Where this dispatch's DISCARDED CI output was preserved in
+            # full (`ci_gate.run_fast(preserve_dir=...)`), or `None` when
+            # it discarded nothing. `error_detail` above carries only the
+            # tail, bounded so it can sit in a prompt; a forensic read
+            # starts from a query over this file and needs the path to the
+            # unbounded copy, not an `ls` of a directory holding dozens of
+            # files per unit. Measured: a truncated `error_detail` was the
+            # only trace of a scan cycle reverted by a 13-test binary, and
+            # which test failed was concluded to be gone.
+            "ci_discard_log": ci_discard_log,
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

@@ -2079,6 +2079,21 @@ def _run_dev_fix(
             )
             note = f"ci-fast {ci_run.summary()} -- {aftermath}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
+            # Said out loud, not only written into `cycles.jsonl`. An
+            # operator watching a run saw an ordinary cycle while five
+            # consecutive fixes were reverted and the reviewers re-read one
+            # unmoving tree -- the signal most wanted while watching is
+            # whether this cycle's fix STAYED (issue #33). Names the
+            # rescued commit, so the log alone is enough to go read it.
+            kept_at = (
+                f" (kept at {ci_gate.DISCARDED_REF_PREFIX}/{ci_run.discarded})"
+                if ci_run.discarded else ""
+            )
+            console.report(
+                pr_title,
+                f"dev fix c{cycle}: {change_kind} CI {ci_run.outcome.value} "
+                f"-- {aftermath}{kept_at}",
+            )
     return result
 
 
@@ -2445,6 +2460,7 @@ def run_pr_cycle(
             fix_account=result.fix_account,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
             timed_out=result.timed_out,
+            ci_discard_log=result.ci_discard_log,
         )
 
     def _log_decision(stage: str, cycle: int, decision) -> None:
@@ -2525,6 +2541,17 @@ def run_pr_cycle(
         # one run) is covered; a discard straddling a resume is not, and
         # persisting it would mean a `progress` schema field for a hint.
         last_review_fix: RoleRunResult | None = None
+        # The three facts `cycle_gate.evaluate()` needs to tell "this
+        # finding survived an escalated fix" from "no fix ever reached the
+        # tree this verdict re-reads". `final_phase.run_final_audit()` has
+        # supplied them since it hit the problem; this loop never did, so
+        # five cycles whose every fix was reverted read as five survived
+        # escalations and ended the unit `stop-the-world` (issue #33).
+        # `landed` starts True: cycle 1 follows no fix at all, so there is
+        # nothing for it to have failed to change.
+        review_fix_landed = True
+        review_discarded: str | None = None
+        review_discard_retry_used = False
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
         route = progress["route"] if (progress and not resuming_into_scan) else "FULL"
         pending_confirm: list[Finding] = (
@@ -2746,7 +2773,16 @@ def run_pr_cycle(
                 route_full=scope_exceeded,
                 dev_model=models["dev"].model,
                 limits=dev_limits,
+                unchanged_since_last_fix=not review_fix_landed,
+                last_fix_discarded=review_discarded,
+                discard_retry_used=review_discard_retry_used,
             )
+            # The retry `evaluate()` grants for a discard is spent the
+            # moment it grants one -- read from its own decision rather
+            # than re-derived, so the flag can never disagree with the
+            # branch that set it.
+            if review_discarded and decision.action == "spawn_fix":
+                review_discard_retry_used = True
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
                 console.report(stage_name or pr_title, f"review: clean after cycle {cycle}")
@@ -2803,6 +2839,13 @@ def run_pr_cycle(
                 addendum=_discard_notice(last_review_fix),
             )
             last_review_fix = fix_result
+            review_discarded = fix_result.ci_discarded
+            # Whether the NEXT cycle is re-reading a tree this fix moved.
+            # An unreadable HEAD is "cannot tell", never "unchanged": the
+            # exits above end a unit, and ending one on a failed `git
+            # rev-parse` would be a verdict about the environment.
+            post_fix_head = _head_sha(workdir)
+            review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             role_results.append(fix_result)
             _log("review", cycle, fix_result, models["dev"])
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
@@ -2847,6 +2890,10 @@ def run_pr_cycle(
         # Same carrier as the review loop's, scoped to this stage: a scan
         # fix's discard is what the NEXT scan cycle needs to hear about.
         last_scan_fix: RoleRunResult | None = None
+        # Same three facts as the review loop's, scoped to this stage.
+        scan_fix_landed = True
+        scan_discarded: str | None = None
+        scan_discard_retry_used = False
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
@@ -3000,9 +3047,16 @@ def run_pr_cycle(
                 convergence=scan_convergence,
                 convergent_keys=scan_convergent,
                 route_full=scan_route_full,
+                unchanged_since_last_fix=not scan_fix_landed,
+                last_fix_discarded=scan_discarded,
+                discard_retry_used=scan_discard_retry_used,
                 dev_model=models["dev"].model,
                 limits=dev_limits,
             )
+            # Same reasoning as the review loop's: read the spend from the
+            # decision that granted it.
+            if scan_discarded and decision.action == "spawn_fix":
+                scan_discard_retry_used = True
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":
                 console.report(stage_name or pr_title, f"scan: clean after cycle {cycle}")
@@ -3065,6 +3119,9 @@ def run_pr_cycle(
             # prior context, the same as cycle 1.
             scan_prior_must_fix = list(merged.must_fix)
             last_scan_fix = fix_result
+            scan_discarded = fix_result.ci_discarded
+            post_fix_head = _head_sha(workdir)
+            scan_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             role_results.append(fix_result)
             _log("scan", cycle, fix_result, models["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":

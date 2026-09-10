@@ -2596,3 +2596,178 @@ def test_a_review_fix_that_was_kept_adds_no_discard_notice(tmp_path, rust_dev_pr
         profile="rust-dev", run_role_fn=_fn,
     )
     assert all(a == "" for a in addenda)
+
+
+# --- a discarded cycle must not be charged as a survived fix (issue #33) -----
+
+def _repo_at(tmp_path):
+    """A real git repo, so `_head_sha()` reports a stable HEAD the fake dev
+    fix below can leave untouched -- which is the whole condition under
+    test."""
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("x\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                    "commit", "-qm", "init"], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def test_a_discarded_review_fix_is_not_charged_as_a_survived_escalation(tmp_path, rust_dev_prompts, monkeypatch):
+    """Measured on target-repo plan 55 PR 7. One clippy lint made
+    every fix commit fail CI and be reverted, so five review cycles ran
+    against a HEAD that never moved -- `39f5b503` in every reviewer record
+    -- and the unit ended `MUST_FIX key survived 5 escalated fix(es) --
+    stop-the-world`. Nothing survived anything: no fix ever reached the
+    tree the reviewers read.
+
+    `cycle_gate.evaluate()` has answered this since the final-audit loop
+    hit it, and the review loop never passed it the two facts it needs."""
+    repo = _repo_at(tmp_path)
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        calls["n"] += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _always_discarded(**kw):
+        # The exact shape a CI-gate revert leaves: HEAD is back where it
+        # started, and a rescued commit says what was thrown away.
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.ci_discarded = "39f5b503aa11bb22cc33dd44ee55ff6677889900"
+        result.ci_discard_tail = "make: *** [clippy] Error 101"
+        return result
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _always_discarded)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL"
+    # The reason names the CAUSE, not a survival that never happened. The
+    # old wording sent a reader to audit dev's fix quality; this one sends
+    # them to the CI gate.
+    assert "discard" in result.reason
+    assert "survived" not in result.reason
+    # One informed retry, then stop -- not the whole escalation budget.
+    assert result.review_cycles <= 3
+
+
+def test_a_review_fix_that_leaves_head_untouched_is_not_dispatched_again(tmp_path, rust_dev_prompts, monkeypatch):
+    """The no-op twin of the case above, and why the two are told apart:
+    dev committed nothing at all, so there is no rescued commit and no CI
+    output -- nothing an informed retry could carry. Another dispatch
+    repeats the same no-op, so it is not granted one."""
+    repo = _repo_at(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _commits_nothing(**kw):
+        return RoleRunResult(role="backend", cycle=kw["cycle"],
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _commits_nothing)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL"
+    assert "no-op" in result.reason
+    assert result.review_cycles <= 2
+
+
+def test_a_review_fix_that_moves_head_is_charged_normally(tmp_path, rust_dev_prompts, monkeypatch):
+    """The negative that keeps the guard honest: a fix that actually
+    commits leaves neither signal set, so the loop spends its cycles the
+    way it always did and a finding that really does survive still reads
+    as one."""
+    repo = _repo_at(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _really_commits(**kw):
+        (repo / "a.txt").write_text(f"cycle {kw['cycle']}\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-qm", f"fix c{kw['cycle']}"], cwd=repo, check=True)
+        return RoleRunResult(role="backend", cycle=kw["cycle"],
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _really_commits)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL"
+    assert "no-op" not in result.reason and "discard" not in result.reason
+
+
+def test_a_reverted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monkeypatch):
+    """An operator watching a run saw a normal cycle. The CI failure and
+    the revert went into `error_detail` inside `cycles.jsonl` and nothing
+    surfaced them, so five cycles against an unmoving HEAD looked like five
+    ordinary cycles. The signal most wanted while watching is "did this
+    cycle's fix stay on the tree" -- one line, and the fifth cycle would
+    not have been reached."""
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "run_fast",
+        lambda *a, **kw: pr_cycle.ci_gate.CiRun(
+            pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101",
+            discarded="39f5b503aa11bb22cc33dd44ee55ff6677889900",
+        ),
+    )
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "source")
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=_RESOLVED["dev"], escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=lambda **kw: RoleRunResult(
+            role="backend", cycle=1, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        ),
+        pre_fix_head="0" * 40, ci_fast_command="make ci-fast",
+    )
+
+    reverted = [m for m in reports if "reverted" in m]
+    assert reverted, f"the revert was never reported: {reports}"
+    assert "39f5b503" in reverted[0], "the rescued commit has to be nameable from the log alone"
+
+
+def test_a_fix_whose_ci_passed_reports_no_revert(tmp_path, rust_dev_prompts, monkeypatch):
+    """The negative -- a green check says nothing, the way it always did.
+    A line per passing fix would bury the one that matters."""
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "run_fast",
+        lambda *a, **kw: pr_cycle.ci_gate.CiRun(pr_cycle.ci_gate.CiOutcome.PASS, ""),
+    )
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "source")
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=_RESOLVED["dev"], escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=lambda **kw: RoleRunResult(
+            role="backend", cycle=1, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        ),
+        pre_fix_head="0" * 40, ci_fast_command="make ci-fast",
+    )
+    assert not [m for m in reports if "reverted" in m or "kept, unverified" in m]

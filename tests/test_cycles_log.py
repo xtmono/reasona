@@ -202,3 +202,35 @@ def test_records_are_one_json_object_per_line(tmp_path):
     assert len(lines) == 2
     for line in lines:
         json.loads(line)  # each line independently parseable
+
+
+def test_a_discarded_runs_preserved_log_path_is_queryable(tmp_path):
+    """The entry point to a forensic read of this pipeline is a
+    `cycles.jsonl` query, not an `ls` of a dispatch directory that holds
+    dozens of files per unit. So the path to a discarded run's preserved CI
+    output belongs in the record beside the `error_detail` that led a
+    reader there -- otherwise whoever does not already know the file exists
+    concludes the output is gone, which is exactly what happened when a
+    truncated `error_detail` was the only trace."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
+        role="backend", model="m", adapter="a",
+        result=ReviewResult(role_status=RoleStatus.COMPLETE),
+        error_detail="ci-fast failed: ... -- reverted to pre-fix HEAD",
+        ci_discard_log="/runs/pr-1/ci-discard-39f5b503aa11.log",
+    )
+    rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
+    assert rows[-1]["ci_discard_log"] == "/runs/pr-1/ci-discard-39f5b503aa11.log"
+
+
+def test_a_dispatch_that_discarded_nothing_records_no_log_path(tmp_path):
+    """The negative: a `None` rather than an empty string, so a reader can
+    tell "this dispatch discarded nothing" from "it discarded something and
+    the path went missing"."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
+        role="backend", model="m", adapter="a",
+        result=ReviewResult(role_status=RoleStatus.COMPLETE),
+    )
+    rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
+    assert rows[-1]["ci_discard_log"] is None

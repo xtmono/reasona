@@ -7859,6 +7859,29 @@ unit that one more round would have closed, which is the exact failure this whol
 stop, so the asymmetry points the right way. Anything looser — normalizing numbers, fuzzy matching —
 buys a little detection for the risk of that.
 
+**A discarded cycle is not a survived escalation.** `cycle_gate.evaluate()` has told those two
+apart since the final-audit loop hit the problem: an `unchanged_since_last_fix` cycle is one whose
+verdict re-checks a surface the previous fix never moved, and `last_fix_discarded` says why — the CI
+gate reverted it — which turns an immediate `fail` into one informed retry carrying that CI output.
+The review and scan loops passed neither fact, so `evaluate()` counted five reverted cycles as five
+survived escalated fixes and ended the unit `MUST_FIX key survived 5 escalated fix(es) --
+stop-the-world` (target-repo plan 55 §PR 7, issue #33). Nothing had survived anything: the
+reviewers read one HEAD, `39f5b503`, in every cycle.
+
+The two facts are one mechanism, not two — the discard branch sits INSIDE the unchanged branch, so
+passing `last_fix_discarded` alone would have done nothing. Wiring them together also closes the
+no-commit case for free: a fix that commits nothing leaves HEAD equally unmoved but rescues no commit
+and produces no CI output, so there is nothing an informed retry could carry, and it fails at once
+rather than repeating the same no-op. `evaluate()`'s own comment states the distinction — *"dev
+produced nothing"* and *"dev produced a fix the CI gate threw away"* are indistinguishable from HEAD
+and call for opposite responses.
+
+**The revert is now said out loud.** It used to reach `error_detail` inside `cycles.jsonl` and
+nothing else, so an operator watching a run saw five ordinary cycles while five fixes were being
+thrown away. `_run_dev_fix()` reports the CI outcome, what became of the commit, and the rescue ref
+it was pinned to — the log alone is enough to go read it. A passing check still says nothing; a line
+per green fix would bury the one that matters.
+
 **Order mattered, and it is why this landed after the reverted-fix fix.** Until a discarded fix's CI
 output reached the next dispatch, a repeating tail meant only that `dev` was never told what
 happened. target-repo plan 55 §PR 7 repeated one clippy failure across five review cycles

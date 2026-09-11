@@ -13,6 +13,7 @@ alongside). Ports dev-ralf's `cycle_gate.py` + the renewal contract
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from reasona import ci_gate
@@ -562,6 +563,20 @@ class GateDecision:
     evidence: dict | None = None
 
 
+#: How many paths a gate reason names before counting the rest -- a reason
+#: is read as one console line and one cycles.jsonl row.
+NAMED_PATHS_LIMIT = 5
+
+
+def name_paths(paths: Sequence[str], limit: int = NAMED_PATHS_LIMIT) -> str:
+    """`a, b, c` -- or `a, b, c and N more` past `limit`. For a person reading
+    a block reason or a console line, where forty paths would bury the
+    sentence they belong to."""
+    shown = ", ".join(paths[:limit])
+    rest = len(paths) - limit
+    return f"{shown} and {rest} more" if rest > 0 else shown
+
+
 def _block_prefix(gate: str, must_fix_count: int, round_num: int | None, cycle: int | None) -> str:
     """Where a block fired, and what the cycle itself still holds -- the
     two facts a block message needs to be read correctly on its own.
@@ -612,6 +627,8 @@ def evaluate(
     round_num: int | None = None,
     cycle: int | None = None,
     discard_retry_used: bool = False,
+    last_fix_uncommitted: Sequence[str] | None = None,
+    uncommitted_retry_used: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -662,8 +679,8 @@ def evaluate(
     `unchanged_since_last_fix`, when True, is a caller-supplied fact --
     THIS cycle's own `FIX_REQUIRED` verdict follows a PREVIOUS cycle's fix
     dispatch that produced no new commit `HEAD` the caller could observe
-    (`final_phase.py`'s `run_final_audit()`: `pre_fix_head == post_fix_head`
-    after `_run_dev_fix()` returned, or its own push of that commit failed).
+    (`pre_fix_head == post_fix_head` after `_run_dev_fix()` returned -- local
+    HEAD, which is what every caller's next verdict re-reads).
     Real incident (target-repo PR #1454): three escalated fix
     cycles ran to completion, each reporting the identical MUST_FIX, because
     the fix that supposedly addressed cycle 1's finding never reached the
@@ -674,9 +691,24 @@ def evaluate(
     strictly higher-priority signal than any of `escalation_decision()`'s
     triggers below: those all reason about whether the FIX itself was
     effective, which presupposes the fix reached the surface being
-    re-checked. Defaults False, so a caller that has no such fact to give
-    (review/scan, which never re-reads a remote surface per cycle) is
-    unaffected.
+    re-checked. Defaults False. The final audit has passed it since that
+    incident; the review and scan loops since issue #33.
+
+    `last_fix_uncommitted`, inside that same unchanged branch, names what
+    the previous fix left MODIFIED in the worktree without committing.
+    "Nothing committed" covers two opposite states: a role that did
+    nothing, and a role that did the work and skipped `git commit`. The
+    second is not a no-op -- the work is right there -- and one dispatch
+    told which files it left can finish it. Measured on
+    target-repo plan 56 PR 2: final-audit cycle 5 edited
+    `docs/deployment.md`, never committed, and cycle 6 blocked the unit as
+    a no-op with ten units skipped behind it; one commit recovered it. So
+    this earns one retry, bounded by `uncommitted_retry_used` exactly as a
+    discard is by `discard_retry_used` -- without the bound, a role that
+    keeps editing and never committing would burn the stage's budget. The
+    files may include leftovers the role did not mean to keep; the retry's
+    prompt says so, and the role decides what to commit. This gate never
+    commits anything itself.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -757,12 +789,34 @@ def evaluate(
                 "the surface this verdict re-checks never saw it, so "
                 "dispatching another fix would repeat the same discard",
             )
+        if last_fix_uncommitted:
+            # Did the work, skipped the commit -- see this function's
+            # docstring. Mutually exclusive with the discard branch above: a
+            # discard is a commit the CI gate reset away, which leaves the
+            # tree clean.
+            named = name_paths(last_fix_uncommitted)
+            count = len(last_fix_uncommitted)
+            if not uncommitted_retry_used:
+                budget.spend(stage)
+                return GateDecision(
+                    "spawn_fix",
+                    f"{prefix}, and the previous fix cycle made no commit but left {count} "
+                    f"file(s) modified and never committed in the worktree ({named}) -- "
+                    "retrying once with those files named, so the role can review them "
+                    "and commit what belongs to its fix",
+                )
+            return GateDecision(
+                "fail",
+                f"{prefix}, and the previous fix cycle again left {count} file(s) modified "
+                f"but never committed ({named}), after a retry that named them -- the "
+                "work is still in the worktree, uncommitted; another dispatch would "
+                "repeat the omission",
+            )
         return GateDecision(
             "fail",
-            f"{prefix}, and the previous fix cycle produced no observable change on the "
-            "surface this verdict re-checks (no new commit reached the "
-            "remote) -- dispatching another fix would repeat the same "
-            "no-op",
+            f"{prefix}, and the previous fix cycle made no new commit, so the tree this "
+            "verdict re-checks did not move -- dispatching another fix would repeat the "
+            "same no-op",
         )
 
     # Recorded here so the window always reflects THIS cycle's count, but

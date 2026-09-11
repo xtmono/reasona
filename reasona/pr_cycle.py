@@ -63,6 +63,7 @@ from reasona.cycle_gate import (
     RecurrenceTracker,
     evaluate,
     recheck_route,
+    name_paths,
 )
 from reasona.finding_adapter import (
     Disposition,
@@ -146,6 +147,13 @@ class RoleRunResult:
     # window cut it, and 180 later reruns under load reproduced nothing --
     # there was no original assertion left to compare against.
     ci_discard_log: str | None = None
+    # What this fix left MODIFIED in the worktree without committing, when it
+    # moved HEAD nowhere -- `()` otherwise, including every fix that
+    # committed. Read after the CI gate, so it names only what is still
+    # there for a retry to act on. See `cycle_gate.evaluate()`'s
+    # `last_fix_uncommitted` for why "did nothing" and "did the work,
+    # skipped the commit" must not share one verdict.
+    uncommitted_paths: tuple[str, ...] = ()
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -1787,6 +1795,32 @@ def _changed_files(workdir: Path, pre_fix_head: str) -> set[str]:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
+def _uncommitted_paths(workdir: Path) -> tuple[str, ...]:
+    """Every path the worktree carries modified or new but uncommitted,
+    ignored files excluded, in first-seen order.
+
+    NUL-separated (`-z`), so a non-ASCII path needs no unquoting.
+    `plan_doc._porcelain_paths()` already decodes the quoted porcelain form,
+    but it is private to plan shipping and expects the `-uall` porcelain
+    namespace its own caller passes; asking git for raw names sidesteps both.
+    Empty on any git failure: an unreadable tree is "cannot tell", and the
+    caller then falls back to the plain no-op, which is where it stood
+    before this existed.
+    """
+    try:
+        tracked = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--name-only", "-z", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        untracked = subprocess.run(
+            ["git", "-C", str(workdir), "ls-files", "--others", "--exclude-standard", "-z"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return ()
+    return tuple(dict.fromkeys(p for p in (tracked + untracked).split("\0") if p))
+
+
 def _safe_recheck_route(workdir: Path, pre_fix_head: str | None, finding_files: set[str]) -> str:
     """`recheck_route()` with a conservative failure mode.
 
@@ -1871,6 +1905,57 @@ def _discard_notice(previous_fix) -> str:
     from reasona.final_phase import build_ci_fix_prompt
 
     return build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
+
+
+#: What a retry dispatch is told when the previous fix edited files and never
+#: committed them.
+UNCOMMITTED_FIX_LEAD = (
+    "Your previous fix edited files and never committed them, so the tree this review "
+    "re-reads did not move and the findings below are still open. These paths are "
+    "modified in the worktree right now:"
+)
+
+
+def _uncommitted_notice(paths: tuple[str, ...]) -> str:
+    """The addendum a retry needs when the last fix did the work and skipped
+    `git commit`, or `""` when it did not.
+
+    The retry `cycle_gate.evaluate()` grants for this is worth exactly what
+    this text tells it: which files, and that they may not all be its own.
+    The list is what is modified NOW, which can include a leftover the role
+    never meant to keep, so the role is asked to review before committing --
+    the judgment stays with the role, and nothing here commits for it.
+    """
+    if not paths:
+        return ""
+    listing = "\n".join(f"- {p}" for p in paths)
+    return (
+        f"{UNCOMMITTED_FIX_LEAD}\n{listing}\n\n"
+        "Review each one: keep and commit what belongs to your fix, restore "
+        "anything that does not, then stage and commit. A fix that is not "
+        "committed does not exist as far as the next review is concerned."
+    )
+
+
+def _report_unmoved_head(label: str, cycle: int, fix) -> None:
+    """Say, the moment it happens, that a fix left HEAD where it found it --
+    and whether it left work behind. Without it the only trace was a block
+    reason one cycle later; on target-repo plan 56 PR 2 that came
+    after the unit had stopped and ten more were skipped.
+
+    Called by each loop at the point it has decided the fix did not land,
+    because only the loop knows that: the final audit counts a
+    PR-description fix as landed with HEAD unmoved, and `_run_dev_fix()`
+    cannot tell.
+    """
+    if fix.uncommitted_paths:
+        console.report(
+            label,
+            f"fix c{cycle} left HEAD unchanged -- {len(fix.uncommitted_paths)} file(s) "
+            f"modified but never committed: {name_paths(fix.uncommitted_paths)}",
+        )
+        return
+    console.report(label, f"fix c{cycle} left HEAD unchanged -- no new commit")
 
 
 def _run_dev_fix(
@@ -2099,6 +2184,14 @@ def _run_dev_fix(
                 f"dev fix c{cycle}: {change_kind} CI {ci_run.outcome.value} "
                 f"-- {aftermath}{kept_at}",
             )
+    # HEAD where it started: record what the fix left behind, if anything, so
+    # the loop can tell "did nothing" from "did the work, skipped the
+    # commit". After the gate, deliberately -- a failing gate resets an
+    # uncommitted edit away (`run_fast()`'s `reset --hard`), and naming a
+    # file whose edit is gone would send the retry after work that no
+    # longer exists.
+    if pre_fix_head is not None and _head_sha(workdir) == pre_fix_head:
+        result.uncommitted_paths = _uncommitted_paths(workdir)
     return result
 
 
@@ -2545,7 +2638,8 @@ def run_pr_cycle(
         # so an incomplete list on a resumed run is a real but
         # non-correctness-affecting gap, not silently pretended otherwise.
         # The previous cycle's fix, kept only so `_discard_notice()` can tell
-        # this cycle's dispatch that CI reverted it. Per RUN, not per resume:
+        # this cycle's dispatch that CI reverted it; its uncommitted paths are
+        # carried separately below. Per RUN, not per resume:
         # a resumed run restarts from the checkpoint and the interrupted
         # run's last fix is not in it. The measured case (five cycles inside
         # one run) is covered; a discard straddling a resume is not, and
@@ -2562,6 +2656,11 @@ def run_pr_cycle(
         review_fix_landed = True
         review_discarded: str | None = None
         review_discard_retry_used = False
+        # What the last fix left uncommitted, and whether the one named retry
+        # for it is spent -- see `cycle_gate.evaluate()`'s
+        # `last_fix_uncommitted`.
+        review_uncommitted: tuple[str, ...] = ()
+        review_uncommitted_retry_used = False
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
         route = progress["route"] if (progress and not resuming_into_scan) else "FULL"
         pending_confirm: list[Finding] = (
@@ -2786,6 +2885,8 @@ def run_pr_cycle(
                 unchanged_since_last_fix=not review_fix_landed,
                 last_fix_discarded=review_discarded,
                 discard_retry_used=review_discard_retry_used,
+                last_fix_uncommitted=review_uncommitted,
+                uncommitted_retry_used=review_uncommitted_retry_used,
             )
             # The retry `evaluate()` grants for a discard is spent the
             # moment it grants one -- read from its own decision rather
@@ -2793,6 +2894,8 @@ def run_pr_cycle(
             # branch that set it.
             if review_discarded and decision.action == "spawn_fix":
                 review_discard_retry_used = True
+            if review_uncommitted and decision.action == "spawn_fix":
+                review_uncommitted_retry_used = True
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
                 console.report(stage_name or pr_title, f"review: clean after cycle {cycle}")
@@ -2847,7 +2950,7 @@ def run_pr_cycle(
                 files=files, prior_must_fix=prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
-                addendum=_discard_notice(last_review_fix),
+                addendum=_discard_notice(last_review_fix) or _uncommitted_notice(review_uncommitted),
             )
             last_review_fix = fix_result
             review_discarded = fix_result.ci_discarded
@@ -2857,6 +2960,9 @@ def run_pr_cycle(
             # rev-parse` would be a verdict about the environment.
             post_fix_head = _head_sha(workdir)
             review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
+            review_uncommitted = fix_result.uncommitted_paths
+            if not review_fix_landed:
+                _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             role_results.append(fix_result)
             _log("review", cycle, fix_result, models["dev"])
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
@@ -2905,6 +3011,8 @@ def run_pr_cycle(
         scan_fix_landed = True
         scan_discarded: str | None = None
         scan_discard_retry_used = False
+        scan_uncommitted: tuple[str, ...] = ()
+        scan_uncommitted_retry_used = False
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
@@ -3061,6 +3169,8 @@ def run_pr_cycle(
                 unchanged_since_last_fix=not scan_fix_landed,
                 last_fix_discarded=scan_discarded,
                 discard_retry_used=scan_discard_retry_used,
+                last_fix_uncommitted=scan_uncommitted,
+                uncommitted_retry_used=scan_uncommitted_retry_used,
                 dev_model=models["dev"].model,
                 limits=dev_limits,
             )
@@ -3068,6 +3178,8 @@ def run_pr_cycle(
             # decision that granted it.
             if scan_discarded and decision.action == "spawn_fix":
                 scan_discard_retry_used = True
+            if scan_uncommitted and decision.action == "spawn_fix":
+                scan_uncommitted_retry_used = True
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":
                 console.report(stage_name or pr_title, f"scan: clean after cycle {cycle}")
@@ -3109,7 +3221,7 @@ def run_pr_cycle(
                 files=files, prior_must_fix=scan_prior_must_fix,
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
-                addendum=_discard_notice(last_scan_fix),
+                addendum=_discard_notice(last_scan_fix) or _uncommitted_notice(scan_uncommitted),
                 # One phase for the whole scan stage's fix, both cases. The
                 # findings driving it are already merged across bugbot and
                 # compliance, and the `phase` vocabulary
@@ -3134,6 +3246,9 @@ def run_pr_cycle(
             scan_discarded = fix_result.ci_discarded
             post_fix_head = _head_sha(workdir)
             scan_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
+            scan_uncommitted = fix_result.uncommitted_paths
+            if not scan_fix_landed:
+                _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             role_results.append(fix_result)
             _log("scan", cycle, fix_result, models["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":

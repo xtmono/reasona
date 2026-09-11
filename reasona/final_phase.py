@@ -100,7 +100,15 @@ from reasona.cycle_gate import (
 )
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, _head_sha, _missing_prompt_reason, _run_dev_fix, run_role
+from reasona.pr_cycle import (
+    RoleRunResult,
+    _head_sha,
+    _missing_prompt_reason,
+    _report_unmoved_head,
+    _run_dev_fix,
+    _uncommitted_notice,
+    run_role,
+)
 from reasona.prompt_profile import resolve_prompt
 from reasona.ship_gate import GateOutcome, ShipDecision
 from reasona.squash import SquashMessage
@@ -1376,6 +1384,12 @@ def run_final_audit(
     # to report) and only flips to False right after a fix dispatch that
     # produced no new commit -- read by the NEXT cycle's `evaluate()` call.
     last_fix_landed = True
+    # What the previous fix left modified without committing, and whether the
+    # one named retry `evaluate()` grants for that is spent -- see its
+    # `last_fix_uncommitted`. Same shape as the discard pair above, and
+    # mutually exclusive with it per cycle.
+    last_fix_uncommitted: tuple[str, ...] = ()
+    uncommitted_retry_used = False
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -1492,6 +1506,8 @@ def run_final_audit(
             last_fix_discarded=last_fix_discarded,
             round_num=round_num, cycle=cycle,
             discard_retry_used=discard_retry_used,
+            last_fix_uncommitted=last_fix_uncommitted,
+            uncommitted_retry_used=uncommitted_retry_used,
         )
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1549,15 +1565,21 @@ def run_final_audit(
             stage_name,
             f"final audit cycle {cycle}: {len(result.review_result.must_fix)} MUST_FIX found, dispatching fix",
         )
-        # The one case where a fix dispatch gets more than the findings: the
-        # previous attempt was discarded, and `evaluate()` granted a retry on
-        # the condition that this one can say what the CI rejected. Reuses
+        # The two cases where a fix dispatch gets more than the findings: the
+        # previous attempt was discarded, or it did the work and never
+        # committed it -- and `evaluate()` granted a retry on the condition
+        # that this one is told which. The discard notice reuses
         # `build_ci_fix_prompt()` -- the same rendering cycle-0 and the sync
-        # conflict fix already use -- rather than a third copy of it.
-        discard_addendum = ""
+        # conflict fix already use -- rather than a third copy of it. The
+        # two never meet in one cycle: a discard is a commit the CI gate
+        # reset away, which leaves the tree clean.
+        retry_addendum = ""
         if last_fix_discarded and last_fix_discard_tail and not discard_retry_used:
-            discard_addendum = build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
+            retry_addendum = build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
             discard_retry_used = True
+        if last_fix_uncommitted and not uncommitted_retry_used:
+            retry_addendum = retry_addendum or _uncommitted_notice(last_fix_uncommitted)
+            uncommitted_retry_used = True
 
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
@@ -1578,7 +1600,7 @@ def run_final_audit(
             # a URL, and `gh pr view` is the same source `create_pr()`
             # already trusts for "does this PR exist".
             pr_url=existing_pr_url(workdir),
-            addendum=discard_addendum,
+            addendum=retry_addendum,
         )
         dispatches.append(fix)
         cycles_log.record_dispatch(
@@ -1621,6 +1643,7 @@ def run_final_audit(
             last_fix_landed = True  # a description fix, whatever HEAD did
         last_fix_discarded = fix.ci_discarded
         last_fix_discard_tail = fix.ci_discard_tail
+        last_fix_uncommitted = fix.uncommitted_paths
         if post_fix_head is not None:
             last_fix_landed = post_fix_head != pre_fix_head or meta_moved
             if post_fix_head != pre_fix_head:
@@ -1628,6 +1651,10 @@ def run_final_audit(
                     workdir, plan_name=plan_name, stage_name=stage_name,
                     label=f"final_audit fix cycle {cycle}",
                 )
+        # After `meta_moved` is folded in: a PR-description fix leaves HEAD
+        # where it was and still landed, so only the loop can say this.
+        if post_fix_head is not None and not last_fix_landed:
+            _report_unmoved_head(stage_name, cycle, fix)
 
 
 # --- ship_gate: bounded dev-fix loop for a failing acceptance criterion ----

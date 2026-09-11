@@ -7920,12 +7920,45 @@ stop-the-world` (target-repo plan 55 §PR 7, issue #33). Nothing had survived an
 reviewers read one HEAD, `39f5b503`, in every cycle.
 
 The two facts are one mechanism, not two — the discard branch sits INSIDE the unchanged branch, so
-passing `last_fix_discarded` alone would have done nothing. Wiring them together also closes the
-no-commit case for free: a fix that commits nothing leaves HEAD equally unmoved but rescues no commit
-and produces no CI output, so there is nothing an informed retry could carry, and it fails at once
-rather than repeating the same no-op. `evaluate()`'s own comment states the distinction — *"dev
+passing `last_fix_discarded` alone would have done nothing. Wiring them together also reaches the
+no-commit case: a fix that commits nothing leaves HEAD equally unmoved but rescues no commit and
+produces no CI output. What happens next depends on whether it left work behind — see below. `evaluate()`'s own comment states the distinction — *"dev
 produced nothing"* and *"dev produced a fix the CI gate threw away"* are indistinguishable from HEAD
 and call for opposite responses.
+
+**"Nothing committed" is two states, not one.** A role that did nothing and a role that did the work
+and skipped `git commit` look identical from HEAD, and they call for opposite responses. The first
+has nothing an informed retry could carry, so it still fails at once. The second is not a no-op at
+all — the work is sitting in the worktree. target-repo plan 56 §PR 2 was the second:
+final-audit cycle 5 edited `docs/deployment.md`, its dispatch log holds no `git commit` attempt at
+all, and cycle 6 blocked the unit as a no-op with PRs 3 through 12 skipped behind it. One commit
+recovered it.
+
+`_run_dev_fix()` now records what a fix left modified without committing
+(`RoleRunResult.uncommitted_paths`, measured after the CI gate so it names only what still exists),
+and `evaluate()`'s `last_fix_uncommitted` turns that state into one retry whose prompt names the
+files. A second omission blocks with a reason that says where the work is — *still in the worktree,
+uncommitted* — instead of *no-op*. The retry is bounded exactly as a discard's is, so a role that
+keeps editing and never committing cannot burn the stage's budget. Each loop reports the state the
+moment it happens (`fix c5 left HEAD unchanged -- 1 file(s) modified but never committed:
+docs/deployment.md`), from the loop rather than from `_run_dev_fix()`, because only the loop knows
+whether a PR-description fix landed with HEAD unmoved.
+
+The plain no-op's reason used to add *(no new commit reached the remote)*. The check has always
+compared LOCAL HEAD — this audit reads the worktree and needs no push — and that phrase sent the
+operator of plan 56 to the push step, where a push-and-rerun would have dropped the uncommitted edit
+while looking like a recovery. It now says what was checked.
+
+Two things this deliberately does not do. It never commits for the role: the listed paths are what
+is modified NOW, which can include a leftover the role never meant to keep, so the retry is asked to
+review them and commit what belongs to its fix — the judgment stays with the role. And it does not
+change what counts as landed.
+
+**One gap is known and left open.** `ci_gate.run_fast()` resets to the pre-fix HEAD on a failing
+gate even when nothing was committed, which destroys uncommitted edits with no rescue ref and no
+preserved log — reproduced on a scratch repository. When that happens there is nothing left to
+name, so the cycle falls through to the plain no-op: the tree state it reports is true, but the work
+is gone. Rescuing uncommitted edits before that reset is a separate change.
 
 **The revert is now said out loud.** It used to reach `error_detail` inside `cycles.jsonl` and
 nothing else, so an operator watching a run saw five ordinary cycles while five fixes were being

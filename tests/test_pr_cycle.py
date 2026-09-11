@@ -2771,3 +2771,132 @@ def test_a_fix_whose_ci_passed_reports_no_revert(tmp_path, rust_dev_prompts, mon
         pre_fix_head="0" * 40, ci_fast_command="make ci-fast",
     )
     assert not [m for m in reports if "reverted" in m or "kept, unverified" in m]
+
+
+# --- a fix that edits but never commits (target-repo plan 56 PR 2) --
+
+def _rev(repo):
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_run_dev_fix_names_what_a_fix_left_uncommitted(tmp_path, rust_dev_prompts, monkeypatch):
+    """The fact the whole distinction rests on, recorded where the fix
+    runs: HEAD did not move, and these paths are still modified. Measured
+    AFTER the CI gate, so it names only what a retry can still act on."""
+    repo = _repo_at(tmp_path)
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "neither")
+
+    def _edits_without_committing(**kw):
+        (repo / "a.txt").write_text("edited, never committed\n")
+        return RoleRunResult(role="backend", cycle=5,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    result = _run_dev_fix(
+        workdir=repo, pr_title="PR 2", findings=[], dev_model=_RESOLVED["dev"],
+        escalated_model=None, rundir=tmp_path / "r", cycle=5,
+        run_role_fn=_edits_without_committing, pre_fix_head=_rev(repo),
+    )
+    assert result.uncommitted_paths == ("a.txt",)
+
+
+def test_run_dev_fix_names_nothing_when_the_fix_committed(tmp_path, rust_dev_prompts, monkeypatch):
+    """The negative: a fix that moved HEAD landed, whatever else the tree
+    holds, so there is nothing uncommitted for the gate to act on."""
+    repo = _repo_at(tmp_path)
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "neither")
+
+    def _commits(**kw):
+        (repo / "a.txt").write_text("committed\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                       cwd=repo, check=True)
+        return RoleRunResult(role="backend", cycle=1,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    result = _run_dev_fix(
+        workdir=repo, pr_title="PR 2", findings=[], dev_model=_RESOLVED["dev"],
+        escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=_commits, pre_fix_head=_rev(repo),
+    )
+    assert result.uncommitted_paths == ()
+
+
+def test_a_review_fix_left_uncommitted_gets_one_retry_that_names_the_files(tmp_path, rust_dev_prompts, monkeypatch):
+    """The review-loop shape of plan 56 PR 2. First uncommitted fix: one
+    retry, and the retry's prompt names the files so the role can commit
+    them. Second: block, and the reason says the work is still in the
+    worktree rather than calling it a no-op. The operator sees it happen
+    on the console, not only in the block reason a cycle later."""
+    from reasona import console
+
+    repo = _repo_at(tmp_path)
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    addenda: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _never_commits(**kw):
+        addenda.append(kw.get("addendum") or "")
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.uncommitted_paths = ("docs/deployment.md",)
+        return result
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _never_commits)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 2", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL"
+    assert "still in the worktree" in result.reason
+    assert len(addenda) == 2, "the first fix, then exactly one named retry"
+    assert addenda[0] == ""
+    assert "docs/deployment.md" in addenda[1]
+    assert any("never committed" in m and "docs/deployment.md" in m for m in reports)
+
+
+def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_dev_prompts, monkeypatch):
+    """The positive that makes the retry worth granting: told which file it
+    left, the role commits it, HEAD moves, and the loop runs on normally."""
+    repo = _repo_at(tmp_path)
+    script = [parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
+              parse_text_contract(PASS_TEXT)]
+    calls = {"review": 0, "fix": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["review"]
+        calls["review"] += 1
+        verdict = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+
+    def _commits_on_the_retry(**kw):
+        calls["fix"] += 1
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        if calls["fix"] == 1:
+            result.uncommitted_paths = ("a.txt",)
+            return result
+        (repo / "a.txt").write_text("committed on the retry\n")
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                       cwd=repo, check=True)
+        return result
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _commits_on_the_retry)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 2", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["fix"] == 2

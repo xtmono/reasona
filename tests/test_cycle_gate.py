@@ -137,7 +137,11 @@ def test_unchanged_since_last_fix_fails_immediately_without_spending_an_escalati
         unchanged_since_last_fix=True,
     )
     assert d.action == "fail"
-    assert "no new commit reached the remote" in d.reason
+    assert "made no new commit" in d.reason
+    # The check compares LOCAL HEAD; naming the remote sent a reader to
+    # the push step on target-repo plan 56 PR 2, where the
+    # real cause was an edit that was never committed.
+    assert "remote" not in d.reason
 
 
 def test_a_discarded_fix_is_reported_as_discarded_not_as_a_no_op():
@@ -156,7 +160,7 @@ def test_a_discarded_fix_is_reported_as_discarded_not_as_a_no_op():
     assert "discarded it" in d.reason
     assert "c44a7a4820fb" in d.reason
     assert "refs/discarded/c44a7a4820fbd6db824ceb298b5e46328a64526e" in d.reason
-    assert "no new commit reached the remote" not in d.reason
+    assert "made no new commit" not in d.reason
 
 
 def test_no_discard_still_reports_the_plain_no_op():
@@ -167,7 +171,11 @@ def test_no_discard_still_reports_the_plain_no_op():
         unchanged_since_last_fix=True,
     )
     assert d.action == "fail"
-    assert "no new commit reached the remote" in d.reason
+    assert "made no new commit" in d.reason
+    # The check compares LOCAL HEAD; naming the remote sent a reader to
+    # the push step on target-repo plan 56 PR 2, where the
+    # real cause was an edit that was never committed.
+    assert "remote" not in d.reason
     assert "discarded" not in d.reason
 
 
@@ -784,3 +792,73 @@ def test_a_no_op_still_blocks_on_the_first_occurrence():
     )
     assert d.action == "fail"
     assert "no-op" in d.reason
+
+
+# --- a fix that edited but never committed (plan 56 PR 2) -------------------
+
+def test_a_fix_that_left_its_work_uncommitted_earns_one_named_retry():
+    """Measured on target-repo plan 56 PR 2: final-audit cycle 5
+    edited `docs/deployment.md`, never ran `git commit`, and cycle 6
+    blocked the unit as a no-op -- PRs 3 through 12 were skipped behind
+    it. It was not a no-op. The work was sitting in the worktree, and one
+    commit recovered it. A dispatch that is TOLD which files it left
+    uncommitted can finish the job; one that is not repeats the same
+    omission, so this earns exactly one retry, like a discard does."""
+    budget = FixBudget()
+    d = evaluate(
+        _result_with([_mf()]), budget, "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_uncommitted=("docs/deployment.md",),
+        round_num=1, cycle=6,
+    )
+    assert d.action == "spawn_fix"
+    assert "docs/deployment.md" in d.reason
+    assert "never committed" in d.reason
+    assert budget.final_cycles == 1
+
+
+def test_a_second_uncommitted_fix_blocks_and_says_where_the_work_is():
+    """The bound -- without it a role that keeps editing and never
+    committing would burn the stage's whole budget. And the block itself
+    carries the recovery: the work is in the worktree, uncommitted, so the
+    reason names the files rather than calling it a no-op."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_uncommitted=("docs/deployment.md",),
+        uncommitted_retry_used=True, round_num=1, cycle=7,
+    )
+    assert d.action == "fail"
+    assert "docs/deployment.md" in d.reason
+    assert "still in the worktree" in d.reason
+    assert "no-op" not in d.reason
+
+
+def test_a_clean_unchanged_tree_is_still_a_no_op_and_blames_no_remote():
+    """The negative: nothing committed AND nothing left behind is the
+    genuine no-op -- no work exists for a retry to name, so it still
+    blocks at once. Its wording names what was checked, local HEAD, and
+    not a remote this check never reads."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, last_fix_uncommitted=(),
+        round_num=1, cycle=2,
+    )
+    assert d.action == "fail"
+    assert "no-op" in d.reason
+    assert "remote" not in d.reason
+
+
+def test_a_long_uncommitted_list_is_capped_in_the_reason():
+    """A reason is read in a console line and a cycles.jsonl row; forty
+    paths in it bury the sentence. The first few are named and the rest
+    counted."""
+    paths = tuple(f"docs/f{i}.md" for i in range(9))
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, last_fix_uncommitted=paths,
+        round_num=1, cycle=2,
+    )
+    assert "docs/f0.md" in d.reason and "docs/f4.md" in d.reason
+    assert "docs/f5.md" not in d.reason
+    assert "4 more" in d.reason

@@ -403,7 +403,11 @@ def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_
         budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
     )
     assert passed is False
-    assert "no new commit reached the remote" in reason
+    assert "made no new commit" in reason
+    # The check compares LOCAL HEAD. Naming the remote sent a reader to the
+    # push step on target-repo plan 56 PR 2, where the real cause
+    # was an edit that was never committed.
+    assert "remote" not in reason
     # Cycle 1's audit + fix, cycle 2's audit -- blocked on cycle 2's own
     # verdict, never dispatching a THIRD fix cycle over the same no-op.
     audit_dispatches = [d for d in dispatches if d.is_final_audit]
@@ -3118,3 +3122,40 @@ def test_a_ci_fix_prompt_says_the_gate_stops_at_the_first_failure():
     prompt = final_phase.build_ci_fix_prompt("something failed", "the tail")
     assert "stops at the first" in prompt
     assert "the tail" in prompt and "something failed" in prompt
+
+
+def test_a_final_audit_fix_left_uncommitted_gets_one_named_retry_then_blocks(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """target-repo plan 56 PR 2, exactly: final-audit cycle 5
+    edited `docs/deployment.md` and never committed, and cycle 6 blocked
+    the unit as a no-op with PRs 3 through 12 behind it. Now the next
+    dispatch is told which file it left and gets one retry to commit it;
+    a second omission blocks with a reason that points at the worktree,
+    where the recovery actually is."""
+    repo = _repo(tmp_path)
+    addenda: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        addenda.append(kw.get("addendum") or "")
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.uncommitted_paths = ("docs/deployment.md",)
+        return result
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=repo, stage_name="pr-2", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed is False
+    assert "still in the worktree" in reason
+    assert len(addenda) == 2
+    assert "docs/deployment.md" in addenda[1]

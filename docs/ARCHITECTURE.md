@@ -3157,13 +3157,37 @@ primitive).
    a `carried_budget: FixBudget | None` parameter, used only when there is no ledger checkpoint to
    resume from (a genuinely fresh review/scan pass): `budget = ... if progress else (carried_budget or
    FixBudget())`. `orchestrate.py`'s resync path now calls `_dispatch_cycle(carried_budget=cycle.budget)`
-   -- the just-finished cycle's own budget, already reflecting everything spent so far this unit's
-   whole life -- instead of letting the cleared checkpoint silently produce a fresh `FixBudget()`.
+   -- the just-finished cycle's own budget, already reflecting everything spent so far this
+   invocation -- instead of letting the cleared checkpoint silently produce a fresh `FixBudget()`.
    `recurrence`/`review_convergence`/`scan_convergence`/the phase/cycle bookkeeping are NOT carried
    forward -- that state describes the OLD (pre-conflict-resolution) diff, and carrying it into a
    review of a genuinely different diff would misattribute findings across two different code states;
    only `budget` (a pure resource-spend counter, not diff-specific) is dev-ralf's own explicit
    "never reset" invariant.
+
+**What that invariant does NOT cover: re-running the command.** Every sentence above is about one
+invocation — "never reset **mid-PR**", "cumulative, never reset **per round**". Re-running is
+neither. It is a person deciding to try again, and `ledger.reset_allowances()` now gives every unit
+its allowances back at the top of each run for that reason. Measured on target-repo plan
+`56`: PR-5 failed with review 5 of 8 spent and PR-7 blocked with final 6 of 6, so a re-run handed the
+first three cycles and the second none at all — the operator's only recourse was to raise a cap or
+delete the ledger by hand, neither of which is what re-running means. Treating a spent budget as
+"this unit has had its chance, forever" also makes the machine's tally outrank the judgment of the
+person who knows the plan was wrong and has since fixed it.
+
+It resets exactly what a substantive resync already resets — `recurrence`, both convergence windows,
+the inconclusive counters — **plus** `budget`, which a resync deliberately carries. That one
+difference is the whole line between mid-run and a new run. It keeps the phase, the cycle counts,
+the route, the findings awaiting confirmation, and the facts later checks compare against
+(`manifest_fingerprint`, `final_audit_clean_sha`), so a resumed unit still picks up where it was
+rather than re-reviewing from cycle 1 — the gap §3.24 closed.
+
+The earlier reading was the opposite, and `_persist_final_stage_budget()` exists because of it: a
+final-stage spend that never reached the ledger made `MAX_FINAL_CYCLES` per-invocation *by accident*
+(01-4-review-ship-hardening / project-e `51-identity-attribute-model-plan`, 2026-08-27). The accident is
+now the rule, on purpose — but only for the budget, and only across invocations. That function still
+earns its place: the ledger's record of what a run spent has to be true for a reader, the dashboard
+and a later query, whatever the next run is allowed to do.
 
 2. **`MAX_SUBSTANTIVE_RESYNC_ROUNDS` is gone -- retries are unconditional now, matching dev-ralf
    exactly.** dev-ralf's `worker.md` §228/§277 never state a numbered bound on how many times a
@@ -3171,7 +3195,7 @@ primitive).
    whose base keeps moving faster than this pipeline can settle is the shared budget itself running
    dry. With fix (1) in place, that backstop is real here too: `run_sync_cycle()` refuses a further
    conflict-resolution dispatch once `can_spend("sync")` is `False` (`MAX_SYNC_CYCLES=3`, now a true
-   per-unit-lifetime cap, not per-round) and returns `blocked`, never another `needs_review` -- so
+   per-invocation cap, not per-round) and returns `blocked`, never another `needs_review` -- so
    orchestrate.py's own retry loop naturally exits without needing a round counter of its own. The
    now-dead "resync bound exhausted" fallback branch in `orchestrate.py` (unreachable once retries are
    unconditional -- `tail.status == NEEDS_REVIEW` is always retried, never falls through to it) was
@@ -7853,11 +7877,12 @@ for want of it, and a plain re-run closed it with a fresh pair of rounds.
 
 The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 2, the constant's own value and
 reasoning preserved), and the spend counts toward `total_fix_cycles` like every other stage's. The
-budget is loaded from the ledger the way `run_pr_cycle()` loads it, so a resumed unit does not get a
-fresh allowance for free, and it is handed on as that call's `carried_budget` so one ceiling bounds
-the unit rather than each loop separately. One case is deliberately left alone: a unit blocked at
-cycle-0 before review ever checkpointed a `progress` dict has nothing to persist the spend into, so
-it does start over on the next run. That is what the measured incident actually wanted.
+budget is loaded from the ledger the way `run_pr_cycle()` loads it, so cycle-0's spend joins
+whatever this run has already recorded for the unit rather than opening a second pool beside it, and
+it is handed on as that call's `carried_budget` so one ceiling bounds the unit rather than each loop
+separately. Across invocations it starts at 0 like every other stage's, since
+`ledger.reset_allowances()` wipes the record first — which is what the measured incident wanted, and
+is no longer specific to cycle-0.
 
 **The pre-PR full-CI gate got the same treatment, and it needed it more.** `gh_pr.run_gh_pr()`'s
 `run_full()` call had no fix round *at all* — one red run returned `refusing to open a PR` and

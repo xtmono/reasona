@@ -194,6 +194,11 @@ def mark_unit_terminal(workdir: str | Path, plan_name: str, stage_name: str, *, 
     dev-ralf's own equivalent state file has the same invariant (`docs/
     ARCHITECTURE.md` §3.24: `BUDGET_STATE`/`state.json` "never reset
     mid-PR" for exactly this reason).
+
+    What that `progress` still BOUNDS is a separate question, answered at
+    the top of the next run: `reset_allowances()` drops the budget and the
+    other allowance keys from it, keeping exactly the position this
+    preserved.
     """
     path = _unit_ledger_path(workdir, plan_name, stage_name)
     data = _read(path)
@@ -236,6 +241,71 @@ def mark_issue_created(workdir: str | Path, plan_name: str, stage_name: str, iss
 
 
 # --- clearing (--restart) ----------------------------------------------------
+
+#: The `progress` keys that BOUND a unit rather than locate it -- the shared
+#: fix budget, the escalation tally, the inconclusive-retry counters, and the
+#: non-convergence detector's windows. `reset_allowances()` drops exactly
+#: these; everything else in a checkpoint says WHERE the unit is, which a
+#: re-run has no reason to forget.
+_ALLOWANCE_KEYS = (
+    "budget",
+    "recurrence",
+    "review_convergence",
+    "scan_convergence",
+    "review_inconclusive",
+    "scan_inconclusive",
+)
+
+
+def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
+    """Give every unit of this plan its allowances back, once, at the top of
+    a run.
+
+    **A budget bounds one INVOCATION, not a unit's whole life.** Within a
+    run it never refills -- the substantive-resync retry carries it
+    (`run_pr_cycle()`'s `carried_budget`), cycle-0 hands its spend to
+    review/scan, and the final stage drains the same object -- which is
+    dev-ralf's own invariant, stated as "never reset MID-PR" and "cumulative,
+    never reset per ROUND" (`docs/ARCHITECTURE.md` 3.23). Re-running the
+    command is neither of those. It is a person deciding to try again, and
+    the whole intent of that decision is that something different happens.
+
+    A unit that stopped with its allowances spent could not honour that.
+    Measured on target-repo plan 56: PR-5 failed with review 5 of 8
+    spent and PR-7 blocked with final 6 of 6 spent, so re-running gave the
+    first three cycles and the second none at all -- the operator's only
+    recourse was to raise a cap or delete the ledger by hand, neither of
+    which is what re-running means. Reading a spent budget as "this unit has
+    had its chance, forever" also made the human's judgment count for less
+    than the machine's: the person asking for another run is the one who
+    knows the plan was wrong and has since fixed it.
+
+    Resets exactly what a substantive resync already resets -- recurrence,
+    both convergence windows, the inconclusive counters -- PLUS the budget,
+    which a resync deliberately carries. That is the whole difference
+    between the two, and it is the difference between mid-run and a new run.
+
+    Keeps the phase, the cycle counts, the route, the findings awaiting
+    confirmation, and the facts later checks compare against
+    (`manifest_fingerprint`, `final_audit_clean_sha`) -- a resumed unit
+    should not re-review from cycle 1, which is the gap
+    `mark_unit_terminal()` preserves `progress` to close.
+
+    A unit with no `progress` (shipped, so it was cleared; or never run) is
+    skipped, and the terminal `status`/`reason` are never touched -- they
+    describe what the previous run did, not what this one may spend.
+    """
+    for name in stage_names:
+        path = _unit_ledger_path(workdir, plan_name, name)
+        data = _read(path)
+        progress = data.get("progress")
+        if not isinstance(progress, dict):
+            continue
+        if not any(key in progress for key in _ALLOWANCE_KEYS):
+            continue
+        data["progress"] = {k: v for k, v in progress.items() if k not in _ALLOWANCE_KEYS}
+        _write(path, data)
+
 
 def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
     """Wipe every unit's ledger for this plan -- `--restart` uses this to

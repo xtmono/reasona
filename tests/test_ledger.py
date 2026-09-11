@@ -252,3 +252,63 @@ def test_stop_request_does_not_touch_a_different_plan(tmp_path):
     ledger.request_stop(tmp_path, "plan-a", reason="x")
     assert ledger.stop_requested(tmp_path, PLAN) is None
     assert ledger.stop_requested(tmp_path, "plan-a") is not None
+
+
+# ---- a re-run starts every unit on a fresh allowance -------------------------
+
+def test_reset_allowances_clears_what_bounds_a_unit_and_keeps_where_it_is(tmp_path):
+    """Re-running a plan is a human act whose whole intent is "try again".
+    A unit that stopped with its allowances spent would do nothing on that
+    second run -- the operator would have to edit config or wipe the
+    ledger to get any work out of it. So a re-run resets what BOUNDS the
+    unit, and keeps what says WHERE it is: the phase, the cycle counts,
+    the route, the findings awaiting confirmation, and the facts
+    (`manifest_fingerprint`, `final_audit_clean_sha`) later checks compare
+    against."""
+    progress = {
+        "phase": "scan", "review_cycle": 5, "scan_cycle": 2,
+        "route": "BOUNDED", "scope_suffix": " (x)",
+        "pending_confirm": [{"ref": "a.py:1"}],
+        "manifest_fingerprint": "fp", "final_audit_clean_sha": "abc123",
+        "budget": {"review_cycles": 5, "total_used": 5},
+        "recurrence": {"escalated": 3, "previous_keys": ["k1"]},
+        "review_convergence": {"counts": [9, 7, 3, 3, 9]},
+        "scan_convergence": {"counts": [2]},
+        "review_inconclusive": 2, "scan_inconclusive": 1,
+    }
+    ledger.save_progress(tmp_path, PLAN, "pr-1", progress)
+
+    ledger.reset_allowances(tmp_path, PLAN, ["pr-1"])
+
+    after = ledger.load_progress(tmp_path, PLAN, "pr-1")
+    assert "budget" not in after
+    assert "recurrence" not in after
+    assert "review_convergence" not in after and "scan_convergence" not in after
+    assert "review_inconclusive" not in after and "scan_inconclusive" not in after
+    assert after == {
+        "phase": "scan", "review_cycle": 5, "scan_cycle": 2,
+        "route": "BOUNDED", "scope_suffix": " (x)",
+        "pending_confirm": [{"ref": "a.py:1"}],
+        "manifest_fingerprint": "fp", "final_audit_clean_sha": "abc123",
+    }
+
+
+def test_reset_allowances_leaves_the_terminal_status_alone(tmp_path):
+    """A `blocked` unit is reprocessed on the next run; the status is how
+    the previous run described itself, not an allowance."""
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {"phase": "scan", "budget": {"total_used": 9}})
+    ledger.mark_unit_terminal(tmp_path, PLAN, "pr-1", status="blocked", reason="final budget exhausted")
+
+    ledger.reset_allowances(tmp_path, PLAN, ["pr-1"])
+
+    assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "blocked"
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "scan"}
+
+
+def test_reset_allowances_on_a_unit_with_no_progress_does_not_raise(tmp_path):
+    """A shipped unit has no `progress` (cleared on ship) and a unit that
+    never ran has none either -- neither is an error to reset."""
+    ledger.mark_unit_terminal(tmp_path, PLAN, "pr-1", status="shipped", reason="merged")
+    ledger.reset_allowances(tmp_path, PLAN, ["pr-1", "pr-2"])
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") is None
+    assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "shipped"

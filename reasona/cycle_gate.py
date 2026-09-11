@@ -163,8 +163,9 @@ GH_REVIEW_MAX_CYCLE = RUN_PLAN_DEFAULTS["gh_review_max_cycle"]
 # retry count (removed) AND reset the whole shared fix-cycle budget on every
 # retry (also fixed -- `pr_cycle.run_pr_cycle()`'s `carried_budget` param) --
 # a double divergence from dev-ralf's design that let a unit spend multiple
-# fresh 16-cycle budgets instead of one 16-cycle budget for its whole life
-# (`BUDGET_STATE` "is never reset mid-PR", worker.md's *Result block*). The
+# fresh 16-cycle budgets instead of one 16-cycle budget per invocation
+# (`BUDGET_STATE` "is never reset mid-PR", worker.md's *Result block*; a
+# human re-running the command is not mid-PR -- `ledger.reset_allowances()`). The
 # real backstop against runaway retries is the same one dev-ralf relies on:
 # the shared budget itself running out (`run_sync_cycle()` refuses a
 # conflict-fix dispatch once `can_spend("sync")` is False, returning

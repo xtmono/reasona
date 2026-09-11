@@ -431,21 +431,18 @@ def _tail_blocked(stage_name):
     return TailResult(stage_name=stage_name, status=BLOCKED, reason="merge conflict")
 
 
-def test_final_stage_spend_persists_to_the_ledger_across_a_resume(tmp_path):
-    """Real incident (01-4-review-ship-hardening / project-e
-    51-identity-attribute-model-plan, 2026-08-27, both the same day):
-    `final_stage_fn()` spends `final`/`sync`/`ship` cycles on the SAME
-    `FixBudget` it was given, but nothing used to persist that spend back
-    to the ledger -- unlike `run_pr_cycle()`'s own review/scan loop,
-    which checkpoints after every cycle. A unit blocked in the final
-    stage (not shipped, so `mark_unit_terminal()` preserves `progress`)
-    always found `final_cycles` back at whatever review/scan last
-    checkpointed it at on a later resumed run -- 0, since final had not
-    spent anything at that point -- regardless of how many final-stage
-    cycles a PRIOR run of this same unit actually spent. This made
-    `MAX_FINAL_CYCLES` a per-invocation cap in practice, not a per-unit
-    one, silently unbounded by however many times a human re-ran the
-    command."""
+def test_final_stage_spend_is_recorded_in_the_ledger(tmp_path):
+    """`final_stage_fn()` spends `final`/`sync`/`ship` cycles on the SAME
+    `FixBudget` it was given, but nothing inside `final_phase.py`
+    checkpoints that spend the way `run_pr_cycle()`'s review/scan loop
+    does. Without this the ledger ends every run claiming the final stage
+    spent nothing, whatever it actually spent.
+
+    What the record is FOR changed with `ledger.reset_allowances()`: a
+    re-run no longer reads it as a ceiling, deliberately. It is what a
+    reader, the dashboard and a later query see about this run -- so it
+    still has to be true, and it still must not clobber the review/scan
+    counts sharing the same dict."""
     from reasona import ledger
     from reasona.cycle_gate import FixBudget
 
@@ -3018,3 +3015,80 @@ def test_lowering_job_mid_run_narrows_concurrency(tmp_path, monkeypatch):
 
     _run(tmp_path, cycle_fn, ship_fn, plan=FAN_PLAN, job=None)
     assert broke  # the cap dropped before the leaves were dispatched
+
+
+# --- a re-run starts fresh; a resync inside one run does not ------------------
+
+def test_a_rerun_starts_every_unit_on_a_fresh_budget(tmp_path):
+    """target-repo plan 56: PR-5 failed with review 5/8 spent and
+    PR-7 blocked with final 6/6 spent. Re-running is the human act that
+    says "try again" -- and with the previous run's spend still standing,
+    the second run had almost nothing left to spend and would stop in the
+    same place. The operator's only recourse was to raise a cap or delete
+    the ledger by hand, neither of which is what re-running means.
+
+    `run_pr_cycle()` reads the budget out of the ledger it is resuming
+    from, so the reset happens once, at the top of the run, before any
+    unit is dispatched."""
+    from reasona import ledger
+
+    workdir = _repo(tmp_path)
+    ledger.save_progress(
+        workdir, "testplan", "pr-1",
+        {
+            "phase": "review", "review_cycle": 5,
+            "budget": {"review_cycles": 5, "total_used": 5},
+            "recurrence": {"escalated": 3},
+            "review_convergence": {"counts": [9, 7, 3, 3, 9]},
+        },
+    )
+    ledger.mark_unit_terminal(workdir, "testplan", "pr-1", status="failed", reason="not converging")
+    seen = {}
+
+    def cycle_fn(**kw):
+        # What the real `run_pr_cycle()` would load for this unit.
+        seen[kw["stage_name"]] = ledger.load_progress(workdir, "testplan", kw["stage_name"])
+        return _pass_cycle()
+
+    _, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+
+    pr1 = seen["pr-1"]
+    assert "budget" not in pr1 and "recurrence" not in pr1
+    assert "review_convergence" not in pr1
+    # Where it got to is not an allowance -- the unit still resumes from
+    # its own checkpoint rather than re-reviewing from cycle 1.
+    assert pr1["phase"] == "review" and pr1["review_cycle"] == 5
+
+
+def test_a_resync_inside_one_run_still_drains_the_same_budget(tmp_path):
+    """The reset is per RUN, not per dispatch. A substantive resync calls
+    `run_pr_cycle()` again inside the same run, and that retry must keep
+    draining the pool rather than refill it -- dev-ralf's `BUDGET_STATE`
+    is "never reset mid-PR", and refilling it per resync round is the
+    exact divergence docs/ARCHITECTURE.md 3.23 records."""
+    from reasona.cycle_gate import FixBudget
+    from reasona.final_phase import NEEDS_REVIEW, TailResult
+
+    carried = []
+    spent = FixBudget(review_cycles=3, total_used=3)
+
+    def cycle_fn(**kw):
+        carried.append(kw["carried_budget"])
+        return CycleResult(verdict="PASS", stage="scan", reason="clean", budget=spent)
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    tail_calls = []
+
+    def tail_fn(**kw):
+        stage = kw["stage_name"]
+        tail_calls.append(stage)
+        if stage == "pr-1" and tail_calls.count("pr-1") == 1:
+            return TailResult(stage_name=stage, status=NEEDS_REVIEW, reason="substantive conflict")
+        return _tail_ok(stage)
+
+    _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn)
+
+    assert carried[1] == spent, "the resync retry refilled the pool instead of draining it"

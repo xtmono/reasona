@@ -772,18 +772,17 @@ def _persist_final_stage_budget(
     `FixBudget` object passed in (mutated in place), but -- unlike
     `run_pr_cycle()`'s own review/scan loop, which checkpoints via
     `ledger.save_progress()` after every cycle -- nothing inside
-    `final_phase.py` ever persists that spend back to the ledger. A unit
-    that reaches `final_stage_fn()` again on a LATER resumed run (blocked,
-    not shipped -- `mark_unit_terminal()` preserves `progress` for exactly
-    that unit) therefore always finds `final_cycles`/`sync_cycles`/
-    `ship_cycles` at whatever the review/scan loop last checkpointed them
-    at -- 0, since none of the three had spent anything yet -- REGARDLESS
-    of how many final-stage cycles a prior run actually spent. Real
-    incident: `MAX_FINAL_CYCLES` (cycle_gate.py) is a per-INVOCATION cap
-    in practice, not a per-UNIT one, because a human re-running the same
-    command keeps handing it a fresh budget for free
-    (01-4-review-ship-hardening / project-e 51-identity-attribute-model-plan,
-    2026-08-27 -- both hit this the same day).
+    `final_phase.py` ever persists that spend back to the ledger, so the
+    ledger would end a run claiming `final_cycles`/`sync_cycles`/
+    `ship_cycles` were 0 no matter what the final stage actually spent.
+
+    **What this is for, since `ledger.reset_allowances()` landed.** It makes
+    the ledger's own record true: what a reader, the dashboard and a later
+    forensic query see is what THIS run spent. It is no longer what bounds
+    the NEXT run -- a re-run resets every allowance, deliberately (see that
+    function for why, and for the earlier rule this reverses). Nothing
+    inside a run re-reads this either: the substantive-resync retry is
+    handed `cycle.budget` directly.
 
     Loads whatever `progress` review/scan already checkpointed (phase,
     review_cycle, recurrence, ...) and overwrites only its `budget` key,
@@ -994,9 +993,11 @@ def _process_unit(
         # -- the ceiling meant to bound exactly this kind of spend could not
         # see these rounds, and no `reasona.yaml` could widen them (project-e plan
         # 55 §PR 7, issue #21). Loaded from the ledger the same way
-        # `run_pr_cycle()` loads it, so a resumed unit does not get a fresh
-        # allowance for free -- the incident `_persist_final_stage_budget()`
-        # records, arriving here by the same route.
+        # `run_pr_cycle()` loads it, so cycle-0's own spend joins whatever
+        # this RUN has already recorded for the unit rather than starting a
+        # second pool beside it. A re-run wipes that record first
+        # (`ledger.reset_allowances()`), so this reads 0 on the first unit
+        # of every invocation.
         cycle0_progress = (
             ledger.load_progress(workdir, plan_name, up.stage_name) if (resume and plan_name) else None
         )
@@ -1124,9 +1125,8 @@ def _process_unit(
         # blocked at cycle-0 before review ever checkpointed a `progress`
         # dict -- there is nothing to merge into, and inventing a partial one
         # would hand `run_pr_cycle()` a progress record with no phase or
-        # cycle counts. So such a unit does get a fresh cycle-0 allowance on
-        # the next run. That is the behaviour the incident in issue #21
-        # actually wanted: the re-run's fresh rounds are what closed it.
+        # cycle counts. Immaterial to the next run either way, now that it
+        # starts on a fresh allowance regardless.
         cycle = _dispatch_cycle(carried_budget=cycle0_budget)
     outcome: UnitOutcome | None = None
     while outcome is None:
@@ -1808,6 +1808,21 @@ def run_plan(
         # unconditionally on `resume=False` rather than only when `cli.py`'s
         # own `--restart` flag was the actual cause.
         session_store.clear(workdir, plan_name, [u.stage_name for u in units])
+    else:
+        # Every unit gets its allowances back, once, before any of them is
+        # dispatched -- a budget bounds this INVOCATION, not the unit's whole
+        # life. Within the run it still never refills (the resync retry
+        # carries it, cycle-0 hands its spend on, the final stage drains the
+        # same object); across runs it resets, because re-running is a person
+        # deciding to try again and a unit that stopped with nothing left
+        # could not honour that. See `ledger.reset_allowances()` for the
+        # measured case and for why this is not the "never reset MID-PR"
+        # invariant it looks like it contradicts.
+        #
+        # Scoped to every unit this plan resolves to, before `until_pr`
+        # narrows what actually runs -- the same full scope `ledger.clear()`
+        # uses on the `--restart` side.
+        ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
 
     if until_pr:
         included = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")

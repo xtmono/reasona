@@ -2422,7 +2422,10 @@ def run_pr_cycle(
     "is never reset mid-PR" (worker.md's *Fix budget accounting* /
     *Result block*: `sync_cycles`/`ship_cycles`/`final_phase_rounds` are
     all "cumulative, never reset") -- a unit's total fix-cycle spend is a
-    hard ceiling for its ENTIRE life, not per substantive-resync attempt.
+    hard ceiling for one whole INVOCATION, not per substantive-resync
+    attempt. (Across invocations it resets -- `ledger.reset_allowances()`,
+    which is a different question from this one: "per round" is what the
+    invariant above is about.)
     `orchestrate.py`'s substantive-resync path forces review/scan to
     restart from scratch on a resolved conflict's new diff (a genuinely
     fresh `progress`), but passes the just-finished cycle's own `budget`

@@ -862,3 +862,18 @@ def test_a_long_uncommitted_list_is_capped_in_the_reason():
     assert "docs/f0.md" in d.reason and "docs/f4.md" in d.reason
     assert "docs/f5.md" not in d.reason
     assert "4 more" in d.reason
+
+
+def test_a_discard_reason_does_not_claim_a_commit_that_may_not_exist():
+    """The CI gate now also discards UNCOMMITTED work (snapshotted and
+    pinned before its reset), so "the previous fix cycle committed a fix"
+    is not true of every discard. A reason that names the wrong cause is
+    the defect this module has had to correct twice already."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e",
+        discard_retry_used=True, round_num=1, cycle=3,
+    )
+    assert "committed a fix" not in d.reason
+    assert "discarded it" in d.reason

@@ -299,11 +299,11 @@ SYNC_CI_FIX_LEAD = (
 
 
 DISCARDED_CI_FIX_LEAD = (
-    "You committed a fix on the previous cycle and this project's fast CI check "
-    "rejected it, so the commit was reverted away -- the findings below are still "
-    "open and the work is gone. Read the CI output first and fix what it names, "
-    "then re-apply the fix for the findings, then stage and commit. Do not re-run "
-    "the CI command yourself; it runs again after you return."
+    "Your fix on the previous cycle failed this project's fast CI check, so it was "
+    "reverted away -- the findings below are still open and that work is gone from "
+    "the tree (a copy is kept under a rescue ref). Read the CI output first and fix "
+    "what it names, then re-apply the fix for the findings, then stage and commit. "
+    "Do not re-run the CI command yourself; it runs again after you return."
 )
 
 
@@ -1570,15 +1570,17 @@ def run_final_audit(
         # committed it -- and `evaluate()` granted a retry on the condition
         # that this one is told which. The discard notice reuses
         # `build_ci_fix_prompt()` -- the same rendering cycle-0 and the sync
-        # conflict fix already use -- rather than a third copy of it. The
-        # two never meet in one cycle: a discard is a commit the CI gate
-        # reset away, which leaves the tree clean.
+        # conflict fix already use -- rather than a third copy of it. Both
+        # can be set at once -- the gate's `reset --hard` leaves untracked
+        # files behind -- and the discard wins, exactly as it does in
+        # `evaluate()`: it carries the CI output that explains the failure,
+        # and the uncommitted retry stays unspent because it was not granted.
         retry_addendum = ""
         if last_fix_discarded and last_fix_discard_tail and not discard_retry_used:
             retry_addendum = build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
             discard_retry_used = True
-        if last_fix_uncommitted and not uncommitted_retry_used:
-            retry_addendum = retry_addendum or _uncommitted_notice(last_fix_uncommitted)
+        if last_fix_uncommitted and not uncommitted_retry_used and not retry_addendum:
+            retry_addendum = _uncommitted_notice(last_fix_uncommitted)
             uncommitted_retry_used = True
 
         fix = _run_dev_fix(

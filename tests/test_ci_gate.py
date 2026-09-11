@@ -341,21 +341,115 @@ def test_a_discard_without_a_preserve_dir_still_reverts(tmp_path):
     assert _head(repo) == pre
 
 
-def test_nothing_is_pinned_when_no_commit_is_actually_discarded(tmp_path):
-    """Negative case: CI failed on an uncommitted working tree, so the
-    revert drops no commit and there is nothing to rescue."""
+def test_uncommitted_work_a_failing_gate_reverts_is_pinned_first(tmp_path):
+    """The gate resets to the pre-fix HEAD on a failure whether or not the
+    fix committed anything, and `reset --hard` destroys uncommitted edits
+    outright -- no rescue ref, no preserved log, nothing. This used to be
+    pinned as correct ("a failure over an uncommitted tree drops edits
+    reset --hard was always going to drop"). It is the same destruction a
+    committed fix gets a rescue ref against, and a fix that edits without
+    committing is a real, measured shape (target-repo plan 56
+    PR 2), so the work is snapshotted into a commit object and pinned
+    before the reset."""
     repo = _repo(tmp_path)
     pre = _head(repo)
-    (repo / "a.txt").write_text("dirty\n")
+    (repo / "a.txt").write_text("uncommitted edit\n")
 
     run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
 
-    assert run.discarded is None
+    assert run.discarded is not None
+    assert run.discarded_uncommitted is True
+    kept = subprocess.run(
+        ["git", "show", f"{ci_gate.DISCARDED_REF_PREFIX}/{run.discarded}:a.txt"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    assert kept == "uncommitted edit\n"
+    # The revert itself still happened -- rescuing the work does not keep
+    # a failing tree in place.
+    assert (repo / "a.txt").read_text() == "v1\n"
+    assert _head(repo) == pre
+
+
+def test_an_untracked_file_the_fix_created_is_in_the_snapshot_too(tmp_path):
+    """A new file is part of the work as much as an edited one. The
+    snapshot is taken through a scratch index, so untracked files are
+    captured without touching the real index or the shared stash."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "new.txt").write_text("brand new\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    kept = subprocess.run(
+        ["git", "show", f"{run.discarded}:new.txt"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    assert kept == "brand new\n"
+    stashes = subprocess.run(["git", "stash", "list"], cwd=repo, capture_output=True, text=True).stdout
+    assert stashes == ""
+
+
+def test_a_clean_tree_that_committed_nothing_pins_nothing(tmp_path):
+    """The negative that stays true: no commit AND nothing in the tree is
+    the genuine no-op. The revert destroys nothing, so there is nothing to
+    rescue and no ref appears."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded is None and run.discarded_uncommitted is False
     refs = subprocess.run(
         ["git", "for-each-ref", ci_gate.DISCARDED_REF_PREFIX],
         cwd=repo, capture_output=True, text=True, check=True,
     ).stdout.strip()
     assert refs == ""
+
+
+def test_a_commit_with_uncommitted_edits_on_top_is_pinned_whole(tmp_path):
+    """Everything the reset is about to destroy is kept, in one ref: the
+    snapshot's parent is the fix's own commit, so pinning the snapshot
+    keeps both reachable."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "committed part\n")
+    committed = _head(repo)
+    (repo / "a.txt").write_text("uncommitted part on top\n")
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    parent = subprocess.run(
+        ["git", "rev-parse", f"{run.discarded}^"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert parent == committed
+    assert run.discarded_uncommitted is True
+
+
+def test_a_clean_committed_fix_is_pinned_as_the_commit_itself(tmp_path):
+    """Unchanged for the common case: a fix that committed and left the
+    tree clean is pinned as its own commit, with no snapshot in between."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+    committed = _head(repo)
+
+    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+
+    assert run.discarded == committed
+    assert run.discarded_uncommitted is False
+
+
+def test_the_output_that_discarded_uncommitted_work_is_preserved_too(tmp_path):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "a.txt").write_text("uncommitted edit\n")
+    preserve = tmp_path / "run"
+
+    run = ci_gate.run_fast(
+        repo, "echo the-assertion-that-failed; exit 1", pre_fix_head=pre, preserve_dir=preserve,
+    )
+
+    assert run.discard_log is not None
+    assert "the-assertion-that-failed" in Path(run.discard_log).read_text()
 
 
 # --- a failure that does not change is not one more round's work ------------

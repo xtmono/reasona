@@ -777,13 +777,13 @@ def evaluate(
                 budget.spend(stage)
                 return GateDecision(
                     "spawn_fix",
-                    f"{prefix}, and the previous fix cycle's commit was discarded by the CI "
+                    f"{prefix}, and the previous fix cycle's work was discarded by the CI "
                     f"gate ({last_fix_discarded[:12]}) -- retrying once with that CI output "
                     "in the prompt, which the discarded attempt never had",
                 )
             return GateDecision(
                 "fail",
-                f"{prefix}, and the previous fix cycle committed a fix and the CI gate "
+                f"{prefix}, and the previous fix cycle's work failed the CI gate, which "
                 f"discarded it ({last_fix_discarded[:12]}, kept at "
                 f"{ci_gate.DISCARDED_REF_PREFIX}/{last_fix_discarded}) -- "
                 "the surface this verdict re-checks never saw it, so "
@@ -791,9 +791,12 @@ def evaluate(
             )
         if last_fix_uncommitted:
             # Did the work, skipped the commit -- see this function's
-            # docstring. Mutually exclusive with the discard branch above: a
-            # discard is a commit the CI gate reset away, which leaves the
-            # tree clean.
+            # docstring. Checked AFTER the discard branch, deliberately: an
+            # uncommitted edit that failed the CI gate is snapshotted and
+            # reported as a discard, and that branch carries the CI output
+            # explaining the failure. Both can be set at once -- the gate's
+            # `reset --hard` leaves untracked files behind -- and the discard
+            # wins.
             named = name_paths(last_fix_uncommitted)
             count = len(last_fix_uncommitted)
             if not uncommitted_retry_used:

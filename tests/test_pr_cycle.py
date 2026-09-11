@@ -2900,3 +2900,35 @@ def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_
 
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
     assert calls["fix"] == 2
+
+
+def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monkeypatch):
+    """The console line has to say WHAT was reverted: an uncommitted edit
+    that the gate snapshotted is not "the fix commit", and the rescue ref
+    is where it went."""
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "run_fast",
+        lambda *a, **kw: pr_cycle.ci_gate.CiRun(
+            pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101",
+            discarded="5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a", discarded_uncommitted=True,
+        ),
+    )
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "source")
+
+    _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=_RESOLVED["dev"], escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=lambda **kw: RoleRunResult(
+            role="backend", cycle=1, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        ),
+        pre_fix_head="0" * 40, ci_fast_command="make ci-fast",
+    )
+
+    line = next(m for m in reports if "reverted" in m)
+    assert "uncommitted" in line
+    assert "5a5a5a5a" in line

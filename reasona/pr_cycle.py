@@ -1861,18 +1861,6 @@ def _is_docs_only(files: list[str] | None) -> bool:
     return all(Path(f).suffix.lower() in _DOCS_ONLY_EXTENSIONS for f in files)
 
 
-#: What a fix dispatch is told when the PREVIOUS cycle's fix was reverted
-#: by the CI gate. Mirrors `final_phase.DISCARDED_CI_FIX_LEAD`, which the
-#: final-audit loop has carried since that loop learned the same lesson --
-#: this is the review/scan half, which recorded the discard and then threw
-#: it away.
-DISCARDED_CI_FIX_LEAD = (
-    "You committed a fix on the previous cycle and this project's fast CI check "
-    "rejected it, so the commit was reverted away -- the findings below are still "
-    "open and that work is gone. Read the CI output first and fix what it names, "
-    "then re-apply the fix for the findings, then stage and commit. Do not re-run "
-    "the CI command yourself; it runs again after you return."
-)
 
 
 def _discard_notice(previous_fix) -> str:
@@ -1900,9 +1888,11 @@ def _discard_notice(previous_fix) -> str:
     # module (`RoleRunResult`, `_run_dev_fix`, ...), so a top-level import
     # here would be circular -- the same reason and the same idiom
     # `gh_pr.run_final_stage()`'s own `final_phase` import already uses.
-    # Reused rather than re-rendered: a second copy of that two-line format
-    # is one more place a CI tail can start looking different per stage.
-    from reasona.final_phase import build_ci_fix_prompt
+    # Both reused rather than re-declared: a second copy of the lead or of
+    # the two-line format is one more place the same notice starts reading
+    # differently per stage -- which is how this module briefly carried a
+    # duplicate `DISCARDED_CI_FIX_LEAD` of its own.
+    from reasona.final_phase import DISCARDED_CI_FIX_LEAD, build_ci_fix_prompt
 
     return build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
 
@@ -2162,11 +2152,14 @@ def _run_dev_fix(
             # An UNKNOWN run reverted nothing (`run_fast()`'s own docstring),
             # so the note must not imply it did -- an operator reading
             # "reverted" would go looking for a commit that is still on HEAD.
-            aftermath = (
-                "the fix commit was kept, unverified"
-                if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN
-                else "reverted to pre-fix HEAD"
-            )
+            if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN:
+                aftermath = "the fix commit was kept, unverified"
+            elif ci_run.discarded_uncommitted:
+                # Not "the fix commit": what the gate threw away may never
+                # have been committed at all. It was snapshotted first.
+                aftermath = "uncommitted work snapshotted, then reverted to pre-fix HEAD"
+            else:
+                aftermath = "reverted to pre-fix HEAD"
             note = f"ci-fast {ci_run.summary()} -- {aftermath}"
             result.error_detail = f"{result.error_detail}; {note}" if result.error_detail else note
             # Said out loud, not only written into `cycles.jsonl`. An
@@ -2894,7 +2887,7 @@ def run_pr_cycle(
             # branch that set it.
             if review_discarded and decision.action == "spawn_fix":
                 review_discard_retry_used = True
-            if review_uncommitted and decision.action == "spawn_fix":
+            if review_uncommitted and not review_discarded and decision.action == "spawn_fix":
                 review_uncommitted_retry_used = True
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
@@ -3178,7 +3171,7 @@ def run_pr_cycle(
             # decision that granted it.
             if scan_discarded and decision.action == "spawn_fix":
                 scan_discard_retry_used = True
-            if scan_uncommitted and decision.action == "spawn_fix":
+            if scan_uncommitted and not scan_discarded and decision.action == "spawn_fix":
                 scan_uncommitted_retry_used = True
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":

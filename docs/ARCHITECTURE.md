@@ -7954,11 +7954,25 @@ is modified NOW, which can include a leftover the role never meant to keep, so t
 review them and commit what belongs to its fix — the judgment stays with the role. And it does not
 change what counts as landed.
 
-**One gap is known and left open.** `ci_gate.run_fast()` resets to the pre-fix HEAD on a failing
-gate even when nothing was committed, which destroys uncommitted edits with no rescue ref and no
-preserved log — reproduced on a scratch repository. When that happens there is nothing left to
-name, so the cycle falls through to the plain no-op: the tree state it reports is true, but the work
-is gone. Rescuing uncommitted edits before that reset is a separate change.
+**A failing gate no longer destroys uncommitted work.** `ci_gate.run_fast()` resets to the pre-fix
+HEAD on a failure whether or not the fix committed anything, and `reset --hard` destroys an
+uncommitted edit exactly as outright as a commit — reproduced on a scratch repository: the edit
+gone, no rescue ref, no preserved log. The old code called that correct ("a failure over an
+uncommitted tree drops edits `reset --hard` was always going to drop"), and a test pinned it. Now
+everything the reset is about to destroy is snapshotted first — tracked edits and new untracked
+files, through a scratch `GIT_INDEX_FILE` so neither the real index nor the stash stack (shared by
+every worktree of the repository) is touched — into one commit object whose parent is HEAD, pinned
+under `DISCARDED_REF_PREFIX` beside discarded commits, with its CI output preserved beside the
+dispatch log. It is reported as a discard (`CiRun.discarded_uncommitted` tells the two apart for the
+console), so it earns the discard branch's informed retry carrying that CI output. The discard
+wording no longer claims "the previous fix cycle committed a fix" — that stopped being true of every
+discard.
+
+The revert itself is unchanged: the tree still goes back to the pre-fix HEAD, and `reset --hard`
+still leaves untracked files where they are. That means a discard and uncommitted leftovers can be
+set in one cycle — the earlier claim here that the two were mutually exclusive was wrong. When both
+are set the discard wins, in `evaluate()` and in both loops' addenda, and the uncommitted retry
+stays unspent because it was never granted.
 
 **The revert is now said out loud.** It used to reach `error_detail` inside `cycles.jsonl` and
 nothing else, so an operator watching a run saw five ordinary cycles while five fixes were being

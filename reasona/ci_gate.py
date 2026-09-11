@@ -53,7 +53,10 @@ every time it is called, not once per unit.
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -218,6 +221,10 @@ class CiRun:
     #: the gate ran. Reported, never gating -- it exists so an operator can
     #: see that a round was saved rather than spent.
     formatted: bool = False
+    #: Whether `discarded` holds uncommitted work the gate snapshotted before
+    #: its reset, rather than only a commit the fix made. Read by the dev-fix
+    #: report, which must not call an uncommitted edit "the fix commit".
+    discarded_uncommitted: bool = False
 
     @property
     def passed(self) -> bool:
@@ -231,8 +238,9 @@ class CiRun:
         if self.outcome is CiOutcome.PASS:
             return "passed"
         verb = "did not finish" if self.outcome is CiOutcome.UNKNOWN else "failed"
+        what = "uncommitted work" if self.discarded_uncommitted else "commit"
         kept = (
-            f" (the discarded commit is kept at {DISCARDED_REF_PREFIX}/{self.discarded})"
+            f" (the discarded {what} is kept at {DISCARDED_REF_PREFIX}/{self.discarded})"
             if self.discarded else ""
         )
         return f"{verb}{kept}: {self.tail[-500:]}"
@@ -269,11 +277,53 @@ def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
     return outcome, full
 
 
-def _git(workdir: Path, *args: str) -> str | None:
+#: The identity a commit this gate writes itself is made under -- a
+#: formatter's amend and a discarded-work snapshot. A unit worktree need not
+#: carry a `user.email` of its own.
+_REASONA_IDENTITY = ("-c", "user.email=reasona@local", "-c", "user.name=reasona")
+
+
+def _git(workdir: Path, *args: str, env: dict[str, str] | None = None) -> str | None:
     proc = subprocess.run(
-        ["git", "-C", str(workdir), *args], capture_output=True, text=True, check=False,
+        ["git", "-C", str(workdir), *args], capture_output=True, text=True, check=False, env=env,
     )
     return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _snapshot_worktree(workdir: Path) -> str | None:
+    """Everything uncommitted in `workdir` -- tracked edits and new
+    untracked files, ignored files excluded -- as one commit object whose
+    parent is HEAD, or `None` when there is nothing uncommitted to keep (or
+    git cannot say, in which case the caller proceeds as it always did).
+
+    Built through a scratch index (`GIT_INDEX_FILE`), so neither the real
+    index nor the stash stack is touched: `git stash` is shared with every
+    other worktree of this repository, and another session may be pushing
+    or popping it. The commit sits on no branch -- the caller pins it under
+    `DISCARDED_REF_PREFIX`, the same place a discarded commit goes.
+    """
+    if not _git(workdir, "status", "--porcelain"):
+        return None
+    head = _git(workdir, "rev-parse", "HEAD")
+    if not head:
+        return None
+    scratch = tempfile.mkdtemp(prefix="reasona-ci-snapshot-")
+    try:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        if _git(workdir, "read-tree", head, env=env) is None:
+            return None
+        if _git(workdir, "add", "-A", env=env) is None:
+            return None
+        tree = _git(workdir, "write-tree", env=env)
+        if not tree:
+            return None
+        return _git(
+            workdir, *_REASONA_IDENTITY, "commit-tree", tree, "-p", head,
+            "-m", "reasona: uncommitted work the CI gate discarded, kept before its reset",
+            env=env,
+        ) or None
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def is_repeat_failure(previous_tail: str | None, current_tail: str) -> bool:
@@ -363,8 +413,7 @@ def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: in
         return False
     if _git(workdir, "add", "-A") is None:
         return False
-    amended = _git(workdir, "-c", "user.email=reasona@local", "-c", "user.name=reasona",
-                   "commit", "--amend", "--no-edit")
+    amended = _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit")
     return amended is not None
 
 
@@ -388,8 +437,9 @@ def run_fast(
     pre-PR `run_full()` gate still stands between it and a PR, and a
     too-small budget now costs a slow cycle rather than the work.
 
-    **A discarded commit is pinned before it is dropped.** `reset --hard`
-    is the only step in this pipeline that destroys work outright, and what
+    **Discarded work is pinned before it is dropped -- a commit, uncommitted
+    edits, or both.** `reset --hard` is the only step in this pipeline that
+    destroys work outright, and what
     it drops is reachable from nothing afterwards -- `git gc` eventually
     collects the one commit an operator would most want to read. Pinning it
     under `DISCARDED_REF_PREFIX` costs one ref and keeps it readable.
@@ -413,15 +463,23 @@ def run_fast(
     if outcome is not CiOutcome.FAIL or not pre_fix_head:
         return CiRun(outcome, tail, formatted=formatted)
 
-    # Only a commit is worth pinning. A failure over an uncommitted working
-    # tree drops edits `reset --hard` was always going to drop, and there is
-    # no object to point a ref at.
+    # Everything the reset below is about to destroy is kept first, in one
+    # ref: the fix's own commit, uncommitted work on top of it, or both.
+    # Uncommitted work used to be left to the reset ("a failure over an
+    # uncommitted tree drops edits `reset --hard` was always going to drop")
+    # -- but the reset destroys an uncommitted edit exactly as outright as a
+    # commit, with no ref and no log, and a fix that edits without committing
+    # is a real, measured shape (target-repo plan 56 PR 2). A
+    # snapshot's parent is HEAD, so pinning it keeps a commit beneath it
+    # reachable too.
     head = _git(workdir, "rev-parse", "HEAD")
-    discarded = head if head and head != pre_fix_head else None
+    snapshot = _snapshot_worktree(workdir)
+    discarded_uncommitted = snapshot is not None
+    discarded = snapshot or (head if head and head != pre_fix_head else None)
     if discarded:
         _git(workdir, "update-ref", f"{DISCARDED_REF_PREFIX}/{discarded}", discarded)
 
-    # The output that condemned it, kept whole and named for the commit, so
+    # The output that condemned it, kept whole and named for what was kept, so
     # an operator holding the rescue ref can read why it was dropped. Only
     # on an actual discard: a file explaining a revert that never happened
     # is noise. Best-effort -- a preserved log is forensics, and failing to
@@ -438,7 +496,10 @@ def run_fast(
             discard_log = None
 
     _git(workdir, "reset", "--hard", pre_fix_head)
-    return CiRun(outcome, tail, discarded=discarded, discard_log=discard_log, formatted=formatted)
+    return CiRun(
+        outcome, tail, discarded=discarded, discard_log=discard_log, formatted=formatted,
+        discarded_uncommitted=discarded_uncommitted,
+    )
 
 
 def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:

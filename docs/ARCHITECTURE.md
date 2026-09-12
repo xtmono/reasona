@@ -3182,7 +3182,7 @@ the route, the findings awaiting confirmation, and the facts later checks compar
 (`manifest_fingerprint`, `final_audit_clean_sha`), so a resumed unit still picks up where it was
 rather than re-reviewing from cycle 1 — the gap §3.24 closed.
 
-The earlier reading was the opposite, and `_persist_final_stage_budget()` exists because of it: a
+The earlier reading was the opposite, and `_persist_budget()` exists because of it: a
 final-stage spend that never reached the ledger made `MAX_FINAL_CYCLES` per-invocation *by accident*
 (01-4-review-ship-hardening / project-e `51-identity-attribute-model-plan`, 2026-08-27). The accident is
 now the rule, on purpose — but only for the budget, and only across invocations. That function still
@@ -6209,7 +6209,7 @@ sibling's merge landing mid-run is only re-audited when `sync_changed` fires, i.
 something new in. Continuous execution already knows what changed; a process restart does not, and
 that asymmetry -- not the sibling-merge scenario -- is the actual gap.
 
-**The actual gap, confirmed in-session.** `orchestrate._persist_final_stage_budget()` already exists
+**The actual gap, confirmed in-session.** `orchestrate._persist_budget()` already exists
 and is already wired in, closing the SAFETY half of this (a resumed unit no longer gets a free
 `final_cycles`/`sync_cycles`/`ship_cycles` budget). But nothing persisted the SPEED half: every
 resume still restarts `run_final_phase()`'s round loop at `round_ = 0` and, since `should_run_
@@ -6218,8 +6218,8 @@ re-dispatches round 1's `final_audit` from a fresh session even when the code ha
 byte since an earlier (since-stopped) run's own clean PASS.
 
 **The fix.** `_load_final_audit_clean_sha()`/`_save_final_audit_clean_sha()` checkpoint the `head_sha`
-a `final_audit` round last got a clean PASS at, into the same unit-ledger `progress` dict `_persist_
-final_stage_budget()` already merges into (load-set-one-key-save, never a wholesale overwrite). Every
+a `final_audit` round last got a clean PASS at, into the same unit-ledger `progress` dict
+`_persist_budget()` already merges into (load-set-one-key-save, never a wholesale overwrite). Every
 round, right where `should_run_final_audit()` would otherwise unconditionally proceed, `run_
 final_phase()` first re-reads `head_sha` (AFTER that round's own `sync` already ran -- main may have
 moved) and compares it to the checkpoint; a match skips the `run_final_audit()` dispatch entirely for
@@ -8410,3 +8410,45 @@ on its `main` branch, the repository §Measured inputs in the plan was measured 
    as a comment on the tracking issue this PR's own `/gh-pr` run opened
    (`gh issue comment <N> --repo <reasona-owner>/reasona --body-file -`); a contradicted observation opens
    a new plan against the same cause rather than reverting a green tree.
+
+## 3.90 A resumed unit now meets the current base before review, not at ship
+
+**Raised by the operator**, from a scenario the pipeline reproduces exactly: `run-plan` starts on
+main's plan, a PR unit fails, the operator revises the plan and pushes it, re-runs `run-plan` -- and
+the unit fails the same way, because nothing in the dev→review loop ever went back to `origin` for
+what had changed since.
+
+The general shape is broader than the plan document. A fresh unit meets `base` for free: its
+worktree is cut from `origin/main` at that moment. A resumed one never does --
+`worktree.ensure_unit_worktree()` returns an existing directory untouched (deliberately: recreating
+it would discard the cycle-0/review work already there), and a failed unit's worktree is kept on
+purpose. So the tree is frozen at whatever `base` pointed at when the run that created it started,
+and every hour the operator spent fixing what stopped that run is an hour `base` moved without it.
+
+**Where the conflict used to surface.** At the ship stage's own pre-ship sync -- the first fetch in
+the unit's life. A substantive resolution there costs `ledger.clear_progress()` and a full
+re-review (§3.14.4), because review never saw the code the resolution wrote.
+
+**The fix.** `_process_unit()` runs `final_phase.run_sync_cycle()` once, before cycle-0, for a unit
+that is resuming into a worktree it did not cut this run (`resume` and the directory already
+existed). Same function, same conflict-fix loop, same budget -- what changes is only when it runs.
+At this point a substantive resolution costs nothing: a review is about to run over the merged tree
+anyway, so there is no `clear_progress()` and no forced re-review.
+
+Three properties are load-bearing:
+
+- **Never a block.** The operator is re-running BECAUSE the unit stopped; refusing it a second time
+  over a conflict leaves nowhere to go. A non-`ok` sync is reported and the unit proceeds exactly as
+  it does today, with the ship stage's own sync as the backstop. The one exception is `stopped` --
+  a `reasona stop` honored inside the sync's own fix loop, which is not a failure at all.
+- **One budget.** The sync spends `unit_budget`, the same `FixBudget` cycle-0 and review/scan share,
+  loaded once from the ledger at the top of the unit and written back through `_persist_budget()`
+  right after the sync -- `run_pr_cycle()` prefers the ledger's `progress` over a carried budget for
+  a resumed unit, so an unpersisted spend would vanish the moment review started.
+- **Not on `--restart`, not in resume-merge mode.** A restart starts every unit over from cycle-0
+  and has no interrupted state to reconcile; a resume-merge unit (§3.24) runs no review this could
+  inform and syncs in its final stage regardless.
+
+The dispatches name under `phase="main"` rather than `run_sync_cycle()`'s default `final-preship` --
+the new `phase` parameter exists for exactly that, since naming a conflict fix `final-preship` would
+claim a stage the unit has not reached (docs/plans/03-run-log-naming.md's field table).

@@ -765,24 +765,31 @@ def dispatch_unit_cycle0(
     return True, "ok"
 
 
-def _persist_final_stage_budget(
+def _persist_budget(
     workdir: Path, plan_name: str, stage_name: str, budget: FixBudget, *, resume: bool,
 ) -> None:
-    """`final_stage_fn()` spends `final`/`sync`/`ship` cycles on the SAME
-    `FixBudget` object passed in (mutated in place), but -- unlike
-    `run_pr_cycle()`'s own review/scan loop, which checkpoints via
-    `ledger.save_progress()` after every cycle -- nothing inside
-    `final_phase.py` ever persists that spend back to the ledger, so the
-    ledger would end a run claiming `final_cycles`/`sync_cycles`/
-    `ship_cycles` were 0 no matter what the final stage actually spent.
+    """Write a stage's spend back to the unit's ledger checkpoint.
+
+    Every caller of `final_phase.py` -- `final_stage_fn()`'s own
+    `final`/`sync`/`ship` cycles, and the resume sync that runs before
+    cycle-0 -- spends on the SAME `FixBudget` object it passed in (mutated
+    in place), but, unlike `run_pr_cycle()`'s own review/scan loop, which
+    checkpoints via `ledger.save_progress()` after every cycle, nothing
+    inside `final_phase.py` ever persists that spend back to the ledger. Left
+    alone, the ledger would end a run claiming `final_cycles`/`sync_cycles`/
+    `ship_cycles` were 0 no matter what was actually spent.
 
     **What this is for, since `ledger.reset_allowances()` landed.** It makes
     the ledger's own record true: what a reader, the dashboard and a later
     forensic query see is what THIS run spent. It is no longer what bounds
     the NEXT run -- a re-run resets every allowance, deliberately (see that
-    function for why, and for the earlier rule this reverses). Nothing
-    inside a run re-reads this either: the substantive-resync retry is
-    handed `cycle.budget` directly.
+    function for why, and for the earlier rule this reverses).
+
+    Inside a run it is also the seam between the resume sync and review:
+    `run_pr_cycle()` prefers the ledger's own `progress` over the carried
+    budget for a resumed unit, so a sync spend that is not written here
+    would vanish the moment review started. The substantive-resync retry
+    needs none of that -- it is handed `cycle.budget` directly.
 
     Loads whatever `progress` review/scan already checkpointed (phase,
     review_cycle, recurrence, ...) and overwrites only its `budget` key,
@@ -824,6 +831,7 @@ def _process_unit(
     run_pr_cycle_fn,
     ship_gate_fn,
     final_stage_fn,
+    sync_cycle_fn,
     warm_sessions_fn,
     run_role_fn,
     plan_path: str | None = None,
@@ -837,8 +845,9 @@ def _process_unit(
     # `resolved` snapshot -- unchanged prior behavior.
     resolve_models_fn=None,
 ) -> UnitOutcome:
-    """Worktree -> (conditional) cycle-0 -> review/scan -> (conditional) ship
-    tail, for ONE unit already known to be ready to run (caller has already
+    """Worktree -> (conditional) resume sync -> (conditional) cycle-0 ->
+    review/scan -> (conditional) ship tail, for ONE unit already known to be
+    ready to run (caller has already
     resolved the "skip: unresolved dependency" / "resumed: already shipped"
     cases -- those never reach here, see `run_plan()`'s two callers of this
     function). Always terminal: returns a `UnitOutcome`, records it to the
@@ -850,6 +859,12 @@ def _process_unit(
     worker thread; concurrency changes ONLY how many of these run at once,
     never what happens inside one.
     """
+    # Read BEFORE the worktree call, which is what creates the directory.
+    # A unit whose worktree is already there is resuming into a tree cut by
+    # an earlier run (`worktree.ensure_unit_worktree()` returns an existing
+    # directory untouched, it never re-cuts), so it is frozen at whatever
+    # `base` pointed at back then -- see the resume sync below.
+    stale_worktree = worktree.unit_worktree_path(workdir, plan_name, up.stage_name).is_dir()
     try:
         unit_workdir, _branch = ensure_worktree_fn(workdir, plan_name, up.stage_name, base=base)
         console.report(up.stage_name, f"worktree ready ({unit_workdir})")
@@ -878,6 +893,60 @@ def _process_unit(
     # none of its (skipped) dispatches will ever use.
     known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if (resume and ship) else None
 
+    # ONE ceiling bounds this unit, whatever stage spends it -- the resume
+    # sync below, cycle-0's CI fixes, then review/scan (which prefer the
+    # ledger's own `progress` over the budget carried into them, and read
+    # back exactly what `_persist_budget()` wrote here). A re-run wipes the
+    # record first (`ledger.reset_allowances()`), so this is 0 on the first
+    # unit of every invocation.
+    unit_progress = ledger.load_progress(workdir, plan_name, up.stage_name) if (resume and plan_name) else None
+    unit_budget = (
+        FixBudget.from_dict(unit_progress["budget"])
+        if unit_progress and unit_progress.get("budget")
+        else FixBudget()
+    )
+
+    # RESUME SYNC. A fresh unit meets the current `base` for free, at the
+    # moment its worktree is cut; a resumed one never does, and every hour
+    # the operator spent fixing whatever stopped the last run is an hour
+    # `base` moved without it. Review then reads a diff against a base that
+    # no longer exists, and the conflict surfaces at the ship stage instead
+    # -- where a substantive resolution costs `clear_progress()` and a full
+    # re-review. Here it costs nothing: a review is about to run anyway.
+    #
+    # Never a block. The operator is re-running BECAUSE the unit stopped,
+    # and refusing it a second time over a conflict leaves them nowhere to
+    # go; a sync that cannot be resolved is reported and the unit proceeds
+    # exactly as it does today, with the ship stage's own sync as the
+    # backstop. Skipped for a resume-merge unit -- its final stage syncs
+    # before shipping and it runs no review this could inform -- and for
+    # `--restart`, which starts every unit over from cycle-0 and has no
+    # interrupted state to reconcile.
+    if resume and stale_worktree and not known_pr_url:
+        sync_status, sync_reason, _, _, _ = sync_cycle_fn(
+            workdir=unit_workdir, repo_workdir=workdir,
+            pr_title=f"PR {up.index}: {up.title}", resolved=resolved,
+            rundir=log_base / up.stage_name, budget=unit_budget, base=base,
+            run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+            plan_name=plan_name, label="resume-sync", stage_name=up.stage_name,
+            # `main` -- the develop/review phase this unit is about to enter.
+            # Naming a conflict fix `final-preship` (this function's default)
+            # would claim a stage the unit has not reached.
+            phase="main",
+        )
+        _persist_budget(workdir, plan_name, up.stage_name, unit_budget, resume=resume)
+        console.report(up.stage_name, f"resume sync: {sync_reason}")
+        if sync_status == "stopped":
+            outcome = UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
+                reason=f"resume sync: {sync_reason}",
+            )
+            if resume:
+                ledger.mark_unit_terminal(
+                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+                )
+            return outcome
+
     if not known_pr_url:
         # `docs/plans/01-2-session-reuse.md` PR 5: every external role this
         # unit will EVER dispatch (dev, every `review_all`/`recheck_all`
@@ -904,12 +973,6 @@ def _process_unit(
                 )
             return outcome
 
-    # Whatever cycle-0's own CI gate spends below, carried into review/scan
-    # so one shared ceiling bounds the unit. Empty on the paths that never
-    # reach that gate (`--skip-dev`, a unit whose cycle-0 already ran on an
-    # earlier run) -- `run_pr_cycle()` prefers the ledger's own `progress`
-    # over a carried budget anyway, so an empty one changes nothing there.
-    cycle0_budget = FixBudget()
     dev_needed = not skip_dev and not (
         resume and ledger.dev_already_dispatched(workdir, plan_name, up.stage_name)
     )
@@ -988,24 +1051,11 @@ def _process_unit(
         # actor that sees the failure is the one that cannot act on it, and
         # the only one that can act never learns of it. That is why the
         # dispatch below carries the output rather than merely re-running.
-        # Spent from the unit's SHARED `FixBudget`, not a private counter.
-        # A unit blocked here used to leave every configured cap at 0% used
-        # -- the ceiling meant to bound exactly this kind of spend could not
-        # see these rounds, and no `reasona.yaml` could widen them (project-e plan
-        # 55 §PR 7, issue #21). Loaded from the ledger the same way
-        # `run_pr_cycle()` loads it, so cycle-0's own spend joins whatever
-        # this RUN has already recorded for the unit rather than starting a
-        # second pool beside it. A re-run wipes that record first
-        # (`ledger.reset_allowances()`), so this reads 0 on the first unit
-        # of every invocation.
-        cycle0_progress = (
-            ledger.load_progress(workdir, plan_name, up.stage_name) if (resume and plan_name) else None
-        )
-        cycle0_budget = (
-            FixBudget.from_dict(cycle0_progress["budget"])
-            if cycle0_progress and cycle0_progress.get("budget")
-            else FixBudget()
-        )
+        # Spent from `unit_budget` -- the one the resume sync and review/scan
+        # share, never a private counter. A unit blocked here used to leave
+        # every configured cap at 0% used: the ceiling meant to bound exactly
+        # this kind of spend could not see these rounds, and no `reasona.yaml`
+        # could widen them (project-e plan 55 §PR 7, issue #21).
         cycle0_fix_round = 0
         # The previous round's output, so a failure that never changes can
         # end the loop instead of spending the rest of the allowance
@@ -1021,15 +1071,15 @@ def _process_unit(
                 config_file.RUN_PLAN,
                 project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
             )
-            if not cycle0_budget.can_spend("cycle0", limits=cycle0_limits):
+            if not unit_budget.can_spend("cycle0", limits=cycle0_limits):
                 break
-            cycle0_budget.spend("cycle0")
+            unit_budget.spend("cycle0")
             cycle0_fix_round += 1
             console.report(
                 up.stage_name,
                 f"cycle-0 CI {cycle0_ci.summary()} -- dispatching fix "
-                f"{cycle0_fix_round} (cycle0 {cycle0_budget.cycle0_cycles}/"
-                f"{cycle0_limits['cycle0_cycles']}, total {cycle0_budget.total_used}/"
+                f"{cycle0_fix_round} (cycle0 {unit_budget.cycle0_cycles}/"
+                f"{cycle0_limits['cycle0_cycles']}, total {unit_budget.total_used}/"
                 f"{cycle0_limits['total_fix_cycles']})",
             )
             run_role_fn(
@@ -1119,7 +1169,7 @@ def _process_unit(
         # cycle-0's own spend rides into review/scan, so `total_fix_cycles`
         # bounds the unit rather than each loop separately. On a resume
         # `run_pr_cycle()` prefers the ledger's `progress` over this, which
-        # is right: `cycle0_budget` was loaded from that same progress.
+        # is right: `unit_budget` was loaded from that same progress.
         #
         # What this deliberately does NOT do is persist the spend for a unit
         # blocked at cycle-0 before review ever checkpointed a `progress`
@@ -1127,7 +1177,7 @@ def _process_unit(
         # would hand `run_pr_cycle()` a progress record with no phase or
         # cycle counts. Immaterial to the next run either way, now that it
         # starts on a fresh allowance regardless.
-        cycle = _dispatch_cycle(carried_budget=cycle0_budget)
+        cycle = _dispatch_cycle(carried_budget=unit_budget)
     outcome: UnitOutcome | None = None
     while outcome is None:
         if cycle.verdict not in ("PASS", "PASS_WITH_NOTES"):
@@ -1203,7 +1253,7 @@ def _process_unit(
                 # judgment" outcome every other environment failure in this
                 # function already reports -- `ledger.mark_unit_terminal()`
                 # below still runs for it, same as any other blocked unit.
-                _persist_final_stage_budget(
+                _persist_budget(
                     workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
                 )
                 outcome = UnitOutcome(
@@ -1211,7 +1261,7 @@ def _process_unit(
                     reason=f"final stage: {exc.reason}", cycle_result=cycle,
                 )
                 break
-            _persist_final_stage_budget(
+            _persist_budget(
                 workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
             )
             if tail.status == final_phase_mod.NEEDS_REVIEW:
@@ -1371,6 +1421,7 @@ def _run_units_concurrently(
     run_pr_cycle_fn,
     ship_gate_fn,
     final_stage_fn,
+    sync_cycle_fn,
     warm_sessions_fn,
     run_role_fn,
     known: set[str],
@@ -1599,7 +1650,7 @@ def _run_units_concurrently(
                         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
                         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-                        ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+                        ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn, sync_cycle_fn=sync_cycle_fn,
                         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn,
                         plan_path=plan_path, resolve_models_fn=resolve_models_fn,
                     )
@@ -1662,6 +1713,7 @@ def run_plan(
     run_pr_cycle_fn=run_pr_cycle,
     ship_gate_fn=ship_gate.evaluate,
     final_stage_fn=final_phase_mod.run_final_stage,
+    sync_cycle_fn=final_phase_mod.run_sync_cycle,
     warm_sessions_fn=warm_unit_sessions,
     run_role_fn=run_role,
     plan_path: str | None = None,
@@ -1848,7 +1900,7 @@ def run_plan(
         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,
-        ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn,
+        ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn, sync_cycle_fn=sync_cycle_fn,
         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, known=known,
         merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
         resolve_models_fn=resolve_models_fn,

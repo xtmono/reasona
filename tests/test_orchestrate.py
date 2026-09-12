@@ -3092,3 +3092,133 @@ def test_a_resync_inside_one_run_still_drains_the_same_budget(tmp_path):
     _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn)
 
     assert carried[1] == spent, "the resync retry refilled the pool instead of draining it"
+
+
+# --- resume sync ------------------------------------------------------------
+#
+# A resumed unit REUSES the worktree it was cut in
+# (`worktree.ensure_unit_worktree()` returns an existing directory
+# untouched), so its tree is frozen at whatever `base` pointed at when the
+# run that created it started. A fresh unit meets the current base for free
+# at cut time; these tests pin that a resumed one is given the same thing
+# back, before review looks at its diff.
+
+
+def _sync_recorder(result=("ok", "in sync"), spend=0):
+    from reasona.cycle_gate import FixBudget
+
+    calls = []
+
+    def sync_fn(**kw):
+        # `budget` is mutated in place by every real caller, so the call
+        # record keeps a copy of what it looked like on ENTRY.
+        calls.append({**kw, "budget_at_entry": FixBudget.from_dict(kw["budget"].to_dict())})
+        for _ in range(spend):
+            kw["budget"].spend("sync")
+        status, reason = result
+        return status, reason, [], False, False
+
+    sync_fn.calls = calls
+    return sync_fn
+
+
+def _stale_worktree(workdir, stage_name):
+    """The directory `worktree.unit_worktree_path()` reports -- its mere
+    existence is what tells `_process_unit()` this unit is resuming into a
+    tree someone else cut."""
+    path = workdir / ".worktrees" / "testplan" / stage_name
+    path.mkdir(parents=True)
+    return path
+
+
+def test_a_resumed_units_stale_worktree_is_synced_first(tmp_path):
+    workdir = _repo(tmp_path)
+    _stale_worktree(workdir, "pr-1")
+    cycle_fn, ship_fn = _recorder()
+    sync_fn = _sync_recorder()
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, sync_cycle_fn=sync_fn)
+
+    assert [c["stage_name"] for c in sync_fn.calls] == ["pr-1"], (
+        "only the unit whose worktree already existed is resynced"
+    )
+    assert sync_fn.calls[0]["base"] == "origin/main"
+
+
+def test_a_restart_never_resyncs(tmp_path):
+    """`--restart` cuts every worktree again, so there is nothing stale to
+    reconcile -- and a sync here would merge into a tree the run is about
+    to discard."""
+    workdir = _repo(tmp_path)
+    _stale_worktree(workdir, "pr-1")
+    cycle_fn, ship_fn = _recorder()
+    sync_fn = _sync_recorder()
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, resume=False, sync_cycle_fn=sync_fn)
+
+    assert sync_fn.calls == []
+
+
+def test_a_failed_resume_sync_warns_and_proceeds(tmp_path):
+    """Never a block. The operator is re-running BECAUSE the unit stopped;
+    refusing it a second time over a conflict the ship stage already knows
+    how to handle leaves them with no way forward at all."""
+    workdir = _repo(tmp_path)
+    _stale_worktree(workdir, "pr-1")
+    cycle_fn, ship_fn = _recorder()
+    sync_fn = _sync_recorder(result=("blocked", "sync budget exhausted"))
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, sync_cycle_fn=sync_fn)
+
+    assert result.passed
+    assert "pr-1" in [c["stage_name"] for c in cycle_fn.calls]
+
+
+def test_a_stop_during_the_resume_sync_stops_the_unit(tmp_path):
+    workdir = _repo(tmp_path)
+    _stale_worktree(workdir, "pr-1")
+    cycle_fn, ship_fn = _recorder()
+    sync_fn = _sync_recorder(result=("stopped", "stop requested"))
+
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, sync_cycle_fn=sync_fn)
+
+    stopped = [u for u in result.outcomes if u.status == "stopped"]
+    assert [u.stage_name for u in stopped] == ["pr-1"]
+    assert "pr-1" not in [c["stage_name"] for c in cycle_fn.calls]
+
+
+def test_the_resume_sync_spends_the_units_own_budget(tmp_path):
+    """One ceiling bounds the unit, whatever stage spends it. A private
+    pool here would let a conflict-heavy restart dispatch dev without
+    `total_fix_cycles` ever seeing it."""
+    from reasona import ledger
+    from reasona.cycle_gate import FixBudget
+
+    workdir = _repo(tmp_path)
+    _stale_worktree(workdir, "pr-1")
+    ledger.save_progress(
+        workdir, "testplan", "pr-1",
+        {"phase": "review", "review_cycle": 2, "budget": FixBudget(review_cycles=2, total_used=2).to_dict()},
+    )
+    carried = []
+    checkpointed = []
+
+    def cycle_fn(**kw):
+        carried.append(kw["carried_budget"])
+        checkpointed.append(ledger.load_progress(workdir, "testplan", kw["stage_name"]))
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    sync_fn = _sync_recorder(spend=1)
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, sync_cycle_fn=sync_fn)
+
+    # The run reset this unit's allowances first (`ledger.reset_allowances()`),
+    # so the sync opens on a full one -- and what it spends is what cycle-0
+    # and review inherit.
+    assert sync_fn.calls[0]["budget_at_entry"] == FixBudget()
+    assert carried[0].sync_cycles == 1 and carried[0].total_used == 1
+    # ... and it is checkpointed, so review -- which prefers the ledger's own
+    # `progress` over the carried budget on a resumed unit -- sees it too.
+    assert checkpointed[0]["budget"]["sync_cycles"] == 1

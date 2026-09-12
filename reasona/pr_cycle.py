@@ -2275,7 +2275,7 @@ def _recurrence_from_progress(
 
     `budget`'s own spend is deliberately NOT reset here -- real cost
     already paid stays paid, the same principle the sibling fix for
-    `final_cycles` (orchestrate.py's `_persist_final_stage_budget()`)
+    `final_cycles` (orchestrate.py's `_persist_budget()`)
     protects from the opposite direction (losing real spend, not keeping
     stale judgment). Only `RecurrenceTracker`'s judgment state, which
     presumed the OLD contract, resets.

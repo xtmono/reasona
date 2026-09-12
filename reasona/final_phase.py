@@ -369,16 +369,20 @@ def run_sync_cycle(
     label: str = "sync",
     stage_name: str | None = None,
     round_num: int | None = None,
+    phase: str = "final-preship",
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
 
     `round_num`, when given, is this call's own round in `run_final_phase()`'s
     round loop -- its conflict-fix/CI-fix dispatches then name under
-    `phase="final"`, `name_scope=f"r{round_num}"`. Omitted (`None`, the
-    pre-ship sync in `run_final_stage()`), they name under
-    `phase="final-preship"` instead, which has no round of its own (the
-    plan's own field table: `final-preship` runs after the last round has
-    finished).
+    `phase="final"`, `name_scope=f"r{round_num}"`, and `phase` is ignored.
+    Omitted (`None`), they name under `phase` with no scope -- the default
+    `"final-preship"` for the pre-ship sync in `run_final_stage()`, which has
+    no round of its own (the plan's own field table: `final-preship` runs
+    after the last round has finished). A sync outside the final phase
+    entirely -- `orchestrate.py`'s resume sync, which runs before cycle-0 --
+    passes its own phase, because naming its dispatches `final-preship` would
+    claim a stage that unit has not reached.
 
     `stage_name`, when given, is threaded into `cycles_log.record_dispatch()`
     for this call's own conflict-fix/CI-fix dispatches -- omitted (`None`),
@@ -423,7 +427,7 @@ def run_sync_cycle(
     """
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     naming_phase, naming_scope = (
-        ("final", f"r{round_num}") if round_num is not None else ("final-preship", None)
+        ("final", f"r{round_num}") if round_num is not None else (phase, None)
     )
     dispatches: list[RoleRunResult] = []
     changed = False
@@ -1231,7 +1235,7 @@ def _save_final_audit_clean_sha(
 
     Merges into whatever `progress` review/scan/the budget checkpoint
     already own, the same "load, set one key, save whole" shape
-    `orchestrate._persist_final_stage_budget()` already uses for the
+    `orchestrate._persist_budget()` already uses for the
     identical reason: `ledger.save_progress()` replaces `progress`
     wholesale, and this must not discard state those callers still own.
     """

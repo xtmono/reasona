@@ -703,3 +703,26 @@ def test_a_cap_under_the_wrong_section_does_not_satisfy_the_example():
     assert sorted({"gh_timeout_s", "merge_readiness_wait_s"} - {"gh_timeout_s"}) == [
         "merge_readiness_wait_s"
     ]
+
+
+def test_cycle0_gets_a_round_per_gate_layer_but_never_the_whole_pool():
+    """Two was short by measurement, not by judgment. A fail-fast CI chain
+    reveals one failing layer per round, so a unit needs a round per LAYER,
+    and cycle-0 had the tightest allowance in the pipeline: target-
+    repo plan 56 PR-10 spent both of its rounds on rustfmt and was
+    blocked holding a clippy failure and a fixture error dev had never been
+    shown. The deepest chain measured there is four layers (fmt, clippy,
+    check-test-groups, test); the formatter now absorbs the first
+    (`ci_gate.Revert`), leaving three plus headroom for a fix that reveals
+    a second problem inside one layer.
+
+    The ceiling is the other half. `cycle0_cycles` must stay well below
+    `total_fix_cycles`, the pool it draws from: cycle-0 runs when that pool
+    is untouched, so a cap equal to it would let a skeleton that cannot be
+    brought green consume every fix round review and scan were going to
+    need. That is the difference from `final_phase_rounds`, which was
+    raised all the way to `total_fix_cycles` -- by the time it runs, the
+    pool is nearly spent, so it can never bind first."""
+    cycle0 = config_file.RUN_PLAN_DEFAULTS["cycle0_cycles"]
+    assert cycle0 == 6
+    assert cycle0 < config_file.RUN_PLAN_DEFAULTS["total_fix_cycles"] / 2

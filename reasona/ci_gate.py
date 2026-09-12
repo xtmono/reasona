@@ -199,6 +199,29 @@ class CiOutcome(Enum):
     UNKNOWN = "unknown"  # timed out, or could not be launched -- nothing checked
 
 
+class Revert(Enum):
+    """What `run_fast()` does with the work under it when the gate FAILS.
+
+    Separate from `pre_fix_head` -- the sha the dispatch started from --
+    because that sha answers two questions, and two of this gate's three
+    call sites want opposite answers. It is the revert TARGET, and it is
+    also how `_apply_formatter()` knows the dispatch committed something of
+    its own to amend. While one parameter carried both, a caller with
+    nothing to revert to had to pass `None`, which silently switched the
+    formatter off as well.
+
+    Measured cost of that coupling (target-repo plan 56 PR-10,
+    reported by the operator's dev session): cycle-0 spent both of its fix
+    rounds on rustfmt -- mechanical, `make fmt`-clearable -- and was
+    blocked with a clippy failure and a test fixture error dev had never
+    been shown, because a fail-fast CI chain only ever reveals its first
+    failing layer.
+    """
+
+    ON_FAILURE = "on_failure"  # worker.md's "revert on failure" -- the ordinary fix gate
+    NEVER = "never"            # nothing better to fall back to than the work itself
+
+
 @dataclass(frozen=True)
 class CiRun:
     """One CI gate invocation: what it established, what it printed, and
@@ -419,14 +442,24 @@ def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: in
 
 def run_fast(
     workdir: Path, command: str | None, *, pre_fix_head: str | None,
+    revert: Revert = Revert.ON_FAILURE,
     timeout: int = DEFAULT_FAST_TIMEOUT, preserve_dir: Path | None = None,
     format_command: str | None = None,
 ) -> CiRun:
-    """Run the fast CI check right after a dev fix commits. On FAILURE,
-    revert to `pre_fix_head` -- worker.md: "revert on failure". A fix that
-    does not even compile must not survive into the next cycle's diff,
-    where it would otherwise get re-reviewed (and likely re-reported) as
-    if it were the reviewer's own finding rather than a broken fix attempt.
+    """Run the fast CI check right after a dev dispatch commits.
+
+    `pre_fix_head` is the sha that dispatch started from. It is what a
+    failure reverts to, and what tells the formatter below that there is a
+    commit of this dispatch's own to fold formatting into.
+
+    **`revert` decides only the first of those** (see `Revert`). With
+    `ON_FAILURE` -- worker.md's "revert on failure" -- a fix that does not
+    even compile must not survive into the next cycle's diff, where it
+    would otherwise get re-reviewed (and likely re-reported) as if it were
+    the reviewer's own finding rather than a broken fix attempt. With
+    `NEVER`, the work stays: a caller whose only earlier state is worse
+    than the failure (cycle-0's own skeleton, a sync's unresolved conflict)
+    still gets the gate's verdict and the formatter, and keeps what it has.
 
     **Only on a failure.** A timeout or a command that never launched
     (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting
@@ -454,13 +487,14 @@ def run_fast(
         _apply_formatter(format_command, workdir, pre_fix_head, timeout)
         if (format_command and pre_fix_head) else False
     )
+    reverting = revert is Revert.ON_FAILURE and pre_fix_head is not None
 
     if not command:
         return CiRun(CiOutcome.PASS, "", formatted=formatted)
 
     outcome, full = _run(command, workdir, timeout)
     tail = full[-TAIL_BYTES:]
-    if outcome is not CiOutcome.FAIL or not pre_fix_head:
+    if outcome is not CiOutcome.FAIL or not reverting:
         return CiRun(outcome, tail, formatted=formatted)
 
     # Everything the reset below is about to destroy is kept first, in one

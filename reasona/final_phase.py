@@ -518,9 +518,18 @@ def run_sync_cycle(
         ci_fast_command = config_file.resolve_ci_command(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        # Folded into the resolution commit before the gate reads it. The
+        # baseline is `pre_conflict_head` -- NOT a revert target here (see
+        # `ci_gate.Revert`), only how the formatter knows this dispatch
+        # committed something of its own to amend.
+        ci_format_command = config_file.resolve_ci_command(
+            "format", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
         ci_run = ci_gate.run_fast(
-            workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
+            workdir, ci_fast_command, pre_fix_head=pre_conflict_head,
+            revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
+            format_command=ci_format_command,
         )
         # The previous round's output -- a merge whose CI failure never
         # changes ends this exchange instead of spending the rest of the
@@ -540,6 +549,7 @@ def run_sync_cycle(
                 )
             budget.spend("sync")
             cycle += 1
+            pre_ci_fix_head = _head_sha(workdir)
             ci_fix_result = _run_sync_ci_fix(
                 workdir=workdir, pr_title=pr_title, ci_tail=ci_run.tail,
                 dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -559,7 +569,9 @@ def run_sync_cycle(
             console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
             previous_ci_tail = ci_run.tail
             ci_run = ci_gate.run_fast(
-                workdir, ci_fast_command, pre_fix_head=None, timeout=dev_limits["ci_fast_timeout_s"],
+                workdir, ci_fast_command, pre_fix_head=pre_ci_fix_head,
+                revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
+                format_command=ci_format_command,
             )
 
         # Mirrored, not pushed to the PR branch: see `push_backup()`'s own

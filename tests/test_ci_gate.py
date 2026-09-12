@@ -572,3 +572,48 @@ def test_no_format_command_keeps_the_gate_exactly_as_it_was(tmp_path):
     run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
 
     assert run.discarded is not None and run.formatted is False
+
+
+# --- revert policy, separate from the baseline -------------------------------
+
+def test_a_gate_told_never_to_revert_keeps_the_work_and_still_formats(tmp_path):
+    """Two call sites pass no baseline for one reason only -- there is
+    nothing they could revert to (cycle-0 IS a unit's first commit; a sync's
+    only earlier state is the unresolved conflict). That same argument
+    switched the FORMATTER off for both, because one parameter carried both
+    meanings, and the cost was measured: target-repo plan 56 PR-10
+    spent its whole cycle-0 allowance on two rustfmt rounds and was blocked
+    with a clippy failure and a fixture error dev had never been shown."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "a.txt").write_text("unformatted\n")
+    _commit(repo, "unformatted\n")
+    head_before = _head(repo)
+
+    run = ci_gate.run_fast(
+        repo, "false", pre_fix_head=pre, revert=ci_gate.Revert.NEVER,
+        format_command="printf 'formatted\\n' > " + str(repo / "a.txt"),
+    )
+
+    assert not run.passed
+    assert run.formatted is True, "the formatter is the baseline's other job, not the revert's"
+    assert (repo / "a.txt").read_text() == "formatted\n"
+    assert run.discarded is None
+    assert _head(repo) != head_before, "amended by the formatter, but not reverted away"
+    assert subprocess.run(
+        ["git", "rev-list", "--count", f"{pre}..HEAD"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip() == "1"
+
+
+def test_a_failing_gate_still_reverts_by_default(tmp_path):
+    """The negative case: `revert` defaults to the protective policy, so a
+    caller that says nothing keeps reverting a broken fix away."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "broken\n")
+
+    run = ci_gate.run_fast(repo, "false", pre_fix_head=pre)
+
+    assert not run.passed and run.discarded is not None
+    assert _head(repo) == pre

@@ -3268,3 +3268,59 @@ def test_restart_discards_a_reset_units_warmed_sessions(tmp_path):
     assert session_store.load_session(workdir, "testplan", "pr-2", "main", "review", 1) is None
     kept = session_store.load_session(workdir, "testplan", "pr-1", "main", "review", 1)
     assert kept is not None, "a shipped unit is not reset, so nothing of it is discarded"
+
+
+def _cycle0_gate_calls(tmp_path, monkeypatch, ci_yaml):
+    """Every `ci_gate.run_fast()` call cycle-0 makes, as kwargs. The gate
+    itself is unit-tested against real git in test_ci_gate.py; what matters
+    here is what this module hands it."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        "ci:\n" + ci_yaml
+    )
+    calls = []
+
+    def _fake_run_fast(workdir_arg, command, **kw):
+        calls.append({"command": command, **kw})
+        return orchestrate.ci_gate.CiRun(orchestrate.ci_gate.CiOutcome.PASS, "")
+
+    monkeypatch.setattr(orchestrate, "_head_sha", lambda workdir: "base00")
+    monkeypatch.setattr(orchestrate.ci_gate, "run_fast", _fake_run_fast)
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, plan=MIXED_PLAN)
+    return calls
+
+
+def test_cycle0_formats_before_the_gate_reads_the_skeleton(tmp_path, monkeypatch):
+    """The formatter is the baseline's other job -- `_apply_formatter()`
+    needs a sha to know the dispatch committed something to amend, and
+    cycle-0 used to pass none because it must not REVERT. The two are now
+    separate, so cycle-0 absorbs a formatting break instead of spending a
+    fix round on it.
+
+    Measured (target-repo plan 56 PR-10): both cycle-0 rounds went
+    to rustfmt, and the unit was blocked holding a clippy failure and a
+    fixture error dev had never been shown -- a fail-fast CI chain reveals
+    one layer per round."""
+    calls = _cycle0_gate_calls(
+        tmp_path, monkeypatch, '  fast: "true"\n  format: "make fmt"\n',
+    )
+
+    assert calls, "cycle-0 ran no gate at all"
+    for call in calls:
+        assert call["format_command"] == "make fmt"
+        assert call["pre_fix_head"] == "base00"
+        assert call["revert"] is orchestrate.ci_gate.Revert.NEVER, (
+            "cycle-0 IS a unit's first commit -- a revert would destroy the skeleton"
+        )
+
+
+def test_cycle0_passes_no_formatter_when_none_is_configured(tmp_path, monkeypatch):
+    """The negative case: no `ci: format:` key means no formatter, never an
+    invented default command."""
+    calls = _cycle0_gate_calls(tmp_path, monkeypatch, '  fast: "true"\n')
+
+    assert calls and all(c["format_command"] is None for c in calls)

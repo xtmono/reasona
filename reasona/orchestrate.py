@@ -70,6 +70,7 @@ from reasona.pr_cycle import (
     CycleResult,
     ModelUnavailableAbort,
     RoleRunResult,
+    _head_sha,
     run_pr_cycle,
     run_role,
     warm_unit_sessions,
@@ -1069,6 +1070,11 @@ def _process_unit(
     )
     if dev_needed:
         console.report(up.stage_name, "dispatching cycle-0 (dev)...")
+        # What the skeleton dispatch is about to commit on top of. Never a
+        # revert target here (`Revert.NEVER` below) -- it is what tells
+        # `ci_gate`'s formatter there is a commit of this dispatch's own to
+        # fold formatting into.
+        cycle0_pre_dispatch = _head_sha(unit_workdir)
         ok, reason = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
             stage_name=up.stage_name, plan_text=plan_text, only_index=up.index,
@@ -1113,6 +1119,15 @@ def _process_unit(
         ci_doc_command = config_file.resolve_ci_command(
             "doc", config_file.load_project(workdir), config_file.load_global(),
         )
+        # Folded into the skeleton commit before the gate reads it. A
+        # fail-fast CI chain shows one layer per round, so a formatting
+        # break both hides everything behind it and costs a whole fix round
+        # -- and cycle-0 has the tightest allowance in the pipeline (plan 56
+        # PR-10: both rounds spent on rustfmt, blocked holding two failures
+        # dev was never shown).
+        ci_format_command = config_file.resolve_ci_command(
+            "format", config_file.load_project(workdir), config_file.load_global(),
+        )
         cycle0_change_kind = ci_gate.classify_change(unit_workdir, base)
         cycle0_ci_command = {
             "source": ci_fast_command, "doc": ci_doc_command, "neither": None,
@@ -1121,7 +1136,9 @@ def _process_unit(
             config_file.RUN_PLAN, "ci_fast_timeout_s", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
         )
         cycle0_ci = ci_gate.run_fast(
-            unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
+            unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_dispatch,
+            revert=ci_gate.Revert.NEVER, timeout=cycle0_ci_timeout,
+            format_command=ci_format_command,
         )
         # Fix rounds before the unit is handed back. "`$CI_FAST` is green,
         # else abort" collapses two states a reviewer treats very
@@ -1172,6 +1189,7 @@ def _process_unit(
                 f"{cycle0_limits['cycle0_cycles']}, total {unit_budget.total_used}/"
                 f"{cycle0_limits['total_fix_cycles']})",
             )
+            cycle0_pre_fix = _head_sha(unit_workdir)
             run_role_fn(
                 workdir=unit_workdir, role="backend", label="backend",
                 title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{cycle0_fix_round}",
@@ -1187,7 +1205,9 @@ def _process_unit(
             )
             cycle0_previous_tail = cycle0_ci.tail
             cycle0_ci = ci_gate.run_fast(
-                unit_workdir, cycle0_ci_command, pre_fix_head=None, timeout=cycle0_ci_timeout,
+                unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_fix,
+                revert=ci_gate.Revert.NEVER, timeout=cycle0_ci_timeout,
+                format_command=ci_format_command,
             )
             if not cycle0_ci.passed and ci_gate.is_repeat_failure(cycle0_previous_tail, cycle0_ci.tail):
                 cycle0_repeat = True

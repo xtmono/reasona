@@ -7876,8 +7876,9 @@ two rounds spent, each closing a REAL defect and surfacing the next, cut off one
 last one — a converging loop stopped by a number nobody could raise. Two dependent units were skipped
 for want of it, and a plain re-run closed it with a fresh pair of rounds.
 
-The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 2, the constant's own value and
-reasoning preserved), and the spend counts toward `total_fix_cycles` like every other stage's. The
+The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 6 since §3.92 — 2, the
+constant's own value, was measurably short), and the spend counts toward `total_fix_cycles` like
+every other stage's. The
 budget is loaded from the ledger the way `run_pr_cycle()` loads it, so cycle-0's spend joins
 whatever this run has already recorded for the unit rather than opening a second pool beside it, and
 it is handed on as that call's `carried_budget` so one ceiling bounds the unit rather than each loop
@@ -8510,3 +8511,60 @@ every PR it opened carried a `plan `none` -- PR <n>` body reference instead of a
 readers of that last one stay (`body_has_reference_for_index()`, the `none` arm of
 `_match_unit_pr()`) -- PRs written while it was live are still on GitHub, and identity matching has
 to keep reading them.
+
+## 3.92 A fail-fast CI chain costs one fix round per layer, and cycle-0 had two
+
+**Reported by the operator's `56-dev` session, with the dispatch prompts counted.** Plan 56 PR-10's
+cycle-0 spent both of its fix rounds and blocked. What was still failing at that point was a clippy
+`type_complexity` and a test fixture error — and neither had ever been put in front of dev. Round 1's
+prompt carried a rustfmt failure (a line length); round 2's carried another rustfmt failure (import
+ordering). Each was fixed correctly. `make ci-fast` runs fmt → clippy → test and stops at the first
+failure, so until fmt was clean, nothing behind it could be seen. Four rounds were needed; the
+allowance was two. The report reads as "dev could not fix it"; what happened is that dev was never
+shown it.
+
+dev itself said so, in round 1's own output: *"CI가 첫 실패 지점에서 멈추는 방식이므로, fmt 뒤에
+clippy/test 등 다른 게이트가 대기하고 있을 수 있다"* — which is `build_ci_fix_prompt()`'s
+`_FAIL_FAST_NOTE` being read back. The informational half of this was already in place (§3.65's own
+measurement, issue #36). The mechanical half was not.
+
+**Two independent things were wrong, and both already had their fix written.**
+
+### The formatter was switched off at two of three call sites
+
+`ci_gate._apply_formatter()` exists for exactly this failure (plan 55: `fmt-check` caused 6 of 17
+reverts, the single largest cause of discarded work and the only one a COMMAND rather than judgment
+can clear). It runs only `if format_command and pre_fix_head` — and `pre_fix_head` answers two
+questions at once: what a failure reverts to, and whether this dispatch committed something of its
+own to amend. Two of the three `run_fast()` call sites have nothing they could revert to (cycle-0 IS
+a unit's first commit; a sync's only earlier state is the unresolved conflict itself), so both passed
+`None` — and silently lost the formatter with it.
+
+`ci_gate.Revert` separates them. `pre_fix_head` stays the sha the dispatch started from, and
+`revert=Revert.NEVER` says only that a failure keeps the work. Cycle-0 and the sync gate now pass a
+real baseline plus the configured `ci: format:` command, so a formatting break is absorbed before
+the gate ever reports it, rather than costing a round and hiding the layer behind it.
+
+### The cap counted rounds, when the cost is layers
+
+`cycle0_cycles: 2` was inherited from a module constant, with the reasoning that a skeleton which
+cannot be brought green in a couple of rounds is an environment or plan problem. Its own comment
+already recorded the doubt: *"on a workspace where one compile error hides the next, two is
+measurably short."* Raised to 6 — the deepest chain measured in that repository (fmt → clippy →
+check-test-groups → test), with the formatter now absorbing the first and the remainder leaving
+headroom for a fix that reveals a second problem inside one layer.
+
+Deliberately NOT raised to `total_fix_cycles`, which is how `final_phase_rounds` was handled (§3.14.8's
+neighbour). That cap runs when the shared pool is nearly spent, so it can never bind first. Cycle-0
+runs when the pool is untouched, and a cap equal to it would let one unbuildable skeleton consume
+every fix round review and scan were going to need. `ci_gate.is_repeat_failure()` is what ends an
+unproductive loop here; this number is the backstop for the case it cannot see — a failure whose
+output changes every round.
+
+### What was declined
+
+Running the gates separately and collecting every failure into one round (the reporting session's own
+first proposal) would need reasona to know the target repository's gate decomposition — a new config
+surface, and a guess about a project's build graph. The two fixes above cover the measured case: the
+formatter removes the layer that accounted for both wasted rounds, and the cap covers the rest.
+Worth revisiting only if a run is measured hitting 6.

@@ -2392,8 +2392,11 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
     work = _repo_with_conflicting_origin(tmp_path)
     calls = {"n": 0}
 
-    def _fake_run_fast(workdir, command, *, pre_fix_head, timeout=600):
+    def _fake_run_fast(workdir, command, *, pre_fix_head, revert, **kw):
         calls["n"] += 1
+        assert revert is ci_gate.Revert.NEVER, (
+            "reverting here destroys the merge resolution itself"
+        )
         if calls["n"] == 1:
             return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom")
         return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
@@ -3159,3 +3162,69 @@ def test_a_final_audit_fix_left_uncommitted_gets_one_named_retry_then_blocks(
     assert "still in the worktree" in reason
     assert len(addenda) == 2
     assert "docs/deployment.md" in addenda[1]
+
+
+def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypatch):
+    """The sync gate passed no baseline for one reason -- reverting here
+    would destroy the very resolution just committed, since the only
+    earlier state is the unresolved conflict. That also switched off the
+    formatter, for no reason of its own: the two are now separate
+    (`ci_gate.Revert`)."""
+    work = _repo_with_conflicting_origin(tmp_path)
+    (work / ".reasona").mkdir(exist_ok=True)
+    (work / ".reasona" / "reasona.yaml").write_text('ci:\n  fast: "true"\n  format: "make fmt"\n')
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    calls = []
+
+    def _fake_run_fast(workdir_arg, command, **kw):
+        calls.append(kw)
+        return final_phase.ci_gate.CiRun(final_phase.ci_gate.CiOutcome.PASS, "")
+
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
+
+    status, _reason, _dispatches, _changed, _substantive = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+
+    assert status == "ok"
+    assert calls, "the sync gate never ran"
+    assert calls[0]["format_command"] == "make fmt"
+    assert calls[0]["pre_fix_head"] is not None, "the resolution commit is what gets formatted"
+    assert calls[0]["revert"] is final_phase.ci_gate.Revert.NEVER
+
+
+def test_sync_ci_passes_no_formatter_when_none_is_configured(tmp_path, monkeypatch):
+    """The negative case -- no `ci: format:` key, no formatter command."""
+    work = _repo_with_conflicting_origin(tmp_path)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    calls = []
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda workdir_arg, command, **kw: calls.append(kw) or final_phase.ci_gate.CiRun(
+            final_phase.ci_gate.CiOutcome.PASS, "",
+        ),
+    )
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+
+    assert calls and calls[0]["format_command"] is None

@@ -180,7 +180,7 @@ def model_specs_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> 
     )
 
 
-#: The three `ci:` entries, in the order they run.
+#: Every `ci:` entry.
 CI_KINDS = ("fast", "full", "doc", "format")
 
 
@@ -198,7 +198,10 @@ def ci_command(kind: str, cfg: dict) -> str | None:
     `format` is not a gate -- it is the one class of failure a command
     rather than judgment can clear, run before `fast` so it never costs a
     fix round. Measured: `fmt-check` caused 6 of 17 reverts across one
-    plan, the largest single cause of discarded work (issue #36).
+    plan, the largest single cause of discarded work (issue #36), and two
+    of two cycle-0 fix rounds on another (ARCHITECTURE §3.92). It runs at
+    every gate that follows a dev dispatch -- a review/scan fix, cycle-0's
+    own skeleton, and a sync's conflict resolution.
 
     Unconfigured (the default, no `ci:` key at all) means the gate this
     key feeds is simply not run -- the pre-existing behavior, unaffected
@@ -336,14 +339,30 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # `reasona.yaml` could reach and no `FixBudget` counted -- so a unit
     # blocked here left every other cap on this list at 0% used, and an
     # operator who had deliberately widened all of them could not widen the
-    # one that actually bound (project-e plan 55 §PR 7, issue #21). The default
-    # keeps that constant's value and its reasoning: a skeleton that cannot
-    # be brought green in a couple of rounds is usually an environment or
-    # plan problem, and the ordinary review loop reads that better than a
-    # third identical retry. What changed is only that the number is now
-    # the operator's -- and, on a workspace where one compile error hides
-    # the next, two is measurably short.
-    "cycle0_cycles": 2,
+    # one that actually bound (project-e plan 55 §PR 7, issue #21).
+    #
+    # Was 2, that constant's own value, on the reasoning that a skeleton
+    # which cannot be brought green in a couple of rounds is an environment
+    # or plan problem. Measurably short, and its own comment already said
+    # so: a fail-fast CI chain reveals ONE failing layer per round, so the
+    # rounds a unit needs is the number of LAYERS, which no allowance can
+    # know in advance. project-e plan 56 PR-10 spent both rounds on rustfmt and
+    # was blocked holding a clippy failure and a test fixture error dev had
+    # never been shown -- each a one-line fix. Raised to the deepest chain
+    # measured there (fmt -> clippy -> check-test-groups -> test), with the
+    # formatter now absorbing the first (`ci_gate.Revert`) and the
+    # remainder leaving headroom for a fix that reveals a second problem
+    # inside one layer.
+    #
+    # NOT raised to `total_fix_cycles` the way `final_phase_rounds` was.
+    # That one runs when the shared pool is nearly spent, so it can never
+    # bind first; cycle-0 runs when the pool is untouched, and a cap equal
+    # to it would let one unbuildable skeleton consume every fix round
+    # review and scan were going to need. `ci_gate.is_repeat_failure()` is
+    # what actually ends an unproductive loop here -- this is the backstop
+    # for the case it cannot see (a failure whose output changes every
+    # round).
+    "cycle0_cycles": 6,
     "total_fix_cycles": 16,
     "escalations": 3,
     "convergence_window": 5,

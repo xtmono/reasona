@@ -3265,3 +3265,30 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
 
     assert passed
     assert seen and seen[0]["format_command"] == "make fmt"
+
+
+def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
+    """`sync_cycles` was raised 3 -> 6 on the mechanism alone, with no
+    measured case (ARCHITECTURE §3.102), and the operator chose to run it
+    and watch. That observation was blind: of the stages that spend a fix
+    allowance, cycle-0's loop and the pre-PR gate's both print `(<stage>
+    n/cap, total n/cap)` at every dispatch, and this one printed only a
+    cycle number. A cap nobody can see reached is a cap nobody can judge."""
+    work = _repo_with_conflicting_origin(tmp_path)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    status, _reason, _d, _c, _s = final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+
+    assert status == "ok"
+    err = capsys.readouterr().err
+    assert "(sync 1/6, total 1/16)" in err, err

@@ -476,7 +476,9 @@ def run_sync_cycle(
         budget.spend("sync")
         cycle += 1
         console.report(
-            pr_title, f"sync: conflict in {len(conflicted)} file(s), dispatching fix cycle {cycle}",
+            pr_title,
+            f"sync: conflict in {len(conflicted)} file(s), dispatching fix cycle {cycle} "
+            + budget.position("sync", dev_limits),
         )
         pre_conflict_head = _head_sha(workdir)
         fix_result = _run_conflict_fix(
@@ -566,7 +568,11 @@ def run_sync_cycle(
                     returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
                     timed_out=ci_fix_result.timed_out,
                 )
-            console.report(pr_title, f"{label}: re-running CI check after fix cycle {cycle}")
+            console.report(
+                pr_title,
+                f"{label}: re-running CI check after fix cycle {cycle} "
+                + budget.position("sync", dev_limits),
+            )
             previous_ci_tail = ci_run.tail
             ci_run = ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=pre_ci_fix_head,
@@ -1788,7 +1794,8 @@ def run_ship_cycle(
         cycle += 1
         console.report(
             stage_name,
-            f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle}",
+            f"ship gate: {len(decision.failures)} criteria failing, dispatching fix cycle {cycle} "
+            + budget.position("ship", dev_limits),
         )
         pre_fix_head = _head_sha(workdir)
         ship_fix_result = _run_ship_fix(

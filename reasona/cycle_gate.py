@@ -125,6 +125,17 @@ FINAL_CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["final_convergence_window"]
 # investigate, not an ordinary review-found defect.
 MAX_SHIP_CYCLES = RUN_PLAN_DEFAULTS["ship_cycles"]
 
+#: Each stage's own hardcoded cap, by the `spend()`/`can_spend()` stage
+#: name -- the fallback when a `limits` dict carries no key for it.
+_STAGE_DEFAULTS = {
+    "review": MAX_REVIEW_CYCLES,
+    "scan": MAX_SCAN_CYCLES,
+    "final": MAX_FINAL_CYCLES,
+    "sync": MAX_SYNC_CYCLES,
+    "ship": MAX_SHIP_CYCLES,
+    "cycle0": MAX_CYCLE0_CYCLES,
+}
+
 # How many times the sync -> final_audit -> ship_gate tail re-verifies
 # itself. A conflict resolved by `sync_cycle` or a fix made by
 # `final_audit` both change the code AFTER the step before it already
@@ -223,14 +234,7 @@ class FixBudget:
         yaml` edit to change the very next decision. `None` (every existing
         caller) keeps today's behavior exactly."""
         limits = limits or {}
-        cap = {
-            "review": limits.get("review_cycles", MAX_REVIEW_CYCLES),
-            "scan": limits.get("scan_cycles", MAX_SCAN_CYCLES),
-            "final": limits.get("final_cycles", MAX_FINAL_CYCLES),
-            "sync": limits.get("sync_cycles", MAX_SYNC_CYCLES),
-            "ship": limits.get("ship_cycles", MAX_SHIP_CYCLES),
-            "cycle0": limits.get("cycle0_cycles", MAX_CYCLE0_CYCLES),
-        }[stage]
+        cap = limits.get(f"{stage}_cycles", _STAGE_DEFAULTS[stage])
         used = {
             "review": self.review_cycles, "scan": self.scan_cycles,
             "final": self.final_cycles, "sync": self.sync_cycles,
@@ -255,6 +259,32 @@ class FixBudget:
         else:
             raise KeyError(f"unknown fix-budget stage {stage!r}")
         self.total_used += 1
+
+    def position(self, stage: str, limits: dict | None = None) -> str:
+        """`(sync 1/6, total 1/16)` -- where one stage's spend stands, in
+        the one spelling every budgeted fix loop reports it in.
+
+        Every loop that spends a stage allowance prints this at each
+        dispatch, so an operator reading a run can see a cap being
+        approached before it binds. Two loops built the string inline and
+        three printed a bare cycle number instead, which left three of the
+        five caps invisible -- and `sync_cycles`/`ship_cycles` were widened
+        on the mechanism alone, with the measurement deferred to exactly
+        this output (docs/ARCHITECTURE.md 3.102). A cap nobody can see
+        reached is a cap nobody can judge.
+
+        `limits` resolves the same way `can_spend()`'s does, so the number
+        shown is the one the next decision will actually use.
+        """
+        limits = limits or {}
+        used = {
+            "review": self.review_cycles, "scan": self.scan_cycles,
+            "final": self.final_cycles, "sync": self.sync_cycles,
+            "ship": self.ship_cycles, "cycle0": self.cycle0_cycles,
+        }[stage]
+        cap = limits.get(f"{stage}_cycles", _STAGE_DEFAULTS[stage])
+        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
+        return f"({stage} {used}/{cap}, total {self.total_used}/{total_cap})"
 
     def gh_review_cap(self, limits: dict | None = None) -> int:
         """How many fix cycles ONE `/gh-review` invocation may run --

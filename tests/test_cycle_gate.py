@@ -891,3 +891,22 @@ def test_a_discard_reason_does_not_claim_a_commit_that_may_not_exist():
     )
     assert "committed a fix" not in d.reason
     assert "discarded it" in d.reason
+
+
+def test_every_stage_reports_its_position_in_one_spelling():
+    """Five loops spend a stage allowance and every one of them prints this
+    at each dispatch, so an operator can see a cap being approached before
+    it binds. Two built the string inline and three printed a bare cycle
+    number; `sync_cycles`/`ship_cycles` were then widened on the mechanism
+    alone with the measurement deferred to exactly this output
+    (docs/ARCHITECTURE.md 3.102), which nothing was printing."""
+    from reasona.cycle_gate import FixBudget
+
+    budget = FixBudget(sync_cycles=1, total_used=1)
+    assert budget.position("sync") == "(sync 1/6, total 1/16)"
+    # `limits` wins, so the number shown is the one the next decision uses.
+    assert budget.position("sync", {"sync_cycles": 3, "total_fix_cycles": 9}) == "(sync 1/3, total 1/9)"
+    # Every stage `spend()` accepts can be reported -- a stage this cannot
+    # name is a loop that cannot print where it stands.
+    for stage in ("review", "scan", "final", "sync", "ship", "cycle0"):
+        assert budget.position(stage).startswith(f"({stage} ")

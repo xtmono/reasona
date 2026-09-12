@@ -1596,8 +1596,7 @@ def run_gh_pr(
         console.report(
             stage_name,
             f"gh-pr: full CI {full_ci.summary()} -- dispatching fix "
-            f"{ci_fix_cycle} (ship {budget.ship_cycles}/{ship_limits['ship_cycles']}, "
-            f"total {budget.total_used}/{ship_limits['total_fix_cycles']})",
+            f"{ci_fix_cycle} " + budget.position("ship", ship_limits),
         )
         run_role_fn(
             workdir=workdir, role="backend", label="backend",

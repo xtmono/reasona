@@ -1185,9 +1185,7 @@ def _process_unit(
             console.report(
                 up.stage_name,
                 f"cycle-0 CI {cycle0_ci.summary()} -- dispatching fix "
-                f"{cycle0_fix_round} (cycle0 {unit_budget.cycle0_cycles}/"
-                f"{cycle0_limits['cycle0_cycles']}, total {unit_budget.total_used}/"
-                f"{cycle0_limits['total_fix_cycles']})",
+                f"{cycle0_fix_round} " + unit_budget.position("cycle0", cycle0_limits),
             )
             cycle0_pre_fix = _head_sha(unit_workdir)
             run_role_fn(

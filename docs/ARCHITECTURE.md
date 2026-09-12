@@ -8583,6 +8583,15 @@ binding, that observation is what should set its number.
 spend; it changes which stage is allowed to spend the shared pool. Every stage cap is a shape hint,
 and that one is the ceiling.
 
+**The measurement deferred to the run log, which was not printing it.** Asked whether to revert the
+`sync`/`ship` widening or run it and watch, the operator chose to watch — and that observation was
+blind for exactly those two stages. Of the five loops that spend a stage allowance, cycle-0's and the
+pre-PR gate's each built `(<stage> n/cap, total n/cap)` inline; the sync conflict loop, the sync CI
+loop and the ship-gate acceptance loop printed a bare cycle number. `FixBudget.position()` is now the
+one spelling, on the type that holds the counters, and all five print it. A cap nobody can see reached
+is a cap nobody can judge. (`can_spend()`'s own six-pair cap map collapsed onto the same
+`_STAGE_DEFAULTS` table in the process, rather than `position()` becoming a seventh copy of it.)
+
 **This diverges `sync`/`ship` from dev-ralf's `budget.py`**, which `tests/test_cycle_gate.py` pins
 precisely so a drift cannot happen quietly (§3.14.6 records the one that did). The divergence is on
 the merits: the caps no longer mean the same thing in the two projects. Read from that project's own

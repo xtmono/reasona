@@ -8561,10 +8561,44 @@ every fix round review and scan were going to need. `ci_gate.is_repeat_failure()
 unproductive loop here; this number is the backstop for the case it cannot see — a failure whose
 output changes every round.
 
+### The other two budgeted CI loops had it too
+
+Raised in the same session, once the shape was named: cycle-0 is not the only stage that pays for a
+CI-fix loop out of a stage allowance. §3.71's own summary already groups them — *"all three budgeted
+CI loops — cycle-0's, sync's, and the pre-PR gate's"*. `sync_cycles` and `ship_cycles` were both 3,
+and both pay for TWO things out of that one number:
+
+| stage | the other consumer | the CI loop | chain |
+|---|---|---|---|
+| `sync` | a merge-conflict resolution | the gate over that resolution | `ci: fast:` |
+| `ship` | a ship-gate acceptance fix | the pre-PR full gate | `ci: full:` — the deepest of the three |
+
+So one conflict resolution left two rounds for a four-layer chain, which is the measured cycle-0
+arithmetic exactly. Both raised to 6 alongside it, so the widening leaves room for the CI half rather
+than making the two consumers compete for it. Neither was raised on a measurement of its own — the
+mechanism is identical and the arithmetic is not a matter of opinion, but if one of them is ever seen
+binding, that observation is what should set its number.
+
+`total_fix_cycles` (16) is what keeps this safe. Raising a stage cap does not raise what a unit can
+spend; it changes which stage is allowed to spend the shared pool. Every stage cap is a shape hint,
+and that one is the ceiling.
+
+**This diverges `sync`/`ship` from dev-ralf's `budget.py`**, which `tests/test_cycle_gate.py` pins
+precisely so a drift cannot happen quietly (§3.14.6 records the one that did). The divergence is on
+the merits: the caps no longer mean the same thing in the two projects. Read from that project's own
+source, `worker.md` spends `sync` once per conflict dispatch and `ship` once per failing acceptance
+criterion — neither of reasona's two budgeted CI-fix loops exists there, and `gh_pr.run_gh_pr()`'s own
+`budget=None` default IS dev-ralf's behaviour (block on the first pre-PR CI failure). The test now
+pins 6 with that reasoning written beside it rather than exempting the two keys, so if dev-ralf adds
+either loop, this is where the conversation starts.
+
+`run_full()` is the one gate with no formatter, deliberately: by the time it runs, every fix that
+reached the tree came through a gate that had one.
+
 ### What was declined
 
 Running the gates separately and collecting every failure into one round (the reporting session's own
 first proposal) would need reasona to know the target repository's gate decomposition — a new config
-surface, and a guess about a project's build graph. The two fixes above cover the measured case: the
-formatter removes the layer that accounted for both wasted rounds, and the cap covers the rest.
+surface, and a guess about a project's build graph. The fixes above cover the measured case: the
+formatter removes the layer that accounted for both wasted rounds, and the caps cover the rest.
 Worth revisiting only if a run is measured hitting 6.

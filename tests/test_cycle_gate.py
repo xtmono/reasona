@@ -77,8 +77,22 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     assert MAX_REVIEW_CYCLES == 8       # budget.py STAGE_CAPS["review"]
     assert MAX_SCAN_CYCLES == 8         # budget.py STAGE_CAPS["scan"]
     assert MAX_FINAL_CYCLES == 6        # budget.py STAGE_CAPS["final"]  (3 -> 2 -> 3 -> 5 -> 6, both projects together)
-    assert MAX_SYNC_CYCLES == 3         # budget.py STAGE_CAPS["sync"]
-    assert MAX_SHIP_CYCLES == 3         # budget.py STAGE_CAPS["ship"]
+    # `sync`/`ship` deliberately DIVERGE from `budget.py`'s 3 (docs/
+    # ARCHITECTURE.md §3.92). Each of reasona's own stages pays for a
+    # consumer dev-ralf's does not: a budgeted CI-fix loop over the sync
+    # resolution (`final_phase._run_sync_ci_fix()`) and over the pre-PR full
+    # gate (`gh_pr.run_gh_pr(budget=...)`, whose `budget=None` default is the
+    # block-on-first-failure behaviour dev-ralf still has). Confirmed by
+    # reading that project's own source: `worker.md` -> *Sync* spends `sync`
+    # per conflict dispatch only, and *ship* per failing acceptance
+    # criterion only. A fail-fast CI chain costs one round per LAYER, so 3
+    # shared with the other consumer left two for a chain measured at four.
+    #
+    # Recorded here rather than exempted, the same discipline this test
+    # exists for: if dev-ralf ever adds either loop, its caps need the same
+    # widening, and this is where that conversation starts.
+    assert MAX_SYNC_CYCLES == 6
+    assert MAX_SHIP_CYCLES == 6
     assert MAX_TOTAL_FIX_CYCLES == 16   # cycle_gate.py TOTAL_FIX_BUDGET, imported by budget.py
     # MAX_FINAL_PHASE_ROUNDS is pinned to the INVARIANT that actually
     # matters, not a literal cross-project value, as of target-repo

@@ -705,24 +705,34 @@ def test_a_cap_under_the_wrong_section_does_not_satisfy_the_example():
     ]
 
 
-def test_cycle0_gets_a_round_per_gate_layer_but_never_the_whole_pool():
-    """Two was short by measurement, not by judgment. A fail-fast CI chain
-    reveals one failing layer per round, so a unit needs a round per LAYER,
-    and cycle-0 had the tightest allowance in the pipeline: target-
-    repo plan 56 PR-10 spent both of its rounds on rustfmt and was
-    blocked holding a clippy failure and a fixture error dev had never been
-    shown. The deepest chain measured there is four layers (fmt, clippy,
-    check-test-groups, test); the formatter now absorbs the first
-    (`ci_gate.Revert`), leaving three plus headroom for a fix that reveals
-    a second problem inside one layer.
+def test_every_budgeted_ci_loop_gets_a_round_per_gate_layer():
+    """Three stages pay for a CI-fix loop out of their own allowance --
+    cycle-0's (`cycle0`), the sync gate's (`sync`) and the pre-PR full
+    gate's (`ship`). All three face the same arithmetic: a fail-fast CI
+    chain reveals ONE failing layer per round, so the rounds a unit needs
+    is the number of LAYERS, which no allowance can know in advance.
 
-    The ceiling is the other half. `cycle0_cycles` must stay well below
-    `total_fix_cycles`, the pool it draws from: cycle-0 runs when that pool
-    is untouched, so a cap equal to it would let a skeleton that cannot be
-    brought green consume every fix round review and scan were going to
-    need. That is the difference from `final_phase_rounds`, which was
-    raised all the way to `total_fix_cycles` -- by the time it runs, the
-    pool is nearly spent, so it can never bind first."""
-    cycle0 = config_file.RUN_PLAN_DEFAULTS["cycle0_cycles"]
-    assert cycle0 == 6
-    assert cycle0 < config_file.RUN_PLAN_DEFAULTS["total_fix_cycles"] / 2
+    Measured on target-repo plan 56 PR-10: cycle-0 spent both of
+    its two rounds on rustfmt and was blocked holding a clippy failure and
+    a test fixture error dev had never been shown -- each a one-line fix.
+    3 (sync, ship) had the same exposure, and the pre-PR gate's is the
+    deepest chain of all, `ci: full:`. All three are the measured chain
+    (fmt, clippy, check-test-groups, test) with the formatter absorbing
+    the first (`ci_gate.Revert`), plus headroom for a fix that reveals a
+    second problem inside one layer.
+
+    `sync` and `ship` each pay for something else out of the same number
+    -- conflict resolutions, and ship-gate acceptance fixes -- so the
+    widening is what leaves room for the CI half rather than making the
+    two compete.
+
+    The ceiling is the other half. Each must stay well below
+    `total_fix_cycles`, the pool they all draw from, so no single stage can
+    consume every round the others were going to need. That is the
+    difference from `final_phase_rounds`, raised all the way to it: by the
+    time that one runs the pool is nearly spent, so it can never bind
+    first."""
+    total = config_file.RUN_PLAN_DEFAULTS["total_fix_cycles"]
+    for key in ("cycle0_cycles", "sync_cycles", "ship_cycles"):
+        assert config_file.RUN_PLAN_DEFAULTS[key] == 6, key
+        assert config_file.RUN_PLAN_DEFAULTS[key] < total / 2, key

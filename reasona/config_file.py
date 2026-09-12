@@ -332,8 +332,18 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # than silently swallowing the escalation this stage's own §3.53
     # design promises with the stage's own budget cap.
     "final_cycles": 6,
-    "sync_cycles": 3,
-    "ship_cycles": 3,
+    # Both were 3, and both pay for TWO things out of one number: a
+    # conflict resolution and the CI-fix loop over it (`sync`), a ship-gate
+    # acceptance fix and the pre-PR full-CI fix loop (`ship`). The CI half
+    # is where 3 was short, for the same reason `cycle0_cycles` was (see
+    # below): a fail-fast chain reveals one failing layer per round, so one
+    # conflict resolution left two rounds for a chain measured at four
+    # layers. The pre-PR gate's chain is the deepest of the three -- it
+    # runs `ci: full:`, the whole suite. Raised together with `cycle0_
+    # cycles` so the widening leaves room for the CI half rather than
+    # making the two consumers compete for it.
+    "sync_cycles": 6,
+    "ship_cycles": 6,
     # cycle-0's own CI gate, which runs before review exists to catch
     # anything. Was `orchestrate.CYCLE0_CI_FIX_ROUNDS`, a module constant no
     # `reasona.yaml` could reach and no `FixBudget` counted -- so a unit

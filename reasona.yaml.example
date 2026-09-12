@@ -59,8 +59,8 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   review_cycles: 8               # dev <-> review rounds per unit
   scan_cycles: 8                 # bugbot/compliance rounds after review passes
   final_cycles: 6                # audit <-> fix rounds inside one final round
-  sync_cycles: 3                 # merge-conflict resolutions against base
-  ship_cycles: 3                 # ship-gate failures a unit may fix
+  sync_cycles: 6                 # merge-conflict resolutions, and CI fixes over them
+  ship_cycles: 6                 # ship-gate failures, and pre-PR full-CI fixes
   cycle0_cycles: 6               # cycle-0 CI failures a skeleton may fix before review
   total_fix_cycles: 16           # shared ceiling over all of the above
   final_phase_rounds: 16         # backstop against a non-terminating final loop

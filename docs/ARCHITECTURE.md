@@ -8592,8 +8592,23 @@ criterion — neither of reasona's two budgeted CI-fix loops exists there, and `
 pins 6 with that reasoning written beside it rather than exempting the two keys, so if dev-ralf adds
 either loop, this is where the conversation starts.
 
-`run_full()` is the one gate with no formatter, deliberately: by the time it runs, every fix that
-reached the tree came through a gate that had one.
+### The fourth dispatch point
+
+Asked immediately afterwards, by the operator: does this mean the failure cannot recur? Auditing every
+gate that follows a dev fix found one more site, missed by the sweep above the same way §3.40's own
+`ci.doc` sweep missed this exact stage — `run_final_audit()`'s fix gate passed no `format_command`.
+Its allowance (`final_cycles`) is shared with the audit rounds themselves, so a formatting break there
+cost a round twice over. Fixed with the rest.
+
+The five gates that follow a dev fix now all format first: review, scan, cycle-0, sync, and the final
+audit. Two paths deliberately do not, and neither can hide a layer:
+
+- `run_full()`, the pre-PR gate. Every fix that reached the tree by then came through one of the five.
+- `run_ship_cycle()`'s acceptance fix, which runs no CI gate at all — it re-evaluates the acceptance
+  criteria. A formatting break it introduces surfaces at `run_full()` immediately after.
+
+And `/gh-review`'s own fix commits are verified by GitHub's CI, not a local gate, so nothing here
+applies to them.
 
 ### What was declined
 

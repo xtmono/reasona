@@ -1572,6 +1572,15 @@ def run_final_audit(
         ci_doc_command = config_file.resolve_ci_command(
             "doc", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        # The fourth CI-gate dispatch point, missed by §3.92's own sweep the
+        # same way §3.40 missed this stage's `ci.doc`: every other gate that
+        # follows a dev fix folds the formatter in first, so a formatting
+        # break costs no round and hides no layer behind it in a fail-fast
+        # chain. Without it, this stage paid a `final` round -- shared with
+        # the audit rounds themselves -- for something `make fmt` clears.
+        ci_format_command = config_file.resolve_ci_command(
+            "format", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         pre_fix_head = _head_sha(workdir)
         # Both surfaces this audit re-reads, captured together: a finding
         # can be about the diff OR about the PR's own description, and a
@@ -1604,7 +1613,8 @@ def run_final_audit(
             findings=result.review_result.must_fix, dev_model=models["dev"],
             escalated_model=decision.escalated_model, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
-            ci_doc_command=ci_doc_command, ci_timeout=dev_limits["ci_fast_timeout_s"],
+            ci_doc_command=ci_doc_command, ci_format_command=ci_format_command,
+            ci_timeout=dev_limits["ci_fast_timeout_s"],
             timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base,
             recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
             advisory=result.review_result.advisory,

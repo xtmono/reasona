@@ -3228,3 +3228,40 @@ def test_sync_ci_passes_no_formatter_when_none_is_configured(tmp_path, monkeypat
     )
 
     assert calls and calls[0]["format_command"] is None
+
+
+def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, rust_dev_prompts):
+    """The fourth CI-gate dispatch point, and the one §3.92's own sweep
+    missed: every other gate that follows a dev fix folds the formatter in
+    first, so a formatting break costs no round and hides no layer behind
+    it. This one did not, which is the same defect in the stage whose cap
+    is shared with the audit rounds themselves."""
+    (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        'ci:\n  fast: "true"\n  format: "make fmt"\n'
+    )
+    seen = []
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda workdir, command, **kw: (seen.append(kw), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
+        _fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    _fn.calls = 0
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed
+    assert seen and seen[0]["format_command"] == "make fmt"

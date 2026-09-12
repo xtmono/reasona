@@ -270,7 +270,7 @@ class FixBudget:
         three printed a bare cycle number instead, which left three of the
         five caps invisible -- and `sync_cycles`/`ship_cycles` were widened
         on the mechanism alone, with the measurement deferred to exactly
-        this output (docs/ARCHITECTURE.md 3.102). A cap nobody can see
+        this output (docs/ARCHITECTURE.md 3.112). A cap nobody can see
         reached is a cap nobody can judge.
 
         `limits` resolves the same way `can_spend()`'s does, so the number

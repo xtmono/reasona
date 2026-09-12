@@ -1578,7 +1578,7 @@ def run_final_audit(
         ci_doc_command = config_file.resolve_ci_command(
             "doc", config_file.load_project(log_workdir), config_file.load_global(),
         )
-        # The fourth CI-gate dispatch point, missed by §3.102's own sweep the
+        # The fourth CI-gate dispatch point, missed by §3.112's own sweep the
         # same way §3.40 missed this stage's `ci.doc`: every other gate that
         # follows a dev fix folds the formatter in first, so a formatting
         # break costs no round and hides no layer behind it in a fail-fast

@@ -541,7 +541,7 @@ def body_has_any_reference(body: str) -> bool:
     `## Plan reference` when `plan_name` is falsy -- so that case still
     carries a per-unit reference and this function still returns `True` for
     it. No driver in this project reaches it any more (`--restart` used to,
-    through a `resume=False` mode that no longer exists, ARCHITECTURE §3.101),
+    through a `resume=False` mode that no longer exists, ARCHITECTURE §3.111),
     but PRs written while it did are on GitHub and still get read. A body with
     NO reference line at all only remains possible for PRs written before
     that fallback was per-unit (a bare `none`); it is NOT evidence the PR
@@ -629,7 +629,7 @@ def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     to a caller that knows `unit_index` but not `plan_name` -- a standalone
     `find_duplicate_pr()` call, and the PRs already on GitHub whose bodies a
     since-removed `--restart` mode wrote with no plan name
-    (ARCHITECTURE §3.101).
+    (ARCHITECTURE §3.111).
 
     Narrower than `body_has_any_reference()` (any unit, any plan) and looser
     than `body_has_reference()` (this exact plan and unit): it rules out a
@@ -979,7 +979,7 @@ def find_duplicate_pr(
 
     A caller can give `unit_index` without `plan_name` -- a standalone
     invocation, or one reading a PR body written by the since-removed
-    `--restart` mode that shipped with no plan name (ARCHITECTURE §3.101).
+    `--restart` mode that shipped with no plan name (ARCHITECTURE §3.111).
     Dropping identity checking entirely in that case would over-trust the
     title match exactly where a truncated title makes it unsafe. When
     `plan_name` is absent but `unit_index` is known, this

@@ -3231,7 +3231,7 @@ def test_sync_ci_passes_no_formatter_when_none_is_configured(tmp_path, monkeypat
 
 
 def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, rust_dev_prompts):
-    """The fourth CI-gate dispatch point, and the one §3.102's own sweep
+    """The fourth CI-gate dispatch point, and the one §3.112's own sweep
     missed: every other gate that follows a dev fix folds the formatter in
     first, so a formatting break costs no round and hides no layer behind
     it. This one did not, which is the same defect in the stage whose cap
@@ -3269,7 +3269,7 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
 
 def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
     """`sync_cycles` was raised 3 -> 6 on the mechanism alone, with no
-    measured case (ARCHITECTURE §3.102), and the operator chose to run it
+    measured case (ARCHITECTURE §3.112), and the operator chose to run it
     and watch. That observation was blind: of the stages that spend a fix
     allowance, cycle-0's loop and the pre-PR gate's both print `(<stage>
     n/cap, total n/cap)` at every dispatch, and this one printed only a

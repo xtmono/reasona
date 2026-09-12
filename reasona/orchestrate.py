@@ -519,7 +519,7 @@ def restart_units(
     what already merged" work at all: the `shipped` ledger record and the
     `gh pr list --state merged` sweep are both read on every run. This flag
     used to suppress both (an "ignore the ledger" mode that no longer
-    exists, §3.101) and so re-developed units GitHub already showed as
+    exists, §3.111) and so re-developed units GitHub already showed as
     merged -- days of dispatches spent reopening finished work.
 
     **A shipped unit is not touched at all** -- not its ledger, not its
@@ -1864,7 +1864,7 @@ def run_plan(
     (`restart_units()`, `--restart` at the CLI) -- this function has no
     "ignore the ledger" mode, because the two facts that make resume work
     are the same two that make a restart skip what already merged
-    (§3.101).
+    (§3.111).
 
     Resuming a run that started with no ledger at all (or one `--restart`
     cleared, or a run this machine never saw -- another tool did the
@@ -1969,7 +1969,7 @@ def run_plan(
     # B-4: ONE `gh pr list --state merged` fetch for the whole run, never
     # per unit -- see `gh_pr.list_merged_pr_titles()`. Every run pays it,
     # including a `--restart`: that flag's whole point is to redo what has
-    # NOT merged, which it can only know by asking (§3.101).
+    # NOT merged, which it can only know by asking (§3.111).
     merged_pr_titles = gh_pr.list_merged_pr_titles(workdir)
     # Same discipline, same one-fetch-per-run cost, for `_open_pr_blocker()`
     # below -- a SECOND `gh pr list` call rather than folding into the one

@@ -1789,7 +1789,7 @@ one branch's endpoint while leaving a unit that shares a `depends_on` path with 
 rejected (`orchestrate._weakly_connected_components()`/`_descendants_of()`), not silently guessed at;
 see `run_plan()`'s own docstring for the exact rule (touched-but-not-fully-accounted component -> error). `--skip-dev` force-skips cycle-0 dispatch for every unit regardless
 of the ledger (the worktree is still created either way -- `--skip-dev` exists for "cycle-0 already
-ran/was set up by hand," not "skip the worktree too"). `--restart` (`orchestrate.restart_units()`, §3.101) discards
+ran/was set up by hand," not "skip the worktree too"). `--restart` (`orchestrate.restart_units()`, §3.111) discards
 every not-yet-shipped unit -- its open PR, its worktree, its ledger, its sessions -- and develops it
 again from scratch, leaving shipped units whole; the right tool when the plan document itself changed
 since the last run, not for a plain retry.
@@ -7876,7 +7876,7 @@ two rounds spent, each closing a REAL defect and surfacing the next, cut off one
 last one — a converging loop stopped by a number nobody could raise. Two dependent units were skipped
 for want of it, and a plain re-run closed it with a fresh pair of rounds.
 
-The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 6 since §3.102 — 2, the
+The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 6 since §3.112 — 2, the
 constant's own value, was measurably short), and the spend counts toward `total_fix_cycles` like
 every other stage's. The
 budget is loaded from the ledger the way `run_pr_cycle()` loads it, so cycle-0's spend joins
@@ -8413,7 +8413,7 @@ on its `main` branch, the repository §Measured inputs in the plan was measured 
    (`gh issue comment <N> --repo <reasona-owner>/reasona --body-file -`); a contradicted observation opens
    a new plan against the same cause rather than reverting a green tree.
 
-## 3.100 A resumed unit now meets the current base before review, not at ship
+## 3.110 A resumed unit now meets the current base before review, not at ship
 
 **Raised by the operator**, from a scenario the pipeline reproduces exactly: `run-plan` starts on
 main's plan, a PR unit fails, the operator revises the plan and pushes it, re-runs `run-plan` -- and
@@ -8454,7 +8454,7 @@ The dispatches name under `phase="main"` rather than `run_sync_cycle()`'s defaul
 the new `phase` parameter exists for exactly that, since naming a conflict fix `final-preship` would
 claim a stage the unit has not reached (docs/plans/03-run-log-naming.md's field table).
 
-## 3.101 --restart became a preparation step, not a run mode
+## 3.111 --restart became a preparation step, not a run mode
 
 **Raised by the operator**, from the shape of the flag rather than an incident: "restart 의 목적이
 이미 완료된 pr 은 건너뛰고 남은 pr 들을 처음부터 하는 건데, 그런 거면 그냥 모든 워크트리를 모두
@@ -8512,7 +8512,7 @@ readers of that last one stay (`body_has_reference_for_index()`, the `none` arm 
 `_match_unit_pr()`) -- PRs written while it was live are still on GitHub, and identity matching has
 to keep reading them.
 
-## 3.102 A fail-fast CI chain costs one fix round per layer, and cycle-0 had two
+## 3.112 A fail-fast CI chain costs one fix round per layer, and cycle-0 had two
 
 **Reported by the operator's `56-dev` session, with the dispatch prompts counted.** Plan 56 PR-10's
 cycle-0 spent both of its fix rounds and blocked. What was still failing at that point was a clippy
@@ -8627,7 +8627,7 @@ surface, and a guess about a project's build graph. The fixes above cover the me
 formatter removes the layer that accounted for both wasted rounds, and the caps cover the rest.
 Worth revisiting only if a run is measured hitting 6.
 
-## 3.103 Recurrence keys under-report in theory and not in practice (investigation closed, negative)
+## 3.113 Recurrence keys under-report in theory and not in practice (investigation closed, negative)
 
 **Opened on a counting mismatch, closed on the finding text.** The operator's `56-dev` session,
 watching plan 56 PR-10's review loop go 8 → 2 → 2 → 4 → 2 → clean, pulled the MUST_FIX headers out of

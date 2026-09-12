@@ -199,7 +199,7 @@ def ci_command(kind: str, cfg: dict) -> str | None:
     rather than judgment can clear, run before `fast` so it never costs a
     fix round. Measured: `fmt-check` caused 6 of 17 reverts across one
     plan, the largest single cause of discarded work (issue #36), and two
-    of two cycle-0 fix rounds on another (ARCHITECTURE §3.102). It runs at
+    of two cycle-0 fix rounds on another (ARCHITECTURE §3.112). It runs at
     every gate that follows a dev dispatch -- a review/scan fix, cycle-0's
     own skeleton, and a sync's conflict resolution.
 

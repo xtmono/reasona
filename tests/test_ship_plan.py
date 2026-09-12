@@ -3694,3 +3694,120 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
 
     assert result.passed is True
     assert bodies and "Revised:" not in bodies[0]
+
+
+# --- an edit made on a base origin has since moved past -----------------------
+
+def _plan_on_origin(repo: Path, body: str = "# Plan\n\noriginal\n") -> str:
+    """A plan file committed and pushed, as every ship starts from."""
+    path = repo / "docs" / "plans" / "56-sample.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    _git(repo, "add", str(path))
+    _git(repo, "commit", "-m", "docs: plan")
+    _git(repo, "push", "origin", "main")
+    return "docs/plans/56-sample.md"
+
+
+def _origin_revises_the_plan(repo: Path, body: str) -> None:
+    """origin/main gains a revision this checkout does not have -- what a
+    PR unit whose manifest carries the plan file does when it ships."""
+    (repo / "docs" / "plans" / "56-sample.md").write_text(body, encoding="utf-8")
+    _git(repo, "add", "docs/plans/56-sample.md")
+    _git(repo, "commit", "-m", "docs: revised by a unit")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "reset", "--hard", "HEAD~1")
+
+
+def test_a_plan_revised_on_origin_since_this_checkouts_base_is_refused(repo):
+    """Measured on target-repo plan 56. The operator edited the
+    plan without pulling; meanwhile PR-2, whose manifest carries the plan
+    file, shipped a revision of it. ship-plan copies the operator's
+    WORKING TREE file into a worktree cut from origin/main, so that edit
+    was shipped whole and reverted the revision -- 139 lines added by the
+    unit, 1 surviving. No warning, and the commit body read as an ordinary
+    revision. git log shows nothing either: the unit's commit is still an
+    ancestor, so the revert happened only in the file's content."""
+    path = _plan_on_origin(repo)
+    _origin_revises_the_plan(repo, "# Plan\n\noriginal\n\nrevised by the unit\n")
+    (repo / path).write_text("# Plan\n\noriginal\n\nmy edit\n", encoding="utf-8")
+
+    reason = ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD")
+
+    assert reason is not None
+    assert path in reason
+    assert "pull" in reason
+
+
+def test_an_edit_committed_on_top_of_a_current_base_is_not_refused(repo):
+    """The false positive this must not have. An operator who COMMITS the
+    plan edit locally has a HEAD whose blob differs from origin's by
+    definition -- comparing blobs alone would refuse every such ship. What
+    is asked is narrower: did origin change this file since the point the
+    two diverged."""
+    path = _plan_on_origin(repo)
+    (repo / path).write_text("# Plan\n\noriginal\n\nmy committed edit\n", encoding="utf-8")
+    _git(repo, "add", path)
+    _git(repo, "commit", "-m", "docs: my edit")
+
+    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
+
+
+def test_a_checkout_behind_on_other_files_is_not_refused(repo):
+    """Being behind is not the question -- being behind ON THIS PLAN is.
+    A checkout that has not pulled unrelated commits ships its plan
+    safely, and refusing it would make every ship wait on a pull it does
+    not need."""
+    path = _plan_on_origin(repo)
+    (repo / "other.txt").write_text("moved on\n", encoding="utf-8")
+    _git(repo, "add", "other.txt")
+    _git(repo, "commit", "-m", "chore: unrelated")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "reset", "--hard", "HEAD~1")
+
+    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
+
+
+def test_a_plan_not_yet_on_origin_is_not_refused(repo):
+    """A first ship: origin has no version of this file, so there is
+    nothing the operator's copy could revert."""
+    path = "docs/plans/56-sample.md"
+    (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("# Plan\n\nbrand new\n", encoding="utf-8")
+
+    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
+
+
+def test_a_plan_added_on_origin_since_this_base_is_refused(repo):
+    """The same collision from the other side: somebody else shipped this
+    plan while the operator was writing their own copy of it. Overwriting
+    it wholesale is the same loss, so it is refused the same way."""
+    path = "docs/plans/56-sample.md"
+    (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("# Plan\n\ntheirs\n", encoding="utf-8")
+    _git(repo, "add", path)
+    _git(repo, "commit", "-m", "docs: theirs")
+    _git(repo, "push", "origin", "main")
+    # Takes the file with it -- that commit is where it was added.
+    _git(repo, "reset", "--hard", "HEAD~1")
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("# Plan\n\nmine\n", encoding="utf-8")
+
+    reason = ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD")
+    assert reason is not None and path in reason
+
+
+def test_a_current_checkout_is_not_refused(repo):
+    path = _plan_on_origin(repo)
+    (repo / path).write_text("# Plan\n\noriginal\n\nmy edit\n", encoding="utf-8")
+
+    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
+
+
+def test_an_unreadable_base_is_not_read_as_a_conflict(repo):
+    """`origin/nope` resolves to nothing, so the question cannot be asked.
+    Silence, not a false alarm -- the same default `plan_upstream_warning()`
+    takes when its own check cannot be run."""
+    path = _plan_on_origin(repo)
+
+    assert ship_plan._stale_base_conflict(repo, base="origin/nope", ship_set_path=path, ref="HEAD") is None

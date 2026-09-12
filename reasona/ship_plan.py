@@ -32,6 +32,21 @@ before the worktree exists), right after the commit (the worktree, where the
 commit actually landed), and inside the fix-role adapter's own post-dispatch
 check (the worktree, where the dispatch actually edited).
 
+**The working-tree copy is shipped WHOLE, so its base has to be current.**
+That is what makes this driver simple -- no merge, no three-way anything,
+the operator's document is the document -- and it is also the one way it
+can destroy work. A PR unit whose manifest carries the plan file revises
+that file as it ships, so an operator who edits without pulling is holding
+a copy that predates the revision, and shipping it replaces the revision
+wholesale. `git log` cannot show that afterwards: the unit's commit is
+still an ancestor, and the revert lives only inside the file. Measured on
+target-repo plan `56` -- of 139 lines a unit had added, 1 survived,
+with no warning and a commit body that read as an ordinary revision.
+`_stale_base_conflict()` refuses that ship at preflight, asking the narrow
+question (did `base` change THIS file since the two diverged) rather than
+the broad one (is this checkout behind), so an edit already committed
+locally still ships and a checkout behind on unrelated commits still ships.
+
 **A failed `git status`/`git diff` is never read as "nothing changed".**
 `_status_porcelain()` and `_diff_against_base()` both raise `RuntimeError` on
 a nonzero exit instead of returning an empty list -- an empty list there
@@ -702,6 +717,65 @@ def _fetch_base(workdir: Path, base: str) -> tuple[bool, str]:
     if code != 0:
         return False, f"git fetch {remote} failed: {(err or out).strip()[:200]}"
     return True, "fetched"
+
+
+def _blob_at(repo_root: Path, ref: str, path: str) -> str | None:
+    """The object id of `path` as of `ref`, or `None` when `ref` has no such
+    path (or cannot be read). Absence is a real answer here -- a plan not on
+    the base yet is the ordinary first ship."""
+    code, out, _ = _shell.run(["git", "rev-parse", f"{ref}:{path}"], repo_root, timeout=30)
+    return out.strip() if code == 0 and out.strip() else None
+
+
+def _stale_base_conflict(
+    repo_root: Path, *, base: str, ship_set_path: str, ref: str,
+) -> str | None:
+    """Whether `base` has revised this plan since `ref` diverged from it --
+    the one state in which shipping is destructive rather than merely stale.
+
+    **The incident.** This driver copies the operator's own working-tree
+    copy of the document into a worktree cut from `base`, whole. That is
+    correct when the copy was written on top of what `base` holds and
+    catastrophic when it was not: a PR unit whose manifest carries the plan
+    file revises it as it ships, so an operator editing without pulling is
+    shipping a file that predates that revision. Measured on
+    target-repo plan `56`: of 139 lines a unit had added, 1
+    survived. Nothing reported it -- `git log` cannot, because the unit's
+    commit is still an ancestor and the revert happened only inside the
+    file -- and the commit body read as an ordinary revision.
+
+    **Why the merge base, not the blobs.** Comparing the operator's blob
+    against `base`'s refuses every ship where the edit is already committed
+    locally, which is a normal way to work. The question is narrower: did
+    `base` change THIS FILE since the two diverged. So the comparison is
+    `base`'s blob against the merge base's, and the operator's own copy --
+    committed, uncommitted, or both -- never enters it.
+
+    `None` whenever the question cannot be asked (no merge base, an
+    unresolvable `base`) -- silence rather than a false alarm, the same
+    default `orchestrate.plan_upstream_warning()` takes. The fetch that
+    makes `base` current first is best-effort for the same reason: an
+    operator offline still gets the check against the ref they have.
+    """
+    _fetch_base(repo_root, base)
+    code, merge_base, _ = _shell.run(["git", "merge-base", ref, base], repo_root, timeout=30)
+    if code != 0 or not merge_base.strip():
+        return None
+    merge_base = merge_base.strip()
+
+    on_base = _blob_at(repo_root, base, ship_set_path)
+    at_divergence = _blob_at(repo_root, merge_base, ship_set_path)
+    if on_base == at_divergence:
+        return None
+
+    moved = "revised" if at_divergence is not None else "added"
+    return (
+        f"{ship_set_path} was {moved} on {base} after this checkout's base commit "
+        f"({merge_base[:12]}), and this checkout does not have that version -- shipping "
+        "the working-tree copy would replace it wholesale, which git log cannot show "
+        "afterwards. Stash or commit the edit, `git pull --ff-only`, re-apply it on the "
+        "result, then ship."
+    )
 
 
 def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
@@ -1436,6 +1510,17 @@ def run_ship_plan(
     context = result.context
     unit_count, undecided_count = len(context.units), context.open_decision_undecided
     body = plan_doc_body.build(context, issue_num=0)  # issue number unknown yet; rebuilt once known below
+
+    # Checked once the document is known shippable, so a malformed plan is
+    # reported as that rather than as a base problem, and the fetch this
+    # makes is only paid for a plan that could actually ship. Refused, not
+    # warned: every other preflight rejection leaves the tree untouched, and
+    # so does this one -- whereas carrying on destroys work already merged.
+    stale = _stale_base_conflict(
+        repo_root, base=base, ship_set_path=ship_set_path, ref=ref,
+    )
+    if stale:
+        return _fail(stale, state=doc_state)
 
     # --- start-up scope check, against repo_root --------------------------------
     try:

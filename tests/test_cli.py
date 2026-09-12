@@ -482,11 +482,15 @@ def test_run_plan_passes_resume_true_by_default(tmp_path, monkeypatch):
     assert seen == {"resume": True}
 
 
-def test_run_plan_restart_clears_the_ledger_and_passes_resume_false(tmp_path, monkeypatch):
+def test_run_plan_restart_resets_the_unfinished_units_and_still_resumes(tmp_path, monkeypatch):
+    """`--restart` discards the unfinished work and then runs the ORDINARY
+    resume path. It used to pass `resume=False`, which switched off both
+    sources of "this unit already merged" -- the ledger record and the
+    `gh pr list --state merged` sweep -- so the flag re-developed units
+    GitHub already showed as done."""
     from reasona import ledger, orchestrate
 
     plan, workdir = _plan(tmp_path)
-    ledger.mark_dev_dispatched(workdir, "plan", "pr-1")
     ledger.mark_unit_terminal(workdir, "plan", "pr-1", status="shipped", reason="an earlier run")
     seen = {}
 
@@ -494,13 +498,49 @@ def test_run_plan_restart_clears_the_ledger_and_passes_resume_false(tmp_path, mo
         seen["resume"] = kw["resume"]
         return _shipped_result()
 
+    reset = {}
+
+    def _fake_restart_units(workdir, plan_name, units, **kw):
+        reset["stages"] = [u.stage_name for u in units]
+        return reset["stages"]
+
     monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    monkeypatch.setattr(orchestrate, "restart_units", _fake_restart_units)
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart"])
     assert rc == 0
-    assert seen == {"resume": False}
-    assert ledger.unit_status(workdir, "plan", "pr-1") is None
-    assert ledger.dev_already_dispatched(workdir, "plan", "pr-1") is False
+    assert seen == {"resume": True}
+    assert reset["stages"] == ["pr-1"]
+    assert ledger.unit_status(workdir, "plan", "pr-1") == "shipped", (
+        "the CLI itself must not clear anything -- restart_units() decides what survives"
+    )
+
+
+def test_run_plan_restart_is_scoped_by_until_pr(tmp_path, monkeypatch):
+    """`--until-pr` names the closure the run will execute. Discarding a
+    worktree, or closing a PR, for a unit outside it is destroying work the
+    operator did not ask about."""
+    from reasona import orchestrate
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        "## PR 1: bootstrap\ntype: feat\ndepends_on: none\n\n- [ ] x\n\n"
+        "## PR 2: consumer\ntype: feat\ndepends_on: 1\n\n- [ ] y\n\n"
+        "## PR 3: unrelated\ntype: feat\ndepends_on: none\n\n- [ ] z\n"
+    )
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+    reset = {}
+
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+    monkeypatch.setattr(
+        orchestrate, "restart_units",
+        lambda workdir, plan_name, units, **kw: reset.setdefault("stages", [u.stage_name for u in units]),
+    )
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart", "--until-pr", "2"])
+    assert rc == 0
+    assert reset["stages"] == ["pr-1", "pr-2"], "PR 3 is outside the closure and must be left alone"
 
 
 # --- workdir resolution ------------------------------------------------------

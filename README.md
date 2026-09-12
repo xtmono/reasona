@@ -78,8 +78,10 @@ bounding one invocation's blast radius -- a plan whose units fork into
 independent branches needs one index per branch, and naming only some of
 a touched branch is an error rather than a guess; `--skip-dev` is a manual
 override for the rare
-case cycle-0 ran by hand; `--restart` clears the ledger and reruns
-everything from scratch (use only when the plan itself changed).
+case cycle-0 ran by hand; `--restart` develops every not-yet-shipped unit
+again from scratch -- closing its open PR, removing its worktree, clearing
+its ledger and sessions -- while leaving shipped units whole (use only when
+the plan itself changed).
 
 To stop a running (or future) `run-plan` gracefully -- instead of watching
 its logs and killing the process, which can cut a dispatch off mid-turn --
@@ -524,7 +526,8 @@ ledger.py`) as each unit ships, so a re-run after an interruption resumes
 at the first not-yet-shipped unit automatically -- no flags needed for the
 common case. `--no-ship`/`--no-merge` opt OUT of PR creation and squash-merge
 (both on by default -- see the PR caveat above); `--until-pr`/`--skip-dev`
-manually override the ledger, and `--restart` clears it. Design rationale
+manually override the ledger, and `--restart` discards it for the units
+that have not shipped. Design rationale
 for each of these choices, plus how a role is dispatched
 (`reasona/agent/dispatch.py`, no batch engine or server), the
 quality-budget shape, and the generated-memory design: all in

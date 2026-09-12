@@ -2494,3 +2494,26 @@ def test_find_duplicate_issue_treats_a_failed_search_as_no_match(tmp_path, monke
     skipping issue creation because `gh` was unreachable is worse."""
     _issue_list_stub(monkeypatch, [], rc=1)
     assert gh_pr.find_duplicate_issue(tmp_path, title="docs: x") == (None, None)
+
+
+# --- close_pr ----------------------------------------------------------------
+
+def test_close_pr_closes_and_deletes_the_branch(tmp_path, monkeypatch):
+    seen = {}
+
+    def _fake_run(cmd, workdir, **kw):
+        seen["cmd"] = cmd
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, detail = gh_pr.close_pr(tmp_path, 42, comment="restarted")
+    assert ok
+    assert seen["cmd"][:4] == ["gh", "pr", "close", "42"]
+    assert "--delete-branch" in seen["cmd"]
+    assert seen["cmd"][seen["cmd"].index("--comment") + 1] == "restarted"
+
+
+def test_close_pr_reports_gh_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
+    ok, detail = gh_pr.close_pr(tmp_path, 42, comment="restarted")
+    assert not ok and "not authenticated" in detail

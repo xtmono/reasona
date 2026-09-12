@@ -490,6 +490,105 @@ def _open_pr_blocker(
     )
 
 
+#: Left on a PR `restart_units()` closes, so a person reading it later
+#: knows it was retired by an operator's own `--restart` rather than
+#: abandoned.
+_RESTART_PR_COMMENT = (
+    "Closed by `reasona run-plan --restart`: this plan unit is being developed again "
+    "from scratch, so this PR's branch no longer has anything downstream of it. A new "
+    "PR for the same unit opens when the re-run reaches its ship stage."
+)
+
+
+def restart_units(
+    workdir: str | Path,
+    plan_name: str,
+    units: list[UnitPlan],
+    *,
+    remove_worktree_fn=worktree.remove_unit_worktree,
+    open_pr_titles_fn=gh_pr.list_open_pr_titles,
+    close_pr_fn=gh_pr.close_pr,
+) -> list[str]:
+    """`--restart`: discard every unit of `units` that has not shipped, so
+    the run that follows develops it again from scratch. Returns the stage
+    names actually reset.
+
+    **This is a preparation step, not a mode.** The run itself then goes
+    through the ordinary RESUME path (`run_plan(resume=True)`), which is
+    what makes "skip what already merged" work at all: both of that
+    judgment's sources -- a `shipped` ledger record, and the
+    `gh pr list --state merged` sweep -- are read only when `resume` is on.
+    A `--restart` that ran with `resume=False` (this flag's shape until
+    this function existed) blinded itself to both and re-developed units
+    GitHub already showed as merged, days of dispatches spent to reopen
+    work that was done.
+
+    **A shipped unit is not touched at all** -- not its ledger, not its
+    worktree (already removed at merge), not its PR. The ledger's own
+    `shipped` record is the cheap half of that judgment and costs nothing
+    to keep; clearing it, as this flag used to, leaves an unreachable `gh`
+    as a single point of failure for "has this already merged".
+
+    **Everything else goes, in all three places it lives**: an open PR on
+    GitHub (closed, branch deleted -- see `gh_pr.close_pr()` on why the
+    branch goes with it), the local worktree and branch, and the unit's
+    `ledger.json`. Leaving any one behind is a different half-state: a PR
+    pointing at a branch the re-run no longer builds on, a worktree frozen
+    at the discarded run's base, or a checkpoint that resumes into work
+    that is gone.
+
+    **A unit whose PR cannot be closed is left entirely alone.** Wiping the
+    local half while the PR stays open produces exactly the state
+    `_open_pr_blocker()` refuses to guess about -- and takes away the
+    worktree that was the operator's way back. One unit failing that way
+    does not abandon the others.
+
+    A reset unit's warmed sessions go with its ledger -- a session is a
+    conversation about the plan revision just discarded, and resuming it
+    would have the re-run's first dispatch answer from the superseded
+    document (`session_store.clear()`: "meant to sit right next to"
+    `ledger.clear()`).
+
+    Raw per-role output under each unit's log directory is NOT cleared.
+    `run_artifacts.rotate()` moves each superseded file to `.prev<N>` as
+    the re-run reaches it, which is what that module exists for (its own
+    docstring names `--restart` as one of the two cases).
+    """
+    workdir = Path(workdir)
+    pending = [
+        up for up in units
+        if ledger.unit_status(workdir, plan_name, up.stage_name) != "shipped"
+    ]
+    if not pending:
+        return []
+
+    # ONE `gh pr list` for the whole restart, the same batch discipline
+    # `run_plan()` uses -- never one search per unit.
+    open_pr_titles = open_pr_titles_fn(workdir)
+    reset: list[str] = []
+    for up in pending:
+        pr_num, pr_url = _open_pr_for_unit(open_pr_titles, up.unit, plan_name)
+        if pr_num is not None:
+            closed, detail = close_pr_fn(workdir, pr_num, comment=_RESTART_PR_COMMENT)
+            console.report(up.stage_name, f"restart: PR #{pr_num} ({pr_url}) -- {detail}")
+            if not closed:
+                console.report(
+                    up.stage_name,
+                    "restart: leaving this unit as it is -- its open PR could not be "
+                    "closed, and discarding the local work would leave nothing to go "
+                    "back to. Close or merge the PR by hand, then re-run.",
+                )
+                continue
+        remove_worktree_fn(workdir, plan_name, up.stage_name)
+        reset.append(up.stage_name)
+
+    ledger.clear(workdir, plan_name, reset)
+    session_store.clear(workdir, plan_name, reset)
+    for stage_name in reset:
+        console.report(stage_name, "restart: reset -- will be developed from scratch")
+    return reset
+
+
 def _ancestor_closure(units: list[UnitPlan], targets: set[str]) -> set[str]:
     """Every unit in `targets`, plus every unit any of them (transitively)
     `depends_on` -- what `--until-pr` actually needs to run for its named
@@ -1845,22 +1944,7 @@ def run_plan(
     if not units:
         return result
 
-    if not resume:
-        # `--restart` (`cli.py`'s `resume=not args.restart`) already clears
-        # `ledger.json` for these units before calling `run_plan()` --
-        # `session_store` gets the same treatment right here, so a
-        # restarted run warms fresh sessions instead of resuming
-        # conversations about a superseded plan revision
-        # (`session_store.clear()`'s own module docstring: "meant to sit
-        # right next to" `ledger.clear()`). Scoped to every unit THIS plan
-        # resolves to, before any `until_pr` slicing narrows what actually
-        # runs this invocation -- the same full scope `ledger.clear()`
-        # already uses. A no-op for a unit never warmed yet (`clear()`
-        # tolerates a missing `sessions/` directory), so this is safe to run
-        # unconditionally on `resume=False` rather than only when `cli.py`'s
-        # own `--restart` flag was the actual cause.
-        session_store.clear(workdir, plan_name, [u.stage_name for u in units])
-    else:
+    if resume:
         # Every unit gets its allowances back, once, before any of them is
         # dispatched -- a budget bounds this INVOCATION, not the unit's whole
         # life. Within the run it still never refills (the resync retry
@@ -1872,8 +1956,10 @@ def run_plan(
         # invariant it looks like it contradicts.
         #
         # Scoped to every unit this plan resolves to, before `until_pr`
-        # narrows what actually runs -- the same full scope `ledger.clear()`
-        # uses on the `--restart` side.
+        # narrows what actually runs. An allowance is not state a unit can
+        # lose by being reset wider than it is run -- unlike `restart_units()`,
+        # which destroys work and is therefore scoped to exactly what the
+        # operator asked to redo.
         ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
 
     if until_pr:

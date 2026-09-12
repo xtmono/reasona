@@ -2113,24 +2113,10 @@ def test_a_warmup_failure_blocks_the_unit_and_dispatches_nothing_else(tmp_path):
     assert statuses["pr-3"] == "skipped"
 
 
-def test_restart_clears_a_units_stored_session_before_it_runs_again(tmp_path):
-    from reasona import session_store
-
-    repo = _repo(tmp_path)
-    session_store.save_session(
-        repo, "testplan", "pr-1", "main", "review", 1, "stale-session-id",
-        tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
-    )
-
-    cycle_fn, ship_fn = _recorder()
-    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=False)
-
-    assert session_store.load_session(repo, "testplan", "pr-1", "main", "review", 1) is None
-
-
-def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
-    """Only `resume=False` (`cli.py`'s `--restart`) clears session state --
-    an ordinary resumed run must keep resuming whatever it already warmed."""
+def test_a_run_never_clears_stored_sessions_itself(tmp_path):
+    """Discarding session state belongs to `restart_units()`, the one place
+    that discards a unit's other state too. A run -- any run -- keeps
+    resuming whatever it already warmed."""
     from reasona import session_store
 
     repo = _repo(tmp_path)
@@ -2140,7 +2126,7 @@ def test_a_resumed_run_does_not_clear_stored_sessions(tmp_path):
     )
 
     cycle_fn, ship_fn = _recorder()
-    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, resume=True)
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo)
 
     stored = session_store.load_session(repo, "testplan", "pr-1", "main", "review", 1)
     assert stored is not None
@@ -3222,3 +3208,134 @@ def test_the_resume_sync_spends_the_units_own_budget(tmp_path):
     # ... and it is checkpointed, so review -- which prefers the ledger's own
     # `progress` over the carried budget on a resumed unit -- sees it too.
     assert checkpointed[0]["budget"]["sync_cycles"] == 1
+
+
+# --- restart_units ----------------------------------------------------------
+#
+# `--restart` means "keep what shipped, redo the rest from scratch". What it
+# has to undo is spread across three places -- the ledger, the local
+# worktree, and an open PR on GitHub -- and leaving any one of them behind
+# is what made the flag re-develop merged units, or leave a PR pointing at a
+# branch the re-run no longer builds on.
+
+
+def _pr_listing(*entries):
+    """`gh_pr.list_open_pr_titles()`'s shape: title -> [(number, url, body)],
+    built the way `_match_unit_pr()` reads it -- title AND the body's own
+    `plan_unit_reference()` line, since a title alone is not identity."""
+    from reasona import gh_pr
+    titles = {}
+    for number, unit in entries:
+        title = gh_pr.build_pr_title(*gh_pr.resolve_type_subject(unit))
+        titles.setdefault(title, []).append(
+            (number, f"https://github.com/o/r/pull/{number}",
+             gh_pr.plan_unit_reference("testplan", unit.index)),
+        )
+    return titles
+
+
+def _restart(workdir, units, *, open_prs=None, close_result=(True, "closed, branch deleted")):
+    removed = []
+    closed = []
+
+    def close_fn(_workdir, pr_number, *, comment):
+        closed.append((pr_number, comment))
+        return close_result
+
+    reset = orchestrate.restart_units(
+        workdir, "testplan", units,
+        remove_worktree_fn=lambda w, p, s: removed.append(s),
+        open_pr_titles_fn=lambda _w: (open_prs or {}),
+        close_pr_fn=close_fn,
+    )
+    return reset, removed, closed
+
+
+def test_restart_keeps_a_shipped_unit_whole(tmp_path):
+    from reasona import ledger
+
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    ledger.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="earlier run")
+
+    reset, removed, closed = _restart(workdir, units)
+
+    assert "pr-1" not in reset and "pr-1" not in removed
+    assert ledger.unit_status(workdir, "testplan", "pr-1") == "shipped", (
+        "the shipped record is the cheap half of 'already merged' -- clearing it "
+        "leaves the GitHub listing as the only source, and an unreachable gh then "
+        "re-develops a merged unit"
+    )
+    assert closed == []
+
+
+def test_restart_wipes_an_unfinished_unit(tmp_path):
+    from reasona import ledger
+
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    ledger.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="earlier run")
+    ledger.mark_dev_dispatched(workdir, "testplan", "pr-2")
+
+    reset, removed, _ = _restart(workdir, units)
+
+    assert reset == ["pr-2", "pr-3"] and removed == ["pr-2", "pr-3"]
+    assert ledger.dev_already_dispatched(workdir, "testplan", "pr-2") is False
+
+
+def test_restart_closes_an_unfinished_units_open_pr(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    by_stage = {u.stage_name: u for u in units}
+
+    reset, removed, closed = _restart(
+        workdir, units, open_prs=_pr_listing((7, by_stage["pr-2"].unit)),
+    )
+
+    assert [n for n, _ in closed] == [7]
+    assert "restart" in closed[0][1].lower()
+    assert "pr-2" in reset and "pr-2" in removed
+
+
+def test_restart_leaves_a_unit_whose_pr_it_could_not_close(tmp_path):
+    """Wiping the local half while the PR stays open produces exactly the
+    state `_open_pr_blocker()` refuses to guess about -- and the operator
+    would have lost the worktree that was their way back."""
+    from reasona import ledger
+
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    by_stage = {u.stage_name: u for u in units}
+    ledger.mark_dev_dispatched(workdir, "testplan", "pr-2")
+
+    reset, removed, _ = _restart(
+        workdir, units,
+        open_prs=_pr_listing((7, by_stage["pr-2"].unit)),
+        close_result=(False, "gh pr close failed: not authenticated"),
+    )
+
+    assert "pr-2" not in reset and "pr-2" not in removed
+    assert ledger.dev_already_dispatched(workdir, "testplan", "pr-2") is True
+    assert "pr-3" in reset, "one unit's failure does not abandon the others"
+
+
+def test_restart_discards_a_reset_units_warmed_sessions(tmp_path):
+    """A session is a conversation about the plan revision that has just
+    been discarded. Resuming it would have the re-run's first dispatch
+    answer from the superseded document."""
+    from reasona import ledger, session_store
+
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    ledger.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="earlier run")
+    for stage in ("pr-1", "pr-2"):
+        session_store.save_session(
+            workdir, "testplan", stage, "main", "review", 1, f"{stage}-session",
+            tool="codex", model="codex:o1:high", warmed_at="2026-08-25T00:00:00Z",
+        )
+
+    _restart(workdir, units)
+
+    assert session_store.load_session(workdir, "testplan", "pr-2", "main", "review", 1) is None
+    kept = session_store.load_session(workdir, "testplan", "pr-1", "main", "review", 1)
+    assert kept is not None, "a shipped unit is not reset, so nothing of it is discarded"

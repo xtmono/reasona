@@ -1145,15 +1145,45 @@ def list_open_pr_titles(workdir: Path, *, limit: int = 200) -> dict[str, list[tu
     """Same shape and fetch discipline as `list_merged_pr_titles()`, for
     OPEN PRs instead -- `orchestrate._open_pr_for_unit()`'s own source.
 
-    Deliberately used only to WARN a caller that a unit's PR already
-    exists unmerged (`orchestrate.run_plan()`'s own docstring on why this
-    never triggers an automatic resume): unlike a merged PR, where the
-    only meaningful action is "skip, it's done", an open PR neither the
-    ledger nor a local worktree knows about could be stale, abandoned, or
-    a person's in-progress review -- there is no safe automatic action to
-    take on it, only a safe automatic action to STOP and report it.
+    A RUN never acts on what this returns beyond warning
+    (`orchestrate.run_plan()`'s own docstring on why this never triggers an
+    automatic resume): unlike a merged PR, where the only meaningful action
+    is "skip, it's done", an open PR neither the ledger nor a local worktree
+    knows about could be stale, abandoned, or a person's in-progress review
+    -- there is no safe automatic action to take on it, only a safe
+    automatic action to STOP and report it.
+
+    `orchestrate.restart_units()` is the one exception, and it is not a run:
+    `--restart` is the operator saying, explicitly, that this plan's
+    unfinished work is to be discarded and redone. The judgment this
+    function cannot make is then already made, so that path closes the PR
+    (`close_pr()`) instead of reporting it.
     """
     return _list_pr_titles_by_state(workdir, state="open", limit=limit)
+
+
+def close_pr(workdir: Path, pr_number: int, *, comment: str) -> tuple[bool, str]:
+    """Close an open PR and delete the branch behind it, leaving `comment`
+    on it to say why. Returns `(ok, detail)`.
+
+    The branch goes with the PR deliberately. What calls this
+    (`orchestrate.restart_units()`) then re-cuts the unit's worktree from
+    `base` and develops it again under the SAME branch name; a surviving
+    remote branch still carrying the discarded run's commits would make
+    that unit's first push a non-fast-forward, and this project never
+    force-pushes a unit branch (`final_phase.create_pr()` pushes with
+    `git push -u origin HEAD`).
+
+    The comment is what a person reading the closed PR later sees. Closing
+    without one leaves a PR that appears to have been abandoned silently.
+    """
+    code, _, err = _shell.run(
+        ["gh", "pr", "close", str(pr_number), "--delete-branch", "--comment", comment],
+        workdir, timeout=60, retries=2,
+    )
+    if code != 0:
+        return False, f"gh pr close failed: {err.strip()[:200]}"
+    return True, "closed, branch deleted"
 
 
 def find_duplicate_issue(

@@ -285,9 +285,9 @@ context. `compliance` names a scanner's own session (`compliance-compliance-1.js
 fix's: the scan stage files its merged bugbot+compliance fix under `bugbot`. That is one extra warmup
 dispatch per additional phase a unit's fixes touch, over what a single shared `dev` session used to
 cost -- accepted, not a bug (`docs/ARCHITECTURE.md` §3.96).
-`--restart` clears this directory (`session_store.clear()`) alongside the ledger, so a plain re-run
-WITHOUT `--restart` resumes conversations that still remember the OLD plan revision — restart when
-the plan document itself changed, not for an ordinary retry.
+`--restart` clears this directory (`session_store.clear()`) alongside the ledger, for every unit it
+resets — a plain re-run WITHOUT `--restart` resumes conversations that still remember the OLD plan
+revision, so restart when the plan document itself changed, not for an ordinary retry.
 
 ### 2.2 `prompts/<profile>/*.md` — role prompts
 
@@ -446,9 +446,12 @@ the run entirely. A plan whose units fork into independent branches needs
 one index per branch; naming only part of a branch that shares a
 `depends_on` path with a named unit is an error, not a guess.
 `--skip-dev` manually overrides the ledger when cycle-0 was run by hand
-(the worktree is still created either way). `--restart` clears every
-unit's ledger and reruns the whole plan from scratch; use it only when the
-plan document itself changed, not for a plain retry.
+(the worktree is still created either way). `--restart` develops every unit
+that has not already shipped again from scratch: for each of those it closes
+its open PR (deleting that branch), removes its worktree and local branch,
+and clears its ledger and warmed sessions. A shipped unit is left whole, and
+the run that follows still skips anything GitHub shows as merged. Use it
+only when the plan document itself changed, not for a plain retry.
 
 To parse and validate a plan without dispatching anything, `compile-plan`
 (§6) still works standalone.

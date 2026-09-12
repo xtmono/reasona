@@ -424,7 +424,7 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
-        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_report,
+        config_file, console, cycles_query, merge_ci, orchestrate, plan_report,
     )
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
@@ -482,15 +482,24 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     if upstream_warning:
         print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
 
+    until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+
+    # Restart is a PREPARATION step, not a run mode -- it discards the
+    # unfinished units and the run below then resumes normally, which is
+    # what lets it skip what already merged (`orchestrate.restart_units()`
+    # on why `resume` must stay on). Scoped to the units this run will
+    # actually execute: `--until-pr` names a closure, and discarding a
+    # worktree or closing a PR outside it is not what was asked for.
     if args.restart:
         try:
             units = orchestrate.resolve_plan_units(plan_text, workdir)
+            if until_pr:
+                included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
+                units = [u for u in units if u.index in included]
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
-        ledger.clear(workdir, plan_name, [u.stage_name for u in units])
-
-    until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+        orchestrate.restart_units(workdir, plan_name, units)
 
     try:
         result = orchestrate.run_plan(
@@ -512,7 +521,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
             until_pr=until_pr,
-            resume=not args.restart,
+            resume=True,
             skip_dev=args.skip_dev,
             dev_flag=flags.get("dev"),
             policy_flags=flags,
@@ -868,11 +877,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument(
         "--restart", action="store_true",
         help=(
-            "Ignore and clear this plan's ledger (.reasona/log/dev/<plan>/<stage>/ledger.json) "
-            "and run every unit fresh, including re-dispatching cycle-0 into a fresh "
-            "worktree. Use when the plan itself changed since the last run, not for a "
-            "plain retry after an interruption -- a plain re-run of the same command "
-            "already resumes automatically."
+            "Develop every unit that has NOT already shipped again from scratch. For each "
+            "of them this DISCARDS, irreversibly: its open PR on GitHub (closed, branch "
+            "deleted), its local worktree and branch, and its ledger "
+            "(.reasona/log/dev/<plan>/<stage>/ledger.json) -- including a worktree left "
+            "behind as the evidence of a failure. A unit whose PR cannot be closed is left "
+            "untouched instead. A shipped unit is not touched at all, and the run that "
+            "follows still skips anything GitHub shows as merged. Per-dispatch logs are "
+            "rotated to .prev<N>, never deleted. Scoped by --until-pr when given. Use when "
+            "the plan itself changed since the last run, not for a plain retry after an "
+            "interruption -- a plain re-run of the same command already resumes "
+            "automatically."
         ),
     )
     p_run.add_argument(

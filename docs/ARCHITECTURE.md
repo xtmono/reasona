@@ -1789,8 +1789,9 @@ one branch's endpoint while leaving a unit that shares a `depends_on` path with 
 rejected (`orchestrate._weakly_connected_components()`/`_descendants_of()`), not silently guessed at;
 see `run_plan()`'s own docstring for the exact rule (touched-but-not-fully-accounted component -> error). `--skip-dev` force-skips cycle-0 dispatch for every unit regardless
 of the ledger (the worktree is still created either way -- `--skip-dev` exists for "cycle-0 already
-ran/was set up by hand," not "skip the worktree too"). `--restart` (`ledger.clear()`) wipes every
-unit's ledger and reruns everything fresh -- the right tool when the plan document itself changed
+ran/was set up by hand," not "skip the worktree too"). `--restart` (`orchestrate.restart_units()`, §3.91) discards
+every not-yet-shipped unit -- its open PR, its worktree, its ledger, its sessions -- and develops it
+again from scratch, leaving shipped units whole; the right tool when the plan document itself changed
 since the last run, not for a plain retry.
 
 ## 3.12 Porting `/gh-pr` -- `reasona/gh_pr.py`
@@ -8452,3 +8453,54 @@ Three properties are load-bearing:
 The dispatches name under `phase="main"` rather than `run_sync_cycle()`'s default `final-preship` --
 the new `phase` parameter exists for exactly that, since naming a conflict fix `final-preship` would
 claim a stage the unit has not reached (docs/plans/03-run-log-naming.md's field table).
+
+## 3.91 --restart became a preparation step, not a run mode
+
+**Raised by the operator**, from the shape of the flag rather than an incident: "restart 의 목적이
+이미 완료된 pr 은 건너뛰고 남은 pr 들을 처음부터 하는 건데, 그런 거면 그냥 모든 워크트리를 모두
+삭제하고 처음부터 출발하면 origin 에 이미 병합된 pr 은 건너뛰고 그다음부터 자동으로 개발을
+시작하지 않나."
+
+That is exactly right, and exactly what the flag could not do. `--restart` cleared the ledger and
+then ran with `resume=False` — and BOTH sources of "this unit already merged" are read only when
+`resume` is on: the ledger's own `shipped` record (just cleared) and the one-per-run
+`gh pr list --state merged` sweep (`merged_pr_titles = ... if resume else {}`). So the flag blinded
+itself to the very fact it needed. Traced on a plan with PR 1–3 merged and PR 4 stopped, `--restart`
+would re-cut PR 1's worktree from a `main` that already contained PR 1, hand cycle-0 a tree where its
+own work was already done, and — since a merged PR is not an open one — miss it in
+`find_duplicate_pr()` and open a second PR for it. PR 4, the only unit the operator wanted, is reached
+only if all three of those re-runs happen to pass; `_blocking_dependency()` settles a dependent as
+`skipped` the moment one does not.
+
+**The fix is a change of category.** `--restart` is no longer a mode the run is in; it is a step that
+happens before the run, and the run itself then takes the ordinary resume path.
+
+`orchestrate.restart_units()` discards every unit of the plan that has not shipped, in all three
+places a unit's state lives — the open PR on GitHub (closed, its branch deleted), the local worktree
+and branch, and the ledger plus the warmed sessions beside it. `cli.py` then calls `run_plan(resume=
+True)` like any other invocation, and the merged-PR skip the operator was counting on simply works.
+
+Four properties are deliberate:
+
+- **A shipped unit is not touched at all.** Its ledger record is the cheap half of "already merged"
+  and costs nothing to keep; clearing it, as the flag used to, leaves an unreachable `gh` as a single
+  point of failure for that judgment.
+- **All three places, or none of them.** A unit whose PR cannot be closed is left entirely alone.
+  Wiping the local half while the PR stays open produces exactly the state `_open_pr_blocker()`
+  refuses to guess about, and takes away the worktree that was the operator's way back. One unit
+  failing that way does not abandon the others.
+- **The branch goes with the PR.** The re-run develops the same unit under the same branch name from
+  a fresh cut; a surviving remote branch still carrying the discarded commits would make that unit's
+  first push a non-fast-forward, and this project never force-pushes a unit branch.
+- **Scoped by `--until-pr`.** That flag names the closure the run will execute. Discarding a worktree
+  or closing a PR outside it is destroying work the operator did not ask about. (`ledger.
+  reset_allowances()` stays plan-wide: an allowance is not work a unit can lose.)
+
+Logs are not part of this. `run_artifacts.rotate()` already moves each superseded dispatch file to
+`.prev<N>` as the re-run reaches it — that module's own docstring names `--restart` as one of the two
+cases it exists for.
+
+**What `resume=False` is now.** Nothing reaches it from the CLI. The parameter and the branches it
+gates (ledger reads and writes, `mark_unit_terminal`, the final phase's `plan_name=None`, and with it
+every `reasona stop` seam below the scheduler) are a library-only mode with no production caller —
+worth removing on its own, separately from this behavior change.

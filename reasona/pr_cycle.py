@@ -2531,18 +2531,28 @@ def run_pr_cycle(
     # pool spent, up to 24 -- and `final_phase.should_run_final_audit()`
     # read `scan_budget` alone, so a PR with review-only fixes and a clean
     # scan looked exactly like a PR with zero fixes anywhere).
-    budget = FixBudget.from_dict(progress["budget"]) if progress else (carried_budget or FixBudget())
-    review_convergence = (
-        ConvergenceTracker.from_dict(progress["review_convergence"]) if progress else ConvergenceTracker()
+    # Every allowance below is read by KEY PRESENCE, never by `if progress`
+    # alone. A checkpoint can legitimately carry the position keys and none
+    # of these: `ledger.reset_allowances()` deletes exactly this set at the
+    # top of a re-run, and the dict it leaves is still truthy -- phase,
+    # cycle and route survive, which is the point of it. An `if progress`
+    # guard reads that as "a complete checkpoint" and subscripts a key that
+    # is not there, which crashed the first unit of every re-run with
+    # `KeyError: 'budget'` (target-repo plan 56 PR-5). Absent and
+    # zero mean the same thing here, so each falls to the SAME default its
+    # no-checkpoint branch already used.
+    resumed = progress or {}
+    budget = (
+        FixBudget.from_dict(resumed["budget"]) if "budget" in resumed
+        else (carried_budget or FixBudget())
     )
-    scan_convergence = (
-        ConvergenceTracker.from_dict(progress["scan_convergence"]) if progress else ConvergenceTracker()
-    )
+    review_convergence = ConvergenceTracker.from_dict(resumed.get("review_convergence") or {})
+    scan_convergence = ConvergenceTracker.from_dict(resumed.get("scan_convergence") or {})
     # Carried across cycles, reset the moment a stage produces a conclusive
     # result. Passing a literal 0 (as this did) makes `evaluate`'s
     # INCONCLUSIVE branch unable to ever reach its own cap.
-    review_inconclusive = progress["review_inconclusive"] if progress else 0
-    scan_inconclusive = progress["scan_inconclusive"] if progress else 0
+    review_inconclusive = resumed.get("review_inconclusive", 0)
+    scan_inconclusive = resumed.get("scan_inconclusive", 0)
     role_results: list[RoleRunResult] = []
 
     def _checkpoint(**kw) -> None:

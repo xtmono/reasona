@@ -2932,3 +2932,85 @@ def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_pr
     line = next(m for m in reports if "reverted" in m)
     assert "uncommitted" in line
     assert "5a5a5a5a" in line
+
+
+# --- a re-run's reset checkpoint must still be resumable ---------------------
+
+def test_run_pr_cycle_resumes_from_a_checkpoint_reset_allowances_left(tmp_path, rust_dev_prompts):
+    """`ledger.reset_allowances()` DELETES the allowance keys, and the dict
+    it leaves is still truthy -- phase, cycle and route survive, which is
+    the point. An `if progress` guard therefore reads a complete
+    checkpoint that is not there, and `progress["budget"]` raised
+    `KeyError` on the first unit of every re-run (measured on
+    target-repo plan 56 PR-5, which crashed on resume).
+
+    Built through the real `reset_allowances()` rather than a hand-written
+    dict, because the bug was in the seam between the two: a test that
+    writes its own "reset" progress agrees with whatever the reader
+    expects and proves nothing."""
+    from reasona import ledger
+
+    ledger.save_progress(
+        tmp_path, "plan", "pr-1",
+        {
+            "phase": "review", "review_cycle": 5, "route": "FULL",
+            "pending_confirm": [], "scan_cycle": 0, "scope_suffix": "",
+            "budget": {"review_cycles": 5, "total_used": 5},
+            "recurrence": {"escalated": 3},
+            "review_convergence": {"counts": [9, 7, 3, 3, 9]},
+            "scan_convergence": {"counts": []},
+            "review_inconclusive": 1, "scan_inconclusive": 0,
+        },
+    )
+    ledger.reset_allowances(tmp_path, "plan", ["pr-1"])
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 5", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1", resume=True,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    # The allowance really is back, not merely non-crashing: the checkpoint
+    # this run writes starts from zero rather than the 5 it resumed over.
+    saved = ledger.load_progress(tmp_path, "plan", "pr-1")
+    assert saved["budget"]["review_cycles"] == 0
+    # Empty, not merely short: this cycle PASSED, and `evaluate()` records a
+    # count only on the FIX_REQUIRED path -- so the window carries nothing
+    # from the five cycles this checkpoint resumed over.
+    assert saved["review_convergence"]["counts"] == []
+
+
+def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompts):
+    """The structural guard on the seam above. `_ALLOWANCE_KEYS` is a list
+    one edit away from growing, and a key added there whose reader still
+    subscripts `progress[...]` directly reproduces this crash. Driving the
+    tuple itself means that edit fails here rather than on someone's run."""
+    from reasona import ledger
+
+    complete = {
+        "phase": "review", "review_cycle": 2, "route": "FULL",
+        "pending_confirm": [], "scan_cycle": 0, "scope_suffix": "",
+        "budget": {"review_cycles": 2, "total_used": 2},
+        "recurrence": {"escalated": 1},
+        "review_convergence": {"counts": [4, 4]},
+        "scan_convergence": {"counts": []},
+        "review_inconclusive": 1, "scan_inconclusive": 1,
+    }
+    assert set(ledger._ALLOWANCE_KEYS) <= set(complete), "this fixture no longer covers every allowance key"
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    for dropped in ledger._ALLOWANCE_KEYS:
+        stage = f"pr-{dropped}"
+        ledger.save_progress(tmp_path, "plan", stage, {k: v for k, v in complete.items() if k != dropped})
+        result = run_pr_cycle(
+            workdir=tmp_path, pr_title="PR 5", resolved=_RESOLVED, rundir=tmp_path / "run",
+            profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name=stage, resume=True,
+        )
+        assert result.verdict in ("PASS", "PASS_WITH_NOTES"), f"{dropped}: {result.reason}"

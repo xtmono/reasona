@@ -294,6 +294,15 @@ def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]
     A unit with no `progress` (shipped, so it was cleared; or never run) is
     skipped, and the terminal `status`/`reason` are never touched -- they
     describe what the previous run did, not what this one may spend.
+
+    **The contract this puts on readers: absence is a valid state.** The
+    dict left behind is still truthy -- the position keys survive -- so
+    `if progress: progress["budget"]` reads it as a complete checkpoint and
+    raises. Every reader of a key in `_ALLOWANCE_KEYS` must test for the KEY,
+    and must fall to the same default it uses for no checkpoint at all.
+    `pr_cycle.run_pr_cycle()` is the one that resumes them, and
+    `tests/test_pr_cycle.py` drives this tuple itself so a key added here
+    with a subscripting reader fails there rather than on a run.
     """
     for name in stage_names:
         path = _unit_ledger_path(workdir, plan_name, name)

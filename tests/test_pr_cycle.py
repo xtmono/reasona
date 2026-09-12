@@ -2970,7 +2970,7 @@ def test_run_pr_cycle_resumes_from_a_checkpoint_reset_allowances_left(tmp_path, 
 
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 5", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1", resume=True,
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
     )
 
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
@@ -3011,6 +3011,6 @@ def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompt
         ledger.save_progress(tmp_path, "plan", stage, {k: v for k, v in complete.items() if k != dropped})
         result = run_pr_cycle(
             workdir=tmp_path, pr_title="PR 5", resolved=_RESOLVED, rundir=tmp_path / "run",
-            profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name=stage, resume=True,
+            profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name=stage,
         )
         assert result.verdict in ("PASS", "PASS_WITH_NOTES"), f"{dropped}: {result.reason}"

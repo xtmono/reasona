@@ -538,10 +538,11 @@ def body_has_any_reference(body: str) -> bool:
     unit, not necessarily the one being checked against.
 
     `build_pr_body()` writes `plan_unit_reference("none", unit.index)` under
-    `## Plan reference` when `plan_name` is falsy -- the case `orchestrate.py`
-    hits on a `--restart` run (`resume=False`), where the ship stage is
-    called with `plan_name=None` -- so that case now carries a per-unit
-    reference too and this function still returns `True` for it. A body with
+    `## Plan reference` when `plan_name` is falsy -- so that case still
+    carries a per-unit reference and this function still returns `True` for
+    it. No driver in this project reaches it any more (`--restart` used to,
+    through a `resume=False` mode that no longer exists, ARCHITECTURE §3.91),
+    but PRs written while it did are on GitHub and still get read. A body with
     NO reference line at all only remains possible for PRs written before
     that fallback was per-unit (a bare `none`); it is NOT evidence the PR
     belongs to a different unit, so the caller falls back to trusting the
@@ -625,9 +626,10 @@ def body_names_a_different_index(body: str, unit_index: str) -> bool:
 def body_has_reference_for_index(body: str, unit_index: str) -> bool:
     """Whether `body` carries a `plan_unit_reference()`-shaped line ending in
     `-- PR {unit_index}`, for ANY plan name -- the identity check available
-    to a caller that knows `unit_index` but not `plan_name` (`find_duplicate_pr()`
-    when `orchestrate._process_unit()` calls the ship stage with
-    `plan_name=None` while `unit.index` is still known, `resume=False`).
+    to a caller that knows `unit_index` but not `plan_name` -- a standalone
+    `find_duplicate_pr()` call, and the PRs already on GitHub whose bodies a
+    since-removed `--restart` mode wrote with no plan name
+    (ARCHITECTURE §3.91).
 
     Narrower than `body_has_any_reference()` (any unit, any plan) and looser
     than `body_has_reference()` (this exact plan and unit): it rules out a
@@ -975,11 +977,12 @@ def find_duplicate_pr(
     only those two references belong to this unit, not any ` -- PR
     <index>` suffix from another plan.
 
-    `orchestrate._process_unit()` can call the ship stage with `plan_name=None`
-    while `unit_index` is still known (`plan_name=plan_name if resume else
-    None`, `resume=False`): dropping identity checking entirely in that case
-    would over-trust the title match exactly where a truncated title makes
-    it unsafe. When `plan_name` is absent but `unit_index` is known, this
+    A caller can give `unit_index` without `plan_name` -- a standalone
+    invocation, or one reading a PR body written by the since-removed
+    `--restart` mode that shipped with no plan name (ARCHITECTURE §3.91).
+    Dropping identity checking entirely in that case would over-trust the
+    title match exactly where a truncated title makes it unsafe. When
+    `plan_name` is absent but `unit_index` is known, this
     matches on the unit-index suffix of the reference line instead
     (`body_has_reference_for_index()`), regardless of which plan it names --
     narrower than title-only, even though the plan name half of the identity

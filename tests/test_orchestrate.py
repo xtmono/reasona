@@ -479,28 +479,6 @@ def test_final_stage_spend_is_recorded_in_the_ledger(tmp_path):
     assert saved["total_used"] == 3
 
 
-def test_final_stage_spend_is_not_persisted_without_resume(tmp_path):
-    """`resume=False` writes no ledger state anywhere else in this module
-    either -- the final-stage budget persist must follow the same rule,
-    not silently write regardless."""
-    from reasona import ledger
-
-    workdir = _repo(tmp_path)
-
-    def cycle_fn(**kw):
-        return _pass_cycle()
-
-    def ship_fn(workdir, stage_name, **kw):
-        return _pass_ship()
-
-    def tail_fn(*, budget, **kw):
-        budget.spend("final")
-        return _tail_blocked(kw["stage_name"])
-
-    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, ship=True, final_stage_fn=tail_fn, resume=False)
-    assert ledger.load_progress(workdir, "testplan", "pr-1") is None
-
-
 def test_the_tail_is_not_run_unless_ship_is_requested(tmp_path):
     cycle_fn, ship_fn = _recorder()
     called = []
@@ -550,7 +528,7 @@ def test_resume_merge_mode_skips_review_scan_when_a_pr_already_exists(tmp_path):
         return _tail_ok(kw["stage_name"])
 
     result = _run(
-        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True, resume=True,
+        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True,
         final_stage_fn=tail_fn,
     )
     assert result.passed
@@ -578,7 +556,7 @@ def test_resume_merge_mode_skips_the_session_warmup_too(tmp_path):
 
     cycle_fn, ship_fn = _recorder()
     result = _run(
-        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True, resume=True,
+        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True,
         final_stage_fn=tail_fn, warm_sessions_fn=warm_fn,
     )
     assert result.passed
@@ -1399,17 +1377,6 @@ def test_a_failed_unit_is_not_marked_shipped_and_is_retried_on_the_next_run(tmp_
     assert [c["stage_name"] for c in cycle_fn2.calls] == ["pr-1", "pr-2", "pr-3"]
 
 
-def test_resume_false_ignores_the_ledger(tmp_path):
-    from reasona import ledger
-
-    workdir = _repo(tmp_path)
-    ledger.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="merged in an earlier run")
-    cycle_fn, ship_fn = _recorder()
-
-    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, resume=False)
-    assert [c["stage_name"] for c in cycle_fn.calls] == ["pr-1", "pr-2", "pr-3"]
-
-
 # --- per-unit cycle-0 dispatch ------------------------------------------------
 
 def test_each_unit_gets_its_own_worktree_before_cycle0(tmp_path):
@@ -1917,19 +1884,6 @@ def test_a_prefix_merged_pr_with_none_reference_does_not_mark_a_truncated_title_
     assert "GitHub already shows" not in reason
 
 
-def test_a_fresh_run_never_calls_the_github_merged_pr_sweep(tmp_path, monkeypatch):
-    """`resume=False` has nothing to recover -- the sweep must not even
-    fire, since it would just be a wasted network call."""
-    from reasona import gh_pr
-
-    fetch_calls = []
-    monkeypatch.setattr(gh_pr, "list_merged_pr_titles", lambda workdir, **kw: fetch_calls.append(1) or {})
-
-    cycle_fn, ship_fn = _recorder()
-    _run(tmp_path, cycle_fn, ship_fn, resume=False)
-    assert fetch_calls == []
-
-
 # --- an OPEN GitHub PR with no local trace: report, never resume ------------
 
 def test_an_untracked_open_pr_blocks_the_unit_without_dispatching(tmp_path, monkeypatch):
@@ -2033,17 +1987,6 @@ def test_a_merged_match_is_checked_before_the_open_pr_sweep(tmp_path, monkeypatc
     result = _run(tmp_path, cycle_fn, ship_fn)
 
     assert next(o.status for o in result.outcomes if o.stage_name == "pr-1") == "shipped"
-
-
-def test_a_fresh_run_never_calls_the_github_open_pr_sweep(tmp_path, monkeypatch):
-    from reasona import gh_pr
-
-    fetch_calls = []
-    monkeypatch.setattr(gh_pr, "list_open_pr_titles", lambda workdir, **kw: fetch_calls.append(1) or {})
-
-    cycle_fn, ship_fn = _recorder()
-    _run(tmp_path, cycle_fn, ship_fn, resume=False)
-    assert fetch_calls == []
 
 
 # --- session warmup wiring (docs/plans/01-2-session-reuse.md PR 5) ----------
@@ -3129,20 +3072,6 @@ def test_a_resumed_units_stale_worktree_is_synced_first(tmp_path):
         "only the unit whose worktree already existed is resynced"
     )
     assert sync_fn.calls[0]["base"] == "origin/main"
-
-
-def test_a_restart_never_resyncs(tmp_path):
-    """`--restart` cuts every worktree again, so there is nothing stale to
-    reconcile -- and a sync here would merge into a tree the run is about
-    to discard."""
-    workdir = _repo(tmp_path)
-    _stale_worktree(workdir, "pr-1")
-    cycle_fn, ship_fn = _recorder()
-    sync_fn = _sync_recorder()
-
-    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, resume=False, sync_cycle_fn=sync_fn)
-
-    assert sync_fn.calls == []
 
 
 def test_a_failed_resume_sync_warns_and_proceeds(tmp_path):

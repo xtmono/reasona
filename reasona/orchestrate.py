@@ -513,15 +513,13 @@ def restart_units(
     the run that follows develops it again from scratch. Returns the stage
     names actually reset.
 
-    **This is a preparation step, not a mode.** The run itself then goes
-    through the ordinary RESUME path (`run_plan(resume=True)`), which is
-    what makes "skip what already merged" work at all: both of that
-    judgment's sources -- a `shipped` ledger record, and the
-    `gh pr list --state merged` sweep -- are read only when `resume` is on.
-    A `--restart` that ran with `resume=False` (this flag's shape until
-    this function existed) blinded itself to both and re-developed units
-    GitHub already showed as merged, days of dispatches spent to reopen
-    work that was done.
+    **This is a preparation step, not a mode.** `run_plan()` then runs
+    exactly as it does for any other invocation, which is what makes "skip
+    what already merged" work at all: the `shipped` ledger record and the
+    `gh pr list --state merged` sweep are both read on every run. This flag
+    used to suppress both (an "ignore the ledger" mode that no longer
+    exists, §3.91) and so re-developed units GitHub already showed as
+    merged -- days of dispatches spent reopening finished work.
 
     **A shipped unit is not touched at all** -- not its ledger, not its
     worktree (already removed at merge), not its PR. The ledger's own
@@ -865,7 +863,7 @@ def dispatch_unit_cycle0(
 
 
 def _persist_budget(
-    workdir: Path, plan_name: str, stage_name: str, budget: FixBudget, *, resume: bool,
+    workdir: Path, plan_name: str, stage_name: str, budget: FixBudget,
 ) -> None:
     """Write a stage's spend back to the unit's ledger checkpoint.
 
@@ -894,13 +892,10 @@ def _persist_budget(
     review_cycle, recurrence, ...) and overwrites only its `budget` key,
     rather than reconstructing the whole dict -- `ledger.save_progress()`
     replaces `progress` wholesale, and this must not discard state the
-    review/scan loop still owns. A no-op when `resume` is false (no
-    ledger writes happen anywhere else in that mode either) or when
-    review/scan never checkpointed anything for this unit yet (`progress`
-    is `None` -- nothing here to merge into).
+    review/scan loop still owns. A no-op when review/scan never
+    checkpointed anything for this unit yet (`progress` is `None` --
+    nothing here to merge into).
     """
-    if not resume:
-        return
     progress = ledger.load_progress(workdir, plan_name, stage_name)
     if progress is None:
         return
@@ -919,7 +914,6 @@ def _process_unit(
     base: str,
     ship: bool,
     merge: bool,
-    resume: bool,
     skip_dev: bool,
     dev_flag: str | None,
     policy_flags: dict[str, str] | None,
@@ -950,8 +944,8 @@ def _process_unit(
     resolved the "skip: unresolved dependency" / "resumed: already shipped"
     cases -- those never reach here, see `run_plan()`'s two callers of this
     function). Always terminal: returns a `UnitOutcome`, records it to the
-    ledger itself (when `resume`), never raises for anything this project's
-    own gates would classify as `blocked`/`failed`.
+    ledger itself, never raises for anything this project's own gates would
+    classify as `blocked`/`failed`.
 
     Pulled out of `run_plan()`'s own loop body so `_run_units_concurrently()`
     -- the only scheduler, for every `job` value -- can dispatch it from a
@@ -975,10 +969,9 @@ def _process_unit(
             unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
             reason=f"worktree: {exc}",
         )
-        if resume:
-            ledger.mark_unit_terminal(
-                workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-            )
+        ledger.mark_unit_terminal(
+            workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+        )
         return outcome
 
     # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
@@ -990,7 +983,7 @@ def _process_unit(
     # BEFORE the session warmup below, so a resume-merge unit -- which never
     # dispatches dev/review/scan at all -- never pays for warming sessions
     # none of its (skipped) dispatches will ever use.
-    known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if (resume and ship) else None
+    known_pr_url = ledger.known_pr_url(workdir, plan_name, up.stage_name) if ship else None
 
     # ONE ceiling bounds this unit, whatever stage spends it -- the resume
     # sync below, cycle-0's CI fixes, then review/scan (which prefer the
@@ -998,7 +991,7 @@ def _process_unit(
     # back exactly what `_persist_budget()` wrote here). A re-run wipes the
     # record first (`ledger.reset_allowances()`), so this is 0 on the first
     # unit of every invocation.
-    unit_progress = ledger.load_progress(workdir, plan_name, up.stage_name) if (resume and plan_name) else None
+    unit_progress = ledger.load_progress(workdir, plan_name, up.stage_name) if plan_name else None
     unit_budget = (
         FixBudget.from_dict(unit_progress["budget"])
         if unit_progress and unit_progress.get("budget")
@@ -1018,10 +1011,11 @@ def _process_unit(
     # go; a sync that cannot be resolved is reported and the unit proceeds
     # exactly as it does today, with the ship stage's own sync as the
     # backstop. Skipped for a resume-merge unit -- its final stage syncs
-    # before shipping and it runs no review this could inform -- and for
-    # `--restart`, which starts every unit over from cycle-0 and has no
-    # interrupted state to reconcile.
-    if resume and stale_worktree and not known_pr_url:
+    # before shipping and it runs no review this could inform. A
+    # `--restart`ed unit never reaches here either: `restart_units()`
+    # removed its worktree, so the run cuts a fresh one from `base` and
+    # there is nothing stale to reconcile.
+    if stale_worktree and not known_pr_url:
         sync_status, sync_reason, _, _, _ = sync_cycle_fn(
             workdir=unit_workdir, repo_workdir=workdir,
             pr_title=f"PR {up.index}: {up.title}", resolved=resolved,
@@ -1033,17 +1027,16 @@ def _process_unit(
             # would claim a stage the unit has not reached.
             phase="main",
         )
-        _persist_budget(workdir, plan_name, up.stage_name, unit_budget, resume=resume)
+        _persist_budget(workdir, plan_name, up.stage_name, unit_budget)
         console.report(up.stage_name, f"resume sync: {sync_reason}")
         if sync_status == "stopped":
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
                 reason=f"resume sync: {sync_reason}",
             )
-            if resume:
-                ledger.mark_unit_terminal(
-                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-                )
+            ledger.mark_unit_terminal(
+                workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+            )
             return outcome
 
     if not known_pr_url:
@@ -1066,14 +1059,13 @@ def _process_unit(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=f"session warmup: {warm_reason}",
             )
-            if resume:
-                ledger.mark_unit_terminal(
-                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-                )
+            ledger.mark_unit_terminal(
+                workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+            )
             return outcome
 
-    dev_needed = not skip_dev and not (
-        resume and ledger.dev_already_dispatched(workdir, plan_name, up.stage_name)
+    dev_needed = not skip_dev and not ledger.dev_already_dispatched(
+        workdir, plan_name, up.stage_name,
     )
     if dev_needed:
         console.report(up.stage_name, "dispatching cycle-0 (dev)...")
@@ -1088,10 +1080,9 @@ def _process_unit(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=reason,
             )
-            if resume:
-                ledger.mark_unit_terminal(
-                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-                )
+            ledger.mark_unit_terminal(
+                workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+            )
             return outcome
         # N-A: worker.md -> *Develop & review*, Cycle 0: "① dispatch the
         # skeleton ② verify $CI_FAST is green -- else PR ABORT." This was
@@ -1216,14 +1207,12 @@ def _process_unit(
                     + ("unchanged by the last one" if cycle0_repeat else "budget exhausted")
                 ),
             )
-            if resume:
-                ledger.mark_unit_terminal(
-                    workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-                )
+            ledger.mark_unit_terminal(
+                workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+            )
             return outcome
 
-        if resume:
-            ledger.mark_dev_dispatched(workdir, plan_name, up.stage_name)
+        ledger.mark_dev_dispatched(workdir, plan_name, up.stage_name)
 
     def _dispatch_cycle(carried_budget: FixBudget | None = None) -> CycleResult:
         console.report(up.stage_name, "dispatching review/scan cycle...")
@@ -1236,7 +1225,6 @@ def _process_unit(
             profile=up.profile,
             stage_name=up.stage_name,
             plan_name=plan_name,
-            resume=resume,
             files=up.unit.files,
             pr_index=up.index,
             pr_section=up.unit.section,
@@ -1308,7 +1296,7 @@ def _process_unit(
             # this seam -- only `run_plan()`'s own unit-boundary check knows
             # whether THIS unit is inside that closure, so a scoped request
             # is left untouched here for that check to consume.
-            _stop = ledger.stop_requested(workdir, plan_name) if (resume and plan_name) else None
+            _stop = ledger.stop_requested(workdir, plan_name) if plan_name else None
             if _stop and not _stop.get("targets"):
                 console.report(up.stage_name, "stop honored -- stopping before the ship stage")
                 outcome = UnitOutcome(
@@ -1333,7 +1321,7 @@ def _process_unit(
                     budget=final_stage_budget,
                     recurrence=cycle.recurrence or RecurrenceTracker(),
                     base=base, merge=merge,
-                    plan_name=plan_name if resume else None,
+                    plan_name=plan_name,
                     gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                     resolve_models_fn=resolve_models_fn,
                 )
@@ -1352,17 +1340,13 @@ def _process_unit(
                 # judgment" outcome every other environment failure in this
                 # function already reports -- `ledger.mark_unit_terminal()`
                 # below still runs for it, same as any other blocked unit.
-                _persist_budget(
-                    workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
-                )
+                _persist_budget(workdir, plan_name, up.stage_name, final_stage_budget)
                 outcome = UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                     reason=f"final stage: {exc.reason}", cycle_result=cycle,
                 )
                 break
-            _persist_budget(
-                workdir, plan_name, up.stage_name, final_stage_budget, resume=resume,
-            )
+            _persist_budget(workdir, plan_name, up.stage_name, final_stage_budget)
             if tail.status == final_phase_mod.NEEDS_REVIEW:
                 # `run_sync_cycle()` resolved a SUBSTANTIVE conflict this
                 # unit's own review/scan never saw (worker.md's mechanical/
@@ -1392,8 +1376,7 @@ def _process_unit(
                 # returning `blocked` -- not `needs_review` -- which this
                 # loop's own `tail.blocked` branch below already handles;
                 # see `docs/ARCHITECTURE.md` §3.23 for the full incident).
-                if resume:
-                    ledger.clear_progress(workdir, plan_name, up.stage_name)
+                ledger.clear_progress(workdir, plan_name, up.stage_name)
                 cycle = _dispatch_cycle(carried_budget=cycle.budget)
                 continue
             decision = tail.ship_decision
@@ -1448,10 +1431,9 @@ def _process_unit(
             status=status, reason=reason,
             cycle_result=cycle, ship_decision=decision, tail=tail,
         )
-    if resume:
-        ledger.mark_unit_terminal(
-            workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
-        )
+    ledger.mark_unit_terminal(
+        workdir, plan_name, up.stage_name, status=outcome.status, reason=outcome.reason,
+    )
     return outcome
 
 
@@ -1509,7 +1491,6 @@ def _run_units_concurrently(
     base: str,
     ship: bool,
     merge: bool,
-    resume: bool,
     skip_dev: bool,
     dev_flag: str | None,
     policy_flags: dict[str, str] | None,
@@ -1674,24 +1655,23 @@ def _run_units_concurrently(
                 reason=f"dependency PR {blocked_by} did not ship",
             ))
             return True
-        if resume and ledger.unit_status(workdir, plan_name, up.stage_name) == "shipped":
+        if ledger.unit_status(workdir, plan_name, up.stage_name) == "shipped":
             _settle(up, UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
                 reason="resumed: already shipped in an earlier run of this plan",
             ))
             return True
-        if resume:
-            gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
-            if gh_pr_num is not None:
-                _settle(up, UnitOutcome(
-                    unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
-                    reason=f"GitHub already shows PR #{gh_pr_num} merged for this unit ({gh_pr_url}) -- the ledger did not know",
-                ))
-                return True
-            blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
-            if blocker is not None:
-                _settle(up, blocker)
-                return True
+        gh_pr_num, gh_pr_url = _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)
+        if gh_pr_num is not None:
+            _settle(up, UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="shipped",
+                reason=f"GitHub already shows PR #{gh_pr_num} merged for this unit ({gh_pr_url}) -- the ledger did not know",
+            ))
+            return True
+        blocker = _open_pr_blocker(open_pr_titles, workdir, plan_name, up)
+        if blocker is not None:
+            _settle(up, blocker)
+            return True
         return False
 
     # Sized to the plan, not to `job`: a pool's `max_workers` is fixed at
@@ -1744,7 +1724,7 @@ def _run_units_concurrently(
                     fut = executor.submit(
                         _process_unit, up=up, workdir=workdir, plan_name=plan_name,
                         plan_text=plan_text, resolved=resolved, log_base=log_base,
-                        base=base, ship=ship, merge=merge, resume=resume,
+                        base=base, ship=ship, merge=merge,
                         skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
                         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
@@ -1801,7 +1781,6 @@ def run_plan(
     ship: bool = False,
     merge: bool = False,
     until_pr: list[str] | None = None,
-    resume: bool = True,
     skip_dev: bool = False,
     dev_flag: str | None = None,
     policy_flags: dict[str, str] | None = None,
@@ -1857,19 +1836,22 @@ def run_plan(
     compatibility only -- it only ever fed the `legacy.yaml` sync PR 6
     removes.
 
-    **Automatic resume (`resume=True`, the default).** Before dispatching a
+    **Automatic resume -- every run, not a mode.** Before dispatching a
     unit, its ledger (`reasona.ledger`) is checked -- a unit already
     marked `shipped` from a prior run of this same plan is reused as-is
     (no re-dispatch), so re-running `run_plan` after an interruption picks
     up at the first unit that has not shipped yet, automatically. A unit
     that actually ships in THIS run is recorded the same way, for the next
-    resume. Pass `resume=False` to force every unit to run fresh regardless
-    of what an earlier run recorded (`--restart` at the CLI).
+    run. To redo a unit that has NOT shipped, discard its state first
+    (`restart_units()`, `--restart` at the CLI) -- this function has no
+    "ignore the ledger" mode, because the two facts that make resume work
+    are the same two that make a restart skip what already merged
+    (§3.91).
 
     Resuming a run that started with no ledger at all (or one `--restart`
     cleared, or a run this machine never saw -- another tool did the
-    earlier PR units) works the same way: `resume=True` also checks each
-    not-yet-known unit against `gh_pr.list_merged_pr_titles()` before
+    earlier PR units) works the same way: each not-yet-known unit is also
+    checked against `gh_pr.list_merged_pr_titles()` before
     dispatching it (`_shipped_on_github()` below), so a unit whose PR is
     already merged on GitHub is skipped even with an empty local ledger --
     verified against the PR's actual title/body identity, not merely
@@ -1880,8 +1862,8 @@ def run_plan(
     done, and `_shipped_on_github()` already covers the case that override
     existed for.
 
-    **A GitHub-only OPEN PR is reported, never resumed.** `resume=True`
-    also checks each not-yet-known unit whose local worktree does not
+    **A GitHub-only OPEN PR is reported, never resumed.** Each
+    not-yet-known unit whose local worktree does not
     exist (`worktree.unit_worktree_path()` -- a unit WITH a worktree
     already has whatever branch an earlier run of THIS machine left it
     on, which is trusted the same way the ledger's own `known_pr_url` is)
@@ -1944,45 +1926,44 @@ def run_plan(
     if not units:
         return result
 
-    if resume:
-        # Every unit gets its allowances back, once, before any of them is
-        # dispatched -- a budget bounds this INVOCATION, not the unit's whole
-        # life. Within the run it still never refills (the resync retry
-        # carries it, cycle-0 hands its spend on, the final stage drains the
-        # same object); across runs it resets, because re-running is a person
-        # deciding to try again and a unit that stopped with nothing left
-        # could not honour that. See `ledger.reset_allowances()` for the
-        # measured case and for why this is not the "never reset MID-PR"
-        # invariant it looks like it contradicts.
-        #
-        # Scoped to every unit this plan resolves to, before `until_pr`
-        # narrows what actually runs. An allowance is not state a unit can
-        # lose by being reset wider than it is run -- unlike `restart_units()`,
-        # which destroys work and is therefore scoped to exactly what the
-        # operator asked to redo.
-        ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
+    # Every unit gets its allowances back, once, before any of them is
+    # dispatched -- a budget bounds this INVOCATION, not the unit's whole
+    # life. Within the run it still never refills (the resync retry
+    # carries it, cycle-0 hands its spend on, the final stage drains the
+    # same object); across runs it resets, because re-running is a person
+    # deciding to try again and a unit that stopped with nothing left
+    # could not honour that. See `ledger.reset_allowances()` for the
+    # measured case and for why this is not the "never reset MID-PR"
+    # invariant it looks like it contradicts.
+    #
+    # Scoped to every unit this plan resolves to, before `until_pr`
+    # narrows what actually runs. An allowance is not state a unit can
+    # lose by being reset wider than it is run -- unlike `restart_units()`,
+    # which destroys work and is therefore scoped to exactly what the
+    # operator asked to redo.
+    ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
 
     if until_pr:
         included = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
         units = [u for u in units if u.index in included]
 
     known = {u.index for u in units}
-    # B-4: ONE `gh pr list --state merged` fetch for the whole run (never
-    # per unit -- see `gh_pr.list_merged_pr_titles()`), only when `resume`
-    # is even in play; a fresh (`resume=False`) run has nothing to recover
-    # and must not pay this network cost.
-    merged_pr_titles = gh_pr.list_merged_pr_titles(workdir) if resume else {}
+    # B-4: ONE `gh pr list --state merged` fetch for the whole run, never
+    # per unit -- see `gh_pr.list_merged_pr_titles()`. Every run pays it,
+    # including a `--restart`: that flag's whole point is to redo what has
+    # NOT merged, which it can only know by asking (§3.91).
+    merged_pr_titles = gh_pr.list_merged_pr_titles(workdir)
     # Same discipline, same one-fetch-per-run cost, for `_open_pr_blocker()`
     # below -- a SECOND `gh pr list` call rather than folding into the one
     # above because `--state merged`/`--state open` are two disjoint
     # queries `gh` has no single flag for; still O(1) per run, not O(N)
     # per unit.
-    open_pr_titles = gh_pr.list_open_pr_titles(workdir) if resume else {}
+    open_pr_titles = gh_pr.list_open_pr_titles(workdir)
 
     result.outcomes = _run_units_concurrently(
         units=units, job=job, workdir=workdir, plan_name=plan_name, plan_text=plan_text,
         resolved=resolved, log_base=log_base, base=base, ship=ship, merge=merge,
-        resume=resume, skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
+        skip_dev=skip_dev, dev_flag=dev_flag, policy_flags=policy_flags,
         gh_review_max_wait_seconds=gh_review_max_wait_seconds,
         ensure_worktree_fn=ensure_worktree_fn, remove_worktree_fn=remove_worktree_fn,
         dispatch_cycle0_fn=dispatch_cycle0_fn, run_pr_cycle_fn=run_pr_cycle_fn,

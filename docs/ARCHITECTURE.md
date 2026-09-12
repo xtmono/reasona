@@ -1755,7 +1755,7 @@ when cycle-0 was one batched dispatch); now that cycle-0 is dispatched per unit 
 -- there is no more plan-wide `ledger-plan.json`.
 
 **Per-unit progress is checkpointed inside the review/scan loop itself, not only at the unit's
-terminal outcome.** `pr_cycle.run_pr_cycle()` takes `plan_name` and `resume`, and after every cycle
+terminal outcome.** `pr_cycle.run_pr_cycle()` takes `plan_name`, and after every cycle
 (including an `inconclusive_retry`) it snapshots `FixBudget`, `RecurrenceTracker`,
 `ConvergenceTracker`, the pending `must_fix` findings, and the current phase/cycle/route via
 `ledger.save_progress()` -- all three trackers gained `to_dict()`/`from_dict()` for exactly this. A
@@ -2537,8 +2537,8 @@ uses for open PRs); every title candidate is still gated on body identity
 (`plan_unit_reference()` -- the exact `plan_name -- PR <index>` or the
 `none -- PR <index>` fallback, plus the referenceless-title-only fallback gated
 on `UNIQUE`), so widening the title key never widens what counts as shipped.
-Only runs when `resume=True`, and the fetch itself degrades to an empty map
-(proceed as if unknown) on any `gh` failure. Deliberately NOT ported:
+The fetch degrades to an empty map (proceed as if unknown) on any `gh`
+failure. Deliberately NOT ported:
 dev-ralf's own title-normalization + body-scoring fuzzy-match heuristic
 (execution-plan.md) -- an exact-title (and, when truncated, prefix) match plus
 body-identity checks are enough for the local-ledger-lost case this closes, and
@@ -8431,8 +8431,7 @@ the unit's life. A substantive resolution there costs `ledger.clear_progress()` 
 re-review (§3.14.4), because review never saw the code the resolution wrote.
 
 **The fix.** `_process_unit()` runs `final_phase.run_sync_cycle()` once, before cycle-0, for a unit
-that is resuming into a worktree it did not cut this run (`resume` and the directory already
-existed). Same function, same conflict-fix loop, same budget -- what changes is only when it runs.
+that is resuming into a worktree it did not cut this run (the directory already existed). Same function, same conflict-fix loop, same budget -- what changes is only when it runs.
 At this point a substantive resolution costs nothing: a review is about to run over the merged tree
 anyway, so there is no `clear_progress()` and no forced re-review.
 
@@ -8462,8 +8461,8 @@ claim a stage the unit has not reached (docs/plans/03-run-log-naming.md's field 
 시작하지 않나."
 
 That is exactly right, and exactly what the flag could not do. `--restart` cleared the ledger and
-then ran with `resume=False` — and BOTH sources of "this unit already merged" are read only when
-`resume` is on: the ledger's own `shipped` record (just cleared) and the one-per-run
+then ran with `resume=False` — and BOTH sources of "this unit already merged" were read only when
+that flag was on: the ledger's own `shipped` record (just cleared) and the one-per-run
 `gh pr list --state merged` sweep (`merged_pr_titles = ... if resume else {}`). So the flag blinded
 itself to the very fact it needed. Traced on a plan with PR 1–3 merged and PR 4 stopped, `--restart`
 would re-cut PR 1's worktree from a `main` that already contained PR 1, hand cycle-0 a tree where its
@@ -8500,7 +8499,14 @@ Logs are not part of this. `run_artifacts.rotate()` already moves each supersede
 `.prev<N>` as the re-run reaches it — that module's own docstring names `--restart` as one of the two
 cases it exists for.
 
-**What `resume=False` is now.** Nothing reaches it from the CLI. The parameter and the branches it
-gates (ledger reads and writes, `mark_unit_terminal`, the final phase's `plan_name=None`, and with it
-every `reasona stop` seam below the scheduler) are a library-only mode with no production caller —
-worth removing on its own, separately from this behavior change.
+**`resume=False` is gone.** It was the last thing that made "does this run use the ledger" a
+question, and with `--restart` no longer asking it, nothing did. The parameter and every branch it
+gated are removed from `run_plan()`, `_run_units_concurrently()`, `_process_unit()`,
+`_persist_budget()` and `pr_cycle.run_pr_cycle()` (where the `plan_name` it was always paired with
+now decides alone). Three defects went with it rather than being fixed: a `--restart` run recorded
+nothing in the ledger, so an interruption inside one left no way to resume it; the final phase was
+handed `plan_name=None`, which silently disabled every `reasona stop` seam below the scheduler; and
+every PR it opened carried a `plan `none` -- PR <n>` body reference instead of a real one. The
+readers of that last one stay (`body_has_reference_for_index()`, the `none` arm of
+`_match_unit_pr()`) -- PRs written while it was live are still on GitHub, and identity matching has
+to keep reading them.

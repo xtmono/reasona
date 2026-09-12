@@ -1143,11 +1143,11 @@ def test_find_duplicate_pr_does_not_match_prefix_when_identity_is_unique(tmp_pat
 
 
 def test_find_duplicate_pr_matches_on_unit_index_alone_when_plan_name_is_unknown(tmp_path, monkeypatch):
-    """`orchestrate._process_unit()`'s `resume=False` path calls the ship
-    stage with `plan_name=None` while `unit.index` is still known -- the
-    only identity check available here is `body_has_reference_for_index()`:
-    a reference line for THIS unit index counts as a match regardless of
-    which plan name it carries."""
+    """A caller can know `unit.index` but not `plan_name` -- a standalone
+    call, or a PR body written by the since-removed `--restart` mode that
+    shipped without one. The only identity check available there is
+    `body_has_reference_for_index()`: a reference line for THIS unit index
+    counts as a match regardless of which plan name it carries."""
     other_plan_reference = gh_pr.plan_unit_reference("otherplan", "1")
     monkeypatch.setattr(
         gh_pr._shell, "run",

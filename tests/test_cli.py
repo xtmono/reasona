@@ -465,51 +465,27 @@ def test_run_plan_dev_flag_and_policy_flags_reach_orchestrate(tmp_path, monkeypa
 
 # --- ledger-based resume ------------------------------------------------------
 
-def test_run_plan_passes_resume_true_by_default(tmp_path, monkeypatch):
-    from reasona import orchestrate
-
-    plan, workdir = _plan(tmp_path)
-    seen = {}
-
-    def _fake_run_plan(**kw):
-        seen["resume"] = kw["resume"]
-        return _shipped_result()
-
-    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
-
-    rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
-    assert rc == 0
-    assert seen == {"resume": True}
-
-
-def test_run_plan_restart_resets_the_unfinished_units_and_still_resumes(tmp_path, monkeypatch):
-    """`--restart` discards the unfinished work and then runs the ORDINARY
-    resume path. It used to pass `resume=False`, which switched off both
-    sources of "this unit already merged" -- the ledger record and the
-    `gh pr list --state merged` sweep -- so the flag re-developed units
-    GitHub already showed as done."""
+def test_run_plan_restart_resets_the_unfinished_units_only(tmp_path, monkeypatch):
+    """`--restart` discards the unfinished work and the run that follows is
+    an ordinary one. The flag used to suppress the ledger entirely, which
+    switched off both sources of "this unit already merged" -- the ledger
+    record and the `gh pr list --state merged` sweep -- so it re-developed
+    units GitHub already showed as done."""
     from reasona import ledger, orchestrate
 
     plan, workdir = _plan(tmp_path)
     ledger.mark_unit_terminal(workdir, "plan", "pr-1", status="shipped", reason="an earlier run")
-    seen = {}
-
-    def _fake_run_plan(**kw):
-        seen["resume"] = kw["resume"]
-        return _shipped_result()
-
     reset = {}
 
     def _fake_restart_units(workdir, plan_name, units, **kw):
         reset["stages"] = [u.stage_name for u in units]
         return reset["stages"]
 
-    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
     monkeypatch.setattr(orchestrate, "restart_units", _fake_restart_units)
 
     rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart"])
     assert rc == 0
-    assert seen == {"resume": True}
     assert reset["stages"] == ["pr-1"]
     assert ledger.unit_status(workdir, "plan", "pr-1") == "shipped", (
         "the CLI itself must not clear anything -- restart_units() decides what survives"

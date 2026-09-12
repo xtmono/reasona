@@ -521,7 +521,6 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             ship=not args.no_ship,
             merge=not args.no_ship and not args.no_merge,
             until_pr=until_pr,
-            resume=True,
             skip_dev=args.skip_dev,
             dev_flag=flags.get("dev"),
             policy_flags=flags,

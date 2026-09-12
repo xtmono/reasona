@@ -917,7 +917,7 @@ def run_role(
     # the store has nothing to say about it -- `final_phase.run_final_audit()`
     # keeps its audit's session across its own cycles without ever putting a
     # per-unit, per-run conversation into a store keyed by `plan_name`
-    # (which is `None` outside `--resume`).
+    # (which that caller leaves `None`).
     if session_id:
         pass
     elif plan_name and stage_name:
@@ -2305,7 +2305,6 @@ def run_pr_cycle(
     stage_name: str | None = None,
     files: list[str] | None = None,
     plan_name: str | None = None,
-    resume: bool = False,
     pr_index: str | None = None,
     pr_section: str | None = None,
     plan_path: str | None = None,
@@ -2364,7 +2363,7 @@ def run_pr_cycle(
     default, kept for callers that do not care) makes every dispatch
     classify as `"source"`, the pre-existing `ci.fast`/`ci.full` behavior.
 
-    **Resume (`resume=True`, `plan_name` given).** `FixBudget`/
+    **Resume (`plan_name` given).** `FixBudget`/
     `RecurrenceTracker`/`ConvergenceTracker` are checkpointed to
     `reasona.ledger` after every review/scan cycle -- a `git`/`gh`
     query can't re-derive them the way `final_phase.py` re-derives its own
@@ -2516,7 +2515,7 @@ def run_pr_cycle(
         "format", config_file.load_project(log_workdir), config_file.load_global(),
     )
 
-    progress = ledger.load_progress(log_workdir, plan_name, stage_name) if (resume and plan_name) else None
+    progress = ledger.load_progress(log_workdir, plan_name, stage_name) if plan_name else None
 
     recurrence = _recurrence_from_progress(progress, files=files, section=pr_section)
     # ONE shared pool across review, scan, final, sync and ship -- worker.md
@@ -2556,7 +2555,7 @@ def run_pr_cycle(
     role_results: list[RoleRunResult] = []
 
     def _checkpoint(**kw) -> None:
-        if resume and plan_name:
+        if plan_name:
             ledger.save_progress(log_workdir, plan_name, stage_name, kw)
 
     def _log(stage: str, cycle: int, result: RoleRunResult, model: ResolvedModel) -> None:

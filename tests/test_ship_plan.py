@@ -195,7 +195,7 @@ def _resolved(monkeypatch):
 # --- NOT_ON_DOCUMENT_PATH / AST completeness ----------------------------------
 
 
-_CROSS_MODULE_PREFIXES = ("ledger", "final_phase", "config_file", "ci_gate")
+_CROSS_MODULE_PREFIXES = ("ledger", "final_phase", "config_file", "ci_gate", "ci_fix")
 
 
 def _own_functions(module) -> set[str]:

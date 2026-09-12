@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, final_phase, ledger
+from reasona import _shell, ci_fix, ci_gate, config_file, console, final_phase, ledger
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget
 from reasona.plan_compile import PRUnit
@@ -1575,45 +1575,30 @@ def run_gh_pr(
     # `budget=None` (every caller but `run_final_stage()`) keeps the old
     # behaviour exactly: one run, no fix, block. The loop is opt-in with the
     # budget that pays for it.
-    ci_fix_cycle = 0
-    # The previous round's output. A failure that never changes ends the
-    # loop rather than spending the rest of the allowance reproducing it --
-    # see `ci_gate.is_repeat_failure()`. This gate is where a flake is most
-    # likely to land (a loaded runner running the full suite), and a flake
-    # is exactly the failure no dev edit changes.
-    previous_ci_tail: str | None = None
-    while not full_ci.passed and budget is not None:
-        # Re-resolved every round, the same live-tuning property every other
-        # cap has (ARCHITECTURE.md 3.46).
-        ship_limits = config_file.resolve_limits(
-            config_file.RUN_PLAN,
-            project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
-        )
-        if not budget.can_spend("ship", limits=ship_limits):
-            break
-        budget.spend("ship")
-        ci_fix_cycle += 1
-        console.report(
-            stage_name,
-            f"gh-pr: full CI {full_ci.summary()} -- dispatching fix "
-            f"{ci_fix_cycle} " + budget.position("ship", ship_limits),
-        )
-        run_role_fn(
-            workdir=workdir, role="backend", label="backend",
-            title=f"{unit.title} -- fix pre-PR full CI failure c{ci_fix_cycle}",
-            phase="final-preship", name_scope=None, suffix=("ship", "ci"),
-            prompt=final_phase.build_ci_fix_prompt(PRESHIP_CI_FIX_LEAD, full_ci.tail),
-            model=(resolved or {})["dev"], rundir=rundir, cycle=ci_fix_cycle,
-        )
-        previous_ci_tail = full_ci.tail
-        full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
-        if not full_ci.passed and ci_gate.is_repeat_failure(previous_ci_tail, full_ci.tail):
-            console.report(
-                stage_name,
-                f"gh-pr: full CI failed unchanged after fix {ci_fix_cycle} "
-                "-- stopping rather than spending the rest of the budget on it",
+    #
+    # This gate is also where a flake is most likely to land (a loaded runner
+    # running the full suite), and a flake is exactly the failure no dev edit
+    # changes -- `ci_fix.run_rounds()` stops on one that repeats unchanged.
+    if budget is not None:
+        def _preship_fix(round_num: int, prompt: str) -> None:
+            run_role_fn(
+                workdir=workdir, role="backend", label="backend",
+                title=f"{unit.title} -- fix pre-PR full CI failure c{round_num}",
+                phase="final-preship", name_scope=None, suffix=("ship", "ci"),
+                prompt=prompt, model=(resolved or {})["dev"], rundir=rundir, cycle=round_num,
             )
-            break
+
+        full_ci = ci_fix.run_rounds(
+            full_ci,
+            rerun=lambda: ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"]),
+            dispatch=_preship_fix, lead=PRESHIP_CI_FIX_LEAD,
+            budget=budget, stage="ship",
+            limits=lambda: config_file.resolve_limits(
+                config_file.RUN_PLAN,
+                project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+            ),
+            subject=stage_name, what="gh-pr: full CI",
+        ).ci
 
     if not full_ci.passed:
         return GhPrResult(

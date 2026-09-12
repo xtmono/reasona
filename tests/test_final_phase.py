@@ -3122,7 +3122,9 @@ def test_a_ci_fix_prompt_says_the_gate_stops_at_the_first_failure():
     three layers with a budget of two and blocked one round short of the
     only real defect (issue #36). One sentence stops a clean round from
     reading as a finished job."""
-    prompt = final_phase.build_ci_fix_prompt("something failed", "the tail")
+    from reasona import ci_fix
+
+    prompt = ci_fix.build_ci_fix_prompt("something failed", "the tail")
     assert "stops at the first" in prompt
     assert "the tail" in prompt and "something failed" in prompt
 

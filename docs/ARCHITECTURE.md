@@ -2668,7 +2668,7 @@ unresolved conflict. worker.md's own *Sync* section already gives the right shap
 dispatch commits, it now runs `ci_gate.run_fast(workdir, ci_fast_command, pre_fix_head=None)`
 (never reverting). On failure, the loop does not fall through to `sync_main()` (which would report
 "up to date" and silently accept the CI-red commit as resolved, since the merge already landed) —
-instead it dispatches a further fix against the CI failure output (`_run_sync_ci_fix()`), re-checking
+instead it dispatches a further fix against the CI failure output (`ci_fix.run_rounds()`), re-checking
 `$CI_FAST` after each, spending from the same `"sync"` stage budget as the conflict-resolution
 dispatches, until it passes or the budget is exhausted (`status="blocked"`). The review separately
 ranked the ship-fix gate gap as low priority (`acceptance.run_all()` gives natural re-verification
@@ -3041,7 +3041,7 @@ step does not distinguish them here.
    scan-fix -- where the incident actually happened) and `final_phase._run_conflict_fix()` (using the
    sync conflict's own `conflicted_files`, a strictly more precise list than the whole manifest for
    that dispatch). NOT threaded into `final_phase.py`'s other three dev-fix call sites
-   (`_run_sync_ci_fix`, `run_final_audit`'s fix, `_run_ship_fix`) -- doing so would need `unit.files`
+   (the sync CI fix, `run_final_audit`'s fix, `_run_ship_fix`) -- doing so would need `unit.files`
    plumbed through several more layers (`run_final_phase` -> `run_final_stage` -> `orchestrate.py`)
    for a benefit fix 2 below already provides those call sites regardless of `files`.
 
@@ -7862,7 +7862,7 @@ not act on it, and the only one that could act never learned of it. Either half 
 together they produce a unit that cannot make progress.
 
 Cycle-0 now spends fix dispatches from the unit's own shared `FixBudget` before blocking, and each
-carries the CI output through `final_phase.build_ci_fix_prompt()` — the same helper the sync stage's
+carries the CI output through `ci_fix.build_ci_fix_prompt()` — the same helper the sync stage's
 own CI fix uses, generalized rather than copied, since a role re-dispatched without the output
 reproduces whatever it did the first time.
 

@@ -50,7 +50,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
@@ -1163,66 +1163,49 @@ def _process_unit(
         # every configured cap at 0% used: the ceiling meant to bound exactly
         # this kind of spend could not see these rounds, and no `reasona.yaml`
         # could widen them (project-e plan 55 §PR 7, issue #21).
-        cycle0_fix_round = 0
-        # The previous round's output, so a failure that never changes can
-        # end the loop instead of spending the rest of the allowance
-        # reproducing it -- see `ci_gate.is_repeat_failure()` for why byte
-        # identity, and why it under-reports on purpose.
-        cycle0_previous_tail: str | None = None
-        cycle0_repeat = False
-        while not cycle0_ci.passed:
-            # Re-resolved every round, the same live-tuning property every
-            # other cap in this pipeline has (§3.46) -- a `reasona.yaml`
-            # edit reaches the very next decision.
-            cycle0_limits = config_file.resolve_limits(
-                config_file.RUN_PLAN,
-                project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
-            )
-            if not unit_budget.can_spend("cycle0", limits=cycle0_limits):
-                break
-            unit_budget.spend("cycle0")
-            cycle0_fix_round += 1
-            console.report(
-                up.stage_name,
-                f"cycle-0 CI {cycle0_ci.summary()} -- dispatching fix "
-                f"{cycle0_fix_round} " + unit_budget.position("cycle0", cycle0_limits),
-            )
+        cycle0_pre_fix: str | None = None
+
+        def _cycle0_fix(round_num: int, prompt: str) -> None:
+            nonlocal cycle0_pre_fix
             cycle0_pre_fix = _head_sha(unit_workdir)
             run_role_fn(
                 workdir=unit_workdir, role="backend", label="backend",
-                title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{cycle0_fix_round}",
+                title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{round_num}",
                 # `ci` alone: the suffix vocabulary is pinned by
                 # docs/plans/03-run-log-naming.md, and a new value would put
                 # that authority in two places. `phase="main"` already
                 # separates this from sync's own CI fix, which carries
                 # `sync` + `ci` in the `final-preship` phase.
                 phase="main", name_scope=None, suffix=("ci",),
-                prompt=final_phase_mod.build_ci_fix_prompt(CYCLE0_CI_FIX_LEAD, cycle0_ci.tail),
+                prompt=prompt,
                 model=resolved["dev"], rundir=log_base / up.stage_name,
-                cycle=cycle0_fix_round,
+                cycle=round_num,
             )
-            cycle0_previous_tail = cycle0_ci.tail
-            cycle0_ci = ci_gate.run_fast(
+
+        cycle0_fixes = ci_fix.run_rounds(
+            cycle0_ci,
+            rerun=lambda: ci_gate.run_fast(
                 unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_fix,
                 revert=ci_gate.Revert.NEVER, timeout=cycle0_ci_timeout,
                 format_command=ci_format_command,
-            )
-            if not cycle0_ci.passed and ci_gate.is_repeat_failure(cycle0_previous_tail, cycle0_ci.tail):
-                cycle0_repeat = True
-                console.report(
-                    up.stage_name,
-                    f"cycle-0 CI failed unchanged after fix {cycle0_fix_round} "
-                    "-- stopping rather than spending the rest of the budget on it",
-                )
-                break
+            ),
+            dispatch=_cycle0_fix, lead=CYCLE0_CI_FIX_LEAD,
+            budget=unit_budget, stage="cycle0",
+            limits=lambda: config_file.resolve_limits(
+                config_file.RUN_PLAN,
+                project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+            ),
+            subject=up.stage_name, what="cycle-0 CI",
+        )
+        cycle0_ci = cycle0_fixes.ci
 
         if not cycle0_ci.passed:
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=(
                     f"cycle-0 CI {cycle0_ci.summary()} -- still failing after "
-                    f"{cycle0_fix_round} fix round(s), "
-                    + ("unchanged by the last one" if cycle0_repeat else "budget exhausted")
+                    f"{cycle0_fixes.rounds} fix round(s), "
+                    + ("unchanged by the last one" if cycle0_fixes.repeat else "budget exhausted")
                 ),
             )
             ledger.mark_unit_terminal(

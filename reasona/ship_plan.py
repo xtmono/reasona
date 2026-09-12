@@ -191,18 +191,12 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
     ),
     "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
     "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
-    "is_repeat_failure": (
-        "same reason as run_full above: the fix loop it bounds cannot run "
-        "on a path where no CI command is ever resolved. The document "
-        "path's own repeated-failure question belongs to "
-        "plan.format_gate.gate(), which bounds its rounds itself."
-    ),
-    "build_ci_fix_prompt": (
-        "reachable only from the fix loop that runs when run_full() fails "
-        "(issue #21) -- and run_full() never runs here, per its own entry "
-        "above. A markdown lint failure on this path is answered by "
-        "plan.format_gate.gate() inside plan_doc.preflight(), which has its "
-        "own bounded fix rounds and its own prompt."
+    "run_rounds": (
+        "the fix loop that runs when run_full() fails (issue #21) -- and "
+        "run_full() never runs here, per its own entry above. A markdown lint "
+        "failure on this path is answered by plan.format_gate.gate() inside "
+        "plan_doc.preflight(), which has its own bounded fix rounds, its own "
+        "prompt and its own repeated-failure question."
     ),
 }
 

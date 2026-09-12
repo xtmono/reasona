@@ -80,7 +80,7 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     # `sync`/`ship` deliberately DIVERGE from `budget.py`'s 3 (docs/
     # ARCHITECTURE.md §3.112). Each of reasona's own stages pays for a
     # consumer dev-ralf's does not: a budgeted CI-fix loop over the sync
-    # resolution (`final_phase._run_sync_ci_fix()`) and over the pre-PR full
+    # resolution (`final_phase.run_sync_cycle()`) and over the pre-PR full
     # gate (`gh_pr.run_gh_pr(budget=...)`, whose `budget=None` default is the
     # block-on-first-failure behaviour dev-ralf still has). Confirmed by
     # reading that project's own source: `worker.md` -> *Sync* spends `sync`

@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import (
-    _shell, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
+    _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
     plan_compile, role_preamble, run_artifacts,
 )
 from reasona.agent import dispatch as agent_dispatch
@@ -1888,13 +1888,12 @@ def _discard_notice(previous_fix) -> str:
     # module (`RoleRunResult`, `_run_dev_fix`, ...), so a top-level import
     # here would be circular -- the same reason and the same idiom
     # `gh_pr.run_final_stage()`'s own `final_phase` import already uses.
-    # Both reused rather than re-declared: a second copy of the lead or of
-    # the two-line format is one more place the same notice starts reading
-    # differently per stage -- which is how this module briefly carried a
-    # duplicate `DISCARDED_CI_FIX_LEAD` of its own.
-    from reasona.final_phase import DISCARDED_CI_FIX_LEAD, build_ci_fix_prompt
+    # Reused rather than re-declared: a second copy of the lead is one more
+    # place the same notice starts reading differently per stage -- which is
+    # how this module briefly carried a duplicate `DISCARDED_CI_FIX_LEAD`.
+    from reasona.final_phase import DISCARDED_CI_FIX_LEAD
 
-    return build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
+    return ci_fix.build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
 
 
 #: What a retry dispatch is told when the previous fix edited files and never

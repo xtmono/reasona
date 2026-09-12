@@ -86,7 +86,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, ledger, run_artifacts, squash
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, ledger, run_artifacts, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -307,53 +307,6 @@ DISCARDED_CI_FIX_LEAD = (
 )
 
 
-#: Said on every CI-fix prompt, because the shape is the same at every
-#: stage: the output below is the FIRST gate that failed, not the only one
-#: that would have.
-_FAIL_FAST_NOTE = (
-    "Note: this project's CI command stops at the first failing gate, so the output "
-    "below shows one layer. More failures may be waiting behind it -- a round that "
-    "ends with this one cleared is not necessarily a finished job."
-)
-
-
-def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
-    """A dev-fix prompt carrying the CI output that provoked it.
-
-    `lead` is the caller's own framing of what the dispatch is looking at
-    -- a merge resolution, a cycle-0 skeleton -- because the instruction
-    differs per stage while the shape does not: say what failed, then hand
-    over the failure verbatim.
-
-    That second half is the load-bearing one. A role re-dispatched without
-    the output reproduces whatever it did the first time, which is why a
-    stage that only re-runs a dispatch never converges.
-
-    `_FAIL_FAST_NOTE` is on every one of them, whatever the stage. A CI
-    command is normally a chain that stops at its first failing gate, so
-    the output below shows ONE layer and a role reasonably reads it as THE
-    problem -- clears it, returns, and the next round reveals the next.
-    Measured: target-repo plan 55 `pr-8` cycle-0 hit three layers
-    with a budget of two and blocked one round short of the only real
-    defect (issue #36).
-    """
-    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", "CI output (tail):", ci_tail[-2000:]])
-
-
-def _run_sync_ci_fix(
-    *, workdir: Path, pr_title: str, ci_tail: str,
-    dev_model: ResolvedModel, rundir: Path, cycle: int, run_role_fn, label: str,
-    phase: str, name_scope: str | None,
-) -> RoleRunResult:
-    return run_role_fn(
-        workdir=workdir, role="backend", label=label,
-        title=f"{pr_title} -- fix sync CI failure c{cycle}",
-        phase=phase, name_scope=name_scope, suffix=("sync", "ci"),
-        prompt=build_ci_fix_prompt(SYNC_CI_FIX_LEAD, ci_tail),
-        model=dev_model, rundir=rundir, cycle=cycle,
-    )
-
-
 def run_sync_cycle(
     *,
     workdir: Path,
@@ -533,29 +486,19 @@ def run_sync_cycle(
             revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
             format_command=ci_format_command,
         )
-        # The previous round's output -- a merge whose CI failure never
-        # changes ends this exchange instead of spending the rest of the
-        # sync budget reproducing it (`ci_gate.is_repeat_failure()`).
-        previous_ci_tail: str | None = None
-        while not ci_run.passed:
-            if ci_gate.is_repeat_failure(previous_ci_tail, ci_run.tail):
-                return (
-                    "blocked",
-                    f"sync CI {ci_run.summary()} and unchanged by the last fix",
-                    dispatches, changed, substantive,
-                )
-            if not budget.can_spend("sync", limits=dev_limits):
-                return (
-                    "blocked", f"sync CI {ci_run.summary()} and budget exhausted",
-                    dispatches, changed, substantive,
-                )
-            budget.spend("sync")
+        # Fix rounds share this function's `cycle` counter with the conflict
+        # fix above, so every dispatch this sync makes carries its own name.
+        pre_ci_fix_head: str | None = None
+
+        def _sync_ci_fix(round_num: int, prompt: str) -> None:
+            nonlocal cycle, pre_ci_fix_head
             cycle += 1
             pre_ci_fix_head = _head_sha(workdir)
-            ci_fix_result = _run_sync_ci_fix(
-                workdir=workdir, pr_title=pr_title, ci_tail=ci_run.tail,
-                dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                label=f"{label}-ci", phase=naming_phase, name_scope=naming_scope,
+            ci_fix_result = run_role_fn(
+                workdir=workdir, role="backend", label=f"{label}-ci",
+                title=f"{pr_title} -- fix sync CI failure c{cycle}",
+                phase=naming_phase, name_scope=naming_scope, suffix=("sync", "ci"),
+                prompt=prompt, model=models["dev"], rundir=rundir, cycle=cycle,
             )
             dispatches.append(ci_fix_result)
             if stage_name:
@@ -568,16 +511,23 @@ def run_sync_cycle(
                     returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
                     timed_out=ci_fix_result.timed_out,
                 )
-            console.report(
-                pr_title,
-                f"{label}: re-running CI check after fix cycle {cycle} "
-                + budget.position("sync", dev_limits),
-            )
-            previous_ci_tail = ci_run.tail
-            ci_run = ci_gate.run_fast(
+
+        sync_fixes = ci_fix.run_rounds(
+            ci_run,
+            rerun=lambda: ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=pre_ci_fix_head,
                 revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
                 format_command=ci_format_command,
+            ),
+            dispatch=_sync_ci_fix, lead=SYNC_CI_FIX_LEAD,
+            budget=budget, stage="sync", limits=lambda: dev_limits,
+            subject=pr_title, what=f"{label}: sync CI",
+        )
+        if not sync_fixes.ci.passed:
+            why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
+            return (
+                "blocked", f"sync CI {sync_fixes.ci.summary()} and {why}",
+                dispatches, changed, substantive,
             )
 
         # Mirrored, not pushed to the PR branch: see `push_backup()`'s own
@@ -1608,7 +1558,7 @@ def run_final_audit(
         # and the uncommitted retry stays unspent because it was not granted.
         retry_addendum = ""
         if last_fix_discarded and last_fix_discard_tail and not discard_retry_used:
-            retry_addendum = build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
+            retry_addendum = ci_fix.build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, last_fix_discard_tail)
             discard_retry_used = True
         if last_fix_uncommitted and not uncommitted_retry_used and not retry_addendum:
             retry_addendum = _uncommitted_notice(last_fix_uncommitted)

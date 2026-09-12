@@ -85,6 +85,9 @@ class RunResult(NamedTuple):
 # would hang for the rest of the timeout even though the child is long gone.
 _EXIT_GRACE = 2.0
 
+# How long a process group gets to act on SIGTERM before SIGKILL follows.
+_KILL_GRACE = 2.0
+
 # Matches ANSI CSI sequences, OSC strings, carriage returns, and BEL.
 # Applied to DECODED TEXT, never to raw bytes -- see TextSink for why.
 _ANSI_RE = re.compile(
@@ -209,9 +212,10 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
         stderr=None,  # inherit -- not captured, not interleaved
         stdin=subprocess.PIPE,
         env=env,
-        # New session => child is its own process-group leader, so a timeout's
+        # New session => child is its own process-group leader, so
         # killpg(child.pid) reaps the whole tree, including grandchildren
-        # (e.g. a test server the child spawned), not just the direct child.
+        # (e.g. a test server the child spawned), not just the direct child --
+        # on a timeout, and again once the child has exited on its own.
         start_new_session=True,
     )
     proc.stdin.close()
@@ -252,6 +256,9 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
                     break
                 fout.write(sink.feed(chunk))
                 fout.flush()
+
+        if not timed_out:
+            _kill_tree(proc.pid, _Leader.REAPED)
 
         tail = sink.close()
         if tail:
@@ -347,6 +354,8 @@ def _run_pipe_merged(
         if rc is None:
             proc.wait()
             rc = proc.returncode
+        if not timed_out:
+            _kill_tree(proc.pid, _Leader.REAPED)
         if timed_out:
             fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
@@ -412,6 +421,8 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
             if rc is None:
                 proc.wait()
                 rc = proc.returncode
+            if not timed_out:
+                _kill_tree(proc.pid, _Leader.REAPED)
         finally:
             try:
                 os.close(master_fd)
@@ -425,22 +436,68 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
     return RunResult(rc=rc, timed_out=timed_out)
 
 
-def _kill_tree(pid: int) -> None:
-    """Send SIGTERM to the process group, then SIGKILL after 2s."""
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
+class _Leader(enum.Enum):
+    """Whether the child that leads the group has been waited yet."""
+
+    #: Still ours: its pid can be signalled directly if the group cannot.
+    RUNNING = "running"
+    #: Exited and waited. Its pid is free for the OS to hand to an unrelated
+    #: process, so only the group is signalled -- a group id stays reserved
+    #: while any member still carries it.
+    REAPED = "reaped"
+
+
+def _kill_tree(pid: int, leader: _Leader = _Leader.RUNNING) -> None:
+    """Send SIGTERM to the process group, then SIGKILL after `_KILL_GRACE`.
+
+    `_Leader.REAPED` is the cleanup after a child that exited on its own.
+    Whatever it started is still in its group -- project-e plan 56 PR-7's bugbot
+    agent left 22 load-test loops holding the host at 100% CPU, because only
+    the timeout branch ever came here. An empty group returns at once.
+    """
+    if not _signal_tree(pid, signal.SIGTERM, leader):
+        return
+
+    _await_group_exit(pid, leader)
+
+    _signal_tree(pid, signal.SIGKILL, leader)
+
+
+def _await_group_exit(pid: int, leader: _Leader) -> None:
+    """Up to `_KILL_GRACE` for SIGTERM to land.
+
+    A running leader stays a group member until it is waited, so its group
+    never reads as empty here and the whole grace is spent. A reaped
+    leader's group can be seen to empty, so that wait ends as soon as it
+    does -- the common case, a survivor that honours SIGTERM.
+    """
+    if leader is _Leader.RUNNING:
+        time.sleep(_KILL_GRACE)
+        return
+
+    deadline = time.monotonic() + _KILL_GRACE
+    while time.monotonic() < deadline:
+        if not _signal_tree(pid, 0, leader):
             return
+        time.sleep(0.05)
 
-    time.sleep(2)
+
+def _signal_tree(pid: int, sig: int, leader: _Leader) -> bool:
+    """Whether `sig` reached the group, or the leader itself while it runs.
+
+    `sig` 0 delivers nothing and only asks whether the target exists.
+    """
+    try:
+        os.killpg(pid, sig)
+        return True
+    except (ProcessLookupError, PermissionError):
+        pass
+
+    if leader is _Leader.REAPED:
+        return False
 
     try:
-        os.killpg(pid, signal.SIGKILL)
+        os.kill(pid, sig)
+        return True
     except (ProcessLookupError, PermissionError):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        return False

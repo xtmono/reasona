@@ -20,6 +20,17 @@ def _read(path):
         return f.read()
 
 
+def _gone_within(pid: int, seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def test_normal_exit_writes_output_and_returns_exit_code(tmp_path):
     outfile = tmp_path / "out.log"
     rc = runner.run(
@@ -161,16 +172,62 @@ def test_timeout_kills_grandchild_processes(tmp_path):
     assert digits, f"grandchild pid was not captured in output: {text!r}"
     gc_pid = int(digits)
 
-    deadline = time.monotonic() + 3
-    alive = True
-    while time.monotonic() < deadline:
-        try:
-            os.kill(gc_pid, 0)
-        except ProcessLookupError:
-            alive = False
-            break
-        time.sleep(0.1)
-    assert not alive, "grandchild process survived the timeout"
+    assert _gone_within(gc_pid, 3), "grandchild process survived the timeout"
+
+
+# --- a child that exits on its own takes what it started with it ------------
+
+@pytest.mark.parametrize(
+    ("mode", "merge_logs"), [(Mode.PIPE, False), (Mode.PIPE, True), (Mode.PTY, False)],
+)
+def test_a_normal_exit_kills_what_the_child_left_running(tmp_path, mode, merge_logs):
+    """project-e plan 56 PR-7: a bugbot agent's 22 load-test loops outlived its
+    dispatch and held the host at 100% CPU. Only the timeout branch reaped
+    the group, so a child that exited on its own left everything it started.
+    The grandchild ignores SIGHUP, as a `nohup`ed loop does, so a PTY
+    session leader's exit cannot take it down by accident."""
+    pidfile = tmp_path / "gc.pid"
+    code = (
+        "import signal, subprocess, sys; "
+        "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+        "gc = subprocess.Popen(['sleep', '30'], stdin=subprocess.DEVNULL, "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(pidfile)!r}, 'w').write(str(gc.pid)); "
+        "sys.exit(0)"
+    )
+    result = runner.run(
+        _py(code), cwd=str(tmp_path), timeout=30, outfile=str(tmp_path / "out.log"),
+        mode=mode, merge_logs=merge_logs,
+    )
+    assert result == runner.RunResult(rc=0, timed_out=False)
+    assert _gone_within(int(pidfile.read_text()), 3), "a process the child started survived its exit"
+
+
+def test_a_normal_exit_that_left_nothing_pays_no_kill_grace(tmp_path):
+    start = time.monotonic()
+    rc = runner.run(
+        _py("import sys; sys.exit(0)"), cwd=str(tmp_path), timeout=30, outfile=str(tmp_path / "out.log"),
+    ).rc
+    assert rc == 0
+    assert time.monotonic() - start < 1.5, "an empty process group was waited on as if it held survivors"
+
+
+def test_the_cleanup_after_an_exit_never_signals_the_reaped_pid(monkeypatch):
+    """Once waited, the child's pid can belong to an unrelated process.
+    The group id cannot: it stays reserved while any member carries it."""
+    def no_group(pgid, sig):
+        raise ProcessLookupError
+
+    signalled = []
+    monkeypatch.setattr(runner.os, "killpg", no_group)
+    monkeypatch.setattr(runner.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    monkeypatch.setattr(runner.time, "sleep", lambda s: None)
+
+    runner._kill_tree(4242, runner._Leader.REAPED)
+    assert signalled == []
+
+    runner._kill_tree(4242)
+    assert signalled == [(4242, runner.signal.SIGTERM), (4242, runner.signal.SIGKILL)]
 
 
 def test_returns_promptly_when_child_exits_but_leaks_a_fd_to_a_grandchild(tmp_path):

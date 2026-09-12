@@ -3716,7 +3716,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 
 | Module | Role |
 |---|---|
-| `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout. |
+| `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout and after a normal exit (§3.114). |
 | `providers/` | One module per CLI tool (`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`) -- pure `build_command()`/`extract_result()`/`diagnostic_text()` functions, no process spawned. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log. `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
 | `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
 | `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
@@ -8692,3 +8692,25 @@ alone:
   that default implementation dropped, so the raised severity may be the code's context changing
   rather than a reviewer changing its mind. Telling those two apart is a reviewer-quality question,
   which `disposition_basis` (§3.49) is the existing instrument for, not a gate question.
+
+## 3.114 A dispatch that exits on its own takes its process group with it
+
+project-e plan 56 PR-7's bugbot agent started 22 load-test loops and exited normally. The loops held the host
+at 100% CPU until an operator killed them by hand. `runner.run()` already started every agent in its
+own session so that `killpg(child.pid)` could reach grandchildren — but only the timeout branch ever
+called it. A child that finished inside its budget left everything it started running.
+
+**Every path now ends with the group reaped.** After a normal exit, `_kill_tree(pid, _Leader.REAPED)`
+sends SIGTERM to the group, waits up to `_KILL_GRACE` for it to empty, then sends SIGKILL. An empty
+group — the ordinary case — costs one failed `killpg` and nothing else.
+
+**The reaped pid is never signalled.** The timeout path falls back to `os.kill(pid)` when the group
+cannot be signalled, which is safe there because the child is still running. After the child has been
+waited, its pid is free for the OS to hand to an unrelated process, so a `REAPED` leader skips that
+fallback. The group id carries no such risk: it stays reserved while any member still carries it.
+
+**What this does not reach.** A descendant that leaves the group — `setsid`, a daemonizing double
+fork — is outside `killpg`'s reach, and finding it would need per-dispatch process accounting (a
+cgroup), which macOS does not offer. The trade in the other direction is deliberate: a helper started
+to outlive the dispatch, such as a build daemon, is killed too and starts again on its next use. The
+dispatch is the unit of cleanup.

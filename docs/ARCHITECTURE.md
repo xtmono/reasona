@@ -1789,7 +1789,7 @@ one branch's endpoint while leaving a unit that shares a `depends_on` path with 
 rejected (`orchestrate._weakly_connected_components()`/`_descendants_of()`), not silently guessed at;
 see `run_plan()`'s own docstring for the exact rule (touched-but-not-fully-accounted component -> error). `--skip-dev` force-skips cycle-0 dispatch for every unit regardless
 of the ledger (the worktree is still created either way -- `--skip-dev` exists for "cycle-0 already
-ran/was set up by hand," not "skip the worktree too"). `--restart` (`orchestrate.restart_units()`, §3.91) discards
+ran/was set up by hand," not "skip the worktree too"). `--restart` (`orchestrate.restart_units()`, §3.101) discards
 every not-yet-shipped unit -- its open PR, its worktree, its ledger, its sessions -- and develops it
 again from scratch, leaving shipped units whole; the right tool when the plan document itself changed
 since the last run, not for a plain retry.
@@ -7876,7 +7876,7 @@ two rounds spent, each closing a REAL defect and surfacing the next, cut off one
 last one — a converging loop stopped by a number nobody could raise. Two dependent units were skipped
 for want of it, and a plain re-run closed it with a fresh pair of rounds.
 
-The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 6 since §3.92 — 2, the
+The stage is `cycle0`, its cap is `run_plan: cycle0_cycles` (default 6 since §3.102 — 2, the
 constant's own value, was measurably short), and the spend counts toward `total_fix_cycles` like
 every other stage's. The
 budget is loaded from the ledger the way `run_pr_cycle()` loads it, so cycle-0's spend joins
@@ -8413,7 +8413,7 @@ on its `main` branch, the repository §Measured inputs in the plan was measured 
    (`gh issue comment <N> --repo <reasona-owner>/reasona --body-file -`); a contradicted observation opens
    a new plan against the same cause rather than reverting a green tree.
 
-## 3.90 A resumed unit now meets the current base before review, not at ship
+## 3.100 A resumed unit now meets the current base before review, not at ship
 
 **Raised by the operator**, from a scenario the pipeline reproduces exactly: `run-plan` starts on
 main's plan, a PR unit fails, the operator revises the plan and pushes it, re-runs `run-plan` -- and
@@ -8454,7 +8454,7 @@ The dispatches name under `phase="main"` rather than `run_sync_cycle()`'s defaul
 the new `phase` parameter exists for exactly that, since naming a conflict fix `final-preship` would
 claim a stage the unit has not reached (docs/plans/03-run-log-naming.md's field table).
 
-## 3.91 --restart became a preparation step, not a run mode
+## 3.101 --restart became a preparation step, not a run mode
 
 **Raised by the operator**, from the shape of the flag rather than an incident: "restart 의 목적이
 이미 완료된 pr 은 건너뛰고 남은 pr 들을 처음부터 하는 건데, 그런 거면 그냥 모든 워크트리를 모두
@@ -8512,7 +8512,7 @@ readers of that last one stay (`body_has_reference_for_index()`, the `none` arm 
 `_match_unit_pr()`) -- PRs written while it was live are still on GitHub, and identity matching has
 to keep reading them.
 
-## 3.92 A fail-fast CI chain costs one fix round per layer, and cycle-0 had two
+## 3.102 A fail-fast CI chain costs one fix round per layer, and cycle-0 had two
 
 **Reported by the operator's `56-dev` session, with the dispatch prompts counted.** Plan 56 PR-10's
 cycle-0 spent both of its fix rounds and blocked. What was still failing at that point was a clippy
@@ -8617,3 +8617,69 @@ first proposal) would need reasona to know the target repository's gate decompos
 surface, and a guess about a project's build graph. The fixes above cover the measured case: the
 formatter removes the layer that accounted for both wasted rounds, and the caps cover the rest.
 Worth revisiting only if a run is measured hitting 6.
+
+## 3.103 Recurrence keys under-report in theory and not in practice (investigation closed, negative)
+
+**Opened on a counting mismatch, closed on the finding text.** The operator's `56-dev` session,
+watching plan 56 PR-10's review loop go 8 → 2 → 2 → 4 → 2 → clean, pulled the MUST_FIX headers out of
+the raw reviewer output and laid them out by symbol. Four locations recurred across cycles; the
+ledger's `RecurrenceTracker.survived` held two keys. The hypothesis was that `Finding.key()` carries
+`file:line`, so a fix shifting lines would make the same finding read as new — biased exactly against
+detecting recurrence, since a fix always shifts lines.
+
+That hypothesis is wrong, and the source says so: `key()` is
+`sha256(path ‖ symbol ‖ normalized(contract or note))`, and its own docstring records that line
+numbers are excluded *"on purpose -- a fix commit shifts them, and doing otherwise makes recurrence
+detection spuriously blind."*
+
+**The replacement hypothesis was mine, and it was also wrong.** `key()` folds in the contract TEXT,
+normalized only for whitespace and case. Reviewers are nondeterministic, so a reviewer re-finding one
+defect next cycle rarely writes a byte-identical contract line — and this repository has already met
+that exact failure once and fixed it elsewhere: `convergent_keys()` groups by `Finding.location()`
+(`path::symbol`) precisely because *"grouping by `key()` would demand near-verbatim wording agreement
+between models that essentially never produce it."* Cross-REVIEWER agreement moved to `location()`;
+cross-CYCLE recurrence still uses `key()`. The mechanism is real.
+
+The evidence is not. Reading the contract text of all four rows closed every one of them:
+
+| rows | why the keys differ |
+|---|---|
+| `LegChainPrefix::advance` c6/c7 | two different defects — a replayed `window_ordinal` vs. a skipped-ordinal gap. The c7 reviewer confirms c6's fix landed, in the same output |
+| `dispatch_scanner` c5/c7 | two different defects — a live-entry snapshot missing from a rejection callback vs. a `NoSeed` bypass label misclassifying `(Some(seed), None)` |
+| `handle_effect_windowed_with_prompt` c5/c8 | the c8 defect could not exist until c5's fix created the argument a trait's default implementation then silently drops |
+| `part_completion_order_…` c5/c6 | genuinely the same — counted, as designed |
+
+**Not one instance of under-reporting.** Every split key was a correct discrimination. A function with
+several defect surfaces yields one per cycle as each fix exposes the next, and that is convergence,
+not recurrence — `key()` including the description is what tells the two apart.
+
+**So nothing changed.** Three options were weighed and all declined:
+
+- Moving recurrence to `location()` would turn the `advance` sequence into a false recurrence and
+  escalate — or fail — a unit that was converging. The cross-reviewer argument does not transfer:
+  two reviewers in ONE cycle read the same code, while between cycles the code has actually changed.
+- Splitting the two levels (location repetition escalates, key survival fails) is safer but would
+  still have spent an escalation here for nothing.
+- Reporting location-level repetition in the fix prompt only, changing no gate, was the last
+  candidate. It carries a cost of its own: telling dev a function has been flagged before invites a
+  diff outside the findings' own files, and `recheck_route()` promotes exactly that to a FULL
+  re-review.
+
+Recorded rather than dropped, because the mechanism outlives the negative result: if an instance is
+ever measured — the same defect, same words, missed — the fix is one of the three above and this is
+the evidence it has to beat.
+
+**Two axes the model has no representation for**, both surfaced by the same investigation, both left
+alone:
+
+- **Same failure mode, different mechanism.** The `handle_effect_windowed_with_prompt` findings state
+  nearly identical consequences ("each window restarts from `H(0)` and can hit another stream's
+  same-window entry") from unrelated causes. Neither key nor location expresses it, and expressing it
+  would need a structured "consequence" field reviewers do not emit.
+- **Severity reversal at an unchanged site.** `lib.rs:432` was LOW and record-only at c7, HIGH at c8,
+  with the code at that line untouched between them (c5 had a MEDIUM on the same subject at
+  `lib.rs:414`). An ADVISORY finding never enters `must_fix`, so `record_cycle()` never sees it and
+  the later MUST_FIX starts at `survived = 0`. That is not obviously wrong — c5's fix changed what
+  that default implementation dropped, so the raised severity may be the code's context changing
+  rather than a reviewer changing its mind. Telling those two apart is a reviewer-quality question,
+  which `disposition_basis` (§3.49) is the existing instrument for, not a gate question.

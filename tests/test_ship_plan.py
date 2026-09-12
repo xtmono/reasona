@@ -3696,10 +3696,10 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
     assert bodies and "Revised:" not in bodies[0]
 
 
-# --- an edit made on a base origin has since moved past -----------------------
+# --- what the base did to this document while the operator was editing -------
 
-def _plan_on_origin(repo: Path, body: str = "# Plan\n\noriginal\n") -> str:
-    """A plan file committed and pushed, as every ship starts from."""
+def _plan_on_origin(repo: Path, body: str) -> str:
+    """A plan file committed and pushed, as every re-ship starts from."""
     path = repo / "docs" / "plans" / "56-sample.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body, encoding="utf-8")
@@ -3709,105 +3709,159 @@ def _plan_on_origin(repo: Path, body: str = "# Plan\n\noriginal\n") -> str:
     return "docs/plans/56-sample.md"
 
 
-def _origin_revises_the_plan(repo: Path, body: str) -> None:
-    """origin/main gains a revision this checkout does not have -- what a
-    PR unit whose manifest carries the plan file does when it ships."""
-    (repo / "docs" / "plans" / "56-sample.md").write_text(body, encoding="utf-8")
-    _git(repo, "add", "docs/plans/56-sample.md")
+def _origin_revises(repo: Path, path: str, body: str) -> None:
+    """origin/main gains a revision this checkout does not have -- what a PR
+    unit whose manifest carries the plan file does as it ships."""
+    (repo / path).write_text(body, encoding="utf-8")
+    _git(repo, "add", path)
     _git(repo, "commit", "-m", "docs: revised by a unit")
     _git(repo, "push", "origin", "main")
     _git(repo, "reset", "--hard", "HEAD~1")
 
 
-def test_a_plan_revised_on_origin_since_this_checkouts_base_is_refused(repo):
+_ORIGINAL = "# Plan\n\n## A\nalpha\n\n## B\nbeta\n"
+
+
+def _divergence(repo, path, base="origin/main"):
+    return ship_plan._base_divergence(repo, base=base, ship_set_path=path, ref="HEAD")
+
+
+def test_a_plan_the_base_revised_since_this_checkout_is_a_divergence(repo):
     """Measured on target-repo plan 56. The operator edited the
     plan without pulling; meanwhile PR-2, whose manifest carries the plan
-    file, shipped a revision of it. ship-plan copies the operator's
-    WORKING TREE file into a worktree cut from origin/main, so that edit
-    was shipped whole and reverted the revision -- 139 lines added by the
-    unit, 1 surviving. No warning, and the commit body read as an ordinary
-    revision. git log shows nothing either: the unit's commit is still an
-    ancestor, so the revert happened only in the file's content."""
-    path = _plan_on_origin(repo)
-    _origin_revises_the_plan(repo, "# Plan\n\noriginal\n\nrevised by the unit\n")
-    (repo / path).write_text("# Plan\n\noriginal\n\nmy edit\n", encoding="utf-8")
+    file, shipped a revision of it. This driver copies the operator's
+    WORKING TREE file into a worktree cut from the base, so that edit went
+    up whole and reverted the revision -- 139 lines added by the unit, 1
+    surviving. `git log` shows nothing: the unit's commit is still an
+    ancestor, so the revert lives only inside the file."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    _origin_revises(repo, path, "# Plan\n\n## A\nalpha\n\n## B\nbeta revised by the unit\n")
 
-    reason = ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD")
-
-    assert reason is not None
-    assert path in reason
-    assert "pull" in reason
+    d = _divergence(repo, path)
+    assert d is not None and d.added is False
 
 
-def test_an_edit_committed_on_top_of_a_current_base_is_not_refused(repo):
-    """The false positive this must not have. An operator who COMMITS the
-    plan edit locally has a HEAD whose blob differs from origin's by
-    definition -- comparing blobs alone would refuse every such ship. What
-    is asked is narrower: did origin change this file since the point the
-    two diverged."""
-    path = _plan_on_origin(repo)
-    (repo / path).write_text("# Plan\n\noriginal\n\nmy committed edit\n", encoding="utf-8")
-    _git(repo, "add", path)
-    _git(repo, "commit", "-m", "docs: my edit")
-
-    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
-
-
-def test_a_checkout_behind_on_other_files_is_not_refused(repo):
-    """Being behind is not the question -- being behind ON THIS PLAN is.
-    A checkout that has not pulled unrelated commits ships its plan
-    safely, and refusing it would make every ship wait on a pull it does
-    not need."""
-    path = _plan_on_origin(repo)
-    (repo / "other.txt").write_text("moved on\n", encoding="utf-8")
-    _git(repo, "add", "other.txt")
-    _git(repo, "commit", "-m", "chore: unrelated")
-    _git(repo, "push", "origin", "main")
-    _git(repo, "reset", "--hard", "HEAD~1")
-
-    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
-
-
-def test_a_plan_not_yet_on_origin_is_not_refused(repo):
-    """A first ship: origin has no version of this file, so there is
-    nothing the operator's copy could revert."""
-    path = "docs/plans/56-sample.md"
-    (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
-    (repo / path).write_text("# Plan\n\nbrand new\n", encoding="utf-8")
-
-    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
-
-
-def test_a_plan_added_on_origin_since_this_base_is_refused(repo):
-    """The same collision from the other side: somebody else shipped this
-    plan while the operator was writing their own copy of it. Overwriting
-    it wholesale is the same loss, so it is refused the same way."""
+def test_a_plan_the_base_added_independently_is_a_divergence_of_its_own(repo):
+    """The other shape, and it is not the same question: there is no
+    version both copies descend from, so no three-way merge is even
+    defined. Somebody authored this plan while the operator was authoring
+    theirs."""
     path = "docs/plans/56-sample.md"
     (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
     (repo / path).write_text("# Plan\n\ntheirs\n", encoding="utf-8")
     _git(repo, "add", path)
     _git(repo, "commit", "-m", "docs: theirs")
     _git(repo, "push", "origin", "main")
-    # Takes the file with it -- that commit is where it was added.
-    _git(repo, "reset", "--hard", "HEAD~1")
+    _git(repo, "reset", "--hard", "HEAD~1")  # takes the file with it
     (repo / path).parent.mkdir(parents=True, exist_ok=True)
     (repo / path).write_text("# Plan\n\nmine\n", encoding="utf-8")
 
-    reason = ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD")
-    assert reason is not None and path in reason
+    d = _divergence(repo, path)
+    assert d is not None and d.added is True
 
 
-def test_a_current_checkout_is_not_refused(repo):
-    path = _plan_on_origin(repo)
-    (repo / path).write_text("# Plan\n\noriginal\n\nmy edit\n", encoding="utf-8")
+def test_an_edit_committed_on_top_of_a_current_base_is_no_divergence(repo):
+    """The false positive this must not have. An operator who COMMITS the
+    edit has a HEAD blob that differs from the base's by definition --
+    comparing those alone would flag every such ship. The question asked
+    is narrower: did the BASE change this file since the two diverged."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    (repo / path).write_text(_ORIGINAL + "\nmy committed edit\n", encoding="utf-8")
+    _git(repo, "add", path)
+    _git(repo, "commit", "-m", "docs: my edit")
 
-    assert ship_plan._stale_base_conflict(repo, base="origin/main", ship_set_path=path, ref="HEAD") is None
+    assert _divergence(repo, path) is None
 
 
-def test_an_unreadable_base_is_not_read_as_a_conflict(repo):
+def test_a_checkout_behind_on_other_files_is_no_divergence(repo):
+    """Being behind is not the question -- being behind ON THIS DOCUMENT
+    is. Otherwise every ship would wait on a pull it does not need."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    (repo / "other.txt").write_text("moved on\n", encoding="utf-8")
+    _git(repo, "add", "other.txt")
+    _git(repo, "commit", "-m", "chore: unrelated")
+    _git(repo, "push", "origin", "main")
+    _git(repo, "reset", "--hard", "HEAD~1")
+
+    assert _divergence(repo, path) is None
+
+
+def test_a_plan_not_yet_on_the_base_is_no_divergence(repo):
+    """A first ship: the base has no version of this file, so there is
+    nothing the operator's copy could replace."""
+    path = "docs/plans/56-sample.md"
+    (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("# Plan\n\nbrand new\n", encoding="utf-8")
+
+    assert _divergence(repo, path) is None
+
+
+def test_a_current_checkout_is_no_divergence(repo):
+    path = _plan_on_origin(repo, _ORIGINAL)
+    (repo / path).write_text(_ORIGINAL + "\nmy edit\n", encoding="utf-8")
+
+    assert _divergence(repo, path) is None
+
+
+def test_an_unreadable_base_is_not_read_as_a_divergence(repo):
     """`origin/nope` resolves to nothing, so the question cannot be asked.
-    Silence, not a false alarm -- the same default `plan_upstream_warning()`
-    takes when its own check cannot be run."""
-    path = _plan_on_origin(repo)
+    Silence rather than a false alarm -- the default
+    `plan_upstream_warning()` already takes."""
+    path = _plan_on_origin(repo, _ORIGINAL)
 
-    assert ship_plan._stale_base_conflict(repo, base="origin/nope", ship_set_path=path, ref="HEAD") is None
+    assert _divergence(repo, path, base="origin/nope") is None
+
+
+# --- absorbing what the base revised, rather than refusing it ----------------
+
+def test_a_revision_that_touches_other_sections_is_absorbed(repo):
+    """The common shape, and why refusing it would be wrong: a unit
+    revised section B, the operator edited section A, and both belong in
+    what ships. A three-way merge is well defined here -- the two copies
+    share an ancestor -- so this is the merge the operator would otherwise
+    be told to perform by hand, performed against the base's own copy."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    _origin_revises(repo, path, "# Plan\n\n## A\nalpha\n\n## B\nbeta revised by the unit\n")
+    (repo / path).write_text("# Plan\n\n## A\nalpha edited by me\n\n## B\nbeta\n", encoding="utf-8")
+
+    merged, detail = ship_plan._absorb_base_revision(
+        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+    )
+
+    assert merged is not None, detail
+    text = merged.decode()
+    assert "alpha edited by me" in text, "the operator's own edit must survive"
+    assert "beta revised by the unit" in text, "the revision on the base must be absorbed"
+    assert "<<<<" not in text
+
+
+def test_a_revision_that_collides_with_the_edit_is_refused(repo):
+    """The line the absorption stops at. Both copies rewrote the same
+    place, so no merge can say which is meant -- and this driver ships the
+    result without the operator reading it first, which makes guessing the
+    wrong trade."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    _origin_revises(repo, path, "# Plan\n\n## A\nalpha per the unit\n\n## B\nbeta\n")
+    (repo / path).write_text("# Plan\n\n## A\nalpha per me\n\n## B\nbeta\n", encoding="utf-8")
+
+    merged, detail = ship_plan._absorb_base_revision(
+        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+    )
+
+    assert merged is None
+    assert path in detail
+    assert "conflict" in detail
+
+
+def test_an_absorbed_revision_is_reported(repo):
+    """Silence would ship content the operator never wrote and never saw.
+    The line says the document that moved and where it came from."""
+    path = _plan_on_origin(repo, _ORIGINAL)
+    _origin_revises(repo, path, "# Plan\n\n## A\nalpha\n\n## B\nbeta revised by the unit\n")
+    (repo / path).write_text("# Plan\n\n## A\nalpha edited by me\n\n## B\nbeta\n", encoding="utf-8")
+
+    _merged, detail = ship_plan._absorb_base_revision(
+        repo, divergence=_divergence(repo, path), base="origin/main", ship_set_path=path,
+    )
+
+    assert path in detail and "origin/main" in detail

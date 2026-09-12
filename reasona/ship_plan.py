@@ -42,10 +42,24 @@ wholesale. `git log` cannot show that afterwards: the unit's commit is
 still an ancestor, and the revert lives only inside the file. Measured on
 target-repo plan `56` -- of 139 lines a unit had added, 1 survived,
 with no warning and a commit body that read as an ordinary revision.
-`_stale_base_conflict()` refuses that ship at preflight, asking the narrow
-question (did `base` change THIS file since the two diverged) rather than
-the broad one (is this checkout behind), so an edit already committed
-locally still ships and a checkout behind on unrelated commits still ships.
+`_base_divergence()` asks that at preflight, and asks it narrowly -- did
+`base` change THIS file since the two diverged, not is this checkout behind
+-- so an edit already committed locally still ships, and so does a checkout
+behind on unrelated commits.
+
+What happens next depends on which of two states it found, and they are not
+the same question. A document `base` REVISED is one both copies descend
+from, so `_absorb_base_revision()` merges that revision into what ships:
+refusing it would refuse the ordinary state of a plan whose own units revise
+it as they go, and the merge is exactly the one the operator would otherwise
+be told to do by hand. It runs in memory against the base's copy, so the
+operator's checkout stays untouched, and it is reported, because silence
+would ship content they never wrote. A conflict refuses -- both copies
+rewrote the same place, and this driver ships without the operator reading
+the result first, which makes guessing the wrong trade. A document `base`
+ADDED shares no ancestor version at all: two people authored the same plan
+independently, nothing can merge them but a person reading both, so that
+one always refuses.
 
 **A failed `git status`/`git diff` is never read as "nothing changed".**
 `_status_porcelain()` and `_diff_against_base()` both raise `RuntimeError` on
@@ -64,6 +78,8 @@ import enum
 import json
 import re
 import shutil
+import subprocess
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -727,25 +743,44 @@ def _blob_at(repo_root: Path, ref: str, path: str) -> str | None:
     return out.strip() if code == 0 and out.strip() else None
 
 
-def _stale_base_conflict(
-    repo_root: Path, *, base: str, ship_set_path: str, ref: str,
-) -> str | None:
-    """Whether `base` has revised this plan since `ref` diverged from it --
-    the one state in which shipping is destructive rather than merely stale.
+@dataclass(frozen=True)
+class _BaseDivergence:
+    """What `base` did to the ship-set document since this checkout left it.
 
-    **The incident.** This driver copies the operator's own working-tree
-    copy of the document into a worktree cut from `base`, whole. That is
-    correct when the copy was written on top of what `base` holds and
-    catastrophic when it was not: a PR unit whose manifest carries the plan
-    file revises it as it ships, so an operator editing without pulling is
-    shipping a file that predates that revision. Measured on
+    `added` splits the two cases apart, and they are not the same question.
+    A REVISED document is one both copies descend from, so a three-way merge
+    is defined and the base's changes can be absorbed into what ships. An
+    ADDED one shares no ancestor version with the operator's copy -- two
+    people authored the same plan independently -- so nothing can merge them
+    but a person reading both.
+    """
+
+    merge_base: str
+    at_divergence: str | None
+
+    @property
+    def added(self) -> bool:
+        return self.at_divergence is None
+
+
+def _base_divergence(
+    repo_root: Path, *, base: str, ship_set_path: str, ref: str,
+) -> _BaseDivergence | None:
+    """Whether `base` has touched this document since `ref` diverged from it.
+
+    **Why it has to be asked.** This driver copies the operator's own
+    working-tree copy of the document into a worktree cut from `base`,
+    whole. That is correct when the copy was written on top of what `base`
+    holds and destructive when it was not: a PR unit whose manifest carries
+    the plan file revises it as it ships, so an operator editing without
+    pulling holds a copy that predates that revision. Measured on
     target-repo plan `56`: of 139 lines a unit had added, 1
     survived. Nothing reported it -- `git log` cannot, because the unit's
     commit is still an ancestor and the revert happened only inside the
-    file -- and the commit body read as an ordinary revision.
+    file.
 
     **Why the merge base, not the blobs.** Comparing the operator's blob
-    against `base`'s refuses every ship where the edit is already committed
+    against `base`'s flags every ship whose edit is already committed
     locally, which is a normal way to work. The question is narrower: did
     `base` change THIS FILE since the two diverged. So the comparison is
     `base`'s blob against the merge base's, and the operator's own copy --
@@ -767,14 +802,97 @@ def _stale_base_conflict(
     at_divergence = _blob_at(repo_root, merge_base, ship_set_path)
     if on_base == at_divergence:
         return None
+    if on_base is None:
+        # `base` DELETED a document this checkout still has. Nothing of the
+        # base's is at risk from shipping, which is the only thing this
+        # check guards.
+        return None
+    return _BaseDivergence(merge_base=merge_base, at_divergence=at_divergence)
 
-    moved = "revised" if at_divergence is not None else "added"
-    return (
-        f"{ship_set_path} was {moved} on {base} after this checkout's base commit "
-        f"({merge_base[:12]}), and this checkout does not have that version -- shipping "
-        "the working-tree copy would replace it wholesale, which git log cannot show "
-        "afterwards. Stash or commit the edit, `git pull --ff-only`, re-apply it on the "
-        "result, then ship."
+
+def _blob_bytes(repo_root: Path, ref: str, path: str) -> bytes | None:
+    """`path` at `ref`, verbatim. Read with `subprocess` rather than
+    `_shell.run()` because this content is about to BE the shipped
+    document: the text-mode decode/newline translation every other call in
+    this module is happy with would rewrite it in passing."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "blob", f"{ref}:{path}"],
+        capture_output=True, check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _absorb_base_revision(
+    repo_root: Path, *, divergence: _BaseDivergence, base: str, ship_set_path: str,
+) -> tuple[bytes | None, str]:
+    """Merge what `base` revised into the operator's copy, or say why not.
+
+    Returns `(merged bytes, what was absorbed)` on a clean merge, and
+    `(None, why it could not be)` on a conflict.
+
+    **Absorbed rather than refused, because refusing would be refusing a
+    normal state.** A unit revising section B while the operator edits
+    section A is how this pipeline runs, and both belong in what ships.
+    This is exactly the merge the operator would otherwise be told to
+    perform by hand, performed instead against the base's own copy -- and
+    performed in memory, so neither the operator's checkout nor their
+    file is touched, which is this module's own standing rule.
+
+    **A conflict refuses.** Both copies rewrote the same place, and this
+    driver ships its result without the operator reading it first -- which
+    makes guessing the wrong trade to take.
+    """
+    ours = repo_root / ship_set_path
+    theirs = _blob_bytes(repo_root, base, ship_set_path)
+    ancestor = _blob_bytes(repo_root, divergence.merge_base, ship_set_path)
+    if theirs is None or ancestor is None or not ours.is_file():
+        return None, (
+            f"{ship_set_path} was revised on {base} after this checkout's base commit "
+            f"({divergence.merge_base[:12]}), and the three versions needed to merge that "
+            "revision in could not all be read. Stash or commit the edit, `git pull "
+            "--ff-only`, re-apply it on the result, then ship."
+        )
+
+    scratch = tempfile.mkdtemp(prefix="reasona-ship-merge-")
+    try:
+        current = Path(scratch) / "current"
+        # A COPY, never the operator's own path: `-p` is documented not to
+        # write the current file, and this module's rule is not to hand
+        # that path to a writer at all.
+        current.write_bytes(ours.read_bytes())
+        base_file = Path(scratch) / "base"
+        base_file.write_bytes(ancestor)
+        other = Path(scratch) / "other"
+        other.write_bytes(theirs)
+        proc = subprocess.run(
+            [
+                "git", "merge-file", "-p",
+                "-L", f"{ship_set_path} (your copy)",
+                "-L", f"{ship_set_path} (common ancestor)",
+                "-L", f"{base} (revised since)",
+                str(current), str(base_file), str(other),
+            ],
+            capture_output=True, check=False,
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    if proc.returncode != 0:
+        detail = (
+            f"{proc.returncode} conflict(s)" if proc.returncode > 0
+            else f"git merge-file failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
+        )
+        return None, (
+            f"{ship_set_path} was revised on {base} after this checkout's base commit "
+            f"({divergence.merge_base[:12]}), and that revision cannot be merged into your "
+            f"copy automatically -- {detail}. Both changed the same place, so which one is "
+            "meant is yours to decide: stash or commit the edit, `git pull --ff-only`, "
+            "reconcile the two, then ship."
+        )
+    return proc.stdout, (
+        f"absorbed the revision {base} made to {ship_set_path} since this checkout's base "
+        f"commit ({divergence.merge_base[:12]}) -- what ships is your copy with that "
+        "revision merged in"
     )
 
 
@@ -1513,14 +1631,35 @@ def run_ship_plan(
 
     # Checked once the document is known shippable, so a malformed plan is
     # reported as that rather than as a base problem, and the fetch this
-    # makes is only paid for a plan that could actually ship. Refused, not
-    # warned: every other preflight rejection leaves the tree untouched, and
-    # so does this one -- whereas carrying on destroys work already merged.
-    stale = _stale_base_conflict(
-        repo_root, base=base, ship_set_path=ship_set_path, ref=ref,
-    )
-    if stale:
-        return _fail(stale, state=doc_state)
+    # makes is only paid for a plan that could actually ship.
+    #
+    # The two cases part here. A REVISED document is one both copies descend
+    # from, so the revision is merged into what ships -- refusing it would
+    # refuse the ordinary state of a plan whose own units revise it as they
+    # go. An ADDED one shares no ancestor version with the operator's copy,
+    # so nothing can reconcile them but a person reading both.
+    seed_bytes: bytes | None = None
+    absorb_detail = ""
+    divergence = _base_divergence(repo_root, base=base, ship_set_path=ship_set_path, ref=ref)
+    if divergence is not None:
+        if divergence.added:
+            return _fail(
+                f"{ship_set_path} already exists on {base}, added since this checkout's base "
+                f"commit ({divergence.merge_base[:12]}), and your copy does not descend from "
+                "it -- the two were authored independently, so there is no common version to "
+                "merge them against. Read both and reconcile them before shipping.",
+                state=doc_state,
+            )
+        seed_bytes, absorb_detail = _absorb_base_revision(
+            repo_root, divergence=divergence, base=base, ship_set_path=ship_set_path,
+        )
+        if seed_bytes is None:
+            return _fail(absorb_detail, state=doc_state)
+        # Reported where it is actually USED, not here: seeding is skipped
+        # when the ship branch already carries its own revision, and saying
+        # "absorbed" for a merge nothing consumed would be a false record of
+        # what shipped. The conflict above still refuses here, early, because
+        # a refusal costs nothing either way.
 
     # --- start-up scope check, against repo_root --------------------------------
     try:
@@ -1683,7 +1822,14 @@ def run_ship_plan(
     if not worktree_commits_ahead:
         try:
             wt_doc_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy(repo_doc_path, wt_doc_path)
+            if seed_bytes is not None:
+                # The operator's copy with the base's own revision merged in
+                # -- see `_absorb_base_revision()`. Copying the raw file here
+                # is what reverted a merged revision on plan 56.
+                wt_doc_path.write_bytes(seed_bytes)
+                console.report(STAGE_NAME, absorb_detail)
+            else:
+                shutil.copy(repo_doc_path, wt_doc_path)
         except OSError as exc:
             return _fail(
                 f"could not seed the ship set into the worktree at {wt_doc_path}: {exc}",

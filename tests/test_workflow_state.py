@@ -142,13 +142,11 @@ def test_a_check_is_not_re_dispatched_again_before_the_interval_elapses(monkeypa
     spends the whole budget in under a minute, each attempt re-reading the
     same crash."""
     monkeypatch.setattr(watch, "classify_ci_failure", lambda c, l: watch.CiFailure.INFRA)
-    monkeypatch.setattr(gh_review._shell, "run",
-                        lambda cmd, wd, **kw: (0, "9001\n", "") if cmd[:3] == ["gh", "run", "list"] else (0, "", ""))
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "b")
+    monkeypatch.setattr(gh_review._shell, "run", lambda cmd, wd, **kw: (0, "", ""))
 
     now = [1000.0]
     counts, last = {}, {}
-    checks = [{"name": "bugbot", "conclusion": "FAILURE"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
 
     def plan():
         return gh_review.plan_ci_response(

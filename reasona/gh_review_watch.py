@@ -185,7 +185,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                     status
                     conclusion
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } }
+                    checkSuite { app { databaseId } workflowRun { databaseId } }
                   }
                   ... on StatusContext {
                     context
@@ -260,7 +260,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                     status
                     conclusion
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } }
+                    checkSuite { app { databaseId } workflowRun { databaseId } }
                   }
                   ... on StatusContext {
                     context
@@ -439,16 +439,23 @@ _INFRA_CONCLUSIONS = frozenset({"STARTUP_FAILURE", "CANCELLED"})
 #: PRINTS one of these while testing its own HTTP handling, so each
 #: alternative pins the shape of a runner-side crash rather than the words
 #: "502" or "error" appearing anywhere.
+#:
+#: A bare `##[error]HttpError` ending its line is an action's own GitHub API
+#: call failing with no response text -- what a 5xx looks like there
+#: (target-repo PR #1594's `actions/labeler`). One that names its
+#: status (`HttpError: Not Found`) is an answer about the repository, and
+#: stays CODE.
 _INFRA_LOG_RE = re.compile(
     r"""(
         HttpError:\s*(Server\ Error|Bad\ Gateway|Service\ Unavailable)
+      | \#\#\[error\]HttpError[ \t\r]*$
       | \bstatus:\s*5\d\d\b.*\n.*\bat\s.*/_actions/          # octokit throw inside an action bundle
       | \#\#\[error\](Server\ Error|Bad\ Gateway|The\ operation\ was\ canceled)
       | \bThe\ self-hosted\ runner.*lost\ communication\b
       | \bThe\ runner\ has\ received\ a\ shutdown\ signal\b
       | \bunable\ to\ (resolve|connect\ to)\ .*api\.github\.com\b
     )""",
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )
 
 
@@ -534,7 +541,14 @@ def parse_ci(pr_data: dict) -> dict:
                 pending.append(name)
             elif conclusion in CI_FAIL_CONCLUSIONS:
                 failing.append(name)
-                failing_details.append({"name": name, "conclusion": conclusion})
+                detail = {"name": name, "conclusion": conclusion}
+                # The Actions run behind the check -- what gh-review reads and
+                # reruns. A check is a job, and a job is not named after its
+                # workflow, so nothing else leads back to the run.
+                run_id = ((c.get("checkSuite") or {}).get("workflowRun") or {}).get("databaseId")
+                if run_id:
+                    detail["run_id"] = str(run_id)
+                failing_details.append(detail)
             ok = status == "COMPLETED" and conclusion in CI_OK_CONCLUSIONS
             producer = ((c.get("checkSuite") or {}).get("app") or {}).get("databaseId")
         elif tn == "StatusContext":

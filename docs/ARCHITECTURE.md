@@ -8921,3 +8921,33 @@ beside the pre-ship sync's own `final-preship-c<N>-dev-sync-ci`.
 `suffix == ("ship", "ci")`, pinning the wrong value, and never built a descriptor. The budgeted-round
 test now builds one from its arguments the way `pr_cycle.run_role()` does, and picks the dispatch by
 its title.
+
+## 3.123 gh-review finds a failing check's run through the check
+
+`plan_ci_response()` (§3.95) found the run to read and rerun with `gh run list`, filtered on the
+check's name. A check is a job; `gh run list` names workflows. The two differ for most jobs --
+target-repo's `labeler` runs in `Label PRs`, `rust-ci` and `test (engine)` in `CI` -- so the
+lookup came back empty, and a check with no run reached the dev agent as "could not resolve a run
+id": no log, no rerun, and no INFRA/CODE split at all. On PR #1594 a GitHub outage failed `labeler`,
+and the dev agent, handed that one line, pushed an unrelated trigger change to the labeler workflow.
+
+The snapshot now asks each `CheckRun` for `checkSuite { workflowRun { databaseId } }`, in both context
+queries, and `parse_ci()` carries it as `failing_details[].run_id`, which `plan_ci_response()` reads.
+**Deleted:** `gh_review._resolve_run_id()` and `gh_review._current_branch()`, whose only caller it
+was. A check with no Actions run behind it -- a `StatusContext`, another app's check run -- still
+resolves to CODE, and now says why.
+
+**A bare `HttpError` is infra.** The outage reached `actions/labeler` as `##[error]HttpError` with no
+status text, and `_INFRA_LOG_RE` matched only `HttpError: Server Error|Bad Gateway|Service
+Unavailable` -- a resolved run would still have gone to a fix. A bare `##[error]HttpError` ending its
+line now classifies INFRA. `HttpError: Not Found` stays CODE: that is an answer about the repository.
+
+With both in place the rest already existed: an INFRA check is rerun up to `gh_rerun_attempts`, and
+one still failing ends the unit under `gh_unresolved: stop`, the default, without reaching a dev
+agent.
+
+**A log GitHub will not serve is retried, then fails the unit.** A `gh run view` that itself failed
+read as an empty log, which §3.95 resolves to CODE -- so an outage reached a dev agent there too. A
+failed read says nothing about the code: it is now retried on later polls under the same cap and
+interval as a rerun (`CiResponse.unread`), and past the cap the check is unresolved like a job that
+keeps crashing. An empty log GitHub did serve still resolves to CODE.

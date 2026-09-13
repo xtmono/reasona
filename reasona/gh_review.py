@@ -380,11 +380,6 @@ def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
     return m.group(1), m.group(2)
 
 
-def _current_branch(workdir: Path) -> str | None:
-    code, out, _ = _shell.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
-    return out.strip() if code == 0 else None
-
-
 # Appended to each per-signal fix prompt below. A reviewer/bot names ONE
 # `file:line`, but the underlying fact, pattern, or defect it corrects is
 # very often stated or repeated elsewhere in the SAME PR's own changed
@@ -433,9 +428,10 @@ _CI_CHECKS_IN_PROMPT = 5
 class CiResponse:
     """What this cycle should do about CI, decided per failing check.
 
-    Three outcomes, and they are not alternatives to each other: one cycle
-    can legitimately rerun a crashed job AND dispatch a fix for a genuinely
-    failing one AND report a third that has crashed too often.
+    The outcomes are not alternatives to each other: one cycle can
+    legitimately rerun a crashed job AND dispatch a fix for a genuinely
+    failing one AND retry a log GitHub would not serve AND report a fourth
+    that has crashed too often.
     """
 
     #: Checks whose job was re-dispatched. These cost no fix cycle.
@@ -444,9 +440,12 @@ class CiResponse:
     #: `None` when none did -- which is what keeps a pure infra storm from
     #: reaching an agent at all.
     fix_prompt: str | None
-    #: Checks that kept crashing past `MAX_GH_RERUNS`. Surfaced to a human
-    #: rather than to an agent.
+    #: Checks past `MAX_GH_RERUNS`, still crashing or still unread. Surfaced
+    #: to a human rather than to an agent.
     unresolved: list[str]
+    #: Checks whose failed log GitHub would not serve this poll. Retried
+    #: within the same cap as a rerun: no dev edit brings GitHub back.
+    unread: list[str]
 
 
 def apply_skips(snap: dict, skipped: list[str]) -> dict:
@@ -518,15 +517,6 @@ def _failing_details(ci: dict) -> list[dict]:
     return [{"name": n, "conclusion": ""} for n in (ci.get("failing_checks") or [])]
 
 
-def _resolve_run_id(workdir: Path, branch: str, name: str) -> str | None:
-    code, out, _ = _shell.run(
-        ["gh", "run", "list", "--branch", branch, "--json", "databaseId,name",
-         "--jq", f'.[] | select(.name == "{name}") | .databaseId'],
-        workdir, timeout=30, retries=2,
-    )
-    return out.strip().splitlines()[0] if code == 0 and out.strip() else None
-
-
 def plan_ci_response(
     workdir: Path,
     failing_details: list[dict],
@@ -557,26 +547,43 @@ def plan_ci_response(
     counts = rerun_counts if rerun_counts is not None else {}
     last_rerun = rerun_at if rerun_at is not None else {}
     now = now_fn()
-    branch = _current_branch(workdir) or "HEAD"
     rerun: list[str] = []
     unresolved: list[str] = []
+    unread: list[str] = []
     excerpts: list[str] = []
 
     for detail in failing_details[:_CI_CHECKS_IN_PROMPT]:
         name = detail.get("name") or "<unnamed>"
         conclusion = detail.get("conclusion") or ""
 
-        run_id = _resolve_run_id(workdir, branch, name)
+        # Carried by the snapshot (`parse_ci()`), never looked up by name: a
+        # check is a job, `gh run list` names workflows, and the two differ
+        # for most jobs -- target-repo's `labeler` runs in `Label PRs`.
+        run_id = detail.get("run_id")
 
         if run_id is None:
-            # Nothing to rerun and no log to classify. The unknown case is
-            # CODE, so it surfaces in one cycle instead of never.
-            excerpts.append(f"- {name}: could not resolve a run id via `gh run list`")
+            # No Actions run behind this check (a `StatusContext`, another
+            # app's check run): nothing to rerun and no log to classify. The
+            # unknown case is CODE, so it surfaces in one cycle instead of never.
+            excerpts.append(f"- {name}: no GitHub Actions run behind this check -- no log to read")
             continue
 
-        _, log_out, _ = _shell.run(
+        code, log_out, _ = _shell.run(
             ["gh", "run", "view", run_id, "--log-failed"], workdir, timeout=60, retries=2,
         )
+        if code != 0:
+            # GitHub did not serve the log: nothing is known about the code,
+            # and no dev edit brings GitHub back. Retried on later polls under
+            # the rerun cap and interval, then handed over as unresolved --
+            # never read as the empty log `classify_ci_failure()` calls CODE.
+            if counts.get(name, 0) >= max_reruns:
+                unresolved.append(name)
+            elif now - last_rerun.get(name, float("-inf")) >= rerun_interval_s:
+                counts[name] = counts.get(name, 0) + 1
+                last_rerun[name] = now
+                unread.append(name)
+            continue
+
         if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
             head = "\n".join(log_out.splitlines()[:_CI_LOG_LINES])
             excerpts.append(f"### {name}\n```\n{head}\n```")
@@ -607,7 +614,7 @@ def plan_ci_response(
                 *excerpts,
             ]
         )
-    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved)
+    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved, unread=unread)
 
 
 def _compliance_fix_prompt(body: str, *, base: str = "origin/main") -> str:
@@ -1792,6 +1799,12 @@ def run_gh_review(
                         stage_name=stage_name, event="rerun", check=name,
                         attempts=gh_rerun_counts.get(name, 0),
                     )
+            if ci_response.unread:
+                console.report(
+                    pr_title,
+                    "gh-review: GitHub did not serve the failed log of "
+                    + ", ".join(ci_response.unread) + " -- retrying, not dispatching a fix",
+                )
             other_work = (
                 snap["compliance"]["state"] == "fail" or snap["bugbot"]["state"] == "found"
             )
@@ -1856,8 +1869,9 @@ def run_gh_review(
                     return GhReviewResult(
                         passed=False,
                         reason=(
-                            f"CI infrastructure keeps crashing on {names} after "
-                            f"{attempts} re-dispatches -- no code defect was reported. "
+                            f"CI on {names} stayed unjudged after {attempts} re-dispatches or "
+                            "unanswered log reads -- the job kept crashing, or GitHub kept failing "
+                            "to answer, and no code defect was reported. "
                             "Re-run once GitHub is healthy, or set `gh_unresolved: skip` "
                             "to proceed without these checks -- unless one of them is "
                             "required by the merge, which `skip` blocks the unit on "

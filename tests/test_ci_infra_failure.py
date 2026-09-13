@@ -72,22 +72,36 @@ def test_timed_out_is_code_because_a_slow_suite_is_a_real_finding():
     assert watch.classify_ci_failure("TIMED_OUT", "") == watch.CiFailure.CODE
 
 
+#: What `actions/labeler` printed when GitHub's API failed under it
+#: (target-repo PR #1594, while `gh pr create` got a 502): the
+#: request error and nothing after it -- no status text to match.
+BARE_HTTP_ERROR = "labeler\tRun actions/labeler@v7\t2026-09-13T08:50:48.1598351Z ##[error]HttpError\n"
+
+
+def test_an_action_request_error_with_no_message_is_infra():
+    assert watch.classify_ci_failure("FAILURE", BARE_HTTP_ERROR) == watch.CiFailure.INFRA
+
+
+def test_an_action_request_error_that_names_its_status_is_still_code():
+    """`Not Found` is an answer about this repository -- a config file the
+    PR moved or deleted -- so it goes to a fix, not a rerun."""
+    log = BARE_HTTP_ERROR.replace("HttpError", "HttpError: Not Found")
+    assert watch.classify_ci_failure("FAILURE", log) == watch.CiFailure.CODE
+
+
 # --- the watch loop reruns instead of dispatching --------------------------------
 
 
 class _Gh:
-    """Scripted `gh` double: records argv, answers `run list`/`run view`/
-    `run rerun` from the script it was built with."""
+    """Scripted `gh` double: records argv, answers `run view`/`run rerun`
+    from the script it was built with."""
 
-    def __init__(self, *, run_id="9001", log=OCTOKIT_CRASH):
+    def __init__(self, *, log=OCTOKIT_CRASH):
         self.calls = []
-        self.run_id = run_id
         self.log = log
 
     def __call__(self, cmd, workdir, *, timeout=300, retries=0):
         self.calls.append(cmd)
-        if cmd[:3] == ["gh", "run", "list"]:
-            return 0, f"{self.run_id}\n", ""
         if cmd[:3] == ["gh", "run", "view"] and "--log-failed" in cmd:
             return 0, self.log, ""
         if cmd[:3] == ["gh", "run", "rerun"]:
@@ -101,10 +115,9 @@ class _Gh:
 def test_an_infra_failure_is_rerun_and_never_becomes_a_fix_prompt(monkeypatch, tmp_path):
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "bugbot", "conclusion": "FAILURE"}], base="origin/main",
+        tmp_path, [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
     )
 
     assert plan.rerun == ["bugbot"]
@@ -116,10 +129,9 @@ def test_an_infra_failure_is_rerun_and_never_becomes_a_fix_prompt(monkeypatch, t
 def test_a_code_failure_still_becomes_a_fix_prompt(monkeypatch, tmp_path):
     gh = _Gh(log=REAL_TEST_FAILURE)
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE"}], base="origin/main",
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
     )
 
     assert plan.rerun == []
@@ -133,19 +145,16 @@ def test_a_mixed_cycle_reruns_one_and_dispatches_the_other(monkeypatch, tmp_path
     the crashed job gets rerun, and the genuinely failing one still
     reaches the dev agent in the same cycle."""
     def gh(cmd, workdir, *, timeout=300, retries=0):
-        if cmd[:3] == ["gh", "run", "list"]:
-            return 0, ("9001\n" if "bugbot" in " ".join(cmd) else "9002\n"), ""
         if cmd[:3] == ["gh", "run", "view"]:
             return 0, (OCTOKIT_CRASH if cmd[3] == "9001" else REAL_TEST_FAILURE), ""
         return 0, "", ""
 
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
     plan = gh_review.plan_ci_response(
         tmp_path,
-        [{"name": "bugbot", "conclusion": "FAILURE"},
-         {"name": "unit-tests", "conclusion": "FAILURE"}],
+        [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"},
+         {"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9002"}],
         base="origin/main",
     )
 
@@ -161,9 +170,8 @@ def test_a_check_that_keeps_crashing_is_handed_over_rather_than_rerun_forever(mo
     become a fix prompt, because it is still not a code defect."""
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
-    checks = [{"name": "bugbot", "conclusion": "FAILURE"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
     seen = {}
     for _ in range(gh_review.MAX_GH_RERUNS):
         plan = gh_review.plan_ci_response(tmp_path, checks, base="origin/main", rerun_counts=seen)
@@ -178,27 +186,82 @@ def test_a_check_that_keeps_crashing_is_handed_over_rather_than_rerun_forever(mo
 def test_the_rerun_count_is_kept_per_check(monkeypatch, tmp_path):
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
     seen = {}
-    gh_review.plan_ci_response(tmp_path, [{"name": "a", "conclusion": "FAILURE"}], base="origin/main", rerun_counts=seen)
-    gh_review.plan_ci_response(tmp_path, [{"name": "b", "conclusion": "FAILURE"}], base="origin/main", rerun_counts=seen)
+    gh_review.plan_ci_response(tmp_path, [{"name": "a", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main", rerun_counts=seen)
+    gh_review.plan_ci_response(tmp_path, [{"name": "b", "conclusion": "FAILURE", "run_id": "9002"}], base="origin/main", rerun_counts=seen)
     assert seen == {"a": 1, "b": 1}
 
 
-def test_a_check_with_no_resolvable_run_id_falls_through_to_a_fix_prompt(monkeypatch, tmp_path):
-    """Without a run id there is nothing to rerun and no log to classify.
-    That is the unknown case, and the unknown case is CODE."""
-    def gh(cmd, workdir, *, timeout=300, retries=0):
-        return (0, "", "") if cmd[:3] == ["gh", "run", "list"] else (1, "", "no run")
+def test_a_check_with_no_actions_run_falls_through_to_a_fix_prompt(monkeypatch, tmp_path):
+    """A `StatusContext`, or another app's check run, carries no run: there
+    is nothing to rerun and no log to classify. That is the unknown case,
+    and the unknown case is CODE."""
+    gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
     plan = gh_review.plan_ci_response(
         tmp_path, [{"name": "mystery", "conclusion": "FAILURE"}], base="origin/main",
     )
     assert plan.rerun == []
     assert plan.fix_prompt is not None
-    assert "could not resolve a run id" in plan.fix_prompt
+    assert "no GitHub Actions run behind this check" in plan.fix_prompt
+    assert gh.calls == []
+
+
+def test_a_check_is_rerun_through_its_own_run_even_when_its_workflow_is_named_otherwise(monkeypatch, tmp_path):
+    """A check is a job (`labeler`); `gh run list` names workflows (`Label
+    PRs`). Looking the run up by the check's name found nothing for every
+    job named unlike its workflow, so the crash was never classified and
+    reached a dev agent as a bare "could not resolve a run id" -- which
+    pushed an unrelated workflow edit (target-repo PR #1594)."""
+    gh = _Gh(log=BARE_HTTP_ERROR)
+    monkeypatch.setattr(gh_review._shell, "run", gh)
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, [{"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078"}],
+        base="origin/main",
+    )
+
+    assert plan.fix_prompt is None
+    assert plan.rerun == ["labeler"]
+    assert ["gh", "run", "rerun", "34748464078", "--failed"] in gh.calls
+    assert not gh.argv("gh", "run", "list")
+
+
+def test_a_log_github_will_not_serve_is_retried_then_handed_over_never_fixed(monkeypatch, tmp_path):
+    """GitHub not answering says nothing about the code, and no dev edit
+    brings it back. The read is retried within the rerun cap and interval,
+    and past the cap the check is unresolved -- which ends the unit under
+    `gh_unresolved: stop` -- never a fix prompt and never a rerun of a job
+    nobody has judged."""
+    calls = []
+
+    def gh(cmd, workdir, *, timeout=300, retries=0):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "run", "view"]:
+            return 1, "", "HTTP 502: Bad Gateway"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_review._shell, "run", gh)
+    now = [1000.0]
+    counts, last = {}, {}
+    checks = [{"name": "labeler", "conclusion": "FAILURE", "run_id": "9001"}]
+
+    def plan():
+        return gh_review.plan_ci_response(
+            tmp_path, checks, rerun_counts=counts, rerun_at=last,
+            max_reruns=2, rerun_interval_s=300, now_fn=lambda: now[0],
+        )
+
+    assert plan().unread == ["labeler"]
+    now[0] += 60
+    assert plan().unread == []          # inside the interval: a wait, not an attempt
+    now[0] += 240
+    assert plan().unread == ["labeler"]
+    final = plan()
+    assert final.unresolved == ["labeler"]
+    assert final.fix_prompt is None
+    assert not [c for c in calls if c[:3] == ["gh", "run", "rerun"]]
 
 
 # --- parse_ci keeps the conclusion so the decision can be made at all -----------
@@ -245,6 +308,33 @@ def test_parse_ci_carries_each_failing_checks_conclusion():
     ]
 
 
+def test_parse_ci_carries_the_actions_run_behind_each_failing_check():
+    """The run to read and rerun comes with the check itself. A check no
+    workflow produced, and a `StatusContext`, have none."""
+    data = {"commits": {"nodes": [{"commit": {
+        "oid": "abc",
+        "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
+            {"__typename": "CheckRun", "name": "labeler", "status": "COMPLETED", "conclusion": "FAILURE",
+             "checkSuite": {"app": {"databaseId": 15368}, "workflowRun": {"databaseId": 34748464078}}},
+            {"__typename": "CheckRun", "name": "external", "status": "COMPLETED", "conclusion": "FAILURE",
+             "checkSuite": {"app": {"databaseId": 7}, "workflowRun": None}},
+            {"__typename": "StatusContext", "context": "legacy", "state": "FAILURE"},
+        ]}},
+    }}]}}
+    assert watch.parse_ci(data)["failing_details"] == [
+        {"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078"},
+        {"name": "external", "conclusion": "FAILURE"},
+        {"name": "legacy", "conclusion": "FAILURE"},
+    ]
+
+
+def test_both_context_queries_ask_for_the_run_behind_a_check():
+    """`MORE_CONTEXTS_QUERY` pages the same connection, so a check past the
+    first page must not arrive without its run."""
+    for query in (watch.SNAPSHOT_QUERY, watch.MORE_CONTEXTS_QUERY):
+        assert "workflowRun { databaseId }" in query
+
+
 # --- a GitHub issue: what happens once the reruns are spent --------------------------
 
 
@@ -253,9 +343,8 @@ def test_the_rerun_cap_comes_from_the_limits_not_a_constant(monkeypatch, tmp_pat
     next poll. A module constant could only ever reach the next process."""
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
 
-    checks = [{"name": "bugbot", "conclusion": "FAILURE"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
     seen = {}
     for _ in range(4):
         plan = gh_review.plan_ci_response(
@@ -298,6 +387,15 @@ def test_skip_proceeds_and_names_what_it_skipped(tmp_path, monkeypatch):
     ]
     skips = [r for r in rows if r.get("kind") == "ci_event" and r["event"] == "skipped"]
     assert [r["check"] for r in skips] == ["bugbot"]
+
+
+def test_a_log_github_will_not_serve_ends_the_unit_without_a_fix(tmp_path, monkeypatch):
+    """The same end as a job that keeps crashing: GitHub not answering is
+    retried within the cap, then the unit fails naming the check -- a dev
+    agent never sees it."""
+    result = _watch_with_unresolved_ci(tmp_path, monkeypatch, policy="stop", view_code=1)
+    assert result.passed is False
+    assert "bugbot" in result.reason
 
 
 class _Dispatched(Exception):
@@ -412,7 +510,7 @@ def test_skip_proceeds_when_the_required_answer_is_unreadable(tmp_path, monkeypa
 
 
 def _watch_with_unresolved_ci(
-    tmp_path, monkeypatch, *, policy, log=OCTOKIT_CRASH, required=_UNSET, required_gh=_UNSET,
+    tmp_path, monkeypatch, *, policy, log=OCTOKIT_CRASH, required=_UNSET, required_gh=_UNSET, view_code=0,
 ):
     """Drive `run_gh_review()` against a PR whose only failing check keeps
     crashing, with the reruns spent after one attempt.
@@ -457,7 +555,7 @@ def _watch_with_unresolved_ci(
 
     snap = {
         "ci": {"state": "failing", "failing_checks": ["bugbot"],
-               "failing_details": [{"name": "bugbot", "conclusion": "FAILURE"}],
+               "failing_details": [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}],
                "head_sha": "abc"},
         "compliance": {"state": "pass", "body": ""},
         "bugbot": {"state": "clean", "body": ""},
@@ -466,14 +564,11 @@ def _watch_with_unresolved_ci(
     # Gate discovery has its own suite; this harness is about what happens
     # once a check has already failed.
     monkeypatch.setattr(w, "active_gates", lambda o, n, wd, **kw: {"compliance": True, "bugbot": True})
-    monkeypatch.setattr(gh_review, "_current_branch", lambda _w: "issue/1-x")
     monkeypatch.setattr(gh_review, "_sync_with_origin_main", lambda *a, **k: None)
 
     def gh(cmd, workdir, *, timeout=300, retries=0):
-        if cmd[:3] == ["gh", "run", "list"]:
-            return 0, "9001\n", ""
         if cmd[:3] == ["gh", "run", "view"]:
-            return 0, log, ""
+            return (view_code, "", "HTTP 502: Bad Gateway") if view_code else (0, log, "")
         return 0, "", ""
 
     monkeypatch.setattr(gh_review._shell, "run", gh)
@@ -484,8 +579,8 @@ def _watch_with_unresolved_ci(
 
     def _fix(**kw):
         # A crashed job must never get here; a real failure always must.
-        if log is OCTOKIT_CRASH:
-            raise AssertionError("a dev fix was dispatched for a crashed job")
+        if log is OCTOKIT_CRASH or view_code:
+            raise AssertionError("a dev fix was dispatched for a job nobody could judge")
         raise _Dispatched
 
     return gh_review.run_gh_review(

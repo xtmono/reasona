@@ -64,7 +64,7 @@ def _shell_run_landing_commits(*, push_ok=True):
         if cmd[:2] == ["git", "rev-parse"]:
             counter["n"] += 1
             return 0, f"sha{counter['n']}", ""
-        return 0, "", ""  # gh run list/view, gh api reply posts etc.
+        return 0, "", ""  # gh run view/rerun, gh api reply posts etc.
 
     return _fake
 

@@ -2700,6 +2700,58 @@ def test_review_and_scan_fixes_each_pay_their_own_stage_for_ci_rounds(tmp_path, 
     assert all(isinstance(budget, FixBudget) for _, budget in seen)
 
 
+# --- what a fix leaves uncommitted goes into its commit, gate or no gate ------
+
+class _PartialCommitSpy:
+    """Fake `run_role_fn`: the fix commits `a.txt` and, when `leaves`, leaves
+    `b.txt` behind uncommitted."""
+
+    def __init__(self, repo, *, leaves):
+        self.repo = repo
+        self.leaves = leaves
+
+    def __call__(self, *, workdir, role, prompt, cycle, **_):
+        (self.repo / "a.txt").write_text("v2 -- the fix\n")
+        _commit_all(self.repo, "fix")
+        if self.leaves:
+            (self.repo / "b.txt").write_text("the half left behind\n")
+        return RoleRunResult(
+            role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        )
+
+
+def test_a_fix_with_no_ci_gate_still_folds_what_it_left_uncommitted(tmp_path, monkeypatch):
+    """The fold cannot live only inside the gate: a unit with no `ci.fast`
+    configured runs no gate, and its push still carries only commits."""
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+
+    result = _fix(_PartialCommitSpy(tmp_path, leaves=True), tmp_path, pre_fix_head=pre)
+
+    tracked = subprocess.run(["git", "ls-files", "b.txt"], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert tracked.stdout.strip() == "b.txt"
+    assert any("folded" in m and "b.txt" in m for m in reports), reports
+    assert result.uncommitted_paths == ()
+
+
+def test_a_fix_that_committed_everything_reports_no_fold(tmp_path, monkeypatch):
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+
+    _fix(_PartialCommitSpy(tmp_path, leaves=False), tmp_path, pre_fix_head=pre)
+
+    assert not any("folded" in m for m in reports), reports
+
+
 # --- a discarded fix has to reach the next cycle's dispatch (issue #33) ------
 
 def test_a_discarded_review_fix_tells_the_next_cycle_what_ci_rejected(tmp_path, rust_dev_prompts, monkeypatch):

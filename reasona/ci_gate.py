@@ -369,6 +369,41 @@ def is_repeat_failure(previous_tail: str | None, current_tail: str) -> bool:
     return previous_tail == current_tail
 
 
+def fold_uncommitted(workdir: Path, pre_fix_head: str | None) -> bool:
+    """Fold everything the dispatch left uncommitted into the commit it made.
+    Returns whether anything was folded.
+
+    A gate reads the working tree; a push carries only commits. Work a fix
+    edited but never committed is judged by the gate and missing from the
+    remote -- target-repo plan 56 PR 2, where a fix committed part
+    of its work and the rest reached no commit at all. Folded, the tree the
+    gate judges is the tree that ships.
+
+    Everything git does not ignore goes in, not only the manifest's files:
+    a new file the plan never named is more often part of the fix than
+    scratch, and scratch that gets folded still meets compliance and a FULL
+    re-review before any merge, while a needed file left out surfaces only
+    on the remote.
+
+    **Only onto a commit this dispatch made** -- the formatter's own rule,
+    since `--amend` rewrites whatever HEAD is. A dispatch that committed
+    nothing is the named retry's case (`cycle_gate.evaluate()`'s
+    `last_fix_uncommitted`), where the role decides what belongs to its fix.
+
+    Best-effort: a git failure returns False and leaves the tree alone.
+    """
+    if not pre_fix_head:
+        return False
+    head = _git(workdir, "rev-parse", "HEAD")
+    if not head or head == pre_fix_head:
+        return False
+    if not _git(workdir, "status", "--porcelain"):
+        return False
+    if _git(workdir, "add", "-A") is None:
+        return False
+    return _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit") is not None
+
+
 def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: int) -> bool:
     """Run `command`, and fold whatever it changed into the fix commit that
     HEAD already holds. Returns whether anything changed.
@@ -412,13 +447,7 @@ def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: in
     if proc.returncode != 0:
         return False
 
-    dirty = _git(workdir, "status", "--porcelain")
-    if not dirty:
-        return False
-    if _git(workdir, "add", "-A") is None:
-        return False
-    amended = _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit")
-    return amended is not None
+    return fold_uncommitted(workdir, pre_fix_head)
 
 
 def run_fast(
@@ -443,6 +472,9 @@ def run_fast(
     A no-op PASS when `command` is `None` (the gate is not configured) --
     callers do not need their own "is this configured" branch.
     """
+    # What the fix left uncommitted joins its commit first, so the formatter
+    # and the gate below both work on the tree that ships.
+    fold_uncommitted(workdir, pre_fix_head)
     # Before the gate and before the early return: an unconfigured `ci.fast`
     # still leaves a fix commit worth formatting, and the next gate that
     # DOES run (`run_full()` before the PR) reads the same tree.

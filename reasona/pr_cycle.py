@@ -2148,6 +2148,18 @@ def _run_dev_fix(
             "'not fixed:' line(s) with no '-- <why>' -- account is incomplete, not acted on",
         )
 
+    # What the fix left uncommitted joins its commit before anything reads
+    # the tree -- here and not only inside the gate, because a unit with no
+    # CI gate configured still pushes only commits (`ci_gate.fold_uncommitted()`).
+    if pre_fix_head is not None and _head_sha(workdir) != pre_fix_head:
+        leftover = _uncommitted_paths(workdir)
+        if leftover and ci_gate.fold_uncommitted(workdir, pre_fix_head):
+            console.report(
+                pr_title,
+                f"dev fix c{cycle}: folded {len(leftover)} uncommitted file(s) into the fix commit "
+                f"({name_paths(leftover)})",
+            )
+
     change_kind = ci_gate.classify_change(workdir, base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:

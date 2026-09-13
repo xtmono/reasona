@@ -69,9 +69,9 @@ from pathlib import Path
 
 from reasona import _shell, ci_fix, ci_gate, config_file, console, final_phase, ledger
 from reasona.model_config import ResolvedModel
-from reasona.cycle_gate import FixBudget
+from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
-from reasona.pr_cycle import ModelUnavailableAbort
+from reasona.pr_cycle import ModelUnavailableAbort, _head_sha, _uncommitted_paths
 
 MAX_PR_REPAIR_ATTEMPTS = config_file.RUN_PLAN_DEFAULTS["pr_repair_attempts"]
 
@@ -1581,12 +1581,15 @@ def run_gh_pr(
     # changes -- `ci_fix.run_rounds()` stops on one that repeats unchanged.
     if budget is not None:
         def _preship_fix(round_num: int, prompt: str) -> None:
+            pre_fix_head = _head_sha(workdir)
             run_role_fn(
                 workdir=workdir, role="backend", label="backend",
                 title=f"{unit.title} -- fix pre-PR full CI failure c{round_num}",
                 phase="final-preship", name_scope=None, suffix=("ship", "ci"),
                 prompt=prompt, model=(resolved or {})["dev"], rundir=rundir, cycle=round_num,
             )
+            # `run_full()` folds nothing of its own, unlike `run_fast()`.
+            ci_gate.fold_uncommitted(workdir, pre_fix_head)
 
         full_ci = ci_fix.run_rounds(
             full_ci,
@@ -1603,6 +1606,21 @@ def run_gh_pr(
     if not full_ci.passed:
         return GhPrResult(
             passed=False, reason=f"full CI {full_ci.summary()} -- refusing to open a PR",
+            issue_num=issue_num, branch=branch,
+        )
+
+    # The last point before anything is pushed. Every fix gate folds what a
+    # fix left behind into its own commit, so work still uncommitted here
+    # reached no commit at all -- and the gate above read the working tree,
+    # while the push carries only commits (target-repo plan 56 PR 2).
+    leftover = _uncommitted_paths(workdir)
+    if leftover:
+        return GhPrResult(
+            passed=False,
+            reason=(
+                f"{len(leftover)} uncommitted file(s) in the worktree ({name_paths(leftover)}) "
+                "-- refusing to open a PR its commits do not carry"
+            ),
             issue_num=issue_num, branch=branch,
         )
 

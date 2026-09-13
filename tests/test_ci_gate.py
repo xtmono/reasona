@@ -414,14 +414,16 @@ def test_a_clean_tree_that_committed_nothing_pins_nothing(tmp_path):
 def test_a_commit_with_uncommitted_edits_on_top_is_pinned_whole(tmp_path):
     """Everything the reset is about to destroy is kept, in one ref: the
     snapshot's parent is the fix's own commit, so pinning the snapshot
-    keeps both reachable."""
+    keeps both reachable. The gate folds such edits into the commit before
+    it runs (`fold_uncommitted()`), so this state reaches `discard()` only
+    when that fold could not happen -- pinned on `discard()` alone."""
     repo = _repo(tmp_path)
     pre = _head(repo)
     _commit(repo, "committed part\n")
     committed = _head(repo)
     (repo / "a.txt").write_text("uncommitted part on top\n")
 
-    run = _gate_then_discard(repo, "exit 1", pre)
+    run = ci_gate.discard(repo, ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom"), pre_fix_head=pre)
 
     parent = subprocess.run(
         ["git", "rev-parse", f"{run.discarded}^"], cwd=repo, capture_output=True, text=True, check=True,
@@ -627,3 +629,53 @@ def test_discard_is_what_reverts_a_failing_fix(tmp_path):
     run = ci_gate.discard(repo, run, pre_fix_head=pre)
     assert run.discarded == fix
     assert _head(repo) == pre
+
+
+# --- what a fix leaves uncommitted goes into its commit ----------------------
+
+def test_work_a_fix_left_uncommitted_is_folded_into_its_commit(tmp_path):
+    """target-repo plan 56 PR 2: a fix committed part of its work
+    and left the rest in the worktree. The gate reads the working tree and a
+    push carries only commits, so a gate could pass on work the remote never
+    got. Folded into the fix's own commit, the tree the gate judges is the
+    tree that ships."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the committed half\n")
+    (repo / "new.txt").write_text("the half left behind\n")
+
+    run = ci_gate.run_fast(repo, "git ls-files --error-unmatch new.txt", pre_fix_head=pre)
+
+    assert run.passed, "new.txt has to be in the commit by the time the gate judges it"
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True)
+    assert status.stdout == ""
+    depth = subprocess.run(
+        ["git", "rev-list", "--count", f"{pre}..HEAD"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    assert depth == "1", "amended into the fix, not a second commit"
+
+
+def test_nothing_is_folded_when_the_fix_committed_nothing(tmp_path):
+    """No commit of this fix's to fold into. Committing on its behalf is the
+    named retry's job (`cycle_gate.evaluate()`'s `last_fix_uncommitted`)."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / "a.txt").write_text("uncommitted edit\n")
+
+    ci_gate.run_fast(repo, "true", pre_fix_head=pre)
+
+    assert _head(repo) == pre
+    assert (repo / "a.txt").read_text() == "uncommitted edit\n"
+
+
+def test_an_ignored_file_is_never_folded(tmp_path):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    (repo / ".gitignore").write_text("*.log\n")
+    _commit(repo, "the fix\n")
+    (repo / "build.log").write_text("scratch\n")
+
+    ci_gate.run_fast(repo, "true", pre_fix_head=pre)
+
+    tracked = subprocess.run(["git", "ls-files", "build.log"], cwd=repo, capture_output=True, text=True, check=True)
+    assert tracked.stdout == ""

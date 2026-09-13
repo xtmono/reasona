@@ -198,6 +198,10 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
         "plan_doc.preflight(), which has its own bounded fix rounds, its own "
         "prompt and its own repeated-failure question."
     ),
+    "fold_uncommitted": (
+        "called only after a pre-PR CI fix round (see run_rounds above), and "
+        "those rounds never run on this path."
+    ),
 }
 
 

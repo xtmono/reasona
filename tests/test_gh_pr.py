@@ -1535,6 +1535,45 @@ def test_run_gh_pr_refuses_to_create_a_pr_when_full_ci_fails(tmp_path, monkeypat
     assert create_pr_calls == []
 
 
+def _committed_repo(path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q"], cwd=path, check=True)
+    (path / ".gitignore").write_text(".reasona/\n")
+    (path / "a.txt").write_text("v1\n")
+    subprocess.run(["git", "add", "-A"], cwd=path, check=True)
+    subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], cwd=path, check=True)
+
+
+def test_run_gh_pr_refuses_a_pr_while_the_worktree_holds_uncommitted_work(tmp_path, monkeypatch):
+    """The last point before anything is pushed. Every fix gate folds what
+    a fix left behind into its own commit, so work still uncommitted here
+    reached no commit at all -- and the full gate above read the working
+    tree, while the push carries only commits (target-repo plan 56
+    PR 2)."""
+    _stub_shell(monkeypatch)
+    _committed_repo(tmp_path)
+    (tmp_path / "left.txt").write_text("never committed\n")
+    create_pr_calls = []
+    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: create_pr_calls.append(1) or (None, "should not be called"))
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+
+    assert result.passed is False
+    assert "uncommitted" in result.reason and "left.txt" in result.reason
+    assert create_pr_calls == []
+
+
+def test_run_gh_pr_opens_the_pr_from_a_clean_worktree(tmp_path, monkeypatch):
+    _stub_shell(monkeypatch)
+    _committed_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"))
+
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+
+    assert result.passed is True
+
+
 def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, monkeypatch):
     """The harshest gate in the pipeline guarded the tree in its BEST
     state -- review clean, scan clean, sync merged, final audit converged --

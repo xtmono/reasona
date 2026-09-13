@@ -8788,8 +8788,10 @@ role decides what belongs to its fix; committing on its behalf would take that d
 uncommitted work, naming the files. With every gate folding, this fires only for work that reached
 no commit at all — a fix that committed nothing, followed by a review that passed.
 
-**Not reached:** `gh_review`'s fix dispatches push straight to the open PR's branch and fold
-nothing. A leftover there is caught by GitHub's own CI on the pushed head rather than here.
+**The gh-review fix too.** `gh_review`'s fix dispatches push straight to the open PR's branch with
+no gate of their own, so `_dispatch_fix_and_push()` folds right before the push. A fix there that
+committed nothing gets the same treatment as above, and the files it left out of the push are
+reported by name.
 
 ## 3.117 Every CI round leaves a trace
 

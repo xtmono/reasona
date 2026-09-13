@@ -2852,3 +2852,88 @@ def test_an_explicit_max_wait_pins_the_watch_against_the_config(tmp_path, monkey
     )
     assert not result.passed
     assert "no progress for 900s" in result.reason
+
+
+# --- what a fix leaves uncommitted reaches the push ------------------------
+
+def _run_git(cwd, *args):
+    import subprocess
+
+    return subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=cwd, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _clone_with_origin(tmp_path):
+    """A worktree whose `git push origin HEAD` lands in a local bare repo."""
+    origin = tmp_path / "origin.git"
+    work = tmp_path / "work"
+    work.mkdir()
+    _run_git(tmp_path, "init", "-q", "--bare", str(origin))
+    _run_git(work, "init", "-q")
+    (work / "a.txt").write_text("v1\n")
+    _run_git(work, "add", "-A")
+    _run_git(work, "commit", "-qm", "init")
+    _run_git(work, "remote", "add", "origin", str(origin))
+    _run_git(work, "push", "-q", "origin", "HEAD")
+    return work, origin
+
+
+def _dev(*, commit: bool, leftover: bool):
+    """A fix that edits `a.txt` and, with `leftover`, adds `b.txt` it never
+    stages -- target-repo plan 56 PR 2's shape."""
+    def _fn(*, workdir, role, cycle, **_):
+        (workdir / "a.txt").write_text("v2\n")
+        if leftover:
+            (workdir / "b.txt").write_text("new\n")
+        if commit:
+            _run_git(workdir, "commit", "-qam", "fix")
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+    return _fn
+
+
+def _push_fix(work, tmp_path, monkeypatch, run_role_fn):
+    lines = []
+    monkeypatch.setattr(gh_review.console, "report", lambda stage, msg: lines.append(msg))
+    gh_review._dispatch_fix_and_push(
+        workdir=work, pr_title="t", cycle=1, prompt="p", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), run_role_fn=run_role_fn,
+    )
+    return lines
+
+
+def test_a_gh_review_fix_pushes_what_it_left_uncommitted(tmp_path, monkeypatch):
+    """A push carries only commits. A fix that committed `a.txt` and left
+    `b.txt` in the worktree must still put `b.txt` on the PR's branch."""
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+
+    lines = _push_fix(work, tmp_path, monkeypatch, _dev(commit=True, leftover=True))
+
+    assert "b.txt" in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
+    assert _run_git(work, "status", "--porcelain") == ""
+    assert any("folded 1 uncommitted file(s)" in line for line in lines)
+
+
+def test_a_gh_review_fix_that_committed_nothing_gets_no_commit_made_for_it(tmp_path, monkeypatch):
+    """Only onto a commit the fix made (`ci_gate.fold_uncommitted()`). What
+    it left behind is reported rather than dropped without a word."""
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+    before = _run_git(origin, "rev-parse", branch)
+
+    lines = _push_fix(work, tmp_path, monkeypatch, _dev(commit=False, leftover=True))
+
+    assert _run_git(origin, "rev-parse", branch) == before
+    assert any("2 uncommitted file(s) left out of the push" in line for line in lines)
+
+
+def test_a_gh_review_fix_that_committed_everything_reports_nothing(tmp_path, monkeypatch):
+    work, _ = _clone_with_origin(tmp_path)
+
+    lines = _push_fix(work, tmp_path, monkeypatch, _dev(commit=True, leftover=False))
+
+    assert not any("uncommitted" in line for line in lines)

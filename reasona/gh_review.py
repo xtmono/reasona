@@ -186,10 +186,10 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, config_file, console, cycles_log, gh_review_watch as watch
-from reasona.cycle_gate import FixBudget
+from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch
+from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, run_role
+from reasona.pr_cycle import RoleRunResult, _head_sha, _uncommitted_paths, run_role
 
 POLL_INTERVAL_SECONDS = 30
 #: A STALL budget (see `run_gh_review()`'s docstring), so this only needs to
@@ -760,6 +760,28 @@ def _awaiting_verdict_for_push(
     )
 
 
+def _fold_before_push(workdir: Path, pre_fix_head: str | None, *, pr_title: str, cycle: int) -> None:
+    """Fold what the fix left uncommitted into its commit, since the push
+    carries only commits (`ci_gate.fold_uncommitted()`). A fix that
+    committed nothing gets no commit made for it; what it left is reported
+    rather than staying behind without a word."""
+    leftover = _uncommitted_paths(workdir)
+    if not leftover:
+        return
+    if ci_gate.fold_uncommitted(workdir, pre_fix_head):
+        console.report(
+            pr_title,
+            f"gh-review fix c{cycle}: folded {len(leftover)} uncommitted file(s) into the fix commit "
+            f"({name_paths(leftover)})",
+        )
+        return
+    console.report(
+        pr_title,
+        f"gh-review fix c{cycle}: {len(leftover)} uncommitted file(s) left out of the push "
+        f"({name_paths(leftover)})",
+    )
+
+
 def _dispatch_fix_and_push(
     *, workdir: Path, pr_title: str, cycle: int, prompt: str,
     resolved: dict[str, ResolvedModel], rundir: Path, budget: FixBudget, run_role_fn,
@@ -832,6 +854,8 @@ def _dispatch_fix_and_push(
     """
     _, pre_sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
     pre_fix_head = pre_sha_out.strip()
+    # Full SHA -- what `ci_gate.fold_uncommitted()` compares HEAD against.
+    fold_base = _head_sha(workdir)
 
     result = run_role_fn(
         workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
@@ -861,6 +885,7 @@ def _dispatch_fix_and_push(
     fixed_bullets = _parse_fixed_bullets(text)
     deferred_bullets = _parse_deferred_bullets(text) if has_account else None
 
+    _fold_before_push(workdir, fold_base, pr_title=pr_title, cycle=cycle)
     code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
         return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]

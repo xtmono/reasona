@@ -83,16 +83,21 @@ MAX_TOTAL_FIX_CYCLES = RUN_PLAN_DEFAULTS["total_fix_cycles"]
 # on early, unrelated ones before a later one gets a fair shot -- one
 # spare escalation is not enough headroom for that ordinary case, the
 # same reasoning that raised this from 1 to 2 the first time. Three
-# escalations plus a 5-cycle convergence window is 8 cycles at the
-# outside -- no longer well under `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES`
-# (8), but exactly at it, same worst case as a PR that never escalates
-# at all.
+# escalations plus a 5-cycle convergence window was 8 cycles at the
+# outside -- exactly at `MAX_SCAN_CYCLES`/`MAX_REVIEW_CYCLES` (8).
+#
+# Raised again, 3 -> 5, to the value target-repo ran with by hand
+# (docs/ARCHITECTURE.md §3.118), with `MAX_REVIEW_CYCLES` raised to 10 so
+# review keeps that same "exactly at it" worst case. Scan stayed at 8, so
+# there the stage cap binds two cycles before the last escalations could --
+# the pool is per PR, not per stage, so a scan that runs short spends only
+# what it reaches.
 MAX_ESCALATIONS = RUN_PLAN_DEFAULTS["escalations"]
 CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["convergence_window"]
 
 # The final audit's own window, narrower because its stage cap is narrower.
 # `CONVERGENCE_WINDOW` (5) was sized against a stage cap of 8; against
-# `MAX_FINAL_CYCLES` (originally 5, now 6 -- see that constant's own
+# `MAX_FINAL_CYCLES` (originally 5, then 6, now 10 -- see that constant's own
 # comment) a window that size can only ever be evaluated on the very cycle
 # the budget check already terminates, so wiring the default there would
 # be indistinguishable from not wiring it at all. 3 is the value
@@ -104,10 +109,9 @@ CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["convergence_window"]
 # scope_exceeded) -- `diverging` (the fourth trigger,
 # `RecurrenceTracker.escalation_decision()`'s own docstring) is available
 # here too, but only fires once this same window has already run out, so
-# it cannot shorten the window's own case for staying narrow. Three of six
-# cycles still remain after `observed_recurrence` can first fire, same
-# margin the original "two of five" carried before `MAX_FINAL_CYCLES` was
-# widened alongside `MAX_ESCALATIONS`.
+# it cannot shorten the window's own case for staying narrow. Seven of ten
+# cycles remain after `observed_recurrence` can first fire -- three of six
+# before `MAX_FINAL_CYCLES` went to 10, and "two of five" before that.
 FINAL_CONVERGENCE_WINDOW = RUN_PLAN_DEFAULTS["final_convergence_window"]
 
 # `ship_gate`'s acceptance axis used to have no fix loop at all -- the first

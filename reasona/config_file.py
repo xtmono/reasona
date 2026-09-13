@@ -322,7 +322,10 @@ def resolve_ci_command(
 #: `run-plan`: plan compile -> per-unit dev/review/recheck cycles -> final
 #: phase -> gh-pr -> gh-review -> squash-merge.
 RUN_PLAN_DEFAULTS: dict[str, int] = {
-    "review_cycles": 8,
+    # Was 8, dev-ralf's STAGE_CAPS value. Two of 68 target-repo
+    # units reached it (docs/ARCHITECTURE.md §3.118), and `escalations` 5 with
+    # `convergence_window` 5 now needs exactly 10 at the outside.
+    "review_cycles": 10,
     "scan_cycles": 8,
     # Was 5, matched to `final_convergence_window`(3) + `escalations`(then
     # 2) so `diverging` had room to escalate before this cap bound. Raised
@@ -330,8 +333,11 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # own comment above `MAX_ESCALATIONS`) to keep that headroom -- 3 + 3
     # stays exactly at the cap the same way 3 + 2 did against 5, rather
     # than silently swallowing the escalation this stage's own §3.53
-    # design promises with the stage's own budget cap.
-    "final_cycles": 6,
+    # design promises with the stage's own budget cap. Raised to 10 with
+    # `escalations` 3 -> 5: 3 + 5 leaves two cycles of headroom, and 6 had
+    # already been reached by two of 68 target-repo units, which
+    # ran with 10 set by hand (docs/ARCHITECTURE.md §3.118).
+    "final_cycles": 10,
     # Both were 3, and both pay for TWO things out of one number: a
     # conflict resolution and the CI-fix loop over it (`sync`), a ship-gate
     # acceptance fix and the pre-PR full-CI fix loop (`ship`). The CI half
@@ -388,7 +394,10 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # else: across 68 target-repo units the heaviest spent 14 with
     # seven CI discards, each of which now becomes repair rounds.
     "total_fix_cycles": 20,
-    "escalations": 3,
+    # Was 3 (`cycle_gate.py`'s comment above `MAX_ESCALATIONS` has the
+    # history). 5 is what target-repo ran with by hand across plans
+    # 53-56 (docs/ARCHITECTURE.md §3.118).
+    "escalations": 5,
     "convergence_window": 5,
     "final_convergence_window": 3,
     # Was 3, tight enough to fail a large PR's long-but-genuinely-converging

@@ -74,9 +74,14 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     §3.14.6); it has since moved again, in BOTH projects together, and is
     pinned here at its current shared value rather than exempted (§3.14.8).
     """
-    assert MAX_REVIEW_CYCLES == 8       # budget.py STAGE_CAPS["review"]
     assert MAX_SCAN_CYCLES == 8         # budget.py STAGE_CAPS["scan"]
-    assert MAX_FINAL_CYCLES == 6        # budget.py STAGE_CAPS["final"]  (3 -> 2 -> 3 -> 5 -> 6, both projects together)
+    # `review`/`final` DIVERGE from budget.py's 8/6, raised on measured
+    # spend (docs/ARCHITECTURE.md §3.118): two of 68 target-repo
+    # units reached 8 in review and two reached 6 in final, which that
+    # project already ran at 10 by hand. `final` had moved 3 -> 2 -> 3 -> 5
+    # -> 6 in both projects together before this.
+    assert MAX_REVIEW_CYCLES == 10
+    assert MAX_FINAL_CYCLES == 10
     # `sync`/`ship` deliberately DIVERGE from `budget.py`'s 3 (docs/
     # ARCHITECTURE.md §3.112). Each of reasona's own stages pays for a
     # consumer dev-ralf's does not: a budgeted CI-fix loop over the sync
@@ -608,7 +613,7 @@ def test_gh_review_cap_shrinks_with_the_shared_pool_and_floors_at_zero():
 
 
 def test_budget_exhaustion_fails():
-    budget = FixBudget(review_cycles=8)  # at MAX_REVIEW_CYCLES
+    budget = FixBudget(review_cycles=MAX_REVIEW_CYCLES)
     d = evaluate(_result_with([_mf()]), budget, "review", RecurrenceTracker(), 0)
     assert d.action == "fail"
     assert "budget" in d.reason
@@ -632,9 +637,9 @@ def test_error_is_hard_blocker_not_retryable():
 # --- `limits=` overrides (config_file.DEFAULT_LIMITS) --------------------
 
 def test_can_spend_honors_a_limits_override():
-    b = FixBudget(review_cycles=8)  # at the hardcoded MAX_REVIEW_CYCLES
+    b = FixBudget(review_cycles=MAX_REVIEW_CYCLES)  # at the hardcoded cap
     assert b.can_spend("review") is False
-    assert b.can_spend("review", limits={"review_cycles": 10}) is True
+    assert b.can_spend("review", limits={"review_cycles": MAX_REVIEW_CYCLES + 2}) is True
 
 
 def test_can_spend_honors_a_total_fix_cycles_override():

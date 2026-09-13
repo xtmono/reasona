@@ -320,7 +320,7 @@ under a section named after the command it belongs to:
 ```yaml
 # <repo>/.reasona/reasona.yaml
 run_plan:
-  review_cycles: 8
+  review_cycles: 10
   ci_full_timeout_s: 1200
   dev_dispatch_timeout_s: 3600   # a 46-file type migration needs the hour
 make_plan:

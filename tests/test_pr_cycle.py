@@ -6,7 +6,7 @@ from reasona import pr_cycle, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
-from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS, FixBudget
+from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS, MAX_REVIEW_CYCLES, FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
@@ -347,10 +347,12 @@ def test_stop_requested_mid_scan_stops_before_the_next_cycle(tmp_path, rust_dev_
 
 
 def test_review_budget_exhausted_fails(tmp_path, rust_dev_prompts):
-    # Same finding key every cycle -> RecurrenceTracker escalates once then
-    # FAILs; well within MAX_REVIEW_CYCLES so budget itself isn't the
-    # limiter here -- this exercises the ESCALATE_ONCE -> FAIL path.
-    script = [parse_text_contract(MUST_FIX_TEXT) for _ in range(10)]
+    # Same finding key every cycle -> RecurrenceTracker escalates up to
+    # MAX_ESCALATIONS times then FAILs, inside MAX_REVIEW_CYCLES so budget
+    # itself isn't the limiter here -- this exercises the ESCALATE -> FAIL
+    # path. The script also feeds each cycle's dev fix, so it is sized from
+    # the cap rather than from a count that only held for one default.
+    script = [parse_text_contract(MUST_FIX_TEXT) for _ in range(3 * MAX_REVIEW_CYCLES)]
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
         profile="rust-dev", run_role_fn=_stub_role_fn(script=script),

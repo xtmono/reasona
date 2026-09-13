@@ -77,14 +77,16 @@ def test_fresh_keys_every_cycle_now_terminate_at_the_window():
         + ["fail"]
     )
     # failed at the convergence window plus its escalation room, not at the
-    # stage cap of 8
+    # stage cap
     assert budget.review_cycles == CONVERGENCE_WINDOW - 1 + MAX_ESCALATIONS
 
 
 def test_same_key_case_still_reports_the_recurrence_reason():
     """Both rules can fire on a stuck finding; the more specific one wins so
-    the recorded reason stays diagnostic. With `MAX_ESCALATIONS` == 2, the
-    same key earns two escalated attempts before this fires."""
+    the recorded reason stays diagnostic. The same key earns
+    `MAX_ESCALATIONS` escalated attempts before this fires."""
+    from reasona.cycle_gate import MAX_ESCALATIONS
+
     budget = FixBudget()
     recurrence = RecurrenceTracker()
     convergence = ConvergenceTracker()
@@ -93,7 +95,8 @@ def test_same_key_case_still_reports_the_recurrence_reason():
     )
 
     reasons = []
-    for _ in range(6):
+    # cycle 1 carries no prior, then one escalation per cycle, then the fail
+    for _ in range(MAX_ESCALATIONS + 3):
         recurrence.record_cycle(stuck.must_fix)
         decision = evaluate(
             stuck, budget, "review", recurrence,

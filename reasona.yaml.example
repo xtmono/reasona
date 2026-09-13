@@ -56,9 +56,9 @@ ci:
 
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------
-  review_cycles: 8               # dev <-> review rounds per unit
+  review_cycles: 10              # dev <-> review rounds per unit
   scan_cycles: 8                 # bugbot/compliance rounds after review passes
-  final_cycles: 6                # audit <-> fix rounds inside one final round
+  final_cycles: 10               # audit <-> fix rounds inside one final round
   sync_cycles: 6                 # merge-conflict resolutions, and CI fixes over them
   ship_cycles: 6                 # ship-gate failures, and pre-PR full-CI fixes
   cycle0_cycles: 6               # cycle-0 CI failures a skeleton may fix before review
@@ -69,7 +69,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- when a stage decides it is not converging --------------------------
   convergence_window: 5          # cycles of no shrinking finding count = diverging
   final_convergence_window: 3    # the same judgment inside the final phase
-  escalations: 3                 # times dev_escalation may replace dev
+  escalations: 5                 # times dev_escalation may replace dev
   inconclusive_attempts: 3       # retries when a role answers nothing readable
 
   # --- how long one local step may run ------------------------------------

@@ -8829,3 +8829,17 @@ backstop is pinned equal to the total so it can never bind first. Across 68 targ
 units (plans 53–56) the total's median was 4, p90 9 and maximum 14 — the heaviest carrying seven CI
 discards, each of which now becomes repair rounds. dev-ralf's `TOTAL_FIX_BUDGET` stays 16; the
 parity test records the divergence rather than exempting it.
+
+**Three stage defaults moved on the same data**, none of them because of repair rounds, which no
+longer touch a stage cap:
+
+| Key | Was | Now | Measured (median / p90 / max) |
+|---|---|---|---|
+| `review_cycles` | 8 | 10 | 1 / 3 / 8 — two units reached the cap |
+| `final_cycles` | 6 | 10 | 2 / 5 / 6 — two units reached the default; project-e already ran 10 by hand |
+| `escalations` | 3 | 5 | — project-e already ran 5 by hand |
+
+`scan_cycles` stays 8 (1 / 4 / 4). Review keeps the old "window plus escalations lands exactly on the
+cap" worst case (5 + 5 = 10); scan, at 8, now binds two cycles before the last escalations could,
+which the per-PR escalation pool tolerates. dev-ralf's `STAGE_CAPS` stay 8/8/6, and the parity test
+records the review and final divergence.

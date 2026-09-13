@@ -2175,7 +2175,11 @@ def _run_dev_fix(
                 format_command=ci_format_command,
             )
 
-        ci_run = _gate(pre_fix_head)
+        # Reported on the first run only -- `ci_fix.run_rounds()` reports
+        # its own reruns.
+        ci_run = ci_fix.note_formatted(
+            _gate(pre_fix_head), subject=pr_title, what=f"dev fix c{cycle}: {change_kind} CI",
+        )
         # Repaired on top of the fix before anything is thrown away: a fix
         # that fails one assertion is nearly all of a correct one.
         # target-repo plan 56 PR-10's fix c4 was discarded whole over

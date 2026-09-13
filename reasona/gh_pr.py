@@ -67,7 +67,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, final_phase, ledger
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
@@ -1582,11 +1582,21 @@ def run_gh_pr(
     if budget is not None:
         def _preship_fix(round_num: int, prompt: str) -> None:
             pre_fix_head = _head_sha(workdir)
-            run_role_fn(
+            dev_model = (resolved or {})["dev"]
+            fix_result = run_role_fn(
                 workdir=workdir, role="backend", label="backend",
                 title=f"{unit.title} -- fix pre-PR full CI failure c{round_num}",
                 phase="final-preship", name_scope=None, suffix=("ship", "ci"),
-                prompt=prompt, model=(resolved or {})["dev"], rundir=rundir, cycle=round_num,
+                prompt=prompt, model=dev_model, rundir=rundir, cycle=round_num,
+            )
+            cycles_log.record_dispatch(
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                stage="ship", cycle=round_num,
+                role=fix_result.role, model=dev_model.model, adapter=dev_model.adapter,
+                result=fix_result.review_result, error_detail=fix_result.error_detail,
+                session_id=fix_result.session_id or None,
+                returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
+                timed_out=fix_result.timed_out,
             )
             # `run_full()` folds nothing of its own, unlike `run_fast()`.
             ci_gate.fold_uncommitted(workdir, pre_fix_head)

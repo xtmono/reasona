@@ -1485,6 +1485,41 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     assert "cycle-0 CI failed" in result.outcomes[0].reason
 
 
+def test_every_cycle0_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypatch):
+    """Cycle-0's own dispatch reached `cycles.jsonl`; the CI-fix rounds after
+    it did not, so how much of `cycle0_cycles` a unit spent could not be
+    read back from a run -- asked for on target-repo plan 56, and
+    unanswerable. A gate that prints nothing never repeats, so the rounds
+    run to the cap."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+    )
+    rows = []
+    monkeypatch.setattr(orchestrate.cycles_log, "record_dispatch", lambda **kw: rows.append(kw))
+    cycle_fn, ship_fn = _recorder()
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+
+    pr1 = [row["cycle"] for row in rows if row["stage"] == "cycle0" and row["stage_name"] == "pr-1"]
+    assert pr1 == list(range(1, orchestrate.config_file.RUN_PLAN_DEFAULTS["cycle0_cycles"] + 1))
+
+
+def test_a_cycle0_that_passes_its_gate_records_no_ci_round(tmp_path, monkeypatch):
+    rows = []
+    monkeypatch.setattr(orchestrate.cycles_log, "record_dispatch", lambda **kw: rows.append(kw))
+    cycle_fn, ship_fn = _recorder()
+
+    _run(tmp_path, cycle_fn, ship_fn)
+
+    assert [row for row in rows if row["stage"] == "cycle0"] == []
+
+
 def test_cycle0_ci_check_is_a_noop_when_ci_fast_is_unconfigured(tmp_path):
     """The default, no `ci:` key at all -- must not block anything (the
     pre-existing behavior, unaffected unless an operator opts in)."""

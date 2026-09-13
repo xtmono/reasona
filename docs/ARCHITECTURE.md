@@ -8789,3 +8789,18 @@ no commit at all — a fix that committed nothing, followed by a review that pas
 
 **Not reached:** `gh_review`'s fix dispatches push straight to the open PR's branch and fold
 nothing. A leftover there is caught by GitHub's own CI on the pushed head rather than here.
+
+## 3.117 Every CI round leaves a trace
+
+Asked to measure the three CI-fix loops after target-repo plan 56, the operator's session
+could answer one question of three. Two gaps, both in what the loops wrote down:
+
+- **An absorbed formatting failure was invisible.** `CiRun.formatted` was set on every gate and read
+  by nothing, though its own comment said it existed so an operator could see a round saved.
+  Formatting failures fell to zero across 30 dispatches, and no log could say which gate took them.
+  `ci_fix.note_formatted()` now prints one line when the formatter amended the commit — on each loop's
+  first gate, and inside `ci_fix.run_rounds()` for every rerun.
+- **Two loops never wrote to `cycles_log`.** Cycle-0's CI-fix rounds and the pre-PR full-CI rounds
+  dispatched dev and recorded nothing, so `cycle0_cycles` and `ship_cycles` spend could not be read
+  back from a run. Each round is now recorded under its own stage (`cycle0`, `ship`) and round
+  number, the way the sync loop's rounds already were.

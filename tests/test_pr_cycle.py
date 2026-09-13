@@ -2739,6 +2739,22 @@ def test_a_fix_with_no_ci_gate_still_folds_what_it_left_uncommitted(tmp_path, mo
     assert result.uncommitted_paths == ()
 
 
+def test_a_fix_the_formatter_amended_says_so(tmp_path, monkeypatch):
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+
+    _fix(
+        _PartialCommitSpy(tmp_path, leaves=False), tmp_path, pre_fix_head=pre,
+        ci_fast_command="true", ci_format_command=f"printf 'formatted\\n' > {tmp_path / 'a.txt'}",
+    )
+
+    assert any("formatter" in m for m in reports), reports
+
+
 def test_a_fix_that_committed_everything_reports_no_fold(tmp_path, monkeypatch):
     from reasona import console
 

@@ -1625,6 +1625,52 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
     assert budget.ship_cycles == 1 and budget.total_used == 1
 
 
+def _ship_rows(tmp_path, monkeypatch, *, first_run_passes):
+    """The `cycles_log` rows `run_gh_pr()` writes for the ship stage, with
+    its full CI failing once (or never)."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    runs = {"n": 0}
+
+    def _gate(workdir, command, **kw):
+        runs["n"] += 1
+        if runs["n"] == 1 and not first_run_passes:
+            return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "assertion failed at line 9")
+        return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok")
+
+    rows = []
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _gate)
+    monkeypatch.setattr(gh_pr.cycles_log, "record_dispatch", lambda **kw: rows.append(kw))
+    monkeypatch.setattr(final_phase, "create_pr", lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"))
+
+    def _fix(**kwargs):
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=tmp_path / "out.txt",
+        )
+
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None,
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=FixBudget(),
+    )
+    assert result.passed is True
+    return [row for row in rows if row["stage"] == "ship"]
+
+
+def test_a_pre_pr_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypatch):
+    """The one CI-fix loop whose dispatches never reached `cycles.jsonl`, so
+    how much of `ship_cycles` a unit spent could not be read back from a run
+    at all -- measured when that was exactly the question being asked."""
+    rows = _ship_rows(tmp_path, monkeypatch, first_run_passes=False)
+
+    assert [(row["stage"], row["cycle"]) for row in rows] == [("ship", 1)]
+
+
+def test_a_full_ci_that_passes_first_time_records_no_ship_row(tmp_path, monkeypatch):
+    assert _ship_rows(tmp_path, monkeypatch, first_run_passes=True) == []
+
+
 def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tmp_path, monkeypatch):
     """The negative: a fix round is not a licence to loop. The block
     survives, it just costs the budget first.

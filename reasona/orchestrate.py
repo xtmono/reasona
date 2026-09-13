@@ -1135,10 +1135,13 @@ def _process_unit(
         cycle0_ci_timeout = config_file.resolve_limit(
             config_file.RUN_PLAN, "ci_fast_timeout_s", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
         )
-        cycle0_ci = ci_gate.run_fast(
-            unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_dispatch,
-            timeout=cycle0_ci_timeout,
-            format_command=ci_format_command,
+        cycle0_ci = ci_fix.note_formatted(
+            ci_gate.run_fast(
+                unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_dispatch,
+                timeout=cycle0_ci_timeout,
+                format_command=ci_format_command,
+            ),
+            subject=up.stage_name, what="cycle-0 CI",
         )
         # Fix rounds before the unit is handed back. "`$CI_FAST` is green,
         # else abort" collapses two states a reviewer treats very
@@ -1168,7 +1171,7 @@ def _process_unit(
         def _cycle0_fix(round_num: int, prompt: str) -> None:
             nonlocal cycle0_pre_fix
             cycle0_pre_fix = _head_sha(unit_workdir)
-            run_role_fn(
+            fix_result = run_role_fn(
                 workdir=unit_workdir, role="backend", label="backend",
                 title=f"PR {up.index}: {up.title} -- fix cycle-0 CI failure c{round_num}",
                 # `ci` alone: the suffix vocabulary is pinned by
@@ -1180,6 +1183,15 @@ def _process_unit(
                 prompt=prompt,
                 model=resolved["dev"], rundir=log_base / up.stage_name,
                 cycle=round_num,
+            )
+            cycles_log.record_dispatch(
+                workdir=unit_workdir, log_workdir=workdir, plan_name=plan_name, stage_name=up.stage_name,
+                stage="cycle0", cycle=round_num,
+                role=fix_result.role, model=resolved["dev"].model, adapter=resolved["dev"].adapter,
+                result=fix_result.review_result, error_detail=fix_result.error_detail,
+                session_id=fix_result.session_id or None,
+                returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
+                timed_out=fix_result.timed_out,
             )
 
         cycle0_fixes = ci_fix.run_rounds(

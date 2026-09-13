@@ -52,6 +52,24 @@ def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
     return "\n".join([lead, "", _FAIL_FAST_NOTE, "", "CI output (tail):", ci_tail[-2000:]])
 
 
+def note_formatted(ci: ci_gate.CiRun, *, subject: str, what: str) -> ci_gate.CiRun:
+    """Say so when the formatter amended the commit before `ci` judged it,
+    and hand `ci` back.
+
+    `CiRun.formatted` exists so an operator can see a round saved rather
+    than spent. For as long as nothing printed it, a formatting failure a
+    gate absorbed left no trace: across target-repo plan 56
+    PR-11/12 formatting failures fell to zero over 30 dispatches, and no
+    log could say which gate had taken them.
+    """
+    if ci.formatted:
+        console.report(
+            subject,
+            f"{what}: formatter amended the commit before the gate judged it -- no round spent",
+        )
+    return ci
+
+
 @dataclass(frozen=True)
 class CiFixOutcome:
     """Where a run of CI-fix rounds ended.
@@ -116,6 +134,6 @@ def run_rounds(
         dispatch(rounds, build_ci_fix_prompt(lead, ci.tail))
 
         previous = ci.tail
-        ci = rerun()
+        ci = note_formatted(rerun(), subject=subject, what=what)
 
     return CiFixOutcome(ci, rounds, repeat=False)

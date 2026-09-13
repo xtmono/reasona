@@ -481,10 +481,13 @@ def run_sync_cycle(
             "format", config_file.load_project(log_workdir), config_file.load_global(),
         )
         console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
-        ci_run = ci_gate.run_fast(
-            workdir, ci_fast_command, pre_fix_head=pre_conflict_head,
-            timeout=dev_limits["ci_fast_timeout_s"],
-            format_command=ci_format_command,
+        ci_run = ci_fix.note_formatted(
+            ci_gate.run_fast(
+                workdir, ci_fast_command, pre_fix_head=pre_conflict_head,
+                timeout=dev_limits["ci_fast_timeout_s"],
+                format_command=ci_format_command,
+            ),
+            subject=pr_title, what=f"{label}: sync CI",
         )
         # Fix rounds share this function's `cycle` counter with the conflict
         # fix above, so every dispatch this sync makes carries its own name.

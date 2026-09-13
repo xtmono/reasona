@@ -96,6 +96,19 @@ def _no_leaked_limit_flag_pins():
 
 
 @pytest.fixture
+def no_global_gitignore(monkeypatch, tmp_path_factory):
+    """Hide this machine's own git config and global excludes. A developer
+    whose `core.excludesFile` ignores `.reasona/` would otherwise see a test
+    about a target repository that does NOT ignore it pass for the wrong
+    reason."""
+    home = tmp_path_factory.mktemp("gitconfig")
+    empty = home / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+
+
+@pytest.fixture
 def rust_dev_prompts(tmp_path):
     """Seed `<tmp_path>/.reasona/prompts/rust-dev/` from the packaged copy.
 

@@ -200,7 +200,9 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
     ),
     "fold_uncommitted": (
         "called only after a pre-PR CI fix round (see run_rounds above), and "
-        "those rounds never run on this path."
+        "those rounds never run on this path. gh-review's own fold is off here "
+        "too (`gh_review.FixCommit.ROLE`): the fix-role adapter commits the "
+        "ship-set itself and checks that commit carries nothing else."
     ),
 }
 
@@ -2106,6 +2108,7 @@ def run_ship_plan(
             resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
             budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
             scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+            fix_commit=gh_review.FixCommit.ROLE,
             # The PR-creating push above landed this sha -- see
             # `run_gh_review()`'s own `initial_head_sha` docstring for why
             # its settle window needs it rather than starting blind.
@@ -2206,6 +2209,7 @@ def run_ship_plan(
                     resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
                     budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
                     scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+                    fix_commit=gh_review.FixCommit.ROLE,
                     # The sync-merge push just above landed this sha -- same
                     # reasoning as the first `run_gh_review()` call above.
                     initial_head_sha=_head_sha(worktree_dir),

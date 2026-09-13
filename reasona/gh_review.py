@@ -184,6 +184,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
 from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch
@@ -760,6 +761,17 @@ def _awaiting_verdict_for_push(
     )
 
 
+class FixCommit(Enum):
+    """Who puts a gh-review fix's work into a commit before the push."""
+
+    #: The dispatch commits; what it leaves uncommitted is folded in.
+    FOLD = "fold"
+    #: The fix role commits exactly what it owns and checks that commit --
+    #: ship-plan's doc adapter. A fold after that check would amend a commit
+    #: the check already passed.
+    ROLE = "role"
+
+
 def _fold_before_push(workdir: Path, pre_fix_head: str | None, *, pr_title: str, cycle: int) -> None:
     """Fold what the fix left uncommitted into its commit, since the push
     carries only commits (`ci_gate.fold_uncommitted()`). A fix that
@@ -787,6 +799,7 @@ def _dispatch_fix_and_push(
     resolved: dict[str, ResolvedModel], rundir: Path, budget: FixBudget, run_role_fn,
     limits: dict | None = None,
     stage_name: str | None = None, plan_name: str | None = None, log_workdir: Path | None = None,
+    fix_commit: FixCommit = FixCommit.FOLD,
 ) -> tuple[RoleRunResult, list[str], list[str] | None, str, bool, str | None]:
     """One backend fix dispatch + one push, charging the `review`-stage
     budget when (and only when) the push actually landed a NEW commit --
@@ -885,7 +898,8 @@ def _dispatch_fix_and_push(
     fixed_bullets = _parse_fixed_bullets(text)
     deferred_bullets = _parse_deferred_bullets(text) if has_account else None
 
-    _fold_before_push(workdir, fold_base, pr_title=pr_title, cycle=cycle)
+    if fix_commit is FixCommit.FOLD:
+        _fold_before_push(workdir, fold_base, pr_title=pr_title, cycle=cycle)
     code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
         return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]
@@ -1024,6 +1038,9 @@ def run_gh_review(
     #: behavior: a run whose first poll is already `terminal` classifies
     #: exactly as it did before this parameter existed.
     initial_head_sha: str | None = None,
+    #: Who commits a fix's work before the push -- see `FixCommit`.
+    #: `ship-plan` passes `ROLE`; every other caller folds.
+    fix_commit: FixCommit = FixCommit.FOLD,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -1686,6 +1703,7 @@ def run_gh_review(
                     resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
                     limits=limits,
                     stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
+                    fix_commit=fix_commit,
                 )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
                 dispatches.append(result)
@@ -1900,6 +1918,7 @@ def run_gh_review(
             resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
             limits=limits,
             stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
+            fix_commit=fix_commit,
         )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
         dispatches.append(result)

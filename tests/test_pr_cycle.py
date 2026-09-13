@@ -3340,6 +3340,22 @@ def test_a_checkpoint_under_the_same_contract_resumes_into_scan(tmp_path, rust_d
     assert _review_dispatches(tmp_path, _scan_checkpoint(current)) == 0
 
 
+def test_reasonas_own_state_is_not_work_left_uncommitted(tmp_path, no_global_gitignore):
+    """What `gh_pr` refuses a PR over and the named retry names. Neither may
+    count reasona's own `.reasona/` writes -- a unit's acceptance file lands
+    there in every worktree -- as work a fix left behind."""
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("v1\n")
+    subprocess.run([*git, "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd=tmp_path, check=True)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "acceptance-pr-1.json").write_text("{}\n")
+    (tmp_path / "b.txt").write_text("left behind\n")
+
+    assert pr_cycle._uncommitted_paths(tmp_path) == ("b.txt",)
+
+
 def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompts):
     """The structural guard on the seam above. `_ALLOWANCE_KEYS` is a list
     one edit away from growing, and a key added there whose reader still

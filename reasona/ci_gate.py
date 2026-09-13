@@ -286,6 +286,11 @@ def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
 #: carry a `user.email` of its own.
 _REASONA_IDENTITY = ("-c", "user.email=reasona@local", "-c", "user.name=reasona")
 
+#: A pathspec that leaves out reasona's own runtime state -- the synced
+#: config copy, a unit's acceptance file. Never part of a fix, whether or
+#: not the target repository ignores `.reasona/`.
+_OWN_STATE_EXCLUDE = ":(exclude).reasona"
+
 
 def _git(workdir: Path, *args: str, env: dict[str, str] | None = None) -> str | None:
     proc = subprocess.run(
@@ -383,7 +388,8 @@ def fold_uncommitted(workdir: Path, pre_fix_head: str | None) -> bool:
     a new file the plan never named is more often part of the fix than
     scratch, and scratch that gets folded still meets compliance and a FULL
     re-review before any merge, while a needed file left out surfaces only
-    on the remote.
+    on the remote. reasona's own `.reasona/` never goes in
+    (`_OWN_STATE_EXCLUDE`).
 
     **Only onto a commit this dispatch made** -- the formatter's own rule,
     since `--amend` rewrites whatever HEAD is. A dispatch that committed
@@ -397,9 +403,9 @@ def fold_uncommitted(workdir: Path, pre_fix_head: str | None) -> bool:
     head = _git(workdir, "rev-parse", "HEAD")
     if not head or head == pre_fix_head:
         return False
-    if not _git(workdir, "status", "--porcelain"):
+    if not _git(workdir, "status", "--porcelain", "--", ".", _OWN_STATE_EXCLUDE):
         return False
-    if _git(workdir, "add", "-A") is None:
+    if _git(workdir, "add", "-A", "--", ".", _OWN_STATE_EXCLUDE) is None:
         return False
     return _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit") is not None
 

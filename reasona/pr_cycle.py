@@ -1802,7 +1802,8 @@ def _changed_files(workdir: Path, pre_fix_head: str) -> set[str]:
 
 def _uncommitted_paths(workdir: Path) -> tuple[str, ...]:
     """Every path the worktree carries modified or new but uncommitted,
-    ignored files excluded, in first-seen order.
+    ignored files and reasona's own `.reasona/` excluded, in first-seen
+    order.
 
     NUL-separated (`-z`), so a non-ASCII path needs no unquoting.
     `plan_doc._porcelain_paths()` already decodes the quoted porcelain form,
@@ -1814,11 +1815,14 @@ def _uncommitted_paths(workdir: Path) -> tuple[str, ...]:
     """
     try:
         tracked = subprocess.run(
-            ["git", "-C", str(workdir), "diff", "--name-only", "-z", "HEAD"],
+            ["git", "-C", str(workdir), "diff", "--name-only", "-z", "HEAD", "--", ".", ci_gate._OWN_STATE_EXCLUDE],
             capture_output=True, text=True, check=True,
         ).stdout
         untracked = subprocess.run(
-            ["git", "-C", str(workdir), "ls-files", "--others", "--exclude-standard", "-z"],
+            [
+                "git", "-C", str(workdir), "ls-files", "--others", "--exclude-standard", "-z",
+                "--", ".", ci_gate._OWN_STATE_EXCLUDE,
+            ],
             capture_output=True, text=True, check=True,
         ).stdout
     except (subprocess.CalledProcessError, FileNotFoundError, OSError):

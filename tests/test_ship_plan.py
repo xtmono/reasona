@@ -315,6 +315,27 @@ def test_run_ship_plan_threads_stage_name_and_plan_name_into_gh_review(repo, mon
     assert captured["plan_name"]
 
 
+def test_run_ship_plan_leaves_committing_to_its_fix_role(repo, monkeypatch):
+    """The doc adapter commits the ship-set itself and checks that commit
+    carries nothing else; gh-review's own fold would amend it afterwards."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    captured = {}
+
+    _stub_gh(monkeypatch, calls=[])
+
+    def _run_gh_review(**k):
+        captured.update(k)
+        return GhReviewResult(passed=True, reason="ci green")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.passed is True
+    assert captured["fix_commit"] is gh_review.FixCommit.ROLE
+
+
 # --- call order ----------------------------------------------------------------
 
 

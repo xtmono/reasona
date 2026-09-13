@@ -2895,12 +2895,12 @@ def _dev(*, commit: bool, leftover: bool):
     return _fn
 
 
-def _push_fix(work, tmp_path, monkeypatch, run_role_fn):
+def _push_fix(work, tmp_path, monkeypatch, run_role_fn, **kw):
     lines = []
     monkeypatch.setattr(gh_review.console, "report", lambda stage, msg: lines.append(msg))
     gh_review._dispatch_fix_and_push(
         workdir=work, pr_title="t", cycle=1, prompt="p", resolved=_RESOLVED,
-        rundir=tmp_path / "r", budget=FixBudget(), run_role_fn=run_role_fn,
+        rundir=tmp_path / "r", budget=FixBudget(), run_role_fn=run_role_fn, **kw,
     )
     return lines
 
@@ -2936,4 +2936,19 @@ def test_a_gh_review_fix_that_committed_everything_reports_nothing(tmp_path, mon
 
     lines = _push_fix(work, tmp_path, monkeypatch, _dev(commit=True, leftover=False))
 
+    assert not any("uncommitted" in line for line in lines)
+
+
+def test_a_fix_role_that_commits_its_own_work_gets_nothing_folded(tmp_path, monkeypatch):
+    """ship-plan's doc adapter commits exactly the ship-set and checks that
+    commit carries nothing else. A fold after that check would amend a
+    commit the check already passed."""
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+
+    lines = _push_fix(
+        work, tmp_path, monkeypatch, _dev(commit=True, leftover=True), fix_commit=gh_review.FixCommit.ROLE,
+    )
+
+    assert "b.txt" not in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
     assert not any("uncommitted" in line for line in lines)

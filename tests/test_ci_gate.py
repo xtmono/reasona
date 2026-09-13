@@ -679,3 +679,37 @@ def test_an_ignored_file_is_never_folded(tmp_path):
 
     tracked = subprocess.run(["git", "ls-files", "build.log"], cwd=repo, capture_output=True, text=True, check=True)
     assert tracked.stdout == ""
+
+
+def _reasona_state(repo):
+    """A unit's acceptance file, in a repository that does not ignore `.reasona/`."""
+    (repo / ".reasona").mkdir(exist_ok=True)
+    (repo / ".reasona" / "acceptance-pr-1.json").write_text("{}\n")
+
+
+def test_reasonas_own_state_is_never_folded(tmp_path, no_global_gitignore):
+    """`.reasona/` holds reasona's runtime state -- the synced config copy, a
+    unit's acceptance file. It is never part of a fix, whether or not the
+    target repository ignores it."""
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the fix\n")
+    _reasona_state(repo)
+    (repo / "left.txt").write_text("left behind\n")
+
+    assert ci_gate.fold_uncommitted(repo, pre) is True
+
+    tracked = subprocess.run(["git", "ls-files"], cwd=repo, capture_output=True, text=True, check=True).stdout.split()
+    assert "left.txt" in tracked
+    assert ".reasona/acceptance-pr-1.json" not in tracked
+
+
+def test_only_reasonas_own_state_left_folds_nothing(tmp_path, no_global_gitignore):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "the fix\n")
+    head = _head(repo)
+    _reasona_state(repo)
+
+    assert ci_gate.fold_uncommitted(repo, pre) is False
+    assert _head(repo) == head

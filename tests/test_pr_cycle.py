@@ -3298,6 +3298,48 @@ def test_run_pr_cycle_resumes_from_a_checkpoint_reset_allowances_left(tmp_path, 
     assert saved["review_convergence"]["counts"] == []
 
 
+def _scan_checkpoint(fingerprint: str) -> dict:
+    """What a unit that passed a BOUNDED review and stopped inside scan left."""
+    return {
+        "phase": "scan", "review_cycle": 3, "route": "BOUNDED",
+        "pending_confirm": [], "scan_cycle": 2, "scope_suffix": "",
+        "manifest_fingerprint": fingerprint,
+    }
+
+
+def _review_dispatches(tmp_path, progress) -> int:
+    from reasona import ledger
+
+    ledger.save_progress(tmp_path, "plan", "pr-1", progress)
+    roles = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        roles.append(role)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["a.py"], pr_section="new section",
+    )
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    return roles.count("reviewer")
+
+
+def test_a_checkpoint_under_a_changed_contract_reviews_again_in_full(tmp_path, rust_dev_prompts):
+    """The review this checkpoint resumes past passed a section the plan has
+    since rewritten. Resuming into scan would ship a diff nothing reviewed
+    against the contract that now stands."""
+    stale = _manifest_fingerprint(["a.py"], "old section")
+    assert _review_dispatches(tmp_path, _scan_checkpoint(stale)) >= 1
+
+
+def test_a_checkpoint_under_the_same_contract_resumes_into_scan(tmp_path, rust_dev_prompts):
+    current = _manifest_fingerprint(["a.py"], "new section")
+    assert _review_dispatches(tmp_path, _scan_checkpoint(current)) == 0
+
+
 def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompts):
     """The structural guard on the seam above. `_ALLOWANCE_KEYS` is a list
     one edit away from growing, and a key added there whose reader still

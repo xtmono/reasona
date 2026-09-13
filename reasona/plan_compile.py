@@ -283,9 +283,9 @@ def compile_plan_units(
     `workdir` is the TARGET repository this plan runs against -- never
     reasona's own install location. Defaults to `Path.cwd()`. It is
     also where a compiled unit's acceptance file gets written
-    (`write_acceptance`) -- for a unit dispatch this is deliberately the
-    unit's OWN worktree, since that is where `ship_gate` later reads it
-    back from.
+    (`write_acceptance`). A run writes each unit's own into that unit's
+    worktree instead, where `ship_gate` reads it back
+    (`orchestrate._process_unit()`).
 
     `profile_cfg_workdir`, when given, is used ONLY for `validate_profiles`'s
     `dev-profile`/`dev-profile-map` lookup, instead of `workdir` -- a unit's

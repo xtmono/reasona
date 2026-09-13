@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -562,6 +563,81 @@ def test_resume_merge_mode_skips_the_session_warmup_too(tmp_path):
     assert result.passed
     assert "pr-1" not in warm_calls  # resume-merge -- never warmed
     assert "pr-2" in warm_calls and "pr-3" in warm_calls  # units with no known PR still warm normally
+
+
+def _checkpoint_under(repo, stage_name, *, section=None) -> dict:
+    """The scan checkpoint `run_pr_cycle()` leaves for this MIXED_PLAN unit,
+    fingerprinted under `section` -- the unit's current one when omitted."""
+    up = next(u for u in resolve_plan_units(MIXED_PLAN, repo) if u.stage_name == stage_name)
+    fingerprint = pr_cycle._manifest_fingerprint(up.unit.files, up.unit.section if section is None else section)
+    return {"phase": "scan", "manifest_fingerprint": fingerprint}
+
+
+def _resume_open_pr(tmp_path, progress) -> list[str]:
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.mark_pr_created(repo, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    ledger.save_progress(repo, "testplan", "pr-1", progress(repo))
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True,
+        final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+    )
+    assert result.passed
+    return [c["stage_name"] for c in cycle_fn.calls]
+
+
+def test_a_pr_opened_under_a_changed_contract_is_reviewed_again(tmp_path):
+    """Resume-merge trusts that review and scan passed THIS unit's contract.
+    Once the plan rewrote the unit's section, the open PR passed the old
+    one: review and scan run again, and the PR is reused, not trusted."""
+    stale = lambda repo: _checkpoint_under(repo, "pr-1", section="## PR 1: an older contract")
+    assert "pr-1" in _resume_open_pr(tmp_path, stale)
+
+
+def test_a_pr_opened_under_the_same_contract_still_resumes_at_merge(tmp_path):
+    assert "pr-1" not in _resume_open_pr(tmp_path, lambda repo: _checkpoint_under(repo, "pr-1"))
+
+
+ACCEPTANCE_PLAN = MIXED_PLAN.replace(
+    "    files: [crates/core/src/lib.rs]\n  - index: 2",
+    "    files: [crates/core/src/lib.rs]\n"
+    "    acceptance:\n"
+    "      - id: AC-NEW\n"
+    '        cmd: "true"\n'
+    "        expect: exit0\n"
+    "  - index: 2",
+)
+
+
+def _resume_with_stale_acceptance(tmp_path, plan) -> Path:
+    """Resume pr-1 past cycle-0 with an acceptance file an older plan wrote.
+    `_fake_ensure_worktree` hands back the repo as the worktree."""
+    from reasona import ledger
+    from reasona.plan_compile import acceptance_path
+
+    repo = _repo(tmp_path)
+    ledger.mark_dev_dispatched(repo, "testplan", "pr-1")
+    path = acceptance_path(repo, "pr-1")
+    path.write_text(json.dumps({"stage_name": "pr-1", "criteria": [{"id": "AC-OLD", "cmd": "false"}]}))
+
+    cycle_fn, ship_fn = _recorder()
+    _run(tmp_path, cycle_fn, ship_fn, plan=plan, workdir_override=repo)
+    return path
+
+
+def test_a_resumed_unit_is_gated_on_the_criteria_the_plan_now_states(tmp_path):
+    """Cycle-0 wrote a unit's acceptance file and a resumed unit never runs
+    cycle-0 again, so `ship_gate` kept running the criteria of the plan as
+    it read when the unit first started."""
+    path = _resume_with_stale_acceptance(tmp_path, ACCEPTANCE_PLAN)
+    assert [c["id"] for c in json.loads(path.read_text())["criteria"]] == ["AC-NEW"]
+
+
+def test_a_resumed_unit_whose_plan_dropped_its_criteria_is_not_gated_on_them(tmp_path):
+    assert not _resume_with_stale_acceptance(tmp_path, MIXED_PLAN).exists()
 
 
 def test_a_substantive_sync_conflict_re_runs_review_before_the_final_stage_retries(tmp_path):

@@ -60,6 +60,7 @@ from reasona.plan_compile import (
     PRUnit,
     PlanError,
     _stage_name,
+    _write_acceptance_file,
     compile_plan_units,
     parse_manifest_units,
     parse_plan_units,
@@ -71,6 +72,7 @@ from reasona.pr_cycle import (
     ModelUnavailableAbort,
     RoleRunResult,
     _head_sha,
+    _manifest_changed,
     run_pr_cycle,
     run_role,
     warm_unit_sessions,
@@ -782,12 +784,11 @@ def dispatch_unit_cycle0(
         # unit's own worktree -- `.reasona/reasona.yaml` there is a synced
         # COPY (`worktree._sync_reasona_config()`), not the source of
         # truth, and reading the copy makes correctness depend on the sync
-        # having already run. `workdir=worktree_path` stays as-is: the
-        # acceptance file this call also writes (`write_acceptance`, its
-        # default) belongs in THIS unit's own worktree, where `ship_gate`
-        # reads it back from later.
+        # having already run. No acceptance file: `_process_unit()` writes
+        # it on every run, since a resumed unit never reaches cycle-0 again.
         units = compile_plan_units(
             plan_text, workdir=worktree_path, only_index=only_index, profile_cfg_workdir=workdir,
+            write_acceptance=False,
         )
     except PlanError as exc:
         return False, str(exc)
@@ -975,12 +976,18 @@ def _process_unit(
         )
         return outcome
 
+    # The criteria `ship_gate` runs, from the plan as it reads NOW -- on
+    # every run, because a resumed unit never reaches cycle-0 again and kept
+    # gating on the plan it started under.
+    _write_acceptance_file(unit_workdir, up.stage_name, up.unit.acceptance)
+
     # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
     # passed all pre-ship gates -- that's why an open PR exists. SKIP
     # develop/review/scan/gh-pr entirely; START at /gh-review"). A known
     # `pr_url` in the ledger can only exist if `gh_pr.run_gh_pr()` already
     # succeeded in an earlier run of this exact command -- meaning review,
-    # scan, and gh-pr all already passed on THIS unit's diff. Computed here,
+    # scan, and gh-pr all already passed on THIS unit's diff -- under the
+    # contract its checkpoint fingerprints, checked below. Computed here,
     # BEFORE the session warmup below, so a resume-merge unit -- which never
     # dispatches dev/review/scan at all -- never pays for warming sessions
     # none of its (skipped) dispatches will ever use.
@@ -998,6 +1005,14 @@ def _process_unit(
         if unit_progress and unit_progress.get("budget")
         else FixBudget()
     )
+
+    # A PR opened before the plan rewrote this unit's section passed review
+    # and scan against the old contract. Nothing on the ship path reads the
+    # section (`final_audit` audits the diff), so the unit is reviewed again
+    # and its open PR reused rather than trusted.
+    if known_pr_url and _manifest_changed(unit_progress, files=up.unit.files, section=up.unit.section):
+        console.report(up.stage_name, f"plan contract changed since {known_pr_url} was opened -- reviewing again")
+        known_pr_url = None
 
     # RESUME SYNC. A fresh unit meets the current `base` for free, at the
     # moment its worktree is cut; a resumed one never does, and every hour

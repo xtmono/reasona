@@ -2325,6 +2325,17 @@ def _manifest_fingerprint(files: list[str] | None, section: str | None) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _manifest_changed(progress: dict | None, *, files: list[str] | None, section: str | None) -> bool:
+    """Whether `progress` was checkpointed under a different declared scope
+    than `files`/`section` -- the contract review and scan last judged is
+    not the one the plan states now. A checkpoint with no stored
+    fingerprint reads as unchanged; see `_recurrence_from_progress()`."""
+    if not progress:
+        return False
+    stored = progress.get("manifest_fingerprint")
+    return stored is not None and stored != _manifest_fingerprint(files, section)
+
+
 def _recurrence_from_progress(
     progress: dict | None, *, files: list[str] | None, section: str | None,
 ) -> RecurrenceTracker:
@@ -2354,10 +2365,7 @@ def _recurrence_from_progress(
     accumulated state on its very next checkpoint just because that
     checkpoint predates fingerprinting.
     """
-    if progress is None:
-        return RecurrenceTracker()
-    stored = progress.get("manifest_fingerprint")
-    if stored is not None and stored != _manifest_fingerprint(files, section):
+    if progress is None or _manifest_changed(progress, files=files, section=section):
         return RecurrenceTracker()
     return RecurrenceTracker.from_dict(progress.get("recurrence") or {})
 
@@ -2666,7 +2674,13 @@ def run_pr_cycle(
     # review it did not define the contract for.
     recheck_profile_base = resolve_prompt("recheck", profile=profile, workdir=log_workdir)
 
-    resuming_into_scan = bool(progress) and progress.get("phase") == "scan"
+    # A checkpoint written under a contract the plan has since rewritten
+    # keeps what it spent but not where it stood: the review it would resume
+    # past judged the old section, so review starts again, FULL.
+    contract_changed = _manifest_changed(progress, files=files, section=pr_section)
+    if contract_changed:
+        console.report(pr_title, "plan contract changed since the last checkpoint -- review restarts FULL")
+    resuming_into_scan = bool(progress) and progress.get("phase") == "scan" and not contract_changed
 
     # The operator's own configured review fan-out size -- constant for the
     # unit's whole life, unlike `dispatched`'s per-cycle count below.
@@ -2735,10 +2749,10 @@ def run_pr_cycle(
         review_uncommitted: tuple[str, ...] = ()
         review_uncommitted_retry_used = False
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
-        route = progress["route"] if (progress and not resuming_into_scan) else "FULL"
+        restore_route = bool(progress) and not resuming_into_scan and not contract_changed
+        route = progress["route"] if restore_route else "FULL"
         pending_confirm: list[Finding] = (
-            [Finding.from_dict(f) for f in progress["pending_confirm"]]
-            if (progress and not resuming_into_scan) else []
+            [Finding.from_dict(f) for f in progress["pending_confirm"]] if restore_route else []
         )
         while not resuming_into_scan:
             cycle += 1

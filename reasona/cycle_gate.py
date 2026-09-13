@@ -240,8 +240,17 @@ class FixBudget:
             "final": self.final_cycles, "sync": self.sync_cycles,
             "ship": self.ship_cycles, "cycle0": self.cycle0_cycles,
         }[stage]
-        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
-        return used < cap and self.total_used < total_cap
+        return used < cap and self.can_spend_total(limits)
+
+    def can_spend_total(self, limits: dict | None = None) -> bool:
+        """Whether the unit's shared `total_fix_cycles` pool has a cycle left
+        -- all a fix gate's CI repair round answers to beside its own
+        per-fix cap (`ci_repair_rounds`)."""
+        limits = limits or {}
+        return self.total_used < limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
+
+    def spend_total(self) -> None:
+        self.total_used += 1
 
     def spend(self, stage: str) -> None:
         if stage == "review":
@@ -258,7 +267,7 @@ class FixBudget:
             self.cycle0_cycles += 1
         else:
             raise KeyError(f"unknown fix-budget stage {stage!r}")
-        self.total_used += 1
+        self.spend_total()
 
     def position(self, stage: str, limits: dict | None = None) -> str:
         """`(sync 1/6, total 1/16)` -- where one stage's spend stands, in
@@ -283,8 +292,13 @@ class FixBudget:
             "ship": self.ship_cycles, "cycle0": self.cycle0_cycles,
         }[stage]
         cap = limits.get(f"{stage}_cycles", _STAGE_DEFAULTS[stage])
-        total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
-        return f"({stage} {used}/{cap}, total {self.total_used}/{total_cap})"
+        return f"({stage} {used}/{cap}, {self.total_position(limits)})"
+
+    def total_position(self, limits: dict | None = None) -> str:
+        """`total 5/20` -- the shared pool's half of `position()`, alone for
+        a spend that answers to no stage."""
+        limits = limits or {}
+        return f"total {self.total_used}/{limits.get('total_fix_cycles', MAX_TOTAL_FIX_CYCLES)}"
 
     def gh_review_cap(self, limits: dict | None = None) -> int:
         """How many fix cycles ONE `/gh-review` invocation may run --

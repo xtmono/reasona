@@ -93,7 +93,11 @@ def test_every_stage_cap_matches_dev_ralfs_budget_py():
     # widening, and this is where that conversation starts.
     assert MAX_SYNC_CYCLES == 6
     assert MAX_SHIP_CYCLES == 6
-    assert MAX_TOTAL_FIX_CYCLES == 16   # cycle_gate.py TOTAL_FIX_BUDGET, imported by budget.py
+    # `total` DIVERGES from dev-ralf's TOTAL_FIX_BUDGET (16) the same way:
+    # it is the only cap reasona's fix-gate CI repair rounds spend from
+    # (`ci_repair_rounds`, docs/ARCHITECTURE.md §3.118), a consumer dev-ralf
+    # does not have. Raised on target-repo's measured spend.
+    assert MAX_TOTAL_FIX_CYCLES == 20
     # MAX_FINAL_PHASE_ROUNDS is pinned to the INVARIANT that actually
     # matters, not a literal cross-project value, as of target-repo
     # a PR: run_final_phase() now detects genuine round-boundary
@@ -634,9 +638,9 @@ def test_can_spend_honors_a_limits_override():
 
 
 def test_can_spend_honors_a_total_fix_cycles_override():
-    b = FixBudget(review_cycles=1, total_used=16)  # at the hardcoded total cap
+    b = FixBudget(review_cycles=1, total_used=MAX_TOTAL_FIX_CYCLES)  # at the hardcoded total cap
     assert b.can_spend("review") is False
-    assert b.can_spend("review", limits={"total_fix_cycles": 20}) is True
+    assert b.can_spend("review", limits={"total_fix_cycles": MAX_TOTAL_FIX_CYCLES + 4}) is True
 
 
 def test_gh_review_cap_honors_a_limits_override():
@@ -903,7 +907,10 @@ def test_every_stage_reports_its_position_in_one_spelling():
     from reasona.cycle_gate import FixBudget
 
     budget = FixBudget(sync_cycles=1, total_used=1)
-    assert budget.position("sync") == "(sync 1/6, total 1/16)"
+    assert budget.position("sync") == f"(sync 1/{MAX_SYNC_CYCLES}, total 1/{MAX_TOTAL_FIX_CYCLES})"
+    # The shared pool alone, for a spend no stage pays -- a fix gate's CI
+    # repair round (`ci_repair_rounds`).
+    assert budget.total_position() == f"total 1/{MAX_TOTAL_FIX_CYCLES}"
     # `limits` wins, so the number shown is the one the next decision uses.
     assert budget.position("sync", {"sync_cycles": 3, "total_fix_cycles": 9}) == "(sync 1/3, total 1/9)"
     # Every stage `spend()` accepts can be reported -- a stage this cannot

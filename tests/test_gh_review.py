@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from reasona import gh_review, gh_review_watch as watch
-from reasona.cycle_gate import GH_REVIEW_MAX_CYCLE, FixBudget
+from reasona.cycle_gate import GH_REVIEW_MAX_CYCLE, MAX_TOTAL_FIX_CYCLES, FixBudget
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult
@@ -1418,7 +1418,7 @@ def test_run_gh_review_terminal_with_backlog_and_budget_exhausted_passes_with_de
     monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
-    budget = FixBudget(total_used=15)  # gh_review_cap() == 1 -- exhausted after cycle 1
+    budget = FixBudget(total_used=MAX_TOTAL_FIX_CYCLES - 1)  # gh_review_cap() == 1 -- exhausted after cycle 1
     result = gh_review.run_gh_review(
         workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
         resolved=_RESOLVED, rundir=tmp_path / "r", budget=budget,
@@ -1921,7 +1921,7 @@ def test_run_gh_review_backlog_cycle_leaves_a_cycle_to_repair_what_it_breaks(tmp
     monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
-    budget = FixBudget(total_used=14)  # gh_review_cap() == 2 -- one cycle left after cycle 1
+    budget = FixBudget(total_used=MAX_TOTAL_FIX_CYCLES - 2)  # gh_review_cap() == 2 -- one cycle left after cycle 1
     result = gh_review.run_gh_review(
         workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
         resolved=_RESOLVED, rundir=tmp_path / "r", budget=budget,
@@ -2498,7 +2498,7 @@ def test_run_gh_review_preserves_deferred_notes_when_a_dispatch_produces_no_acco
     monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
     monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
 
-    budget = FixBudget(total_used=14)  # gh_review_cap() == 2 -- exhausted right after cycle 2
+    budget = FixBudget(total_used=MAX_TOTAL_FIX_CYCLES - 2)  # gh_review_cap() == 2 -- exhausted right after cycle 2
     result = gh_review.run_gh_review(
         workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
         resolved=_RESOLVED, rundir=tmp_path / "r", budget=budget,

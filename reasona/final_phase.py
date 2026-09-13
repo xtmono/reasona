@@ -1588,7 +1588,7 @@ def run_final_audit(
             # already trusts for "does this PR exist".
             pr_url=existing_pr_url(workdir),
             addendum=retry_addendum,
-            budget=budget, stage="final", limits=dev_limits,
+            budget=budget, limits=dev_limits,
         )
         # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
         for dispatch in (fix, *fix.ci_fix_rounds):

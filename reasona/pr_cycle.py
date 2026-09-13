@@ -1988,7 +1988,6 @@ def _run_dev_fix(
     pr_url: str | None = None,
     addendum: str = "",
     budget: FixBudget | None = None,
-    stage: str | None = None,
     limits: dict | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
@@ -2002,8 +2001,9 @@ def _run_dev_fix(
     produces the diff being classified -- and picks `ci_fast_command`
     (source present), `ci_doc_command` (markdown-only), or nothing
     ("neither": no source, no markdown). Whichever command that resolves
-    to runs. A FAIL is first repaired on top of the fix, in rounds paid by
-    `stage` of `budget` (`ci_fix.run_rounds()`), and only a fix still
+    to runs. A FAIL is first repaired on top of the fix, in rounds paid
+    from `budget`'s shared total and capped per fix by `limits`'
+    `ci_repair_rounds` (`ci_fix.run_rounds()`), and only a fix still
     failing after them is reverted to `pre_fix_head` (`ci_gate.discard()`)
     -- a fix that does not even compile must not survive into the next
     cycle's diff. `budget=None` spends no round: the failure reverts at
@@ -2185,7 +2185,7 @@ def _run_dev_fix(
         # target-repo plan 56 PR-10's fix c4 was discarded whole over
         # a single assertion, the next discard ended the unit, and an operator
         # cherry-picked it back from the rescue ref by hand.
-        if ci_run.outcome is ci_gate.CiOutcome.FAIL and budget is not None and stage is not None:
+        if ci_run.outcome is ci_gate.CiOutcome.FAIL and budget is not None:
             round_head: str | None = None
 
             def _ci_round(round_num: int, prompt: str) -> None:
@@ -2200,7 +2200,10 @@ def _run_dev_fix(
 
             ci_run = ci_fix.run_rounds(
                 ci_run, rerun=lambda: _gate(round_head), dispatch=_ci_round,
-                lead=DEV_FIX_CI_LEAD, budget=budget, stage=stage,
+                lead=DEV_FIX_CI_LEAD, budget=budget,
+                max_rounds=(limits or {}).get(
+                    "ci_repair_rounds", config_file.RUN_PLAN_DEFAULTS["ci_repair_rounds"],
+                ),
                 limits=lambda: limits or {},
                 subject=pr_title, what=f"dev fix c{cycle}: {change_kind} CI",
             ).ci
@@ -3021,7 +3024,7 @@ def run_pr_cycle(
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
                 addendum=_discard_notice(last_review_fix) or _uncommitted_notice(review_uncommitted),
-                budget=budget, stage="review", limits=dev_limits,
+                budget=budget, limits=dev_limits,
             )
             last_review_fix = fix_result
             review_discarded = fix_result.ci_discarded
@@ -3295,7 +3298,7 @@ def run_pr_cycle(
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
                 addendum=_discard_notice(last_scan_fix) or _uncommitted_notice(scan_uncommitted),
-                budget=budget, stage="scan", limits=dev_limits,
+                budget=budget, limits=dev_limits,
                 # One phase for the whole scan stage's fix, both cases. The
                 # findings driving it are already merged across bugbot and
                 # compliance, and the `phase` vocabulary

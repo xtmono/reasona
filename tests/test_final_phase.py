@@ -3273,10 +3273,10 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
     assert seen and seen[0]["format_command"] == "make fmt"
 
 
-def test_the_audit_fix_pays_final_for_its_ci_rounds(tmp_path, monkeypatch, rust_dev_prompts):
+def test_the_audit_fix_hands_its_gate_the_budget_and_the_repair_cap(tmp_path, monkeypatch, rust_dev_prompts):
     """The audit's fix gate repairs a CI failure on top of the fix like the
-    review/scan gates do, and pays for it from `final` -- the stage whose
-    rounds the audit itself counts."""
+    review/scan gates do -- given the unit's budget and the limits carrying
+    `ci_repair_rounds`, or it would revert at once."""
     seen = []
 
     def _fake_fix(**kw):
@@ -3302,8 +3302,8 @@ def test_the_audit_fix_pays_final_for_its_ci_rounds(tmp_path, monkeypatch, rust_
     )
 
     assert passed
-    assert seen and seen[0]["stage"] == "final"
-    assert seen[0]["budget"] is budget
+    assert seen and seen[0]["budget"] is budget
+    assert "ci_repair_rounds" in seen[0]["limits"]
 
 
 def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
@@ -3330,4 +3330,6 @@ def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
 
     assert status == "ok"
     err = capsys.readouterr().err
-    assert "(sync 1/6, total 1/16)" in err, err
+    from reasona.cycle_gate import MAX_TOTAL_FIX_CYCLES
+
+    assert f"(sync 1/{MAX_SYNC_CYCLES}, total 1/{MAX_TOTAL_FIX_CYCLES})" in err, err

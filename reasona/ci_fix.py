@@ -92,12 +92,20 @@ def run_rounds(
     dispatch: Callable[[int, str], None],
     lead: str,
     budget: FixBudget,
-    stage: str,
     limits: Callable[[], Mapping],
     subject: str,
     what: str,
+    stage: str | None = None,
+    max_rounds: int | None = None,
 ) -> CiFixOutcome:
-    """Spend `stage`'s allowance on fix rounds until `ci` passes.
+    """Spend fix rounds until `ci` passes.
+
+    A round is paid from `stage`'s allowance and the unit's shared total --
+    cycle-0's, sync's, the pre-PR gate's own caps. `stage=None` pays from
+    the total alone, and `max_rounds` then caps this one call instead: a fix
+    gate's repair rounds, which repair a fix rather than answer a finding
+    and so spend no stage's cap (`ci_repair_rounds`, §3.118). Exactly one of
+    the two is given.
 
     `dispatch(round, prompt)` runs one fix; `rerun()` runs the gate again
     over what it left. `limits` is called once per round, so a
@@ -109,6 +117,9 @@ def run_rounds(
     another round is spent on it -- see `ci_gate.is_repeat_failure()` for
     why byte identity, and why it under-reports on purpose.
     """
+    if (stage is None) == (max_rounds is None):
+        raise ValueError("run_rounds() takes exactly one of `stage` and `max_rounds`")
+
     rounds = 0
     previous: str | None = None
     while not ci.passed:
@@ -121,16 +132,23 @@ def run_rounds(
             return CiFixOutcome(ci, rounds, repeat=True)
 
         stage_limits = limits()
-        if not budget.can_spend(stage, limits=stage_limits):
+        if stage is None:
+            allowed = rounds < max_rounds and budget.can_spend_total(stage_limits)
+        else:
+            allowed = budget.can_spend(stage, limits=stage_limits)
+        if not allowed:
             return CiFixOutcome(ci, rounds, repeat=False)
 
-        budget.spend(stage)
+        if stage is None:
+            budget.spend_total()
+        else:
+            budget.spend(stage)
         rounds += 1
-        console.report(
-            subject,
-            f"{what} {ci.summary()} -- dispatching fix {rounds} "
-            + budget.position(stage, stage_limits),
+        position = (
+            f"(ci repair {rounds}/{max_rounds}, {budget.total_position(stage_limits)})"
+            if stage is None else budget.position(stage, stage_limits)
         )
+        console.report(subject, f"{what} {ci.summary()} -- dispatching fix {rounds} {position}")
         dispatch(rounds, build_ci_fix_prompt(lead, ci.tail))
 
         previous = ci.tail

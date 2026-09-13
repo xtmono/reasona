@@ -2573,22 +2573,23 @@ def test_a_fix_that_fails_ci_is_repaired_on_top_instead_of_reverted(tmp_path):
     assertion, the next discard ended the unit, and an operator had to
     cherry-pick it back from the rescue ref. The gate's output now goes back
     to dev on top of the fix, so what the next review reads is the fix,
-    repaired -- and the stage that asked for the fix pays for the round."""
+    repaired. The round is paid from the unit's shared total alone: it
+    repairs a fix rather than answering a finding, so it spends none of the
+    review allowance the next finding will need."""
     _git_repo(tmp_path)
     pre = pr_cycle._head_sha(tmp_path)
     spy = _CiRepairSpy(tmp_path, repairs=True)
     budget = FixBudget()
 
     result = _fix(
-        spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
-        budget=budget, stage="review", limits={},
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE, budget=budget, limits={},
     )
 
     assert result.ci_discarded is None
     assert (tmp_path / "a.txt").read_text() == "v2 -- the fix\n"
     assert spy.labels == ["backend", "backend-ci"]
     assert len(result.ci_fix_rounds) == 1
-    assert budget.to_dict()["review_cycles"] == 1
+    assert budget.to_dict()["review_cycles"] == 0
     assert budget.total_used == 1
 
 
@@ -2602,7 +2603,7 @@ def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
 
     result = _fix(
         spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
-        budget=FixBudget(), stage="review", limits={},
+        budget=FixBudget(), limits={},
     )
 
     assert result.ci_discarded is not None
@@ -2632,13 +2633,69 @@ def test_a_fix_whose_ci_passes_spends_no_round(tmp_path):
 
     result = _fix(
         spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
-        budget=budget, stage="review", limits={},
+        budget=budget, limits={},
     )
 
     assert result.ci_discarded is None
     assert spy.labels == ["backend"]
     assert result.ci_fix_rounds == []
     assert budget.total_used == 0
+
+
+class _ChangingFailureSpy:
+    """Fake `run_role_fn` whose every dispatch commits a new `attempt.txt`,
+    so a gate that prints it fails differently each round and never reads
+    as a repeat -- only a cap can stop the rounds."""
+
+    def __init__(self, repo):
+        self.repo = repo
+        self.labels: list[str | None] = []
+
+    def __call__(self, *, workdir, role, prompt, cycle, label=None, **_):
+        self.labels.append(label)
+        (self.repo / "attempt.txt").write_text(f"attempt {len(self.labels)}\n")
+        _commit_all(self.repo, f"attempt {len(self.labels)}")
+        return RoleRunResult(
+            role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        )
+
+
+def test_repair_rounds_stop_at_ci_repair_rounds_for_one_fix(tmp_path):
+    """The per-fix bound. A failure that keeps changing is converging as far
+    as the repeat check can tell, so without its own cap one fix could drain
+    the whole unit's total on repairs."""
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _ChangingFailureSpy(tmp_path)
+    budget = FixBudget()
+
+    result = _fix(
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command="cat attempt.txt; exit 1",
+        budget=budget, limits={"ci_repair_rounds": 2},
+    )
+
+    assert spy.labels == ["backend", "backend-ci", "backend-ci"]
+    assert result.ci_discarded is not None
+    assert budget.total_used == 2
+
+
+def test_repair_rounds_stop_when_the_units_total_is_spent(tmp_path):
+    """The unit-wide bound: a repair round is still a dev dispatch, so it
+    never spends past `total_fix_cycles`, however many rounds this fix has
+    left."""
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _ChangingFailureSpy(tmp_path)
+    budget = FixBudget(total_used=19)
+
+    _fix(
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command="cat attempt.txt; exit 1",
+        budget=budget, limits={"ci_repair_rounds": 4, "total_fix_cycles": 20},
+    )
+
+    assert spy.labels == ["backend", "backend-ci"]
+    assert budget.total_used == 20
 
 
 def test_the_review_loop_records_a_ci_round_as_its_own_dispatch(tmp_path, rust_dev_prompts):
@@ -2666,16 +2723,15 @@ def test_the_review_loop_records_a_ci_round_as_its_own_dispatch(tmp_path, rust_d
     assert len([r for r in result.role_results if r.role == "backend"]) == 2
 
 
-def test_review_and_scan_fixes_each_pay_their_own_stage_for_ci_rounds(tmp_path, rust_dev_prompts, monkeypatch):
-    """A CI round is paid by the stage whose findings the fix answered --
-    the allowance `evaluate()` already spends from -- so a scan fix's rounds
-    never drain review's cap, nor the reverse. A caller that forgot to pass
-    one would silently get the old immediate revert instead."""
-    seen: list[tuple[str | None, object]] = []
+def test_review_and_scan_fixes_hand_their_gate_the_budget_and_the_repair_cap(tmp_path, rust_dev_prompts, monkeypatch):
+    """Both loops pass the unit's budget and the limits carrying
+    `ci_repair_rounds`. A caller that forgot either would silently get the
+    old immediate revert instead of repair rounds."""
+    seen: list[tuple[object, dict | None]] = []
     real = pr_cycle._run_dev_fix
 
     def _spy(**kw):
-        seen.append((kw.get("stage"), kw.get("budget")))
+        seen.append((kw.get("budget"), kw.get("limits")))
         return real(**kw)
 
     monkeypatch.setattr(pr_cycle, "_run_dev_fix", _spy)
@@ -2696,8 +2752,9 @@ def test_review_and_scan_fixes_each_pay_their_own_stage_for_ci_rounds(tmp_path, 
         profile="rust-dev", run_role_fn=fn,
     )
 
-    assert [stage for stage, _ in seen] == ["review", "scan"]
-    assert all(isinstance(budget, FixBudget) for _, budget in seen)
+    assert len(seen) == 2  # review c1, then scan c1
+    assert all(isinstance(budget, FixBudget) for budget, _ in seen)
+    assert all(limits and "ci_repair_rounds" in limits for _, limits in seen)
 
 
 # --- what a fix leaves uncommitted goes into its commit, gate or no gate ------

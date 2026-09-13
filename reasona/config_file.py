@@ -373,7 +373,21 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # for the case it cannot see (a failure whose output changes every
     # round).
     "cycle0_cycles": 6,
-    "total_fix_cycles": 16,
+    # Dev repair rounds ONE fix may spend when its own CI gate fails
+    # (`pr_cycle._run_dev_fix()`, docs/ARCHITECTURE.md §3.118): the fix stays
+    # and dev gets the failing output on top of it. Paid from
+    # `total_fix_cycles` alone, never from the review/scan/final cap -- a
+    # round repairs a fix rather than answering a finding, and charged to
+    # the stage it let CI trouble eat the allowance the next finding needed.
+    # 4: once `ci.format` has absorbed the mechanical layers, a round faces
+    # the rest of a fail-fast chain -- a lint the formatter cannot fix, then
+    # a test -- plus headroom for a round that exposes a second problem
+    # inside one layer.
+    "ci_repair_rounds": 4,
+    # Was 16. Raised with `ci_repair_rounds`, which spends from nothing
+    # else: across 68 target-repo units the heaviest spent 14 with
+    # seven CI discards, each of which now becomes repair rounds.
+    "total_fix_cycles": 20,
     "escalations": 3,
     "convergence_window": 5,
     "final_convergence_window": 3,
@@ -388,7 +402,7 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # `total_fix_cycles` -- a round that changes anything spends at least
     # one fix cycle from that SAME shared pool, so this can never bind
     # before `total_fix_cycles` does anyway.
-    "final_phase_rounds": 16,
+    "final_phase_rounds": 20,
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,

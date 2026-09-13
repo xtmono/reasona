@@ -8741,8 +8741,9 @@ there is no policy left for it to carry, and cycle-0 and the sync gate simply ne
 
 **Repair rounds come first.** `pr_cycle._run_dev_fix()` hands a FAIL to `ci_fix.run_rounds()`, the
 loop cycle-0, sync and the pre-PR gate already share. It dispatches dev with `DEV_FIX_CI_LEAD` and
-the CI output, on top of the fix, and re-runs the gate. The rounds are paid by the stage whose
-findings the fix answered (`review`, `scan`, `final`) and count toward `total_fix_cycles`. Only a fix
+the CI output, on top of the fix, and re-runs the gate. The rounds were paid by the stage whose
+findings the fix answered (`review`, `scan`, `final`); §3.118 moved them to `total_fix_cycles` alone,
+capped per fix by `ci_repair_rounds`. Only a fix
 still failing when they stop — the allowance is spent, or the failure came back byte-identical
 (`ci_gate.is_repeat_failure()`) — is discarded, and `evaluate()`'s existing discard branch then
 grants its one retry from the pre-fix tree.
@@ -8804,3 +8805,27 @@ could answer one question of three. Two gaps, both in what the loops wrote down:
   dispatched dev and recorded nothing, so `cycle0_cycles` and `ship_cycles` spend could not be read
   back from a run. Each round is now recorded under its own stage (`cycle0`, `ship`) and round
   number, the way the sync loop's rounds already were.
+
+## 3.118 CI repair rounds get their own cap
+
+§3.115 charged a fix gate's repair rounds to the stage whose findings the fix answered. That made one
+number mean two things: `review_cycles` counted review cycles and CI repairs together, so a unit
+whose fixes kept failing CI could spend its review allowance on repairs and then fail the next
+finding for budget. A repair round is not another attempt at a finding — it is the same fix, made
+to pass CI, and it is still a dev dispatch that costs a model call.
+
+**Charged to the total alone, capped per fix.** `ci_repair_rounds` (default 4) bounds the repair
+rounds one fix may spend, and each is paid from `total_fix_cycles` and from no stage.
+`ci_fix.run_rounds(stage=None, max_rounds=…)` is that mode. Cycle-0, sync and the pre-PR gate keep
+paying their own stage caps, which were sized for exactly their CI loops (§3.112). The console reads
+`(ci repair n/4, total n/20)`.
+
+**Why 4.** Once `ci.format` absorbs the mechanical layers — rustfmt, and where configured
+`clippy --fix` — a repair faces the rest of a fail-fast chain: a lint no formatter fixes, then a
+test. Two layers, plus headroom for a round that exposes a second problem inside one.
+
+**The total moved with it.** `total_fix_cycles` 16 → 20, and `final_phase_rounds` with it, since that
+backstop is pinned equal to the total so it can never bind first. Across 68 target-repo
+units (plans 53–56) the total's median was 4, p90 9 and maximum 14 — the heaviest carrying seven CI
+discards, each of which now becomes repair rounds. dev-ralf's `TOTAL_FIX_BUDGET` stays 16; the
+parity test records the divergence rather than exempting it.

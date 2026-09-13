@@ -1217,9 +1217,16 @@ def _save_final_audit_clean_sha(
     ledger.save_progress(log_workdir, plan_name, stage_name, progress)
 
 
-def should_run_final_audit(budget: FixBudget) -> bool:
-    """True when the unit needed at least one fix. See module docstring."""
-    return budget.total_used > 0
+def should_run_final_audit(
+    budget: FixBudget, log_workdir: Path, plan_name: str | None, stage_name: str,
+) -> bool:
+    """True when the unit needed at least one fix -- in this run, or in an
+    earlier one whose budget `ledger.reset_allowances()` has since returned
+    (a resume-merge unit's ship stage starts on an empty one too). See
+    module docstring."""
+    if budget.total_used > 0:
+        return True
+    return bool(plan_name) and ledger.needed_fix(log_workdir, plan_name, stage_name)
 
 
 def run_final_audit(
@@ -1918,7 +1925,7 @@ def run_final_phase(
             )
 
         audit_changed = False
-        if should_run_final_audit(budget):
+        if should_run_final_audit(budget, log_workdir, plan_name, stage_name):
             # Skip the dispatch entirely when THIS EXACT code (`head_sha`)
             # already got a clean `final_audit` PASS in an earlier, since-
             # stopped run of this same unit -- `_load_final_audit_clean_sha()`

@@ -90,17 +90,40 @@ def test_a_trailer_only_body_is_cleaned_by_the_builder_not_the_guard():
 
 # --- final audit trigger ----------------------------------------------------
 
-def test_a_clean_first_pass_does_not_earn_a_final_audit():
+def test_a_clean_first_pass_does_not_earn_a_final_audit(tmp_path):
     """Three roles already read it and found nothing; a whole-PR audit there
     mostly re-derives that."""
-    assert should_run_final_audit(FixBudget()) is False
+    assert should_run_final_audit(FixBudget(), tmp_path, None, "pr-1") is False
 
 
-def test_any_fix_cycle_triggers_the_audit():
+def test_any_fix_cycle_triggers_the_audit(tmp_path):
     """Each fix is a change no reviewer saw in its final combined form."""
     b = FixBudget()
     b.spend("review")
-    assert should_run_final_audit(b) is True
+    assert should_run_final_audit(b, tmp_path, None, "pr-1") is True
+
+
+def test_a_fix_an_earlier_run_paid_for_still_earns_the_audit(tmp_path):
+    """A re-run starts on a fresh budget (`ledger.reset_allowances()`), and a
+    resume-merge unit's ship stage on an empty one -- but the fix the
+    earlier run made is still in the PR, and no final audit has read it.
+    A unit that stopped in gh-review after review fixes reached the merge
+    unaudited."""
+    from reasona import ledger
+
+    ledger.save_progress(tmp_path, "plan", "pr-1", {"phase": "scan", "budget": {"total_used": 2}})
+    ledger.reset_allowances(tmp_path, "plan", ["pr-1"])
+
+    assert should_run_final_audit(FixBudget(), tmp_path, "plan", "pr-1") is True
+
+
+def test_an_earlier_run_that_needed_no_fix_earns_no_audit(tmp_path):
+    from reasona import ledger
+
+    ledger.save_progress(tmp_path, "plan", "pr-1", {"phase": "scan", "budget": {"total_used": 0}})
+    ledger.reset_allowances(tmp_path, "plan", ["pr-1"])
+
+    assert should_run_final_audit(FixBudget(), tmp_path, "plan", "pr-1") is False
 
 
 def test_audit_blocks_when_the_profile_defines_no_prompt(tmp_path):
@@ -1616,7 +1639,7 @@ def test_final_phase_stops_immediately_on_a_substantive_sync_resolution(tmp_path
     ship_calls = []
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], True, True))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
     monkeypatch.setattr(
         final_phase, "run_final_audit",
         lambda **kw: (audit_calls.append(1), (True, "ok", []))[1],
@@ -1652,7 +1675,7 @@ def test_final_phase_reruns_from_sync_when_a_round_changed_something(tmp_path, m
         return _ship_fn()(workdir, stage_name, cycle_verdict=cycle_verdict)
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", fake_sync)
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: False)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: False)
 
     decision, status, dispatches, reason = final_phase.run_final_phase(
         workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
@@ -1665,7 +1688,7 @@ def test_final_phase_reruns_from_sync_when_a_round_changed_something(tmp_path, m
 
 def test_final_phase_gives_up_if_it_never_settles(tmp_path, monkeypatch):
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], True, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: False)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: False)
     ship_calls = []
 
     def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None):
@@ -1718,7 +1741,7 @@ def test_final_phase_does_not_carry_a_resolved_round_s_findings_into_the_next(tm
                              raw_output_path=Path("/dev/null"))
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
 
     # Matches the real incident: earlier stages had already spent both
     # escalations before `final` ever started, so a `diverging` trigger
@@ -1767,7 +1790,7 @@ def test_run_final_phase_converges_across_many_rounds_of_distinct_findings(tmp_p
                              raw_output_path=Path("/dev/null"))
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
 
     decision, status, dispatches, reason = final_phase.run_final_phase(
         workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
@@ -1810,7 +1833,7 @@ def test_run_final_phase_blocks_when_the_same_finding_key_recurs_across_rounds(t
                              raw_output_path=Path("/dev/null"))
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
 
     decision, status, dispatches, reason = final_phase.run_final_phase(
         workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
@@ -1833,7 +1856,7 @@ def test_run_final_phase_reports_stopped_not_blocked_when_final_audit_honors_a_s
     from reasona import ledger
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
 
     ledger.request_stop(tmp_path, "plan", reason="pausing")
 
@@ -1926,7 +1949,7 @@ def test_run_final_phase_skips_a_redispatch_when_head_sha_already_cleanly_audite
     )
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
     monkeypatch.setattr(
         final_phase, "run_final_audit",
         lambda **kw: pytest.fail("must not re-dispatch -- head_sha already cleanly audited"),
@@ -1956,7 +1979,7 @@ def test_run_final_phase_redispatches_when_the_checkpointed_sha_does_not_match(
     ledger.save_progress(repo, "plan", "pr-1", {"final_audit_clean_sha": "not-the-real-sha"})
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
     calls = {"n": 0}
 
     def fake_audit(**kw):
@@ -1996,7 +2019,7 @@ def test_run_final_phase_checkpoints_the_clean_sha_after_a_passing_audit(
                              raw_output_path=Path("/dev/null"))
 
     monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
-    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget: True)
+    monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: True)
 
     decision, status, dispatches, reason = final_phase.run_final_phase(
         workdir=repo, stage_name="pr-1", pr_title="t", profile="rust-dev",

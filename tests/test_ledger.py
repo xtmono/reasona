@@ -290,6 +290,7 @@ def test_reset_allowances_clears_what_bounds_a_unit_and_keeps_where_it_is(tmp_pa
         "route": "BOUNDED", "scope_suffix": " (x)",
         "pending_confirm": [{"ref": "a.py:1"}],
         "manifest_fingerprint": "fp", "final_audit_clean_sha": "abc123",
+        "needed_fix": True,
     }
 
 
@@ -302,7 +303,20 @@ def test_reset_allowances_leaves_the_terminal_status_alone(tmp_path):
     ledger.reset_allowances(tmp_path, PLAN, ["pr-1"])
 
     assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "blocked"
-    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "scan"}
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "scan", "needed_fix": True}
+
+
+def test_reset_allowances_keeps_that_the_unit_needed_a_fix(tmp_path):
+    """The budget goes back; the fix it paid for stays in the PR. What the
+    final audit keys on -- "this unit needed a fix" -- must outlive it."""
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {"phase": "scan", "budget": {"total_used": 2}})
+    ledger.save_progress(tmp_path, PLAN, "pr-2", {"phase": "scan", "budget": {"total_used": 0}})
+
+    ledger.reset_allowances(tmp_path, PLAN, ["pr-1", "pr-2"])
+
+    assert ledger.needed_fix(tmp_path, PLAN, "pr-1") is True
+    assert ledger.needed_fix(tmp_path, PLAN, "pr-2") is False
+    assert ledger.needed_fix(tmp_path, PLAN, "pr-3") is False
 
 
 def test_reset_allowances_on_a_unit_with_no_progress_does_not_raise(tmp_path):

@@ -1274,7 +1274,9 @@ def _process_unit(
     # `review_cycles`/`scan_cycles` off a resume-merge cycle result --
     # `final_stage_fn`'s own pre-ship sync independently re-verifies the
     # diff is still mergeable and still catches a substantive conflict if
-    # main moved since, same as any other run.
+    # main moved since, same as any other run. The final audit's trigger
+    # reads a fix an earlier run paid for from the ledger
+    # (`ledger.needed_fix()`), not off this result's empty budget.
     if known_pr_url:
         cycle = CycleResult(
             verdict="PASS", stage="review",

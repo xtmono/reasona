@@ -1586,7 +1586,7 @@ def run_gh_pr(
             fix_result = run_role_fn(
                 workdir=workdir, role="backend", label="backend",
                 title=f"{unit.title} -- fix pre-PR full CI failure c{round_num}",
-                phase="final-preship", name_scope=None, suffix=("ship", "ci"),
+                phase="final-preship", name_scope=None, suffix=("ci",),
                 prompt=prompt, model=dev_model, rundir=rundir, cycle=round_num,
             )
             cycles_log.record_dispatch(

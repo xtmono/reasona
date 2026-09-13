@@ -1598,11 +1598,22 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
         lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"),
     )
     # `generate_pr_summary()` drives the same `run_role_fn`, so the CI-fix
-    # dispatches are identified by their own suffix rather than counted raw.
+    # dispatches are identified by their own title rather than counted raw.
+    from reasona import role_preamble, run_artifacts
+
     dispatched = []
 
     def _fix(**kwargs):
-        if kwargs.get("suffix") == ("ship", "ci"):
+        # Named the way `pr_cycle.run_role()` names every dispatch, so a
+        # phase or suffix outside the naming vocabulary fails here as it does
+        # in a real run -- target-repo plan 57 pr-2 crashed on
+        # `unknown suffix 'ship'` the first time this round ever fired.
+        run_artifacts.DispatchDescriptor(
+            rundir=tmp_path, phase=kwargs.get("phase", "main"), scope=kwargs.get("name_scope"),
+            cycle=f"c{kwargs.get('cycle', 1)}", kind=role_preamble.role_kind(kwargs["role"]),
+            index=kwargs.get("index"), suffix=kwargs.get("suffix", ()), model="claude:sonnet:high",
+        )
+        if "pre-PR full CI failure" in kwargs.get("title", ""):
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -1697,7 +1708,7 @@ def test_a_full_ci_that_never_goes_green_still_blocks_once_the_budget_is_gone(tm
     dispatched = []
 
     def _useless(**kwargs):
-        if kwargs.get("suffix") == ("ship", "ci"):
+        if "pre-PR full CI failure" in kwargs.get("title", ""):
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -1737,7 +1748,7 @@ def test_a_full_ci_failure_that_never_changes_stops_before_the_budget_is_gone(tm
     dispatched = []
 
     def _useless(**kwargs):
-        if kwargs.get("suffix") == ("ship", "ci"):
+        if "pre-PR full CI failure" in kwargs.get("title", ""):
             dispatched.append(kwargs)
         return RoleRunResult(
             role="backend", cycle=kwargs.get("cycle", 1),
@@ -1771,7 +1782,7 @@ def test_a_full_ci_failure_with_no_budget_left_blocks_without_dispatching(tmp_pa
     )
 
     def _no_ci_fix_dispatch(**kwargs):
-        if kwargs.get("suffix") == ("ship", "ci"):
+        if "pre-PR full CI failure" in kwargs.get("title", ""):
             pytest.fail("must not dispatch a CI fix on an exhausted budget")
         return RoleRunResult(
             role="backend", cycle=1,

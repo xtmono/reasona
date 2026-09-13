@@ -8907,3 +8907,17 @@ pass without the fix. The `no_global_gitignore` fixture points `GIT_CONFIG_GLOBA
 **Not changed:** `ci_gate.changed_files()`, which picks `ci.fast` over `ci.doc`, still counts an
 unignored `.reasona/` file as a change. That costs a heavier CI run on a documentation-only unit,
 never a wrong commit.
+
+## 3.122 The pre-PR CI fix round crashed on its own name
+
+`run_gh_pr()`'s full-CI fix round (§3.106) named its dispatch `suffix=("ship", "ci")`. `ship` is a
+phase of the run-log naming scheme, not a suffix, and `DispatchDescriptor` rejects a suffix outside
+`run_artifacts.SUFFIX_ORDER` before any path exists. The round first fired in target-repo
+plan 57 `pr-2`: one load-dependent `route_e2e` failure raised `ValueError: unknown suffix 'ship'` and
+crashed the unit, with no fix and no rerun. It now carries `("ci",)` -- `final-preship-c<N>-dev-ci`,
+beside the pre-ship sync's own `final-preship-c<N>-dev-sync-ci`.
+
+**Why the suite missed it.** The tests' `run_role_fn` double picked the dispatch by
+`suffix == ("ship", "ci")`, pinning the wrong value, and never built a descriptor. The budgeted-round
+test now builds one from its arguments the way `pr_cycle.run_role()` does, and picks the dispatch by
+its title.

@@ -47,7 +47,7 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
 5. RECONCILE WITH SHIPPED CODE — **BOUNDED: you are reviewing a PLAN, not auditing the codebase.** This
    plan covers only a SLICE of the repo, and the actual code is reviewed for real later by reasona's
    per-PR reviewers, against the actual diff. You read code ONLY to check claims the PLAN MAKES. Exactly
-   four checks are IN SCOPE and may be BLOCKING — for each, OPEN the file in $repo_root and cite the
+   five checks are IN SCOPE and may be BLOCKING — for each, OPEN the file in $repo_root and cite the
    exact `repo file:line` + symbol/signature you read (never assert "verified" without evidence):
    (a) the plan CITES a path or a SYMBOL that does not exist. A **line number** that has shifted is NOT
        this check — several plans may be in flight at once and every unrelated merge moves line numbers,
@@ -56,7 +56,10 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
        the wrong crate/module per the project's layering;
    (c) the plan makes an explicit RUNTIME-SEMANTICS claim the code it names contradicts (e.g. "excluding
        X from the score avoids blocking" when that path still feeds the verdict);
-   (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file).
+   (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file);
+   (e) a CROSS-PR PREMISES conflict (PLAN-FORMAT block above): a premise one PR states about shipped code
+       that a PR merging before it removes, renames, or changes, or a deletion whose footprint its own PR
+       does not name. Cite both PR sections and the `repo file:line` + symbol of the premise.
    **OUT OF SCOPE — never BLOCKING** (NON_BLOCKING at most, and prefer silence): pre-existing
    bugs/quality/design of code the plan does not claim to change; HOW the implementation should be
    written (that is reasona's job at implementation time); code outside the plan's declared

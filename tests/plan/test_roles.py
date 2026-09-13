@@ -279,6 +279,9 @@ CONFLICT: none
 _FENCED_RULES = [
     ("PR SIZE = DELIVERABLE COUNT", "a contract revertible on", "revertible on"),
     ("DRIFT DISCIPLINE", "POST-CONDITIONS, never baselines", "249 lines"),
+    # Born inside the fence, so no hand-copy exists yet: the marker is the
+    # phrase a copy would have to carry to restate the footprint duty.
+    ("CROSS-PR PREMISES", "what the deletion leaves unused", "leaves unused"),
 ]
 
 _ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md"]
@@ -300,6 +303,21 @@ def test_no_role_prompt_restates_a_fenced_rule(template, headline, definition, c
         .read_text(encoding="utf-8")
     )
     assert copy_marker not in text, f"{template} restates {headline}, which the fence already defines"
+
+
+#: The fence delivers CROSS-PR PREMISES to every role, but a reviewer's
+#: reconcile scope is a closed list ("Exactly N checks are IN SCOPE") and
+#: reads everything else as out of scope. Unlisted, the rule reaches the
+#: reviewer and is never checked -- target-repo plan 56 PR 5 relied
+#: on a `target-iam -> target-common` edge its own ancestor PR 1 removed.
+@pytest.mark.parametrize("template", ["review.md", "final_review.md"])
+def test_reviewers_list_cross_pr_premises_as_in_scope(template):
+    text = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", template)
+        .read_text(encoding="utf-8")
+    )
+    assert "CROSS-PR PREMISES" in text
 
 
 @pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)

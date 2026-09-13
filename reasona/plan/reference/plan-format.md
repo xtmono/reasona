@@ -159,7 +159,19 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     POST-CONDITION — re-pinning a fresh value restarts the same cycle on the next merge.
   * What still BLOCKS despite the above: `files` omitting a file the PR must edit; a cited path or symbol
     that does not exist; a runtime-semantics claim the named code contradicts; uncovered scope; an
-    unresolved decision. Those are contract statements, not snapshots.
+    unresolved decision; a premise a PR states that a PR merging before it falsifies (CROSS-PR PREMISES).
+    Those are contract statements, not snapshots.
+- CROSS-PR PREMISES — a PR is written against the tree the PRs merging before it leave behind, not against
+  today's tree. Those PRs are its depends_on ancestors and every PR with no ordering against it (it may run
+  in parallel and merge first). Unlike the unrelated merges DRIFT DISCIPLINE absorbs, they belong to this
+  plan, so a conflict with them is knowable while authoring.
+  * A PR that deletes code names, in its Items and `files`, what the deletion leaves unused and removes with
+    it — a dependency edge, an import, a re-export, a helper. The dev removes that footprint anyway; left
+    unnamed, it breaks a later PR still relying on it, and no reviewer sees the two side by side.
+  * A premise a PR states about shipped code (an "already shipped → reuse" caveat) must still hold after the
+    PRs merging before it. One of them removing, renaming, or changing it is BLOCKING. Resolve it by having
+    the later PR re-establish it (Items + `files`), keeping it in the earlier PR, or reordering — never by
+    leaving the premise as written.
 ```
 <!-- END ROLE-INVARIANTS -->
 
@@ -248,7 +260,9 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct crates/modules
    per the project's layering** (read the code; don't guess from the architecture doc, which may
    describe the target shape, not the current one). State these "already shipped → reuse" caveats in
-   the relevant PR's Design notes.
+   the relevant PR's Design notes, written against the tree the PRs merging before it leave behind, not
+   today's — the PLAN-FORMAT block's CROSS-PR PREMISES defines that check and the deletion footprint it
+   depends on.
 5. **Coverage check (the critical guard).** Confirm **every inventory item from step 2 maps to ≥1 PR.**
    List anything uncovered — an uncovered resilience feature, test corpus, metric, or runbook is a
    silent scope loss. **Loop back to step 3 until nothing is uncovered.**

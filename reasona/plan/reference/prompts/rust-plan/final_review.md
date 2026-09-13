@@ -28,8 +28,9 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
 
 2. MIS-AUTHORING — contradictory or stubbed sections, a PR whose Items/Design/Tests/Rollback don't match
    its title, a depends_on that's wrong (missing a real dep, or a cycle), `files` that under-declare a
-   shared file, a cited file/symbol that doesn't exist in $repo_root, or any plan-format violation
-   end-to-end.
+   shared file, a cited file/symbol that doesn't exist in $repo_root, a CROSS-PR PREMISES conflict (the
+   PLAN-FORMAT block above — this pass reads every PR at once, so it is the one placed to see a premise
+   next to the earlier PR that removes it), or any plan-format violation end-to-end.
 
 3. PR-COUNT & COHERENCE — the decomposition is sound as a whole: no needless split, and no PR landing two
    independent deliverables (the PLAN-FORMAT block above defines the count). Judge by deliverables, not by
@@ -61,9 +62,10 @@ plan is complete and correctly authored, PASS.
 
 **CODE-SCOPE BOUND — applies to every item above.** You are auditing a PLAN that covers a SLICE of the
 repo; the code itself is reviewed for real by reasona's per-PR reviewers at implementation time. Read
-code ONLY to check claims the plan makes (same four in-scope checks as the per-cycle reviewers: a cited
+code ONLY to check claims the plan makes (same five in-scope checks as the per-cycle reviewers: a cited
 path/symbol that doesn't exist; a re-introduced shipped contract; a runtime-semantics claim the named code
-contradicts; a file missing from `files`). Pre-existing code defects, implementation-level design, and
+contradicts; a file missing from `files`; a CROSS-PR PREMISES conflict). Pre-existing code defects,
+implementation-level design, and
 code the plan doesn't touch are NEVER BLOCKING here — NON_BLOCKING at most. **Measurements are never
 blocking here either** — counts, baselines, line numbers and hand-copied intersections are snapshots of a
 tree that other in-flight plans keep moving, so a figure that no longer reproduces is expected. Do not

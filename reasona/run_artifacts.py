@@ -92,6 +92,13 @@ _SCOPE_PATTERN: dict[str, re.Pattern[str]] = {
 #: reviewer, one cycle and one model on one prompt/out/log group.
 _EVIDENCE_CORRECTION_RE = re.compile(r"^evidence_correction(\d+)$")
 
+#: `ci<n>` is the n-th CI-fix round on ONE fix dispatch
+#: (`pr_cycle._run_dev_fix()`). Those rounds share the fix's own cycle
+#: number, so -- unlike cycle-0's CI fix, whose round IS the cycle and which
+#: carries the bare `ci` -- they need an ordinal of their own. It sorts
+#: where `ci` does.
+_CI_ROUND_RE = re.compile(r"^ci(\d+)$")
+
 #: The literal `cycle` value every warmup dispatch carries -- it stands
 #: where `c<N>` does (see the plan's own field table).
 WARMUP_CYCLE = "warmup"
@@ -113,13 +120,17 @@ def sanitize_model(spec: str) -> str:
 
 def _suffix_key(value: str) -> tuple[int, int]:
     """Where one `suffix` value sorts -- `SUFFIX_ORDER`'s own index for a
-    fixed value, or `(len(SUFFIX_ORDER), n)` for `evidence_correction<n>`
-    so it always sorts last and multiple corrections keep their own
-    ordinal order. Raises on anything else, which is how an unknown suffix
-    is caught before it reaches a path.
+    fixed value, `ci`'s index plus its ordinal for `ci<n>`, or
+    `(len(SUFFIX_ORDER), n)` for `evidence_correction<n>` so it always
+    sorts last and multiple corrections keep their own ordinal order.
+    Raises on anything else, which is how an unknown suffix is caught
+    before it reaches a path.
     """
     if value in SUFFIX_ORDER:
         return (SUFFIX_ORDER.index(value), 0)
+    match = _CI_ROUND_RE.match(value)
+    if match:
+        return (SUFFIX_ORDER.index("ci"), int(match.group(1)))
     match = _EVIDENCE_CORRECTION_RE.match(value)
     if match:
         return (len(SUFFIX_ORDER), int(match.group(1)))

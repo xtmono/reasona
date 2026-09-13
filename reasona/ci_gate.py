@@ -57,7 +57,7 @@ import os
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -180,7 +180,7 @@ DEFAULT_FAST_TIMEOUT = RUN_PLAN_DEFAULTS["ci_fast_timeout_s"]
 DEFAULT_FULL_TIMEOUT = RUN_PLAN_DEFAULTS["ci_full_timeout_s"]
 
 
-#: Where `run_fast()` pins a commit before reverting it away. Outside
+#: Where `discard()` pins a commit before reverting it away. Outside
 #: `refs/heads/`, so it is not a branch and raises no `pull_request` event
 #: -- this is a local safety net for the operator, not something to push.
 DISCARDED_REF_PREFIX = "refs/discarded"
@@ -199,33 +199,10 @@ class CiOutcome(Enum):
     UNKNOWN = "unknown"  # timed out, or could not be launched -- nothing checked
 
 
-class Revert(Enum):
-    """What `run_fast()` does with the work under it when the gate FAILS.
-
-    Separate from `pre_fix_head` -- the sha the dispatch started from --
-    because that sha answers two questions, and two of this gate's three
-    call sites want opposite answers. It is the revert TARGET, and it is
-    also how `_apply_formatter()` knows the dispatch committed something of
-    its own to amend. While one parameter carried both, a caller with
-    nothing to revert to had to pass `None`, which silently switched the
-    formatter off as well.
-
-    Measured cost of that coupling (target-repo plan 56 PR-10,
-    reported by the operator's dev session): cycle-0 spent both of its fix
-    rounds on rustfmt -- mechanical, `make fmt`-clearable -- and was
-    blocked with a clippy failure and a test fixture error dev had never
-    been shown, because a fail-fast CI chain only ever reveals its first
-    failing layer.
-    """
-
-    ON_FAILURE = "on_failure"  # worker.md's "revert on failure" -- the ordinary fix gate
-    NEVER = "never"            # nothing better to fall back to than the work itself
-
-
 @dataclass(frozen=True)
 class CiRun:
     """One CI gate invocation: what it established, what it printed, and
-    the commit it destroyed on the way (`run_fast` only, `None` otherwise)."""
+    the commit `discard()` destroyed afterwards (`None` until it does)."""
 
     outcome: CiOutcome
     tail: str
@@ -248,6 +225,10 @@ class CiRun:
     #: its reset, rather than only a commit the fix made. Read by the dev-fix
     #: report, which must not call an uncommitted edit "the fix commit".
     discarded_uncommitted: bool = False
+    #: The run's output IN FULL. `tail` is what a prompt can carry; this is
+    #: what `discard()` writes to `discard_log`. Out of `repr`, which would
+    #: otherwise print every byte of a failing suite.
+    output: str = field(default="", repr=False)
 
     @property
     def passed(self) -> bool:
@@ -255,7 +236,7 @@ class CiRun:
 
     def summary(self) -> str:
         """Verb, recovery path, evidence -- for an operator reading a
-        blocked run. Says nothing about reverting: only `run_fast()` ever
+        blocked run. Says nothing about reverting: only `discard()` ever
         reverts, so that wording belongs to its caller rather than here,
         where `run_full()` would claim a rollback it never performed."""
         if self.outcome is CiOutcome.PASS:
@@ -272,7 +253,7 @@ class CiRun:
 #: How much of a CI run's output `CiRun.tail` keeps. Enough to name a
 #: failing assertion, small enough to sit inside a prompt beside findings.
 #: What it drops is why a DISCARDED run's full output is written to a file
-#: as well -- see `run_fast()`'s `preserve_dir`.
+#: as well -- see `discard()`'s `preserve_dir`.
 TAIL_BYTES = 2000
 
 
@@ -442,40 +423,22 @@ def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: in
 
 def run_fast(
     workdir: Path, command: str | None, *, pre_fix_head: str | None,
-    revert: Revert = Revert.ON_FAILURE,
-    timeout: int = DEFAULT_FAST_TIMEOUT, preserve_dir: Path | None = None,
-    format_command: str | None = None,
+    timeout: int = DEFAULT_FAST_TIMEOUT, format_command: str | None = None,
 ) -> CiRun:
     """Run the fast CI check right after a dev dispatch commits.
 
-    `pre_fix_head` is the sha that dispatch started from. It is what a
-    failure reverts to, and what tells the formatter below that there is a
-    commit of this dispatch's own to fold formatting into.
+    `pre_fix_head` is the sha that dispatch started from -- how the
+    formatter below knows there is a commit of this dispatch's own to fold
+    formatting into.
 
-    **`revert` decides only the first of those** (see `Revert`). With
-    `ON_FAILURE` -- worker.md's "revert on failure" -- a fix that does not
-    even compile must not survive into the next cycle's diff, where it
-    would otherwise get re-reviewed (and likely re-reported) as if it were
-    the reviewer's own finding rather than a broken fix attempt. With
-    `NEVER`, the work stays: a caller whose only earlier state is worse
-    than the failure (cycle-0's own skeleton, a sync's unresolved conflict)
-    still gets the gate's verdict and the formatter, and keeps what it has.
-
-    **Only on a failure.** A timeout or a command that never launched
-    (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting
-    on it destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast`
-    ran past a 300s budget on a Rust workspace and a commit dev had
-    verified (clippy clean, 89 tests green) was thrown away. The unverified
-    commit is kept instead: the next cycle re-runs this gate over it, the
-    pre-PR `run_full()` gate still stands between it and a PR, and a
-    too-small budget now costs a slow cycle rather than the work.
-
-    **Discarded work is pinned before it is dropped -- a commit, uncommitted
-    edits, or both.** `reset --hard` is the only step in this pipeline that
-    destroys work outright, and what
-    it drops is reachable from nothing afterwards -- `git gc` eventually
-    collects the one commit an operator would most want to read. Pinning it
-    under `DISCARDED_REF_PREFIX` costs one ref and keeps it readable.
+    **A verdict, never a revert.** A failure returns and leaves the tree as
+    it was. Throwing the work away is the caller's decision, made with
+    `discard()` -- and a caller with an allowance first spends it repairing
+    the fix in place (`ci_fix.run_rounds()`), since a fix that fails one
+    assertion is nearly all of a correct one. Deciding here, before any
+    caller could try, is what threw away target-repo plan 56
+    PR-10's fix c4 over a single assertion, after which the next discard
+    ended the unit.
 
     A no-op PASS when `command` is `None` (the gate is not configured) --
     callers do not need their own "is this configured" branch.
@@ -487,15 +450,44 @@ def run_fast(
         _apply_formatter(format_command, workdir, pre_fix_head, timeout)
         if (format_command and pre_fix_head) else False
     )
-    reverting = revert is Revert.ON_FAILURE and pre_fix_head is not None
-
     if not command:
         return CiRun(CiOutcome.PASS, "", formatted=formatted)
 
     outcome, full = _run(command, workdir, timeout)
-    tail = full[-TAIL_BYTES:]
-    if outcome is not CiOutcome.FAIL or not reverting:
-        return CiRun(outcome, tail, formatted=formatted)
+    return CiRun(outcome, full[-TAIL_BYTES:], formatted=formatted, output=full)
+
+
+def discard(
+    workdir: Path, run: CiRun, *, pre_fix_head: str | None, preserve_dir: Path | None = None,
+) -> CiRun:
+    """Throw away the work `run` failed, back to `pre_fix_head`.
+
+    worker.md's "revert on failure": a fix that does not even compile must
+    not survive into the next cycle's diff, where it would be re-reviewed
+    (and likely re-reported) as if it were the reviewer's own finding
+    rather than a broken fix attempt.
+
+    **Only a FAIL.** A timeout or a command that never launched
+    (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting
+    on it destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast`
+    ran past a 300s budget on a Rust workspace and a commit dev had
+    verified (clippy clean, 89 tests green) was thrown away. The unverified
+    commit is kept instead: the next cycle re-runs the gate over it, the
+    pre-PR `run_full()` gate still stands between it and a PR, and a
+    too-small budget now costs a slow cycle rather than the work. A run
+    that passed, and a caller with no `pre_fix_head` to go back to, get
+    `run` back untouched.
+
+    **Discarded work is pinned before it is dropped -- a commit, uncommitted
+    edits, or both.** `reset --hard` is the only step in this pipeline that
+    destroys work outright, and what it drops is reachable from nothing
+    afterwards -- `git gc` eventually collects the one commit an operator
+    would most want to read. Pinning it under `DISCARDED_REF_PREFIX` costs
+    one ref and keeps it readable. `preserve_dir`, when given, gets the
+    run's output in full beside it (`CiRun.discard_log`).
+    """
+    if run.outcome is not CiOutcome.FAIL or pre_fix_head is None:
+        return run
 
     # Everything the reset below is about to destroy is kept first, in one
     # ref: the fix's own commit, uncommitted work on top of it, or both.
@@ -524,14 +516,14 @@ def run_fast(
             preserve_dir = Path(preserve_dir)
             preserve_dir.mkdir(parents=True, exist_ok=True)
             path = preserve_dir / f"ci-discard-{discarded[:12]}.log"
-            path.write_text(full, encoding="utf-8", errors="replace")
+            path.write_text(run.output or run.tail, encoding="utf-8", errors="replace")
             discard_log = str(path)
         except OSError:
             discard_log = None
 
     _git(workdir, "reset", "--hard", pre_fix_head)
-    return CiRun(
-        outcome, tail, discarded=discarded, discard_log=discard_log, formatted=formatted,
+    return replace(
+        run, discarded=discarded, discard_log=discard_log,
         discarded_uncommitted=discarded_uncommitted,
     )
 

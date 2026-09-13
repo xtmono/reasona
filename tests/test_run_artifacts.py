@@ -317,6 +317,26 @@ def test_two_evidence_corrections_for_one_reviewer_land_on_two_groups():
     assert set(first.paths()).isdisjoint(second.paths())
 
 
+def test_a_fix_gates_ci_rounds_never_collide_with_cycle0s_or_each_other():
+    """Cycle-0's CI fixes already hold `main-c<N>-dev-ci`: their round IS the
+    cycle. A review fix's CI rounds share the cycle number of the fix they
+    repair, so they carry an ordinal instead -- and two rounds on one fix
+    land apart too."""
+    cycle0 = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="dev", suffix=("ci",), model=_SONNET))
+    first = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="dev", suffix=("ci1",), model=_SONNET))
+    second = run_artifacts.build_group(_descriptor(phase="main", cycle="c1", kind="dev", suffix=("ci2",), model=_SONNET))
+
+    assert set(cycle0.paths()).isdisjoint(first.paths())
+    assert set(first.paths()).isdisjoint(second.paths())
+
+
+def test_a_ci_round_ordinal_sorts_where_ci_does():
+    group = run_artifacts.build_group(_descriptor(
+        phase="main", cycle="c3", kind="dev", suffix=("ci2", "escalate"), model=_SONNET,
+    ))
+    assert group.log.name.startswith("main-c3-dev-escalate-ci2-log_")
+
+
 def test_a_gh_fix_and_a_main_fix_at_the_same_cycle_never_collide():
     """The pair that overwrites today -- `gh_review._dispatch_fix_and_push()`
     dispatches into the same `rundir` the main phase already wrote cycle 1

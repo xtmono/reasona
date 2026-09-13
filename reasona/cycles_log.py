@@ -232,7 +232,7 @@ def record_dispatch(
             "duration_seconds": duration_seconds,
             "timed_out": timed_out,
             # Where this dispatch's DISCARDED CI output was preserved in
-            # full (`ci_gate.run_fast(preserve_dir=...)`), or `None` when
+            # full (`ci_gate.discard(preserve_dir=...)`), or `None` when
             # it discarded nothing. `error_detail` above carries only the
             # tail, bounded so it can sit in a prompt; a forensic read
             # starts from a query over this file and needs the path to the

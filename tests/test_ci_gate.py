@@ -32,6 +32,12 @@ def _head(repo):
     ).stdout.strip()
 
 
+def _gate_then_discard(repo, command, pre, *, preserve_dir=None, **kw):
+    """The fix gate's own sequence: judge the fix, then throw away what failed."""
+    run = ci_gate.run_fast(repo, command, pre_fix_head=pre, **kw)
+    return ci_gate.discard(repo, run, pre_fix_head=pre, preserve_dir=preserve_dir)
+
+
 def test_default_timeouts_match_the_dev_ralf_parity_agreement():
     """docs/ARCHITECTURE.md §3.22 -- fast/full CI gate timeouts agreed with
     dev-ralf's own Bash-timeout guidance during a timeout-parity survey."""
@@ -52,13 +58,13 @@ def test_run_fast_passes_through_on_success(tmp_path):
     assert run.passed is True
 
 
-def test_run_fast_reverts_to_pre_fix_head_on_failure(tmp_path):
+def test_a_discarded_fix_goes_back_to_pre_fix_head(tmp_path):
     repo = _repo(tmp_path)
     pre = _head(repo)
     _commit(repo, "broken\n")
     assert _head(repo) != pre
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
     assert run.passed is False
     assert _head(repo) == pre  # reverted
     assert (repo / "a.txt").read_text() == "v1\n"
@@ -214,7 +220,7 @@ def test_classify_change_recomputes_fresh_and_reacts_to_a_later_commit(tmp_path)
 
 # --- a timeout is not a verdict -------------------------------------------
 
-def test_run_fast_does_not_revert_when_the_command_times_out(tmp_path):
+def test_discard_does_not_revert_when_the_command_timed_out(tmp_path):
     """A timeout says the check did not finish, never that the code is bad.
     Reverting on it discards a fix on no evidence -- the 54-2 pr-1
     incident, where `make ci-fast` ran past its budget and a verified
@@ -224,7 +230,7 @@ def test_run_fast_does_not_revert_when_the_command_times_out(tmp_path):
     _commit(repo, "the fix\n")
     fix = _head(repo)
 
-    run = ci_gate.run_fast(repo, "sleep 5", pre_fix_head=pre, timeout=1)
+    run = _gate_then_discard(repo, "sleep 5", pre, timeout=1)
 
     assert run.outcome is ci_gate.CiOutcome.UNKNOWN
     assert run.passed is False
@@ -232,13 +238,13 @@ def test_run_fast_does_not_revert_when_the_command_times_out(tmp_path):
     assert run.discarded is None
 
 
-def test_run_fast_still_reverts_on_a_real_failure(tmp_path):
+def test_discard_still_reverts_on_a_real_failure(tmp_path):
     """The negative case for the rule above: an exit code IS a verdict."""
     repo = _repo(tmp_path)
     pre = _head(repo)
     _commit(repo, "broken\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.outcome is ci_gate.CiOutcome.FAIL
     assert _head(repo) == pre
@@ -252,7 +258,7 @@ def test_a_launch_failure_is_unknown_not_a_verdict(tmp_path):
     _commit(repo, "the fix\n")
     fix = _head(repo)
 
-    run = ci_gate.run_fast(repo, "exec /nonexistent/interpreter", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exec /nonexistent/interpreter", pre)
 
     assert run.outcome is ci_gate.CiOutcome.UNKNOWN
     assert _head(repo) == fix
@@ -270,7 +276,7 @@ def test_a_reverted_commit_is_kept_under_a_rescue_ref(tmp_path):
     _commit(repo, "broken\n")
     discarded = _head(repo)
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded == discarded
     assert _head(repo) == pre
@@ -298,9 +304,9 @@ def test_a_discarded_runs_full_output_is_written_beside_the_dispatch_log(tmp_pat
 
     # Longer than the tail window, so the head of it is what truncation loses.
     marker = "FIRST-LINE-OF-THE-FAILURE"
-    run = ci_gate.run_fast(
+    run = _gate_then_discard(
         repo, f"echo {marker}; python3 -c \"print('x' * 5000)\"; exit 1",
-        pre_fix_head=pre, preserve_dir=preserve,
+        pre, preserve_dir=preserve,
     )
 
     assert run.discarded == discarded
@@ -322,7 +328,7 @@ def test_no_discard_log_is_written_when_nothing_was_discarded(tmp_path):
     preserve = tmp_path / "run"
     preserve.mkdir()
 
-    run = ci_gate.run_fast(repo, "true", pre_fix_head=pre, preserve_dir=preserve)
+    run = _gate_then_discard(repo, "true", pre, preserve_dir=preserve)
 
     assert run.discarded is None and run.discard_log is None
     assert list(preserve.iterdir()) == []
@@ -335,7 +341,7 @@ def test_a_discard_without_a_preserve_dir_still_reverts(tmp_path):
     pre = _head(repo)
     _commit(repo, "broken\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded is not None and run.discard_log is None
     assert _head(repo) == pre
@@ -355,7 +361,7 @@ def test_uncommitted_work_a_failing_gate_reverts_is_pinned_first(tmp_path):
     pre = _head(repo)
     (repo / "a.txt").write_text("uncommitted edit\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded is not None
     assert run.discarded_uncommitted is True
@@ -378,7 +384,7 @@ def test_an_untracked_file_the_fix_created_is_in_the_snapshot_too(tmp_path):
     pre = _head(repo)
     (repo / "new.txt").write_text("brand new\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     kept = subprocess.run(
         ["git", "show", f"{run.discarded}:new.txt"], cwd=repo, capture_output=True, text=True, check=True,
@@ -395,7 +401,7 @@ def test_a_clean_tree_that_committed_nothing_pins_nothing(tmp_path):
     repo = _repo(tmp_path)
     pre = _head(repo)
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded is None and run.discarded_uncommitted is False
     refs = subprocess.run(
@@ -415,7 +421,7 @@ def test_a_commit_with_uncommitted_edits_on_top_is_pinned_whole(tmp_path):
     committed = _head(repo)
     (repo / "a.txt").write_text("uncommitted part on top\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     parent = subprocess.run(
         ["git", "rev-parse", f"{run.discarded}^"], cwd=repo, capture_output=True, text=True, check=True,
@@ -432,7 +438,7 @@ def test_a_clean_committed_fix_is_pinned_as_the_commit_itself(tmp_path):
     _commit(repo, "broken\n")
     committed = _head(repo)
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded == committed
     assert run.discarded_uncommitted is False
@@ -444,8 +450,8 @@ def test_the_output_that_discarded_uncommitted_work_is_preserved_too(tmp_path):
     (repo / "a.txt").write_text("uncommitted edit\n")
     preserve = tmp_path / "run"
 
-    run = ci_gate.run_fast(
-        repo, "echo the-assertion-that-failed; exit 1", pre_fix_head=pre, preserve_dir=preserve,
+    run = _gate_then_discard(
+        repo, "echo the-assertion-that-failed; exit 1", pre, preserve_dir=preserve,
     )
 
     assert run.discard_log is not None
@@ -569,21 +575,21 @@ def test_no_format_command_keeps_the_gate_exactly_as_it_was(tmp_path):
     pre = _head(repo)
     _commit(repo, "content\n")
 
-    run = ci_gate.run_fast(repo, "exit 1", pre_fix_head=pre)
+    run = _gate_then_discard(repo, "exit 1", pre)
 
     assert run.discarded is not None and run.formatted is False
 
 
-# --- revert policy, separate from the baseline -------------------------------
+# --- the gate judges; only `discard()` reverts -------------------------------
 
-def test_a_gate_told_never_to_revert_keeps_the_work_and_still_formats(tmp_path):
-    """Two call sites pass no baseline for one reason only -- there is
-    nothing they could revert to (cycle-0 IS a unit's first commit; a sync's
-    only earlier state is the unresolved conflict). That same argument
-    switched the FORMATTER off for both, because one parameter carried both
-    meanings, and the cost was measured: target-repo plan 56 PR-10
-    spent its whole cycle-0 allowance on two rustfmt rounds and was blocked
-    with a clippy failure and a fixture error dev had never been shown."""
+def test_a_failing_gate_keeps_the_work_and_still_formats(tmp_path):
+    """`run_fast()` returns a verdict and nothing else. A caller with nothing
+    to revert to (cycle-0 IS a unit's first commit; a sync's only earlier
+    state is the unresolved conflict) never calls `discard()`, and a fix
+    gate calls it only after its repair rounds. The formatter runs either
+    way -- an earlier version switched it off together with the revert, and
+    target-repo plan 56 PR-10 spent its whole cycle-0 allowance on
+    two rustfmt rounds because of it."""
     repo = _repo(tmp_path)
     pre = _head(repo)
     (repo / "a.txt").write_text("unformatted\n")
@@ -591,7 +597,7 @@ def test_a_gate_told_never_to_revert_keeps_the_work_and_still_formats(tmp_path):
     head_before = _head(repo)
 
     run = ci_gate.run_fast(
-        repo, "false", pre_fix_head=pre, revert=ci_gate.Revert.NEVER,
+        repo, "false", pre_fix_head=pre,
         format_command="printf 'formatted\\n' > " + str(repo / "a.txt"),
     )
 
@@ -606,14 +612,18 @@ def test_a_gate_told_never_to_revert_keeps_the_work_and_still_formats(tmp_path):
     ).stdout.strip() == "1"
 
 
-def test_a_failing_gate_still_reverts_by_default(tmp_path):
-    """The negative case: `revert` defaults to the protective policy, so a
-    caller that says nothing keeps reverting a broken fix away."""
+def test_discard_is_what_reverts_a_failing_fix(tmp_path):
+    """The pair: the gate alone leaves a failing fix on the tree, and
+    `discard()` takes it back to the pre-fix head, pinned first."""
     repo = _repo(tmp_path)
     pre = _head(repo)
     _commit(repo, "broken\n")
+    fix = _head(repo)
 
     run = ci_gate.run_fast(repo, "false", pre_fix_head=pre)
+    assert not run.passed and run.discarded is None
+    assert _head(repo) == fix
 
-    assert not run.passed and run.discarded is not None
+    run = ci_gate.discard(repo, run, pre_fix_head=pre)
+    assert run.discarded == fix
     assert _head(repo) == pre

@@ -797,11 +797,13 @@ def evaluate(
         prefix = _block_prefix(gate, len(result.must_fix), round_num, cycle)
         if last_fix_discarded:
             # A discard is not the same dead end as a no-op. Dev DID write
-            # something; the CI gate threw it away and told only the
-            # operator why. Blocking here ends the unit on a question dev
-            # was never asked, so the first discard earns one retry --
-            # carrying the CI output that caused it, which the caller
-            # renders into the prompt. `discard_retry_used` is the bound:
+            # something, and the CI gate threw it away once the repair rounds
+            # its stage could pay for were spent or stopped changing the
+            # failure (`ci_fix.run_rounds()`). The first discard earns one
+            # retry from the pre-fix tree, carrying the CI output that ended
+            # it, which the caller renders into the prompt -- a fresh attempt
+            # at the findings, not another repair of a patch that would not
+            # take one. `discard_retry_used` is the bound:
             # once that informed attempt has itself been discarded, a third
             # dispatch repeats a failure dev has already read.
             if not discard_retry_used:
@@ -809,8 +811,8 @@ def evaluate(
                 return GateDecision(
                     "spawn_fix",
                     f"{prefix}, and the previous fix cycle's work was discarded by the CI "
-                    f"gate ({last_fix_discarded[:12]}) -- retrying once with that CI output "
-                    "in the prompt, which the discarded attempt never had",
+                    f"gate ({last_fix_discarded[:12]}) -- retrying once from the pre-fix tree "
+                    "with that CI output in the prompt",
                 )
             return GateDecision(
                 "fail",

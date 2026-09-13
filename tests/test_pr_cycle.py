@@ -1477,12 +1477,15 @@ def _git_repo(tmp_path, *, mark_base=False):
 def test_ci_fast_failure_reverts_the_fix_and_records_it(tmp_path, rust_dev_prompts):
     """B-5: a configured `ci.fast` command that fails after a dev fix
     commits reverts that commit -- a fix that does not even compile must
-    not survive into the recheck route's diff."""
+    not survive into the recheck route's diff -- once the repair rounds its
+    stage pays for stop changing the failure."""
     _git_repo(tmp_path)
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: exit 1\n")
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'echo same-failure; exit 1'\n")
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
+            if "CI output" in prompt:  # a repair round that repairs nothing
+                return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
             (tmp_path / "a.txt").write_text("v2 -- broken fix\n")
             import subprocess
 
@@ -1577,11 +1580,13 @@ def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_
     (target-dev-plugins parity: `ci_gate.classify_change()`)."""
     _git_repo(tmp_path, mark_base=True)
     (tmp_path / ".reasona" / "reasona.yaml").write_text(
-        "ci:\n  fast: exit 1\n  doc: exit 1\n"
+        "ci:\n  fast: exit 1\n  doc: 'echo same-failure; exit 1'\n"
     )
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
+            if "CI output" in prompt:  # a repair round that repairs nothing
+                return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
             (tmp_path / "docs").mkdir(exist_ok=True)
             (tmp_path / "docs" / "plan.md").write_text("v2 -- broken fix\n")
             import subprocess
@@ -2520,6 +2525,181 @@ def test_no_resume_budget_keeps_the_single_dispatch(tmp_path):
     assert len(spy.prompts) == 1
 
 
+# --- a fix that fails CI is repaired on top, not reverted ---------------------
+
+_BROKEN_GATE = "if [ -e broken ]; then echo gate-still-red; exit 1; fi"
+
+
+def _commit_all(repo, message):
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", message],
+        cwd=repo, check=True,
+    )
+
+
+class _CiRepairSpy:
+    """Fake `run_role_fn`: the fix lands with a file that fails
+    `_BROKEN_GATE`; a CI-fix dispatch removes it when `repairs`, and
+    otherwise commits a change that leaves the gate failing the same way."""
+
+    def __init__(self, repo, *, repairs, breaks=True):
+        self.repo = repo
+        self.repairs = repairs
+        self.breaks = breaks
+        self.labels: list[str | None] = []
+
+    def __call__(self, *, workdir, role, prompt, cycle, label=None, **_):
+        self.labels.append(label)
+        if "CI output" not in prompt:
+            (self.repo / "a.txt").write_text("v2 -- the fix\n")
+            if self.breaks:
+                (self.repo / "broken").write_text("x\n")
+            _commit_all(self.repo, "fix")
+        elif self.repairs:
+            (self.repo / "broken").unlink()
+            _commit_all(self.repo, "repair CI")
+        else:
+            (self.repo / "b.txt").write_text(f"attempt {len(self.labels)}\n")
+            _commit_all(self.repo, "try again")
+        return RoleRunResult(
+            role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        )
+
+
+def test_a_fix_that_fails_ci_is_repaired_on_top_instead_of_reverted(tmp_path):
+    """project-e plan 56 PR-10: fix c4 was thrown away whole over one failing
+    assertion, the next discard ended the unit, and an operator had to
+    cherry-pick it back from the rescue ref. The gate's output now goes back
+    to dev on top of the fix, so what the next review reads is the fix,
+    repaired -- and the stage that asked for the fix pays for the round."""
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _CiRepairSpy(tmp_path, repairs=True)
+    budget = FixBudget()
+
+    result = _fix(
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
+        budget=budget, stage="review", limits={},
+    )
+
+    assert result.ci_discarded is None
+    assert (tmp_path / "a.txt").read_text() == "v2 -- the fix\n"
+    assert spy.labels == ["backend", "backend-ci"]
+    assert len(result.ci_fix_rounds) == 1
+    assert budget.to_dict()["review_cycles"] == 1
+    assert budget.total_used == 1
+
+
+def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
+    """The bound. A failure that comes back unchanged after a round ends
+    the rounds, and the fix is then discarded exactly as before: pinned
+    under the rescue ref, the tree back at the pre-fix head."""
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _CiRepairSpy(tmp_path, repairs=False)
+
+    result = _fix(
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
+        budget=FixBudget(), stage="review", limits={},
+    )
+
+    assert result.ci_discarded is not None
+    assert pr_cycle._head_sha(tmp_path) == pre
+    assert (tmp_path / "a.txt").read_text() == "v1\n"
+    assert spy.labels == ["backend", "backend-ci"]
+
+
+def test_a_fix_gate_with_no_budget_reverts_without_a_round(tmp_path):
+    """No allowance to spend is no round -- the old immediate discard."""
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _CiRepairSpy(tmp_path, repairs=True)
+
+    result = _fix(spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE)
+
+    assert result.ci_discarded is not None
+    assert spy.labels == ["backend"]
+    assert (tmp_path / "a.txt").read_text() == "v1\n"
+
+
+def test_a_fix_whose_ci_passes_spends_no_round(tmp_path):
+    _git_repo(tmp_path)
+    pre = pr_cycle._head_sha(tmp_path)
+    spy = _CiRepairSpy(tmp_path, repairs=True, breaks=False)
+    budget = FixBudget()
+
+    result = _fix(
+        spy, tmp_path, pre_fix_head=pre, ci_fast_command=_BROKEN_GATE,
+        budget=budget, stage="review", limits={},
+    )
+
+    assert result.ci_discarded is None
+    assert spy.labels == ["backend"]
+    assert result.ci_fix_rounds == []
+    assert budget.total_used == 0
+
+
+def test_the_review_loop_records_a_ci_round_as_its_own_dispatch(tmp_path, rust_dev_prompts):
+    _git_repo(tmp_path)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  fast: '{_BROKEN_GATE}'\n")
+    spy = _CiRepairSpy(tmp_path, repairs=True)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kw):
+        if role == "backend":
+            return spy(workdir=workdir, role=role, prompt=prompt, cycle=cycle, label=label)
+        text = MUST_FIX_TEXT if fn.calls == 0 else PASS_TEXT
+        fn.calls += 1
+        return RoleRunResult(
+            role=role, cycle=cycle, review_result=parse_text_contract(text), raw_output_path=Path("/dev/null"),
+        )
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "PASS"
+    assert (tmp_path / "a.txt").read_text() == "v2 -- the fix\n"
+    assert len([r for r in result.role_results if r.role == "backend"]) == 2
+
+
+def test_review_and_scan_fixes_each_pay_their_own_stage_for_ci_rounds(tmp_path, rust_dev_prompts, monkeypatch):
+    """A CI round is paid by the stage whose findings the fix answered --
+    the allowance `evaluate()` already spends from -- so a scan fix's rounds
+    never drain review's cap, nor the reverse. A caller that forgot to pass
+    one would silently get the old immediate revert instead."""
+    seen: list[tuple[str | None, object]] = []
+    real = pr_cycle._run_dev_fix
+
+    def _spy(**kw):
+        seen.append((kw.get("stage"), kw.get("budget")))
+        return real(**kw)
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _spy)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if fn.calls in (0, 2) else PASS_TEXT  # review c1, bugbot c1
+        fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert [stage for stage, _ in seen] == ["review", "scan"]
+    assert all(isinstance(budget, FixBudget) for _, budget in seen)
+
+
 # --- a discarded fix has to reach the next cycle's dispatch (issue #33) ------
 
 def test_a_discarded_review_fix_tells_the_next_cycle_what_ci_rejected(tmp_path, rust_dev_prompts, monkeypatch):
@@ -2726,9 +2906,12 @@ def test_a_reverted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monke
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     monkeypatch.setattr(
         pr_cycle.ci_gate, "run_fast",
-        lambda *a, **kw: pr_cycle.ci_gate.CiRun(
-            pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101",
-            discarded="39f5b503aa11bb22cc33dd44ee55ff6677889900",
+        lambda *a, **kw: pr_cycle.ci_gate.CiRun(pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101"),
+    )
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "discard",
+        lambda workdir, run, **kw: pr_cycle.ci_gate.CiRun(
+            run.outcome, run.tail, discarded="39f5b503aa11bb22cc33dd44ee55ff6677889900",
         ),
     )
     monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **kw: "source")
@@ -2912,8 +3095,12 @@ def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_pr
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     monkeypatch.setattr(
         pr_cycle.ci_gate, "run_fast",
-        lambda *a, **kw: pr_cycle.ci_gate.CiRun(
-            pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101",
+        lambda *a, **kw: pr_cycle.ci_gate.CiRun(pr_cycle.ci_gate.CiOutcome.FAIL, "make: *** [clippy] Error 101"),
+    )
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "discard",
+        lambda workdir, run, **kw: pr_cycle.ci_gate.CiRun(
+            run.outcome, run.tail,
             discarded="5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a", discarded_uncommitted=True,
         ),
     )

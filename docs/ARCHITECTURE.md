@@ -8545,6 +8545,9 @@ a unit's first commit; a sync's only earlier state is the unresolved conflict it
 real baseline plus the configured `ci: format:` command, so a formatting break is absorbed before
 the gate ever reports it, rather than costing a round and hiding the layer behind it.
 
+§3.115 went one step further: `run_fast()` no longer reverts at all, `Revert` went with it, and
+throwing work away is the caller's explicit `ci_gate.discard()`.
+
 ### The cap counted rounds, when the cost is layers
 
 `cycle0_cycles: 2` was inherited from a module constant, with the reasoning that a skeleton which
@@ -8714,3 +8717,43 @@ fork — is outside `killpg`'s reach, and finding it would need per-dispatch pro
 cgroup), which macOS does not offer. The trade in the other direction is deliberate: a helper started
 to outlive the dispatch, such as a build daemon, is killed too and starts again on its next use. The
 dispatch is the unit of cleanup.
+
+## 3.115 A fix that fails CI is repaired on top, not thrown away
+
+project-e plan 56 PR-10's review fix c4 failed one test assertion. The fix gate reverted the whole fix,
+`cycle_gate.evaluate()` granted its one informed retry, that retry was discarded too, and the unit
+failed with eight MUST_FIX findings open. An operator cherry-picked c4 back from the rescue ref,
+corrected the one assertion, and the findings fell from eight to two. PR-7 had the same shape: a
+single clippy lint discarded a whole fix, and the next review re-read the pre-fix code and repeated
+its findings.
+
+Cycle-0 and the sync gate already did the opposite — keep the work, hand dev the CI output, re-run
+(§3.112) — because their earlier state was worse than the failure. The review, scan and final-audit
+fix gate was the one place with an earlier state to fall back to, and it fell back on the first red
+run. But a fix that fails one assertion is nearly all of a correct one; the pre-fix tree is further
+from done than the failing fix is.
+
+**The gate judges; the caller decides.** `ci_gate.run_fast()` no longer reverts anything — it returns
+the verdict and leaves the tree alone. `ci_gate.discard()` is the revert, carrying every guard it
+used to have: a FAIL only, never an UNKNOWN; the work pinned under `refs/discarded/` first; the full
+output written beside the dispatch log. `ci_gate.Revert` is gone — with no revert inside the gate
+there is no policy left for it to carry, and cycle-0 and the sync gate simply never call `discard()`.
+
+**Repair rounds come first.** `pr_cycle._run_dev_fix()` hands a FAIL to `ci_fix.run_rounds()`, the
+loop cycle-0, sync and the pre-PR gate already share. It dispatches dev with `DEV_FIX_CI_LEAD` and
+the CI output, on top of the fix, and re-runs the gate. The rounds are paid by the stage whose
+findings the fix answered (`review`, `scan`, `final`) and count toward `total_fix_cycles`. Only a fix
+still failing when they stop — the allowance is spent, or the failure came back byte-identical
+(`ci_gate.is_repeat_failure()`) — is discarded, and `evaluate()`'s existing discard branch then
+grants its one retry from the pre-fix tree.
+
+**Each round is its own dispatch.** Rounds share the fix's cycle number, so they carry an ordinal
+suffix, `ci<n>` (`main-c3-dev-ci1-…`), distinct from cycle-0's bare `ci`, whose round IS its cycle.
+They come back on `RoleRunResult.ci_fix_rounds`, and each loop logs them to `cycles_log` beside the
+fix.
+
+**What it costs.** A cycle that used to end in one revert can now spend several rounds of its
+stage's cap before the next review. A failure whose output changes on every run — a duration or a
+temp path in the tail — never reads as a repeat and runs until the cap, the same under-report
+`is_repeat_failure()` documents for every other loop. A timeout earns no round, exactly as it
+earned no revert.

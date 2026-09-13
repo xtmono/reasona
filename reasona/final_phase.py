@@ -460,8 +460,8 @@ def run_sync_cycle(
         # N-B: worker.md's *Sync* section: "Mechanical -> $CI_FAST -> commit
         # -> retry merge." The conflict-resolution commit just made must
         # itself pass $CI_FAST before this cycle counts as resolved. Unlike
-        # `ci_gate.run_fast()`'s revert-on-failure use everywhere else in
-        # this pipeline, reverting here would be wrong -- there is no
+        # the fix gate, which discards a fix its repair rounds could not save
+        # (`ci_gate.discard()`), reverting here would be wrong -- there is no
         # "pre-fix" state to revert to that is not also the unresolved
         # conflict itself, so a revert would destroy the very resolution
         # just committed. The top of this loop's next iteration would call
@@ -474,16 +474,16 @@ def run_sync_cycle(
             "fast", config_file.load_project(log_workdir), config_file.load_global(),
         )
         # Folded into the resolution commit before the gate reads it. The
-        # baseline is `pre_conflict_head` -- NOT a revert target here (see
-        # `ci_gate.Revert`), only how the formatter knows this dispatch
-        # committed something of its own to amend.
+        # baseline is `pre_conflict_head` -- only how the formatter knows this
+        # dispatch committed something of its own to amend, never a revert
+        # target: nothing here calls `ci_gate.discard()`.
         ci_format_command = config_file.resolve_ci_command(
             "format", config_file.load_project(log_workdir), config_file.load_global(),
         )
         console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
         ci_run = ci_gate.run_fast(
             workdir, ci_fast_command, pre_fix_head=pre_conflict_head,
-            revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
+            timeout=dev_limits["ci_fast_timeout_s"],
             format_command=ci_format_command,
         )
         # Fix rounds share this function's `cycle` counter with the conflict
@@ -516,7 +516,7 @@ def run_sync_cycle(
             ci_run,
             rerun=lambda: ci_gate.run_fast(
                 workdir, ci_fast_command, pre_fix_head=pre_ci_fix_head,
-                revert=ci_gate.Revert.NEVER, timeout=dev_limits["ci_fast_timeout_s"],
+                timeout=dev_limits["ci_fast_timeout_s"],
                 format_command=ci_format_command,
             ),
             dispatch=_sync_ci_fix, lead=SYNC_CI_FIX_LEAD,
@@ -1585,17 +1585,20 @@ def run_final_audit(
             # already trusts for "does this PR exist".
             pr_url=existing_pr_url(workdir),
             addendum=retry_addendum,
+            budget=budget, stage="final", limits=dev_limits,
         )
-        dispatches.append(fix)
-        cycles_log.record_dispatch(
-            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
-            stage="final", cycle=cycle,
-            role=fix.role, model=models["dev"].model, adapter=models["dev"].adapter,
-            result=fix.review_result, error_detail=fix.error_detail,
-            session_id=fix.session_id or None, fix_account=fix.fix_account,
-            returncode=fix.returncode, duration_seconds=fix.duration_seconds,
-            timed_out=fix.timed_out,
-        )
+        # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
+        for dispatch in (fix, *fix.ci_fix_rounds):
+            dispatches.append(dispatch)
+            cycles_log.record_dispatch(
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                stage="final", cycle=cycle,
+                role=dispatch.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                result=dispatch.review_result, error_detail=dispatch.error_detail,
+                session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
+                returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+                timed_out=dispatch.timed_out,
+            )
 
         # A description-only fix (`gh pr edit`, no commit) moves the PR's
         # metadata and nothing else, so it counts as landed on that

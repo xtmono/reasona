@@ -360,7 +360,7 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # was blocked holding a clippy failure and a test fixture error dev had
     # never been shown -- each a one-line fix. Raised to the deepest chain
     # measured there (fmt -> clippy -> check-test-groups -> test), with the
-    # formatter now absorbing the first (`ci_gate.Revert`) and the
+    # formatter now absorbing the first (`ci.format`) and the
     # remainder leaving headroom for a fix that reveals a second problem
     # inside one layer.
     #

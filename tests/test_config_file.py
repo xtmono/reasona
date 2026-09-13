@@ -718,7 +718,7 @@ def test_every_budgeted_ci_loop_gets_a_round_per_gate_layer():
     3 (sync, ship) had the same exposure, and the pre-PR gate's is the
     deepest chain of all, `ci: full:`. All three are the measured chain
     (fmt, clippy, check-test-groups, test) with the formatter absorbing
-    the first (`ci_gate.Revert`), plus headroom for a fix that reveals a
+    the first (`ci.format`), plus headroom for a fix that reveals a
     second problem inside one layer.
 
     `sync` and `ship` each pay for something else out of the same number

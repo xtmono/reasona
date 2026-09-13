@@ -128,7 +128,7 @@ class RoleRunResult:
     # teardown removes (`cycles_log.record_dispatch()`'s own
     # `workdir`/`log_workdir` note).
     fix_account: dict | None = None
-    # The commit `ci_gate.run_fast()` reverted away after this dispatch, when
+    # The commit `ci_gate.discard()` reverted away after this dispatch, when
     # it discarded one -- pinned under `ci_gate.DISCARDED_REF_PREFIX`, so it
     # is recoverable. Read by `final_phase.run_final_audit()` so the block
     # message can say the fix was MADE AND DISCARDED rather than never made:
@@ -154,6 +154,11 @@ class RoleRunResult:
     # `last_fix_uncommitted` for why "did nothing" and "did the work,
     # skipped the commit" must not share one verdict.
     uncommitted_paths: tuple[str, ...] = ()
+    # The CI-fix rounds `ci_fix.run_rounds()` dispatched on top of this fix
+    # when its gate failed, each its own dispatch -- returned for the caller
+    # to log beside the fix, since `_run_dev_fix()` has no `cycles_log`
+    # context of its own.
+    ci_fix_rounds: list["RoleRunResult"] = field(default_factory=list)
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -1947,6 +1952,15 @@ def _report_unmoved_head(label: str, cycle: int, fix) -> None:
     console.report(label, f"fix c{cycle} left HEAD unchanged -- no new commit")
 
 
+#: What a fix gate's CI-fix round tells dev it is looking at.
+DEV_FIX_CI_LEAD = (
+    "The fix you just committed does not pass this project's fast CI check. "
+    "Fix what the output below names, on top of your fix -- keep the fix "
+    "itself, do not revert or redo it -- then stage and commit. Do not "
+    "re-run the CI command yourself; it runs again after you return."
+)
+
+
 def _run_dev_fix(
     *,
     workdir: Path,
@@ -1973,6 +1987,9 @@ def _run_dev_fix(
     name_scope: str | None = None,
     pr_url: str | None = None,
     addendum: str = "",
+    budget: FixBudget | None = None,
+    stage: str | None = None,
+    limits: dict | None = None,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` (from
     `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
@@ -1985,8 +2002,12 @@ def _run_dev_fix(
     produces the diff being classified -- and picks `ci_fast_command`
     (source present), `ci_doc_command` (markdown-only), or nothing
     ("neither": no source, no markdown). Whichever command that resolves
-    to runs and reverts to `pre_fix_head` on failure -- a fix that does not
-    even compile must not survive into the next cycle's diff. `pre_fix_head`
+    to runs. A FAIL is first repaired on top of the fix, in rounds paid by
+    `stage` of `budget` (`ci_fix.run_rounds()`), and only a fix still
+    failing after them is reverted to `pre_fix_head` (`ci_gate.discard()`)
+    -- a fix that does not even compile must not survive into the next
+    cycle's diff. `budget=None` spends no round: the failure reverts at
+    once. `pre_fix_head`
     MUST be captured by the caller BEFORE this dispatch (the pattern every
     call site already follows for `_safe_recheck_route()`'s own diffing) --
     this function never computes it itself, so a caller that omits it
@@ -2131,24 +2152,53 @@ def _run_dev_fix(
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
         console.report(pr_title, f"dev fix c{cycle}: running {change_kind} CI check ({command!r})")
-        ci_run = ci_gate.run_fast(
-            workdir, command, pre_fix_head=pre_fix_head,
-            timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
-            # Folded into the fix commit before the gate reads it -- a
-            # formatting break otherwise costs a whole fix round and hides
-            # every layer behind it in a fail-fast CI chain (issue #36).
-            format_command=ci_format_command,
-            # Beside this dispatch's own logs, where an operator reading the
-            # run is already looking. `tail` below is what a PROMPT can
-            # carry; this is what a person can read afterwards, and only a
-            # discard produces one.
-            preserve_dir=rundir,
-        )
+
+        def _gate(head: str | None) -> ci_gate.CiRun:
+            return ci_gate.run_fast(
+                workdir, command, pre_fix_head=head,
+                timeout=ci_timeout if ci_timeout is not None else ci_gate.DEFAULT_FAST_TIMEOUT,
+                # Folded into the fix commit before the gate reads it -- a
+                # formatting break otherwise costs a whole fix round and hides
+                # every layer behind it in a fail-fast CI chain (issue #36).
+                format_command=ci_format_command,
+            )
+
+        ci_run = _gate(pre_fix_head)
+        # Repaired on top of the fix before anything is thrown away: a fix
+        # that fails one assertion is nearly all of a correct one.
+        # target-repo plan 56 PR-10's fix c4 was discarded whole over
+        # a single assertion, the next discard ended the unit, and an operator
+        # cherry-picked it back from the rescue ref by hand.
+        if ci_run.outcome is ci_gate.CiOutcome.FAIL and budget is not None and stage is not None:
+            round_head: str | None = None
+
+            def _ci_round(round_num: int, prompt: str) -> None:
+                nonlocal round_head
+                round_head = _head_sha(workdir)
+                result.ci_fix_rounds.append(run_role_fn(
+                    workdir=workdir, role="backend", label=f"{label}-ci",
+                    title=f"{pr_title} -- fix c{cycle} CI failure {round_num}",
+                    phase=phase, name_scope=name_scope, suffix=(*name_suffix, f"ci{round_num}"),
+                    prompt=prompt, model=model, rundir=rundir, cycle=cycle, files=files,
+                ))
+
+            ci_run = ci_fix.run_rounds(
+                ci_run, rerun=lambda: _gate(round_head), dispatch=_ci_round,
+                lead=DEV_FIX_CI_LEAD, budget=budget, stage=stage,
+                limits=lambda: limits or {},
+                subject=pr_title, what=f"dev fix c{cycle}: {change_kind} CI",
+            ).ci
+
+        # Only what the rounds could not repair is thrown away. Its full
+        # output goes beside this dispatch's own logs, where an operator
+        # reading the run is already looking -- `tail` below is what a PROMPT
+        # can carry, the file is what a person reads afterwards.
+        ci_run = ci_gate.discard(workdir, ci_run, pre_fix_head=pre_fix_head, preserve_dir=rundir)
         result.ci_discarded = ci_run.discarded
         result.ci_discard_tail = ci_run.tail if ci_run.discarded else None
         result.ci_discard_log = ci_run.discard_log
         if not ci_run.passed:
-            # An UNKNOWN run reverted nothing (`run_fast()`'s own docstring),
+            # An UNKNOWN run reverted nothing (`ci_gate.discard()`'s own docstring),
             # so the note must not imply it did -- an operator reading
             # "reverted" would go looking for a commit that is still on HEAD.
             if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN:
@@ -2179,7 +2229,7 @@ def _run_dev_fix(
     # HEAD where it started: record what the fix left behind, if anything, so
     # the loop can tell "did nothing" from "did the work, skipped the
     # commit". After the gate, deliberately -- a failing gate resets an
-    # uncommitted edit away (`run_fast()`'s `reset --hard`), and naming a
+    # uncommitted edit away (`ci_gate.discard()`'s `reset --hard`), and naming a
     # file whose edit is gone would send the retry after work that no
     # longer exists.
     if pre_fix_head is not None and _head_sha(workdir) == pre_fix_head:
@@ -2955,6 +3005,7 @@ def run_pr_cycle(
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=result.review_result.advisory,
                 addendum=_discard_notice(last_review_fix) or _uncommitted_notice(review_uncommitted),
+                budget=budget, stage="review", limits=dev_limits,
             )
             last_review_fix = fix_result
             review_discarded = fix_result.ci_discarded
@@ -2967,8 +3018,10 @@ def run_pr_cycle(
             review_uncommitted = fix_result.uncommitted_paths
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
-            role_results.append(fix_result)
-            _log("review", cycle, fix_result, models["dev"])
+            # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
+            for dispatch in (fix_result, *fix_result.ci_fix_rounds):
+                role_results.append(dispatch)
+                _log("review", cycle, dispatch, models["dev"])
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
             _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
                       scan_cycle=0, scope_suffix="")
@@ -3226,6 +3279,7 @@ def run_pr_cycle(
                 recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),
                 advisory=merged.advisory,
                 addendum=_discard_notice(last_scan_fix) or _uncommitted_notice(scan_uncommitted),
+                budget=budget, stage="scan", limits=dev_limits,
                 # One phase for the whole scan stage's fix, both cases. The
                 # findings driving it are already merged across bugbot and
                 # compliance, and the `phase` vocabulary
@@ -3253,8 +3307,10 @@ def run_pr_cycle(
             scan_uncommitted = fix_result.uncommitted_paths
             if not scan_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
-            role_results.append(fix_result)
-            _log("scan", cycle, fix_result, models["dev"])
+            # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
+            for dispatch in (fix_result, *fix_result.ci_fix_rounds):
+                role_results.append(dispatch)
+                _log("scan", cycle, dispatch, models["dev"])
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":
                 scope_suffix = _bounded_scope_suffix(_changed_files(workdir, pre_fix_head))
                 scan_route_full = False

@@ -2392,16 +2392,17 @@ def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path
     work = _repo_with_conflicting_origin(tmp_path)
     calls = {"n": 0}
 
-    def _fake_run_fast(workdir, command, *, pre_fix_head, revert, **kw):
+    def _fake_run_fast(workdir, command, *, pre_fix_head, **kw):
         calls["n"] += 1
-        assert revert is ci_gate.Revert.NEVER, (
-            "reverting here destroys the merge resolution itself"
-        )
         if calls["n"] == 1:
             return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom")
         return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
 
+    def _never_discard(*a, **kw):
+        raise AssertionError("reverting here destroys the merge resolution itself")
+
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
+    monkeypatch.setattr(final_phase.ci_gate, "discard", _never_discard)
 
     def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if "resolve merge conflict" in title:
@@ -3170,8 +3171,8 @@ def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypat
     """The sync gate passed no baseline for one reason -- reverting here
     would destroy the very resolution just committed, since the only
     earlier state is the unresolved conflict. That also switched off the
-    formatter, for no reason of its own: the two are now separate
-    (`ci_gate.Revert`)."""
+    formatter, for no reason of its own: the gate now only judges, and
+    nothing here calls `ci_gate.discard()`."""
     work = _repo_with_conflicting_origin(tmp_path)
     (work / ".reasona").mkdir(exist_ok=True)
     (work / ".reasona" / "reasona.yaml").write_text('ci:\n  fast: "true"\n  format: "make fmt"\n')
@@ -3190,7 +3191,11 @@ def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypat
         calls.append(kw)
         return final_phase.ci_gate.CiRun(final_phase.ci_gate.CiOutcome.PASS, "")
 
+    def _never_discard(*a, **kw):
+        raise AssertionError("the resolution must never be reverted")
+
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
+    monkeypatch.setattr(final_phase.ci_gate, "discard", _never_discard)
 
     status, _reason, _dispatches, _changed, _substantive = final_phase.run_sync_cycle(
         workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
@@ -3201,7 +3206,6 @@ def test_sync_ci_formats_the_resolution_and_never_reverts_it(tmp_path, monkeypat
     assert calls, "the sync gate never ran"
     assert calls[0]["format_command"] == "make fmt"
     assert calls[0]["pre_fix_head"] is not None, "the resolution commit is what gets formatted"
-    assert calls[0]["revert"] is final_phase.ci_gate.Revert.NEVER
 
 
 def test_sync_ci_passes_no_formatter_when_none_is_configured(tmp_path, monkeypatch):
@@ -3267,6 +3271,39 @@ def test_the_audit_fix_loop_formats_before_its_gate_too(tmp_path, monkeypatch, r
 
     assert passed
     assert seen and seen[0]["format_command"] == "make fmt"
+
+
+def test_the_audit_fix_pays_final_for_its_ci_rounds(tmp_path, monkeypatch, rust_dev_prompts):
+    """The audit's fix gate repairs a CI failure on top of the fix like the
+    review/scan gates do, and pays for it from `final` -- the stage whose
+    rounds the audit itself counts."""
+    seen = []
+
+    def _fake_fix(**kw):
+        seen.append(kw)
+        return RoleRunResult(role="backend", cycle=kw["cycle"],
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_fix)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
+        _fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    _fn.calls = 0
+    budget = FixBudget()
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=budget, recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed
+    assert seen and seen[0]["stage"] == "final"
+    assert seen[0]["budget"] is budget
 
 
 def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):

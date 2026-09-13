@@ -3287,8 +3287,12 @@ def _cycle0_gate_calls(tmp_path, monkeypatch, ci_yaml):
         calls.append({"command": command, **kw})
         return orchestrate.ci_gate.CiRun(orchestrate.ci_gate.CiOutcome.PASS, "")
 
+    def _never_discard(*a, **kw):
+        raise AssertionError("cycle-0 IS a unit's first commit -- a revert would destroy the skeleton")
+
     monkeypatch.setattr(orchestrate, "_head_sha", lambda workdir: "base00")
     monkeypatch.setattr(orchestrate.ci_gate, "run_fast", _fake_run_fast)
+    monkeypatch.setattr(orchestrate.ci_gate, "discard", _never_discard)
     cycle_fn, ship_fn = _recorder()
     _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, plan=MIXED_PLAN)
     return calls
@@ -3313,9 +3317,6 @@ def test_cycle0_formats_before_the_gate_reads_the_skeleton(tmp_path, monkeypatch
     for call in calls:
         assert call["format_command"] == "make fmt"
         assert call["pre_fix_head"] == "base00"
-        assert call["revert"] is orchestrate.ci_gate.Revert.NEVER, (
-            "cycle-0 IS a unit's first commit -- a revert would destroy the skeleton"
-        )
 
 
 def test_cycle0_passes_no_formatter_when_none_is_configured(tmp_path, monkeypatch):

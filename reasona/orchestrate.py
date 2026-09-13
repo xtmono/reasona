@@ -1070,10 +1070,10 @@ def _process_unit(
     )
     if dev_needed:
         console.report(up.stage_name, "dispatching cycle-0 (dev)...")
-        # What the skeleton dispatch is about to commit on top of. Never a
-        # revert target here (`Revert.NEVER` below) -- it is what tells
-        # `ci_gate`'s formatter there is a commit of this dispatch's own to
-        # fold formatting into.
+        # What the skeleton dispatch is about to commit on top of -- what
+        # tells `ci_gate`'s formatter there is a commit of this dispatch's own
+        # to fold formatting into. Never a revert target: nothing here calls
+        # `ci_gate.discard()`.
         cycle0_pre_dispatch = _head_sha(unit_workdir)
         ok, reason = dispatch_cycle0_fn(
             workdir=workdir, worktree_path=unit_workdir, plan_name=plan_name,
@@ -1137,7 +1137,7 @@ def _process_unit(
         )
         cycle0_ci = ci_gate.run_fast(
             unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_dispatch,
-            revert=ci_gate.Revert.NEVER, timeout=cycle0_ci_timeout,
+            timeout=cycle0_ci_timeout,
             format_command=ci_format_command,
         )
         # Fix rounds before the unit is handed back. "`$CI_FAST` is green,
@@ -1186,7 +1186,7 @@ def _process_unit(
             cycle0_ci,
             rerun=lambda: ci_gate.run_fast(
                 unit_workdir, cycle0_ci_command, pre_fix_head=cycle0_pre_fix,
-                revert=ci_gate.Revert.NEVER, timeout=cycle0_ci_timeout,
+                timeout=cycle0_ci_timeout,
                 format_command=ci_format_command,
             ),
             dispatch=_cycle0_fix, lead=CYCLE0_CI_FIX_LEAD,

@@ -1124,8 +1124,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    import threading
+
+    from reasona.agent import runner
+
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    # Agents run in sessions of their own, beyond any signal to this one.
+    if threading.current_thread() is threading.main_thread():
+        runner.reap_on_stop()
     return args.func(args)
 
 

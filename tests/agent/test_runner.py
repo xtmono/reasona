@@ -1,6 +1,8 @@
 import json
 import os
+import signal
 import sys
+import threading
 import time
 
 import pytest
@@ -298,3 +300,71 @@ def test_a_missing_executable_is_not_reported_as_a_kill():
         )
     assert result.rc == 127
     assert result.timed_out is False
+
+
+# --- a stop signal to reasona takes every live agent with it ----------------
+
+@pytest.fixture
+def fresh_stop(monkeypatch):
+    """This module's stop state, isolated per test."""
+    monkeypatch.setattr(runner, "_live", set())
+    monkeypatch.setattr(runner, "_stopping", threading.Event())
+    monkeypatch.setattr(runner, "_KILL_GRACE", 0.2)
+
+
+def _start_sleeper(tmp_path, name):
+    """A child `run()` supervises from a worker thread, as a unit does."""
+    pidfile = tmp_path / f"{name}.pid"
+    code = f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    thread = threading.Thread(
+        target=runner.run, args=(_py(code),),
+        kwargs={"cwd": str(tmp_path), "timeout": 60, "outfile": str(tmp_path / f"{name}.log")},
+    )
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return thread, int(pidfile.read_text())
+
+
+@pytest.mark.parametrize(("signum", "raised"), [(signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)])
+def test_a_stop_signal_kills_every_live_agent(tmp_path, fresh_stop, signum, raised):
+    """The 57-dev report: killing reasona left its `claude -p` children
+    running. Each sits in a session of its own (`start_new_session`), so
+    no signal sent to reasona or its terminal's group ever reaches it."""
+    threads = [_start_sleeper(tmp_path, f"agent{i}") for i in range(2)]
+
+    with pytest.raises(raised):
+        runner._on_stop(signum, None)
+
+    for thread, pid in threads:
+        thread.join(10)
+        assert not thread.is_alive()
+        assert _gone_within(pid, 3), "an agent outlived the signal that stopped reasona"
+
+
+def test_nothing_starts_once_reasona_is_stopping(tmp_path, fresh_stop):
+    """A unit's thread outlives the signal long enough to reach its next
+    dispatch; that dispatch must not start an agent nothing will reap."""
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    outfile = tmp_path / "late.log"
+    result = runner.run(_py("print('started')"), cwd=str(tmp_path), timeout=10, outfile=str(outfile))
+
+    assert result.rc == runner.STOPPED_RC
+    assert "started" not in _read(outfile)
+
+
+def test_a_finished_agent_is_no_longer_tracked(tmp_path, fresh_stop):
+    runner.run(_py("pass"), cwd=str(tmp_path), timeout=10, outfile=str(tmp_path / "out.log"))
+    assert runner._live == set()
+
+
+def test_reap_on_stop_handles_interrupt_terminate_and_hangup(monkeypatch):
+    installed = {}
+    monkeypatch.setattr(runner.signal, "signal", lambda sig, handler: installed.setdefault(sig, handler))
+
+    runner.reap_on_stop()
+
+    assert installed == {s: runner._on_stop for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}

@@ -35,6 +35,7 @@ import signal
 import struct
 import subprocess
 import termios
+import threading
 import time
 from typing import NamedTuple
 
@@ -87,6 +88,19 @@ _EXIT_GRACE = 2.0
 
 # How long a process group gets to act on SIGTERM before SIGKILL follows.
 _KILL_GRACE = 2.0
+
+#: What `run()` returns for a dispatch refused because reasona is stopping
+#: -- 128 + SIGINT, a shell's code for an interrupted command.
+STOPPED_RC = 130
+
+#: Every agent process group this process started and has not reaped yet:
+#: what a stop signal must take down, since `start_new_session` puts each
+#: beyond any signal sent to reasona or its terminal.
+_live: set[int] = set()
+_live_lock = threading.Lock()
+
+#: Set by `_on_stop()`. `run()` starts nothing after it.
+_stopping = threading.Event()
 
 # Matches ANSI CSI sequences, OSC strings, carriage returns, and BEL.
 # Applied to DECODED TEXT, never to raw bytes -- see TextSink for why.
@@ -191,6 +205,11 @@ def run(
                              uses this to strip variables that would confuse
                              a nested agent CLI about which session it is.
     """
+    if _stopping.is_set():
+        with open(outfile, "w") as fout:
+            fout.write(f"\n{_DONE_MARKER.format(rc=STOPPED_RC)}\n")
+        return RunResult(rc=STOPPED_RC, timed_out=False)
+
     try:
         if mode is Mode.PTY:
             return _run_pty(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
@@ -218,6 +237,7 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
         # on a timeout, and again once the child has exited on its own.
         start_new_session=True,
     )
+    _track(proc.pid)
     proc.stdin.close()
 
     sink = TextSink(strip_ansi=False)
@@ -267,6 +287,7 @@ def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict
             fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
+    _untrack(proc.pid)
     return RunResult(rc=rc, timed_out=timed_out)
 
 
@@ -282,6 +303,7 @@ def _run_pipe_merged(
         env=env,
         start_new_session=True,
     )
+    _track(proc.pid)
     proc.stdin.close()
 
     deadline = time.monotonic() + timeout
@@ -360,6 +382,7 @@ def _run_pipe_merged(
             fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
         fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
+    _untrack(proc.pid)
     return RunResult(rc=rc, timed_out=timed_out)
 
 
@@ -386,6 +409,7 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
         start_new_session=True,
     )
     os.close(slave_fd)
+    _track(proc.pid)
 
     sink = TextSink(strip_ansi=True)
     deadline = time.monotonic() + timeout
@@ -433,7 +457,54 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
                 fout.write(f"\n{_TIMEOUT_MARKER.format(timeout=timeout)}\n")
             fout.write(f"\n{_DONE_MARKER.format(rc=rc)}\n")
 
+    _untrack(proc.pid)
     return RunResult(rc=rc, timed_out=timed_out)
+
+
+def reap_on_stop() -> None:
+    """Make SIGINT, SIGTERM and SIGHUP take every live agent down with
+    this process. Main thread only, as `signal.signal()` is."""
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, _on_stop)
+
+
+def _on_stop(signum: int, frame) -> None:
+    """Kill every live agent's group, then stop as the signal would have.
+
+    The 57-dev report: killing reasona left its `claude -p` children
+    running, and Ctrl-C does the same -- the terminal signals its own
+    foreground group, and every agent sits in a session of its own. Unit
+    threads outlive this handler long enough to reach another dispatch,
+    which `_stopping` refuses.
+    """
+    _stopping.set()
+    with _live_lock:
+        groups = list(_live)
+    # Group-only (`REAPED`): a unit thread may reap its leader meanwhile,
+    # and a group id stays reserved while any member still carries it.
+    for pgid in groups:
+        _signal_tree(pgid, signal.SIGTERM, _Leader.REAPED)
+    if groups:
+        time.sleep(_KILL_GRACE)
+        for pgid in groups:
+            _signal_tree(pgid, signal.SIGKILL, _Leader.REAPED)
+
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
+    raise SystemExit(128 + signum)
+
+
+def _track(pid: int) -> None:
+    with _live_lock:
+        _live.add(pid)
+    # Started after the stop's own sweep: nothing else would reap it.
+    if _stopping.is_set():
+        _kill_tree(pid)
+
+
+def _untrack(pid: int) -> None:
+    with _live_lock:
+        _live.discard(pid)
 
 
 class _Leader(enum.Enum):

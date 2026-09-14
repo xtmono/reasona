@@ -9181,3 +9181,14 @@ A CODE failure's prompt carried the first 300 lines of `gh run view --log-failed
 which tests failed at the end, and the log was kept nowhere. Plan 57 never found which e2e scenario
 failed. `plan_ci_response(log_dir=...)` now writes the whole log to `<rundir>/gh-ci-<run id>.log` and the
 prompt carries the last 300 lines with that path.
+
+## 3.133 A stop signal takes the agents down
+
+`runner` starts every agent with `start_new_session=True` so a timeout can kill its whole group. That
+also puts it beyond any signal sent to reasona: Ctrl-C reaches the terminal's foreground group, `kill`
+reaches reasona alone, and plan 57's `claude -p` children kept running after both. `runner` now tracks
+every live group; `cli.main()` installs `reap_on_stop()`, whose handler for SIGINT, SIGTERM and SIGHUP
+terminates them (SIGTERM, then SIGKILL after the grace) and stops as the signal would have. Unit threads
+outlive the handler long enough to reach another dispatch, so `run()` starts nothing afterwards
+(`STOPPED_RC`). SIGKILL cannot be caught; a `kill -9` still leaves the agents. `reasona stop` stays the
+way to stop without cutting a dispatch off, and remains `run-plan`'s alone.

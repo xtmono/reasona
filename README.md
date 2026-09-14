@@ -83,6 +83,10 @@ again from scratch -- closing its open PR, removing its worktree, clearing
 its ledger and sessions -- while leaving shipped units whole (use only when
 the plan itself changed).
 
+Ctrl-C, or a `kill` of reasona itself, stops every command at once and
+takes the agents it started down with it -- each runs in a session of its
+own, which no signal to reasona reaches, so they used to keep running.
+
 To stop a running (or future) `run-plan` gracefully -- instead of watching
 its logs and killing the process, which can cut a dispatch off mid-turn --
 run `reasona stop docs/plans/<plan>.md --workdir .` from another

@@ -501,6 +501,23 @@ def run_fast(
     return CiRun(outcome, full[-TAIL_BYTES:], formatted=formatted, output=full)
 
 
+def keep_log(directory: Path | None, name: str, text: str) -> str | None:
+    """`text` whole, as `name` under `directory`, for an operator reading a
+    failure a prompt's tail cut. `None` without a `directory`, or when the
+    write fails: a kept log is forensics, and failing to write one must
+    never fail the gate that produced it."""
+    if directory is None:
+        return None
+    try:
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / name
+        path.write_text(text, encoding="utf-8", errors="replace")
+        return str(path)
+    except OSError:
+        return None
+
+
 def discard(
     workdir: Path, run: CiRun, *, pre_fix_head: str | None, preserve_dir: Path | None = None,
 ) -> CiRun:
@@ -538,18 +555,11 @@ def discard(
     # The output that condemned it, kept whole and named for what was kept, so
     # an operator holding the rescue ref can read why it was dropped. Only
     # on an actual discard: a file explaining a revert that never happened
-    # is noise. Best-effort -- a preserved log is forensics, and failing to
-    # write one must never turn into a failure of the CI gate itself.
-    discard_log = None
-    if discarded and preserve_dir is not None:
-        try:
-            preserve_dir = Path(preserve_dir)
-            preserve_dir.mkdir(parents=True, exist_ok=True)
-            path = preserve_dir / f"ci-discard-{discarded[:12]}.log"
-            path.write_text(run.output or run.tail, encoding="utf-8", errors="replace")
-            discard_log = str(path)
-        except OSError:
-            discard_log = None
+    # is noise.
+    discard_log = (
+        keep_log(preserve_dir, f"ci-discard-{discarded[:12]}.log", run.output or run.tail)
+        if discarded else None
+    )
 
     return replace(
         run, discarded=discarded, discard_log=discard_log,

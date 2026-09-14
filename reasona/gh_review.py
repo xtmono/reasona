@@ -518,20 +518,6 @@ def _failing_details(ci: dict) -> list[dict]:
     return [{"name": n, "conclusion": ""} for n in (ci.get("failing_checks") or [])]
 
 
-def _keep_ci_log(log_dir: Path | None, run_id: str, log: str) -> Path | None:
-    """`log` whole, under `log_dir`, for the operator reading a failure the
-    prompt's excerpt cut. Best-effort: forensics, never a gate."""
-    if log_dir is None:
-        return None
-    try:
-        log_dir.mkdir(parents=True, exist_ok=True)
-        path = log_dir / f"gh-ci-{run_id}.log"
-        path.write_text(log, encoding="utf-8", errors="replace")
-        return path
-    except OSError:
-        return None
-
-
 def plan_ci_response(
     workdir: Path,
     failing_details: list[dict],
@@ -602,7 +588,7 @@ def plan_ci_response(
 
         if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
             tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
-            kept = _keep_ci_log(log_dir, run_id, log_out)
+            kept = ci_gate.keep_log(log_dir, f"gh-ci-{run_id}.log", log_out)
             where = f" (full log: {kept})" if kept else ""
             excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
             continue

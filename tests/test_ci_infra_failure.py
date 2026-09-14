@@ -471,13 +471,13 @@ def test_skip_blocks_the_unit_when_the_named_check_is_required(tmp_path, monkeyp
     The reason string is identical either way, which is what source
     neutrality has to mean in practice."""
     from tests.test_gh_review_watch import (
-        _CLASSIC_404, _RULESET_EMPTY, _classic_checks, _gh_for, _rule_pages, _rs_rule,
+        _CLASSIC_NONE, _RULESET_EMPTY, _classic_checks, _gh_for, _rule_pages, _rs_rule,
     )
 
     required_gh = {
-        # Required by a ruleset; the classic endpoint says the branch is
-        # not protected at all (the measured `target-repo` shape).
-        "ruleset": _gh_for(_rule_pages([_rs_rule(("bugbot", 15368))]), _CLASSIC_404),
+        # Required by a ruleset; the branch document carries no classic
+        # protection at all (the measured `target-repo` shape).
+        "ruleset": _gh_for(_rule_pages([_rs_rule(("bugbot", 15368))]), _CLASSIC_NONE),
         # The mirror image: no ruleset targets the branch, and classic
         # protection is what requires the check.
         "classic": _gh_for(_RULESET_EMPTY, _classic_checks(("bugbot", 15368))),
@@ -560,8 +560,7 @@ def _watch_with_unresolved_ci(
 
     Left at their defaults, the real fetch runs against the stubbed `gh`
     below, which parses no identities out of it and answers `None`
-    (unreadable) -- the same fallback an operator without admin rights on
-    the classic endpoint sees."""
+    (unreadable) -- the fallback a GitHub outage produces."""
     import yaml as _yaml
 
     from reasona import gh_review_watch as w

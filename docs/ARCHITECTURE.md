@@ -8168,8 +8168,9 @@ producers must each report one, for a name required through more than one mechan
 **Two sources, because a repository can configure either.** The rulesets source —
 `GET repos/{owner}/{name}/rules/branches/{branch}`, PAGINATED and read to exhaustion with `gh api ...
 --paginate --slurp` rather than `active_gates()`'s own per-page `--jq` shape, which cannot survive more
-than one page intact — and the classic source, `GET repos/{owner}/{name}/branches/{branch}/protection/
-required_status_checks`, one sub-resource document with nothing to paginate. Reading only one would
+than one page intact — and the classic source, the `protection.required_status_checks` body of the
+branch document `GET repos/{owner}/{name}/branches/{branch}`, one document with nothing to paginate
+(§3.143). Reading only one would
 silently restore the bug this section exists to close, for whichever repositories use the mechanism not
 read; reading both costs one more remote call, made once per `run_gh_review()` call rather than once per
 poll — a ruleset does not change mid-watch, the same reasoning `active_gates()` already applies to the
@@ -8182,12 +8183,12 @@ per-source maximum), and how a producer-less identity is absorbed into a same-na
 counted beside it. `fetch_required_checks()` is that table's executable form.
 
 **`None` is a value, not a failure.** Unlike `active_gates()`, which raises when it cannot ask about a
-gate, `fetch_required_checks()` returns `None` for a source it could not read — a token without admin
-rights on the classic endpoint, a genuine outage — and the caller falls back to today's behaviour: the
-watch classifies exactly as it did before this section existed. The one exception is a `403` naming the
-feature itself unavailable (a private, free-plan repository), which settles the repository at an empty
-mapping and wins over a `None` from the other source, because nothing can be required where neither
-mechanism is even purchasable.
+gate, `fetch_required_checks()` returns `None` for a source it could not read — a genuine outage, a
+body matching no known shape — and the caller falls back to today's behaviour: the
+watch classifies exactly as it did before this section existed. The one exception is the rulesets
+source's `403` naming the feature itself unavailable (a private, free-plan repository), which settles the
+repository at an empty mapping and wins over a `None` from the classic source, because nothing can be
+required where neither mechanism is even purchasable.
 
 **The report.** `run_gh_review()` prints exactly one line about this per watch, beside `GitHub gates
 active`: `gh-review: required checks -- ` followed by the required context names (a multiplicity above 1
@@ -8388,20 +8389,16 @@ on its `main` branch, the repository §Measured inputs in the plan was measured 
    names the context `changes` (the plan's own §Measured inputs reading pins it beside
    `integration_id` 15368). A `200 []` instead means no ruleset targets `main`, and the observation is
    void rather than negative — the run about to be watched requires nothing, so it can show nothing.
-3. **A PERMISSION probe, not a second source:** the same token gets a readable answer from the classic
-   source rather than a refusal it cannot classify:
+3. **The classic source reads, and contributes nothing:**
 
    ```
-   gh api repos/example-org/target-repo/branches/main/protection/required_status_checks
+   gh api repos/example-org/target-repo/branches/main --jq .protection.required_status_checks
    ```
 
-   The expected answer is the classified `gh: Branch not protected (HTTP 404)` — the row that
-   contributes nothing and leaves the rulesets source's `changes` standing on its own. Any other
-   failure, a `403` above all, is the unreadable row instead: the classic endpoint is admin-gated, and
-   an unreadable source makes the whole answer `None`, so a run without that right would leave the
-   consultation inert while still looking configured. Reading `changes` out of this endpoint is not
-   what the step is for — the requirement is carried by a ruleset, and this is the probe that says the
-   token could have read a classic one had there been any.
+   The expected answer carries empty `checks` and `contexts` — the branch has no classic protection, so
+   the rulesets source's `changes` stands on its own. Any failure here is the unreadable row, and an
+   unreadable source makes the whole answer `None`. The branch document answers any reader, so this step
+   does not depend on the token's admin right (§3.143).
 4. The run log carries `gh-review: required checks -- changes`, and then the hold's own start line naming
    the context it is waiting for.
 5. The post-push watch reports a `pending` state on the empty rollup instead of terminating, and the
@@ -9291,3 +9288,22 @@ PR-7 and PR-8 cycle-0 blocks, whose last failures no dev was shown. Their reason
 directory and names it through `CiRun.summary(full_log=...)`. The pre-PR gate without a budget runs no
 rounds at all and is covered the same way. The fix gates are left to `discard()`, so a discarded failure
 is still one file.
+
+## 3.143 The classic required-check source is read without admin rights
+
+§3.109 read the classic source from `branches/{branch}/protection/required_status_checks`. That
+sub-resource is admin-gated: a pull- or push-only token gets `Not Found (HTTP 404)`, which matches no
+classification row, so `fetch_required_checks()` answered `None` and the watch fell back to accepting an
+empty rollup as `passing` -- target-repo PR #1522's refused merge, with one log line added.
+Measured 2026-09-14: every repository of the organization the operator is not an admin of answered `None` while
+its rulesets named the checks, and shared-repo #728 -- an empty rollup, four required checks -- read
+`passing`. The plan accepted this as a trade (`[key: required-source]`); measured, it is every non-admin
+run rather than an edge.
+
+The branch document `GET repos/{owner}/{name}/branches/{branch}` carries the same `required_status_checks`
+body under `protection` for any reader: empty lists where the branch has no classic protection
+(ruleset-only and unprotected branches, and a private free-plan repository), the full list where it
+does (cli/cli, microsoft/vscode, kubernetes/kubernetes, read without admin). `_classic_identities()`
+reads it there. The document answers neither `Branch not protected` nor the feature `403`, so both
+classic rows are gone and only the rulesets source can settle a repository. Not measured: a private
+repository with classic protection, read without admin.

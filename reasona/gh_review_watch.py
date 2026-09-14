@@ -973,7 +973,6 @@ def active_gates(owner: str, name: str, work_dir: str | Path, *, timeout: int = 
 #: statused failure (a permissions problem, a renamed branch, this same
 #: copy fronting a `500`) must fall through to the unreadable case instead
 #: of silently reading as "nothing required" or "nothing can be required".
-_BRANCH_NOT_PROTECTED = "Branch not protected"
 _FEATURE_UNAVAILABLE = "Upgrade to GitHub Pro or make this repository public to enable this feature"
 
 #: `gh api`'s own failure shape is `"gh: <message> (HTTP <code>)"`.
@@ -989,9 +988,9 @@ def _http_status(err: str) -> int | None:
 #: see `fetch_required_checks()`.
 _ANY = object()
 
-#: Sentinel returned by the two source readers below for the settling
-#: `403`: this repository's plan cannot enforce checks at all, which wins
-#: over a `None` from the other source rather than losing to it.
+#: Sentinel the rulesets reader below returns for the settling `403`:
+#: this repository's plan cannot enforce checks at all, which wins over a
+#: `None` from the classic source rather than losing to it.
 _UNAVAILABLE = object()
 
 
@@ -1077,31 +1076,32 @@ def _ruleset_identities(owner: str, name: str, branch: str, work_dir: str | Path
 
 
 def _classic_identities(owner: str, name: str, branch: str, work_dir: str | Path, *, timeout: int):
-    """The classic source's `required_status_checks` sub-resource -- one
-    document, not a connection, so nothing here paginates. Same return
-    contract as `_ruleset_identities()`.
+    """The classic source: the branch document's own
+    `protection.required_status_checks` -- one document, not a connection,
+    so nothing here paginates. Returns a set of `(context, producer)`
+    identities, or `None` for anything this fetch could not read.
 
-    Reads the SUB-RESOURCE, not the `/protection` root: `checks`/
-    `contexts` sit at the top level of this body, and the root nests them
-    under a `required_status_checks` object instead, which would parse as
-    a `200` matching no known shape and collapse the whole answer to
-    `None`.
+    **The branch document, not the `protection/required_status_checks`
+    sub-resource.** Both carry the same body, but the sub-resource is
+    admin-gated: a pull- or push-only token gets `Not Found (HTTP 404)`,
+    which made every non-admin answer `None` and switched the required-check
+    hold off (measured 2026-09-14 on organization repositories). The branch
+    document answers any reader, with empty lists for a branch carrying no
+    classic protection -- a private free-plan repository included, where
+    only the rulesets source gives the settling `403`.
     """
-    rc, out, err = run_gh(
-        ["api", f"repos/{owner}/{name}/branches/{quote(branch, safe='')}/protection/required_status_checks"],
+    rc, out, _ = run_gh(
+        ["api", f"repos/{owner}/{name}/branches/{quote(branch, safe='')}"],
         work_dir, timeout=timeout,
     )
     if rc != 0:
-        status = _http_status(err)
-        if _FEATURE_UNAVAILABLE in err and status == 403:
-            return _UNAVAILABLE
-        if _BRANCH_NOT_PROTECTED in err and status == 404:
-            return set()
         return None
     try:
-        data = json.loads(out)
+        document = json.loads(out)
     except json.JSONDecodeError:
         return None
+    protection = document.get("protection") if isinstance(document, dict) else None
+    data = protection.get("required_status_checks") if isinstance(protection, dict) else None
     if not isinstance(data, dict):
         return None
 
@@ -1144,9 +1144,9 @@ def fetch_required_checks(
     except the settling `403`, which means neither source can require
     anything and wins over a `None` beside it.
 
-    **Returning `None` is not this function failing.** A token without
-    admin rights on the classic endpoint reads this way, and so does a
-    genuine outage -- both fall back to today's behaviour in the caller,
+    **Returning `None` is not this function failing.** A genuine outage
+    reads this way, and so does a body matching no known shape -- both
+    fall back to today's behaviour in the caller,
     which reports the fact once rather than treating it as fatal. This is
     why `fetch_required_checks()` does not raise where `active_gates()`
     does: that sibling raises because a gate it cannot ask about must
@@ -1157,7 +1157,7 @@ def fetch_required_checks(
     ruleset = _ruleset_identities(owner, name, branch, work_dir, timeout=timeout)
     classic = _classic_identities(owner, name, branch, work_dir, timeout=timeout)
 
-    if ruleset is _UNAVAILABLE or classic is _UNAVAILABLE:
+    if ruleset is _UNAVAILABLE:
         return {}
     if ruleset is None or classic is None:
         return None

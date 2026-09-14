@@ -668,19 +668,33 @@ def test_comments_and_reviews_still_paginate_through_generalized_paginate(tmp_pa
 
 # --- fetch_required_checks (mocked gh) ---------------------------------------------
 
-_CLASSIC_404 = (1, "", "gh: Branch not protected (HTTP 404)")
+def _branch_doc(required_status_checks):
+    """The classic source's answer: the branch document, carrying
+    `required_status_checks` under `protection` -- the one part of it
+    `fetch_required_checks()` reads."""
+    return 0, json.dumps({"name": "main", "protected": True, "protection": {
+        "enabled": True, "required_status_checks": required_status_checks,
+    }}), ""
+
+
+# A branch with no classic protection, as measured on shared-repo: the
+# ruleset-only and unprotected shape alike.
+_CLASSIC_NONE = (0, json.dumps({"name": "main", "protected": True, "protection": {
+    "enabled": False,
+    "required_status_checks": {"enforcement_level": "off", "contexts": [], "checks": []},
+}}), "")
 _FEATURE_403 = (1, "", "gh: Upgrade to GitHub Pro or make this repository public to enable this feature (HTTP 403)")
 
 
 def _gh_for(ruleset, classic):
     """Routes a `watch.run_gh(args, ...)` call to a scripted `(rc, out,
-    err)` by which of the two required-checks endpoints `args` names --
+    err)` by which of the two required-checks sources `args` names --
     `fetch_required_checks()` always asks both, once each."""
     def _fake(args, work_dir, timeout=None):
         target = args[1]
         if "rules/branches" in target:
             return ruleset
-        if "protection/required_status_checks" in target:
+        if target.startswith("repos/o/r/branches/") and "/protection" not in target:
             return classic
         raise AssertionError(f"unexpected gh call: {args}")
     return _fake
@@ -719,22 +733,22 @@ def _classic_checks(*checks):
         if app_id is not None:
             entry["app_id"] = app_id
         return entry
-    return 0, json.dumps({"checks": [_entry(c) for c in checks]}), ""
+    return _branch_doc({"checks": [_entry(c) for c in checks]})
 
 
 def _classic_contexts(*names):
-    return 0, json.dumps({"contexts": list(names)}), ""
+    return _branch_doc({"contexts": list(names)})
 
 
 def test_required_checks_ruleset_entry_with_integration_id(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule(("changes", 15368))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
 def test_required_checks_ruleset_entry_without_integration_id(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule("changes")])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
@@ -745,7 +759,7 @@ def test_required_checks_classic_checks_with_real_app_id(tmp_path, monkeypatch):
 
 
 def test_required_checks_classic_checks_with_null_app_id(tmp_path, monkeypatch):
-    classic = (0, json.dumps({"checks": [{"context": "changes", "app_id": None}]}), "")
+    classic = _branch_doc({"checks": [{"context": "changes", "app_id": None}]})
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
@@ -757,7 +771,7 @@ def test_required_checks_classic_deprecated_contexts_only(tmp_path, monkeypatch)
 
 
 def test_required_checks_classic_checks_wins_over_contexts_in_same_body(tmp_path, monkeypatch):
-    classic = (0, json.dumps({"checks": [{"context": "x"}], "contexts": ["y"]}), "")
+    classic = _branch_doc({"checks": [{"context": "x"}], "contexts": ["y"]})
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"x": 1}
 
@@ -772,7 +786,7 @@ def test_required_checks_a_rule_only_on_page_two_still_counts(tmp_path, monkeypa
     type carries no `parameters` of the shape this source reads, and
     that is an ordinary answer rather than an unreadable one."""
     ruleset = _rule_pages([{"type": "deletion"}], [_rs_rule(("changes", 1))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
@@ -785,7 +799,7 @@ def test_required_checks_identities_are_one_set_across_the_page_boundary(tmp_pat
         [_rs_rule(("changes", 1), ("lint", 9))],
         [_rs_rule(("changes", 1), ("changes", 2))],
     )
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 2, "lint": 1}
 
 
@@ -795,7 +809,7 @@ def test_required_checks_a_failure_after_page_one_is_never_page_ones_answer(tmp_
     become the aggregate -- reading it would restore this plan's own bug
     with a page number attached."""
     ruleset = (1, json.dumps([[_rs_rule(("changes", 1))]]), "gh: Server Error (HTTP 500)")
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
@@ -803,13 +817,13 @@ def test_required_checks_a_malformed_page_after_page_one_is_unreadable(tmp_path,
     """The same rule for a page that arrives and is not an array at all:
     page 1's `changes` is a partial answer, so the aggregate is `None`."""
     ruleset = (0, json.dumps([[_rs_rule(("changes", 1))], "not-a-page"]), "")
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
 def test_required_checks_rulesets_body_that_does_not_parse_is_unreadable(tmp_path, monkeypatch):
     ruleset = (0, "not json", "")
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
@@ -818,7 +832,7 @@ def test_required_checks_a_ruleset_rule_with_no_parameters_object_is_unreadable(
     VALUE, never a raise: the caller falls back to today's behaviour and
     reports it, where an exception would end the whole watch."""
     ruleset = _rule_pages([{"type": "required_status_checks", "parameters": "unexpected"}])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
@@ -827,33 +841,33 @@ def test_required_checks_an_unhashable_ruleset_producer_is_unreadable(tmp_path, 
     is a body matching no row rather than a value to normalize."""
     rule = {"type": "required_status_checks",
             "parameters": {"required_status_checks": [{"context": "changes", "integration_id": [1]}]}}
-    monkeypatch.setattr(watch, "run_gh", _gh_for(_rule_pages([rule]), _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(_rule_pages([rule]), _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
 def test_required_checks_a_classic_context_that_is_not_a_string_is_unreadable(tmp_path, monkeypatch):
     """The same contract on the other source, where an unvalidated
     `context` would reach the set as an unhashable key."""
-    classic = (0, json.dumps({"checks": [{"context": ["changes"], "app_id": 1}]}), "")
+    classic = _branch_doc({"checks": [{"context": ["changes"], "app_id": 1}]})
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
 def test_required_checks_two_rules_both_contribute(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule(("a", 1)), _rs_rule(("b", 2))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"a": 1, "b": 1}
 
 
 def test_required_checks_same_context_same_producer_collapses_to_one(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule(("changes", 1), ("changes", 1))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
 def test_required_checks_same_context_different_producers_is_two(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule(("changes", 1), ("changes", 2))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 2}
 
 
@@ -879,7 +893,7 @@ def test_required_checks_cross_source_same_identity_collapses_to_one(tmp_path, m
 
 def test_required_checks_producer_less_beside_pinned_in_one_source_is_absorbed(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule("changes", ("changes", 5))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
@@ -892,7 +906,7 @@ def test_required_checks_producer_less_beside_pinned_across_sources_is_absorbed(
 
 def test_required_checks_producer_less_alone_is_multiplicity_one(tmp_path, monkeypatch):
     ruleset = _rule_pages([_rs_rule("changes")])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
@@ -911,12 +925,39 @@ def test_required_checks_measured_pair_is_the_release_case(tmp_path, monkeypatch
     would leave the whole feature inert while every other AC still
     passes."""
     ruleset = _rule_pages([_rs_rule(("changes", 15368))])
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"changes": 1}
 
 
+def test_required_checks_read_without_admin_rights(tmp_path, monkeypatch):
+    """Measured on shared-repo with a pull-only token: the classic
+    `protection/required_status_checks` sub-resource is admin-gated and
+    answers `Not Found (HTTP 404)`, while the branch document carries the
+    same `required_status_checks` body to any reader. Reading the
+    sub-resource made every non-admin answer `None`, so the ruleset's
+    required checks never held a merge."""
+    ruleset = _rule_pages([_rs_rule(("visual-regression", 15368), "build-and-lint")])
+    branch = (0, json.dumps({"name": "main", "protected": True, "protection": {
+        "enabled": False,
+        "required_status_checks": {"enforcement_level": "off", "contexts": [], "checks": []},
+    }}), "")
+
+    def _fake(args, work_dir, timeout=None):
+        target = args[1]
+        if "rules/branches" in target:
+            return ruleset
+        if target.endswith("/protection/required_status_checks"):
+            return 1, "", "gh: Not Found (HTTP 404)"
+        if target == "repos/o/r/branches/main":
+            return branch
+        raise AssertionError(f"unexpected gh call: {args}")
+
+    monkeypatch.setattr(watch, "run_gh", _fake)
+    assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {"visual-regression": 1, "build-and-lint": 1}
+
+
 def test_required_checks_both_sources_contribute_nothing_is_empty_not_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {}
 
 
@@ -928,14 +969,25 @@ def test_required_checks_one_unreadable_one_readable_nonempty_is_none(tmp_path, 
 
 
 def test_required_checks_one_unreadable_one_settling_403_is_empty_not_none(tmp_path, monkeypatch):
-    ruleset = (1, "", "gh: Server Error (HTTP 500)")
+    classic = (1, "", "gh: Server Error (HTTP 500)")
+    monkeypatch.setattr(watch, "run_gh", _gh_for(_FEATURE_403, classic))
+    assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {}
+
+
+def test_required_checks_free_plan_repository_is_empty(tmp_path, monkeypatch):
+    """Measured on this repository: the rulesets source gives the settling
+    `403` and the branch document the unprotected shape."""
+    monkeypatch.setattr(watch, "run_gh", _gh_for(_FEATURE_403, _CLASSIC_NONE))
+    assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {}
+
+
+def test_required_checks_the_classic_source_never_settles_on_a_403(tmp_path, monkeypatch):
+    """Only the rulesets source can settle a repository: the branch
+    document answers any reader on any plan, so a `403` from it is a
+    failed read, never "nothing can be required"."""
+    ruleset = _rule_pages([_rs_rule("changes")])
     monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _FEATURE_403))
-    assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {}
-
-
-def test_required_checks_both_403_is_empty(tmp_path, monkeypatch):
-    monkeypatch.setattr(watch, "run_gh", _gh_for(_FEATURE_403, _FEATURE_403))
-    assert watch.fetch_required_checks("o", "r", "main", tmp_path) == {}
+    assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
 def test_required_checks_an_empty_body_from_a_zero_exit_is_unreadable_not_a_crash(tmp_path, monkeypatch):
@@ -959,17 +1011,15 @@ def test_required_checks_slash_bearing_branch_is_one_path_segment(tmp_path, monk
         target = args[1]
         if "rules/branches" in target:
             return _RULESET_EMPTY
-        if "protection/required_status_checks" in target:
-            return _CLASSIC_404
-        raise AssertionError(f"unexpected gh call: {args}")
+        return _CLASSIC_NONE
 
     monkeypatch.setattr(watch, "run_gh", _fake)
     watch.fetch_required_checks("o", "r", "release/2026.09", tmp_path)
 
     ruleset_call = next(a for a in seen if "rules/branches" in a[1])
-    classic_call = next(a for a in seen if "protection/required_status_checks" in a[1])
+    classic_call = next(a for a in seen if "rules/branches" not in a[1])
     assert ruleset_call[1] == "repos/o/r/rules/branches/release%2F2026.09"
-    assert classic_call[1] == "repos/o/r/branches/release%2F2026.09/protection/required_status_checks"
+    assert classic_call[1] == "repos/o/r/branches/release%2F2026.09"
 
 
 def test_required_checks_ruleset_feature_message_under_wrong_status_is_unreadable(tmp_path, monkeypatch):
@@ -979,21 +1029,20 @@ def test_required_checks_ruleset_feature_message_under_wrong_status_is_unreadabl
     a mismatched status must fall through to unreadable rather than
     `_UNAVAILABLE`."""
     ruleset = (1, "", "gh: Upgrade to GitHub Pro or make this repository public to enable this feature (HTTP 500)")
-    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_404))
+    monkeypatch.setattr(watch, "run_gh", _gh_for(ruleset, _CLASSIC_NONE))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
-def test_required_checks_classic_feature_message_under_wrong_status_is_unreadable(tmp_path, monkeypatch):
-    classic = (1, "", "gh: Upgrade to GitHub Pro or make this repository public to enable this feature (HTTP 401)")
+def test_required_checks_a_failed_branch_read_is_unreadable(tmp_path, monkeypatch):
+    """A base branch the document cannot be read for is no answer about its
+    protection -- not the empty set an unprotected branch reads as."""
+    classic = (1, "", "gh: Branch not found (HTTP 404)")
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 
 
-def test_required_checks_classic_not_protected_message_under_wrong_status_is_unreadable(tmp_path, monkeypatch):
-    """Same pairing requirement on the other classic-source settling case:
-    `Branch not protected` under anything but `404` is an unreadable
-    answer, not the empty set a readable `404` would mean."""
-    classic = (1, "", "gh: Branch not protected (HTTP 500)")
+def test_required_checks_a_branch_document_without_protection_is_unreadable(tmp_path, monkeypatch):
+    classic = (0, json.dumps({"name": "main", "protected": False}), "")
     monkeypatch.setattr(watch, "run_gh", _gh_for(_RULESET_EMPTY, classic))
     assert watch.fetch_required_checks("o", "r", "main", tmp_path) is None
 

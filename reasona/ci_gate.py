@@ -527,21 +527,7 @@ def discard(
     if run.outcome is not CiOutcome.FAIL or pre_fix_head is None:
         return run
 
-    # Everything the reset below is about to destroy is kept first, in one
-    # ref: the fix's own commit, uncommitted work on top of it, or both.
-    # Uncommitted work used to be left to the reset ("a failure over an
-    # uncommitted tree drops edits `reset --hard` was always going to drop")
-    # -- but the reset destroys an uncommitted edit exactly as outright as a
-    # commit, with no ref and no log, and a fix that edits without committing
-    # is a real, measured shape (target-repo plan 56 PR 2). A
-    # snapshot's parent is HEAD, so pinning it keeps a commit beneath it
-    # reachable too.
-    head = _git(workdir, "rev-parse", "HEAD")
-    snapshot = _snapshot_worktree(workdir)
-    discarded_uncommitted = snapshot is not None
-    discarded = snapshot or (head if head and head != pre_fix_head else None)
-    if discarded:
-        _git(workdir, "update-ref", f"{DISCARDED_REF_PREFIX}/{discarded}", discarded)
+    discarded, discarded_uncommitted = pin_and_reset(workdir, pre_fix_head)
 
     # The output that condemned it, kept whole and named for what was kept, so
     # an operator holding the rescue ref can read why it was dropped. Only
@@ -559,11 +545,35 @@ def discard(
         except OSError:
             discard_log = None
 
-    _git(workdir, "reset", "--hard", pre_fix_head)
     return replace(
         run, discarded=discarded, discard_log=discard_log,
         discarded_uncommitted=discarded_uncommitted,
     )
+
+
+def pin_and_reset(workdir: Path, pre_fix_head: str) -> tuple[str | None, bool]:
+    """Reset to `pre_fix_head`, pinning what the reset destroys first.
+
+    Returns the pinned sha under `DISCARDED_REF_PREFIX` (`None` when there
+    was nothing to keep) and whether uncommitted work was part of it.
+    """
+    # Everything the reset below is about to destroy is kept first, in one
+    # ref: the fix's own commit, uncommitted work on top of it, or both.
+    # Uncommitted work used to be left to the reset ("a failure over an
+    # uncommitted tree drops edits `reset --hard` was always going to drop")
+    # -- but the reset destroys an uncommitted edit exactly as outright as a
+    # commit, with no ref and no log, and a fix that edits without committing
+    # is a real, measured shape (target-repo plan 56 PR 2). A
+    # snapshot's parent is HEAD, so pinning it keeps a commit beneath it
+    # reachable too.
+    head = _git(workdir, "rev-parse", "HEAD")
+    snapshot = _snapshot_worktree(workdir)
+    pinned = snapshot or (head if head and head != pre_fix_head else None)
+    if pinned:
+        _git(workdir, "update-ref", f"{DISCARDED_REF_PREFIX}/{pinned}", pinned)
+
+    _git(workdir, "reset", "--hard", pre_fix_head)
+    return pinned, snapshot is not None
 
 
 def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_TIMEOUT) -> CiRun:

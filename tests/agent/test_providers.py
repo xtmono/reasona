@@ -353,6 +353,71 @@ def test_claude_diagnostic_text_keeps_a_rejected_rate_limit_events_markers():
     assert '"overageStatus":"rejected"' in registry.get("claude").diagnostic_text(raw)
 
 
+#: `system` events carrying data rather than the CLI's diagnostics: the
+#: installed command/skill catalog, the role's own task text, a hook's output.
+_SYSTEM_PAYLOAD_EVENTS = [
+    # Observed live: a compliance role that ended `VERDICT: PASS` was blocked
+    # as rate-limited because a skill's description reads "rate limits".
+    {"type": "system", "subtype": "commands_changed", "commands": [
+        {"name": "slack", "description": "Handles rate limits (tier/ratelimited/Retry-After)"},
+    ]},
+    {"type": "system", "subtype": "init", "cwd": "/repo",
+     "skills": ["quota-report"], "slash_commands": ["quota-report"], "agents": ["quota"],
+     "plugins": [{"name": "quota", "path": "/p/quota"}], "tools": ["mcp__quota__read"],
+     "mcp_servers": [{"name": "quota", "status": "connected"}], "terminal_slash_commands": ["quota"]},
+    {"type": "system", "subtype": "task_started", "task_id": "t1",
+     "description": "Check the rate limit handling"},
+    {"type": "system", "subtype": "task_notification", "task_id": "t1", "status": "completed",
+     "summary": "Check the rate limit handling"},
+    {"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "t1", "description": "Check the rate limit handling"},
+    ]},
+    {"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "exit_code": 0,
+     "output": "usage limit notes", "stdout": "usage limit notes", "stderr": "usage limit notes"},
+]
+
+
+@pytest.mark.parametrize("event", _SYSTEM_PAYLOAD_EVENTS, ids=lambda e: e["subtype"])
+def test_claude_diagnostic_text_drops_a_system_events_payload(event):
+    from reasona.agent import dispatch
+
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert dispatch._scan_markers(out) is None
+    assert event["subtype"] in out  # the event itself stays
+
+
+def test_claude_diagnostic_text_keeps_a_system_events_own_diagnostics():
+    raw = "\n".join([
+        json.dumps({"type": "system", "subtype": "error", "error": "Claude AI usage limit reached"}),
+        json.dumps({"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 429,
+                    "error": "rate limit exceeded"}),
+    ])
+    out = registry.get("claude").diagnostic_text(raw)
+    assert "usage limit" in out
+    assert "rate limit exceeded" in out
+
+
+@pytest.mark.parametrize(("result", "kind"), [
+    ({"type": "result", "subtype": "success", "is_error": False, "result": "VERDICT: PASS"},
+     "COMPLETED"),
+    ({"type": "result", "subtype": "error_during_execution", "is_error": True,
+      "result": "Claude AI usage limit reached"},
+     "MODEL_UNAVAILABLE"),
+])
+def test_claude_classifies_by_the_result_not_the_command_catalog(tmp_path, result, kind):
+    from reasona.agent import dispatch
+    from reasona.agent.runner import DONE_MARKER_PREFIX
+
+    log_path = tmp_path / "claude.log"
+    log_path.write_text("\n".join([
+        json.dumps(_SYSTEM_PAYLOAD_EVENTS[0]),
+        json.dumps(result),
+        f"{DONE_MARKER_PREFIX} 0 ===",
+    ]) + "\n")
+    classification = dispatch.classify_dispatch(role="compliance", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind[kind]
+
+
 def test_codex_diagnostic_text_drops_agent_text_and_command_output():
     raw = "\n".join([
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "quota"}}),
@@ -421,9 +486,8 @@ def test_redact_json_lines_preserves_compact_json_markers(tmp_path):
 
     marker = '"overageStatus":"rejected"'
     lines = {
-        # "system" is not a role-authored event type for claude, so
-        # `_redact_event` returns it unchanged -- still kept, still
-        # re-serialized.
+        # A claude "system" event keeps its `error` field -- still kept,
+        # still re-serialized.
         "claude": '{"type":"system","subtype":"error","error":{"overageStatus":"rejected","code":"billing_blocked"}}',
         # "error" is not in codex's `_ROLE_ITEM_TYPES`, so the whole event
         # is kept unchanged.

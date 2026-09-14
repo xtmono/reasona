@@ -46,7 +46,8 @@ BINARY = "claude"
 #: event carries the role's own text and its tool calls, a `user` event
 #: carries the tool results fed back to it. Everything else in the stream
 #: (`system` init/error events, and any line that is not JSON at all) is the
-#: CLI's own, and stays in the marker scan's view.
+#: CLI's own, and stays in the marker scan's view -- less the data a `system`
+#: event carries (`_SYSTEM_PAYLOAD_KEYS`).
 _ROLE_EVENT_TYPES = ("assistant", "user")
 
 #: Content-block keys carrying that role-authored payload. `text` is an
@@ -61,6 +62,16 @@ _ROLE_AUTHORED_BLOCK_KEYS = ("text", "input", "content", "thinking")
 #: Keys some emitters nest the two tool halves under instead of putting
 #: `input`/`content` directly on the block.
 _TOOL_WRAPPER_KEYS = ("tool_use", "tool_result")
+
+#: `system` event keys carrying data rather than the CLI's diagnostics: the
+#: installed command/skill catalog (`init`, `commands_changed`), the role's
+#: own task text (`task_started`, `task_notification`,
+#: `background_tasks_changed`), and a hook's output (`hook_response`).
+_SYSTEM_PAYLOAD_KEYS = (
+    "commands", "slash_commands", "terminal_slash_commands", "skills", "agents",
+    "plugins", "tools", "mcp_servers", "description", "summary", "tasks",
+    "output", "stdout", "stderr",
+)
 
 
 def _redact_block(block: object) -> object | None:
@@ -157,6 +168,12 @@ def _redact_event(event: dict) -> dict:
         if isinstance(info, dict) and info.get("status") == "allowed":
             return {"type": event_type, "rate_limit_info": {"status": "allowed"}}
         return event
+    if event_type == "system":
+        # Observed live: a compliance role that ended `VERDICT: PASS` was
+        # classified MODEL_UNAVAILABLE because a mid-session
+        # `commands_changed` listed a skill whose description reads "rate
+        # limits". `subtype`, `error` and the rest stay for the scan.
+        return {k: v for k, v in event.items() if k not in _SYSTEM_PAYLOAD_KEYS}
     return event
 
 

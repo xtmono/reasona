@@ -2083,11 +2083,6 @@ def run_ship_plan(
         )
 
     # --- gh-review watch, with the fix-role adapter installed -----------------------
-    watch_pass = 1
-    adapter = _build_fix_role_adapter(
-        plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
-        repo_root=repo_root, watch_pass=watch_pass,
-    )
     # Constructed fresh on every invocation of this driver, never restored
     # from the ledger: `ship_branch` alone is enough to resume (a fresh
     # `FixBudget()` is never more permissive than the caps `can_spend()`
@@ -2102,38 +2097,51 @@ def run_ship_plan(
     # oversight: a resumed ship-plan run gets a full allowance again rather
     # than none.
     budget = FixBudget()
-    try:
-        review_result = gh_review.run_gh_review(
-            workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-            resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
-            budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
-            scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
-            fix_commit=gh_review.FixCommit.ROLE,
-            # The PR-creating push above landed this sha -- see
-            # `run_gh_review()`'s own `initial_head_sha` docstring for why
-            # its settle window needs it rather than starting blind.
-            initial_head_sha=_head_sha(worktree_dir),
+    watch_pass = 0
+
+    def _watch(head_sha: str) -> str | None:
+        """One gh-review watch over the PR, `head_sha` being what the push
+        before it landed -- see `run_gh_review()`'s own `initial_head_sha`
+        docstring for why its settle window needs it rather than starting
+        blind. Every watch goes through here, so each gets a fresh adapter
+        namespaced by its own `watch_pass` (`run_gh_review()` restarts its
+        cycle counter at 1 on every call -- see `_build_fix_role_adapter()`)
+        and gh-review's fold stays off (`FixCommit.ROLE`): the adapter
+        commits the ship-set itself. Returns why it failed, `None` if it
+        passed.
+
+        The fix-role adapter's own post-dispatch check (`_delta()`) reads
+        `_status_porcelain()` directly, not through `_scope_violations()` --
+        same fail-closed `GitStatusError` on a nonzero `git status` exit,
+        contained here for the same reason. `_gh_review_runtime_error_reason()`
+        only names that cause when the exception actually IS one -- see
+        `GitStatusError`'s own docstring."""
+        nonlocal watch_pass
+        watch_pass += 1
+        adapter = _build_fix_role_adapter(
+            plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
+            repo_root=repo_root, watch_pass=watch_pass,
         )
-    except FixHalted as exc:
+        try:
+            review = gh_review.run_gh_review(
+                workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
+                resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
+                budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
+                scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+                fix_commit=gh_review.FixCommit.ROLE, initial_head_sha=head_sha,
+            )
+        except FixHalted as exc:
+            return f"fix-role halted: {exc.reason}"
+        except RuntimeError as exc:
+            return _gh_review_runtime_error_reason(exc)
+        if not review.passed:
+            return _with_recovery_hint(review.reason)
+        return None
+
+    # The PR-creating push above landed this sha.
+    if (watch_reason := _watch(_head_sha(worktree_dir))) is not None:
         return _fail(
-            f"fix-role halted: {exc.reason}", state=doc_state, branch=branch,
-            branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        )
-    except RuntimeError as exc:
-        # The fix-role adapter's own post-dispatch check (`_delta()`, inside
-        # `_build_fix_role_adapter()`) reads `_status_porcelain()` directly,
-        # not through `_scope_violations()` -- same fail-closed `GitStatusError`
-        # on a nonzero `git status` exit, contained here for the same reason.
-        # `_gh_review_runtime_error_reason()` only names that cause when the
-        # exception actually IS one -- see `GitStatusError`'s own docstring.
-        return _fail(
-            _gh_review_runtime_error_reason(exc), state=doc_state, branch=branch,
-            branch_created=branch_created, ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
-        )
-    if not review_result.passed:
-        return _fail(
-            _with_recovery_hint(review_result.reason), state=doc_state, branch=branch,
-            branch_created=branch_created,
+            watch_reason, state=doc_state, branch=branch, branch_created=branch_created,
             ship_branch=branch, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
         )
 
@@ -2150,36 +2158,38 @@ def run_ship_plan(
         return base_outcome
 
     # --- up-to-date gate, retried within the attempt limit --------------------------
-    fetch_ok, fetch_reason = _fetch_base(worktree_dir, base)
-    if not fetch_ok:
-        base_outcome.passed, base_outcome.reason = False, fetch_reason
-        return base_outcome
-    # Re-resolved here rather than read off the `dev_limits` dict above:
-    # that one was loaded before `run_gh_review()`, which can watch a slow
-    # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
-    # edits `reasona.yaml` during that watch expects the gate below to see
-    # it, the same as every other live `dev-limits` read in this project.
-    final_phase_rounds = config_file.resolve_limit(
-        config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
-    )
-    gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
-    for _ in range(final_phase_rounds):
-        fresh, gate_reason = final_phase_mod.is_up_to_date(worktree_dir, base=base)
-        if fresh:
-            break
-        head_before = _head_sha(worktree_dir)
-        sync_ok, sync_reason = final_phase_mod.sync_main(worktree_dir, base=base)
-        if not sync_ok:
-            base_outcome.passed, base_outcome.reason = False, f"could not merge {base} in: {sync_reason}"
-            return base_outcome
-        head_after = _head_sha(worktree_dir)
-        # A failed read on either side (`_head_sha()` returns "" on error)
-        # must not be read as "nothing changed" -- see the identical
-        # fail-open risk on `pre_merge_head` below, in this same function.
-        if not head_before or not head_after or head_after != head_before:
+    def _sync_until_fresh() -> str | None:
+        """Merge `base` in until the branch is up to date with it, pushing
+        and re-watching every merge that moved the head. Returns why it
+        could not, `None` once fresh."""
+        fetch_ok, fetch_reason = _fetch_base(worktree_dir, base)
+        if not fetch_ok:
+            return fetch_reason
+        # Re-resolved here rather than read off the `dev_limits` dict above:
+        # that one was loaded before `run_gh_review()`, which can watch a slow
+        # CI queue for the whole `gh_review_max_wait_s` budget. An operator who
+        # edits `reasona.yaml` during that watch expects the gate below to see
+        # it, the same as every other live `dev-limits` read in this project.
+        final_phase_rounds = config_file.resolve_limit(
+            config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
+        )
+        gate_reason = "the gate never ran"  # `final_phase_rounds` of 0 skips the loop body entirely
+        for _ in range(final_phase_rounds):
+            fresh, gate_reason = final_phase_mod.is_up_to_date(worktree_dir, base=base)
+            if fresh:
+                return None
+            head_before = _head_sha(worktree_dir)
+            sync_ok, sync_reason = final_phase_mod.sync_main(worktree_dir, base=base)
+            if not sync_ok:
+                return f"could not merge {base} in: {sync_reason}"
+            head_after = _head_sha(worktree_dir)
+            # A failed read on either side (`_head_sha()` returns "" on error)
+            # must not be read as "nothing changed" -- see the identical
+            # fail-open risk on `pre_merge_head` below, in this same function.
+            if head_before and head_after and head_after == head_before:
+                continue
             if (id_reason := _identity_violation("the re-watch after syncing base in")) is not None:
-                base_outcome.passed, base_outcome.reason = False, id_reason
-                return base_outcome
+                return id_reason
             # `sync_main()` just committed a merge of `base` in, locally --
             # pushed here, explicitly, rather than left for `run_gh_review()`
             # below: that call only pushes when its own fix-role adapter has
@@ -2190,48 +2200,18 @@ def run_ship_plan(
             # stale, not the up-to-date tree this gate exists to guarantee.
             push_ok, push_reason = _push_branch(worktree_dir, branch)
             if not push_ok:
-                base_outcome.passed, base_outcome.reason = False, push_reason
-                return base_outcome
-            # A fresh adapter, namespaced by the NEW `watch_pass` -- see
-            # `_build_fix_role_adapter()`'s own docstring: `run_gh_review()`
-            # restarts its cycle counter at 1 on every call, so reusing the
-            # first watch's adapter here would let this re-watch's cycle-1
-            # dispatch silently overwrite the first watch's cycle-1 raw
-            # output/log.
-            watch_pass += 1
-            adapter = _build_fix_role_adapter(
-                plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
-                repo_root=repo_root, watch_pass=watch_pass,
-            )
-            try:
-                review_result = gh_review.run_gh_review(
-                    workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-                    resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
-                    budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
-                    scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
-                    fix_commit=gh_review.FixCommit.ROLE,
-                    # The sync-merge push just above landed this sha -- same
-                    # reasoning as the first `run_gh_review()` call above.
-                    initial_head_sha=_head_sha(worktree_dir),
-                )
-            except FixHalted as exc:
-                base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
-                return base_outcome
-            except RuntimeError as exc:
-                base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
-                return base_outcome
-            if not review_result.passed:
-                base_outcome.passed = False
-                base_outcome.reason = _with_recovery_hint(review_result.reason)
-                return base_outcome
-    else:
+                return push_reason
+            # The sync-merge push just above landed this sha.
+            if (watch_reason := _watch(_head_sha(worktree_dir))) is not None:
+                return watch_reason
         # Carries the gate's OWN last reason, not the round count alone --
         # `final_phase.run_final_stage()`'s equivalent exhaustion path reports
         # the specific `is_up_to_date()` failure for the same reason: "did not
         # converge" names when the driver gave up, never what it gave up on.
-        base_outcome.passed, base_outcome.reason = False, (
-            f"up-to-date gate did not converge after {final_phase_rounds} attempt(s): {gate_reason}"
-        )
+        return f"up-to-date gate did not converge after {final_phase_rounds} attempt(s): {gate_reason}"
+
+    if (gate_failure := _sync_until_fresh()) is not None:
+        base_outcome.passed, base_outcome.reason = False, gate_failure
         return base_outcome
 
     # --- squash-merge -----------------------------------------------------------------
@@ -2309,29 +2289,8 @@ def run_ship_plan(
     # rather than silently skipping (fail-closed, matching `_status_porcelain()`
     # and `_diff_against_base()` elsewhere in this module).
     if not pre_merge_head or remote_before_push != pre_merge_head:
-        watch_pass += 1
-        adapter = _build_fix_role_adapter(
-            plan_file=str(wt_doc_path), ship_set=result.ship_set, baseline=worktree_baseline,
-            repo_root=repo_root, watch_pass=watch_pass,
-        )
-        try:
-            post_push_review = gh_review.run_gh_review(
-                workdir=worktree_dir, repo_workdir=repo_root, pr_url=pr_url, pr_num=pr_num, pr_title=body.pr_title,
-                resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
-                budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
-                scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
-                fix_commit=gh_review.FixCommit.ROLE,
-                initial_head_sha=pre_merge_head,
-            )
-        except FixHalted as exc:
-            base_outcome.passed, base_outcome.reason = False, f"fix-role halted: {exc.reason}"
-            return base_outcome
-        except RuntimeError as exc:
-            base_outcome.passed, base_outcome.reason = False, _gh_review_runtime_error_reason(exc)
-            return base_outcome
-        if not post_push_review.passed:
-            base_outcome.passed = False
-            base_outcome.reason = _with_recovery_hint(post_push_review.reason)
+        if (watch_reason := _watch(pre_merge_head)) is not None:
+            base_outcome.passed, base_outcome.reason = False, watch_reason
             return base_outcome
         # `run_gh_review()` normally pushes its own fix, but its
         # backlog-cleanup branch treats a failed push as non-fatal and

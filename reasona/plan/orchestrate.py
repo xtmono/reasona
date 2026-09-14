@@ -313,10 +313,17 @@ def _git_toplevel(start: Path) -> Path | None:
     return Path(out) if proc.returncode == 0 and out else None
 
 
+#: Under `rundir`: one directory per `--restart`, named for when it ran,
+#: holding the record that restart set aside.
+RESTARTED_DIR = "restarted"
+
+
 def clear_run(paths: RunPaths) -> list[str]:
-    """`--restart`: drop `state.json`/`cycles.jsonl`/`draft.orig.md`/
-    `non-blocking-closed.json` -- never the plan file itself, which is the
-    durable artifact -- and, per
+    """`--restart`: set `state.json`/`cycles.jsonl`/`draft.orig.md`/
+    `non-blocking-closed.json` aside under `RESTARTED_DIR` -- a restart is
+    also how a finished run is checked again, and deleting them lost the
+    only record of the run it replaced (the 57-dev report). Never the plan
+    file itself, which is the durable artifact. Drops, per
     `docs/plans/01-2-session-reuse.md` PR 6, this run's session ids too, so
     a restart does not resume conversations that remember a plan revision
     the restart exists to discard. Also drops any run worktree left over
@@ -333,10 +340,12 @@ def clear_run(paths: RunPaths) -> list[str]:
     own contract: exit code is never checked), so a locked/busy worktree
     would otherwise be silently REUSED by the very next `setup()` call
     (`existed` reads true), defeating what `--restart` was asked to do."""
-    state_mod.clear(paths.state_path)
-    paths.cycles_path.unlink(missing_ok=True)
-    paths.draft_orig.unlink(missing_ok=True)
-    paths.nb_closed_path.unlink(missing_ok=True)
+    records = [p for p in (paths.state_path, paths.cycles_path, paths.draft_orig, paths.nb_closed_path) if p.exists()]
+    if records:
+        kept = paths.rundir / RESTARTED_DIR / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        kept.mkdir(parents=True, exist_ok=True)
+        for record in records:
+            shutil.move(str(record), kept / record.name)
     session_store.clear(paths.workdir, paths.plan_name, [SESSION_STAGE], half=SESSION_HALF)
     worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
     leftover = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)

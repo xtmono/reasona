@@ -108,7 +108,3 @@ def save(st: State, path: str | Path) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(asdict(st), indent=2, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
-
-
-def clear(path: str | Path) -> None:
-    Path(path).unlink(missing_ok=True)

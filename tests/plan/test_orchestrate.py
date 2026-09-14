@@ -1828,6 +1828,35 @@ def test_restart_clears_plan_half_session_ids_alongside_other_run_state(tmp_path
     assert not paths.draft_orig.exists()
 
 
+def test_restart_sets_the_previous_record_aside_rather_than_deleting_it(tmp_path):
+    """The 57-dev report: re-checking a finished run takes `--restart`,
+    and `--restart` deleted the only record of the run it replaced."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    paths.state_path.write_text('{"cycle": 4}', encoding="utf-8")
+    paths.cycles_path.write_text('{"cycle": 1}\n', encoding="utf-8")
+
+    orchestrate.clear_run(paths)
+
+    kept = list((paths.rundir / orchestrate.RESTARTED_DIR).iterdir())
+    assert len(kept) == 1
+    assert (kept[0] / paths.state_path.name).read_text(encoding="utf-8") == '{"cycle": 4}'
+    assert (kept[0] / paths.cycles_path.name).read_text(encoding="utf-8") == '{"cycle": 1}\n'
+    assert (kept[0] / paths.draft_orig.name).is_file()
+
+
+def test_a_restart_with_no_record_sets_nothing_aside(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+
+    orchestrate.clear_run(paths)
+
+    assert not (paths.rundir / orchestrate.RESTARTED_DIR).exists()
+
+
 def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

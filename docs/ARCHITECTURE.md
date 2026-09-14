@@ -9230,3 +9230,10 @@ The overflow warning ("N items ESCALATED ... needs RE-WORK") took `check_plan`'s
 includes decided entries, and "Human decisions, ranked" listed decided entries among the open ones. Both
 now take undecided entries only; decided ones are listed apart under "Already decided". **Deleted:**
 `check_plan`'s escalated count, which nothing reads now; `escalated_keys` stays.
+
+## 3.138 A restart sets the run aside; a resume takes decisions
+
+**`--restart` deleted the record it replaced.** Checking a finished plan again takes `--restart`, which
+unlinked `state.json`, `cycles.jsonl`, `draft.orig.md` and `non-blocking-closed.json`. `clear_run()`
+moves them to `restarted/<UTC time>/` under the run directory instead. **Deleted:** `state.clear()`, its
+last caller gone.

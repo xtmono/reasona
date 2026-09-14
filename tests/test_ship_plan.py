@@ -175,9 +175,9 @@ def _stub_gh(
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
     monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
     # `gh pr view --json mergeStateStatus`, the pre-merge readiness read
-    # `_squash_merge_with_race_retry()` now makes before its first
-    # `squash_merge()` call -- stubbed for the same reason `merge_sha`
-    # below is: no test may reach the network.
+    # `_merge_when_ready()` makes before its `squash_merge()` call --
+    # stubbed for the same reason `merge_sha` below is: no test may reach
+    # the network.
     monkeypatch.setattr(final_phase, "merge_state", lambda w, n: merge_state)
     # `gh pr view --json mergeCommit`, the same shape `_pr_head_branch()`
     # reads and stubbed for the same reason: no test may reach the network.
@@ -468,74 +468,92 @@ def test_merge_true_reaches_the_merge(repo, monkeypatch):
     assert calls[-1] == "squash_merge"
 
 
-# --- merge-race retry -----------------------------------------------------------
+# --- merge race -----------------------------------------------------------------
 
 
-def test_squash_merge_with_race_retry_succeeds_after_a_transient_race(monkeypatch):
-    """A `gh pr merge` rejection that classifies as a race (GitHub's own
-    required-check propagation lagging behind the rollup `run_gh_review()`
-    already read as green -- `final_phase.is_merge_race_failure()`) is
-    retried rather than failed outright. `final_phase.py`'s own PR-unit
-    driver retries the identical text by re-entering its round loop;
-    `run_ship_plan()` has no round loop of its own, so the retry lives in
-    this helper instead."""
-    attempts: list[int] = []
+_BASE_MOVED_REFUSAL = "GraphQL: Base branch was modified. Review and try the merge again."
+
+
+def test_a_merge_refused_because_base_moved_syncs_before_merging_again(repo, monkeypatch):
+    """`run_final_stage()`'s own answer to a merge race: re-enter the round,
+    so a base that moved after the gate last looked is merged in, pushed and
+    watched before the second attempt. The same `gh pr merge` retried as is
+    meets the same refusal."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    freshness = iter([(True, "up to date"), (False, "branch is behind origin/main")])
+    monkeypatch.setattr(final_phase, "is_up_to_date", lambda *a, **k: next(freshness, (True, "up to date")))
+
+    def _sync_main(workdir, **k):
+        calls.append("sync_main")
+        _commit_on_top(Path(workdir), "synced from base\n")
+        return True, "merged origin/main in"
+
+    monkeypatch.setattr(final_phase, "sync_main", _sync_main)
+    refusals = iter([(False, _BASE_MOVED_REFUSAL)])
 
     def _squash_merge(workdir, msg):
-        attempts.append(1)
-        if len(attempts) < 2:
-            return False, "Pull request #1 is not mergeable: the base branch policy prohibits the merge."
-        return True, "squash-merged"
+        calls.append("squash_merge")
+        return next(refusals, (True, "squash-merged"))
 
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
-    sleeps: list[float] = []
-    merged, reason = ship_plan._squash_merge_with_race_retry(
-        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"), sleep_fn=sleeps.append,
-    )
-    assert (merged, reason) == (True, "squash-merged")
-    assert len(attempts) == 2
-    assert sleeps == [ship_plan._MERGE_RACE_RETRY_DELAY_SECONDS]
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is True
+    assert calls[-4:] == ["squash_merge", "sync_main", "run_gh_review", "squash_merge"]
 
 
-def test_squash_merge_with_race_retry_gives_up_after_the_attempt_cap(monkeypatch):
-    """Bounded, not open-ended: the classifier is best-effort (`final_phase.
-    is_merge_race_failure()`'s own docstring), so a misclassified permanent
-    rejection must still fail within a few tries rather than retry
-    forever."""
-    attempts: list[int] = []
+def test_a_merge_race_that_never_clears_is_bounded_by_final_phase_rounds(repo, monkeypatch):
+    """Bounded the way `run_final_stage()`'s re-entry is, by
+    `final_phase_rounds`: the classifier is best-effort, so a permanent
+    refusal it misreads as a race must still end the run."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    cfg_dir = Path(repo) / ".reasona"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
 
     def _squash_merge(workdir, msg):
-        attempts.append(1)
-        return False, "Pull request #1 is not mergeable: the base branch policy prohibits the merge."
+        calls.append("squash_merge")
+        return False, _BASE_MOVED_REFUSAL
 
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
-    merged, reason = ship_plan._squash_merge_with_race_retry(
-        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"), sleep_fn=lambda s: None,
-    )
-    assert merged is False
-    assert len(attempts) == ship_plan._MERGE_RACE_RETRY_ATTEMPTS
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is False
+    assert calls.count("squash_merge") == 2
+    assert _BASE_MOVED_REFUSAL in result.reason
 
 
-def test_squash_merge_with_race_retry_does_not_retry_a_non_race_failure(monkeypatch):
-    """A rejection outside the classifier's marker list (auth/permission,
-    PR state) blocks immediately -- exactly as before this retry existed,
-    never held for a race it never was."""
-    attempts: list[int] = []
+def test_a_merge_refusal_that_is_no_race_ends_the_run_at_once(repo, monkeypatch):
+    """Auth/permission or PR state: no round can change it, so the run ends
+    on the first refusal, as `run_final_stage()` blocks on it."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
 
     def _squash_merge(workdir, msg):
-        attempts.append(1)
+        calls.append("squash_merge")
         return False, "permission denied"
 
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
-    merged, reason = ship_plan._squash_merge_with_race_retry(
-        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"),
-        sleep_fn=lambda s: pytest.fail("must not retry"),
-    )
-    assert (merged, reason) == (False, "permission denied")
-    assert len(attempts) == 1
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is False
+    assert calls.count("squash_merge") == 1
+    assert "permission denied" in result.reason
 
 
-def test_squash_merge_with_race_retry_awaits_readiness_before_its_first_merge_call(monkeypatch):
+def test_merge_when_ready_awaits_readiness_before_the_merge_call(monkeypatch):
     """Both merge paths ask GitHub the same "will this actually merge"
     question before calling `gh pr merge` -- `run_final_stage()`'s own
     merge call does this too (`final_phase.await_merge_readiness()`)."""
@@ -551,14 +569,14 @@ def test_squash_merge_with_race_retry_awaits_readiness_before_its_first_merge_ca
 
     monkeypatch.setattr(final_phase, "await_merge_readiness", _await)
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
-    merged, reason = ship_plan._squash_merge_with_race_retry(
+    merged, reason = ship_plan._merge_when_ready(
         Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"),
     )
     assert (merged, reason) == (True, "squash-merged")
     assert calls == ["await", "squash_merge"]
 
 
-def test_squash_merge_with_race_retry_still_merges_after_the_readiness_wait_exhausts(monkeypatch):
+def test_merge_when_ready_still_merges_after_the_readiness_wait_exhausts(monkeypatch):
     """The wait narrows a race; it must never become a second gate that can
     block a mergeable PR -- a wait that exhausts still merges, and the
     exhaustion is named in the returned reason rather than swallowed."""
@@ -567,7 +585,7 @@ def test_squash_merge_with_race_retry_still_merges_after_the_readiness_wait_exha
         lambda workdir, pr_num, *, max_wait_seconds, sleep_fn=None: ("BLOCKED", True),
     )
     monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg: (True, "squash-merged"))
-    merged, reason = ship_plan._squash_merge_with_race_retry(
+    merged, reason = ship_plan._merge_when_ready(
         Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"),
     )
     assert merged is True
@@ -575,7 +593,7 @@ def test_squash_merge_with_race_retry_still_merges_after_the_readiness_wait_exha
     assert "exhaust" in reason.lower()
 
 
-def test_squash_merge_with_race_retry_resolves_its_wait_budget_against_repo_root(monkeypatch, tmp_path):
+def test_merge_when_ready_resolves_its_wait_budget_against_repo_root(monkeypatch, tmp_path):
     """`ship_plan` already keeps `repo_root` and the ship worktree apart
     deliberately (`_dispatch_doc_fix()`'s own `config_root`/`workdir`
     split) -- a worktree carries no `.reasona/reasona.yaml`, so resolving
@@ -596,7 +614,7 @@ def test_squash_merge_with_race_retry_resolves_its_wait_budget_against_repo_root
 
     monkeypatch.setattr(final_phase, "await_merge_readiness", _await)
     monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg: (True, "squash-merged"))
-    ship_plan._squash_merge_with_race_retry(
+    ship_plan._merge_when_ready(
         worktree_dir, SquashMessage(title="t", body=""), pr_num=1, repo_root=repo_root,
     )
     assert seen["max_wait_seconds"] == 5

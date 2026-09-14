@@ -8055,8 +8055,8 @@ Required status check "changes" is expected.
 That check reported SUCCESS minutes later — the push had created a commit and the merge ran before
 the required check's record for it existed. `722c93c` closed the SYMPTOM: it taught
 `is_merge_race_failure()` to recognize this exact refusal text and retry, re-entering `final_phase.
-run_final_stage()`'s round loop (or, on `ship_plan.py`'s single-shot tail,
-`_squash_merge_with_race_retry()`'s own bounded retry). That backstop stays — a merge attempted after
+run_final_stage()`'s round loop (or, on `ship_plan.py`'s then single-shot tail, a bounded retry of the
+merge call itself — a round re-entry there too since §3.124). That backstop stays — a merge attempted after
 ANY wait can still race, since GitHub can create a required check between the last poll and the merge
 call — but it only ever fires after `gh pr merge` has already been refused once.
 
@@ -8088,18 +8088,18 @@ pending states equally, so it cannot be the thing that distinguishes them — th
 final-phase round (sync, ship gate, another bounded `gh-review` poll) out of a finite
 `final_phase_rounds`.
 A budget exhaustion is reported through `console.report()` (the unit path) or folded into the returned
-reason (the ship path's single-shot tail) and the merge is attempted anyway — the wait narrows a race,
+reason (the document path) and the merge is attempted anyway — the wait narrows a race,
 it must never become a second gate able to block a mergeable PR.
 
 Both merge paths ask it: `run_final_stage()` calls it immediately before `squash_merge()`, on every
 path rather than only when this round pushed a commit — a required check can be pending on a head an
 EARLIER round pushed, or one `run_gh_review()`'s own fix committed. `ship_plan.
-_squash_merge_with_race_retry()` calls it too, before its first `squash_merge()` attempt, with the PR
+_merge_when_ready()` calls it too, before each `squash_merge()` attempt, with the PR
 number threaded in from `run_ship_plan()`. The two call sites resolve `merge_readiness_wait_s` under
 different scopes for a reason: the unit path reads `run_plan.merge_readiness_wait_s`, the document
 path `ship_plan.merge_readiness_wait_s`, each re-resolved fresh at the call like every other cap. The
 ship path resolves it against `repo_root` — the operator's own checkout — never against the ship
-worktree `_squash_merge_with_race_retry()` runs its `gh` calls in; a worktree carries no
+worktree `_merge_when_ready()` runs its `gh` calls in; a worktree carries no
 `.reasona/reasona.yaml`, so resolving there would silently return the default whatever the operator
 configured in `repo_root`.
 
@@ -8897,7 +8897,7 @@ which the PR refusal and the named retry read.
 **ship-plan's fix role commits its own work.** Its doc adapter commits exactly the ship-set and checks
 that the commit carries nothing else. The gh-review fold (§3.116) ran after that check and could
 amend the commit it had passed. `run_gh_review(fix_commit=FixCommit.ROLE)` turns the fold off, and
-ship-plan passes it on both watches.
+ship-plan passes it on every watch (this section named two of three; §3.124 closes the third).
 
 **The tests hide the machine's git config.** A global excludes file can ignore `.reasona/` — the one
 on the machine this was written on does — and let a test about a repository that does not ignore it
@@ -8951,3 +8951,36 @@ read as an empty log, which §3.95 resolves to CODE -- so an outage reached a de
 failed read says nothing about the code: it is now retried on later polls under the same cap and
 interval as a rerun (`CiResponse.unread`), and past the cap the check is unresolved like a job that
 keeps crashing. An empty log GitHub did serve still resolves to CODE.
+
+## 3.124 ship-plan's merge tail, set against run-plan's
+
+A parity check of `ship_plan.run_ship_plan()` against `final_phase.run_final_stage()` found two
+places where the document path behaved differently from the unit path with no reason to.
+
+**The watch after the pre-merge push folded.** §3.121 turned gh-review's fold off for ship-plan
+(`FixCommit.ROLE`) on what it counted as both watches. The driver runs three: the one after the
+pre-merge push (`b0f771d`) kept the default `FOLD`, so there the fold could amend the commit the doc
+adapter had just checked. Every watch now goes through one `_watch()` closure that always passes
+`ROLE`. The test had merged every call's arguments into one dict, so the first watch's `ROLE`
+answered for the third; it now records each call.
+
+**A merge race was retried as is.** `run_final_stage()` answers an `is_merge_race_failure()` refusal by
+re-entering its round: sync, re-verify, merge again. ship-plan retried the same `gh pr merge` three
+times, 20s apart, on the grounds that it had no round loop to re-enter -- though its up-to-date gate is
+one. A `not up to date` or `base branch was modified` refusal, base having moved after the gate last
+looked, met the same refusal three times and failed the run. The gate (now `_sync_until_fresh()`), the
+squash message, the pre-merge push and its watch, and the merge now form one round, and a race
+re-enters it, bounded by `final_phase_rounds` read live; any other refusal ends the run at once, as
+before. **Deleted:** the retry loop, `_MERGE_RACE_RETRY_ATTEMPTS` and
+`_MERGE_RACE_RETRY_DELAY_SECONDS`; what is left of `_squash_merge_with_race_retry()` is
+`_merge_when_ready()`, the readiness wait and one merge. The 20s delay has no successor: the readiness
+wait in front of every attempt is what paces a required check GitHub has yet to create.
+
+**What stays different, on purpose.** ship-plan runs no local CI and no pre-PR fix round: a document
+PR's local gate is the markdown lint `plan_doc.preflight()` already runs (`NOT_ON_DOCUMENT_PATH`). It
+runs no `final_audit` or `ship_gate`: `make-plan`'s review and final review already converged the
+document. A sync conflict fails rather than dispatching a fix: the one file it ships is reconciled with
+`base` at preflight (`_absorb_base_revision()`), and a conflict after that is the one preflight refuses
+too, for the same reason -- this driver ships without a person reading the merge. It checks no
+`reasona stop`, a `run-plan` marker. Its `total_fix_cycles` and `final_phase_rounds` stay 16 where
+`run-plan`'s went to 20 in `a92eb6c`, a raise that paid for CI repair rounds this path never runs.

@@ -506,7 +506,7 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
     "gh_rerun_attempts": 2,
     "gh_rerun_interval_s": 300,
     "gh_timeout_s": 30,
-    # `ship_plan._squash_merge_with_race_retry()`'s own readiness wait,
+    # `ship_plan._merge_when_ready()`'s own readiness wait,
     # resolved against `repo_root` rather than the ship worktree -- see
     # `RUN_PLAN_DEFAULTS`'s own `merge_readiness_wait_s` comment for the
     # reasoning shared by both scopes.

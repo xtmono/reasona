@@ -80,7 +80,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1029,59 +1028,29 @@ def _orphaned_push_reason(workdir: Path, branch: str, push_reason: str) -> str:
     )
 
 
-# Bounded retry for a `gh pr merge` rejection `final_phase.
-# is_merge_race_failure()` recognizes as a GitHub-side propagation race --
-# a required check still finishing when the merge was attempted, even
-# though `run_gh_review()`'s own poll already reported CI green -- rather
-# than a real block. `final_phase.py`'s own PR-unit driver retries the
-# identical text by re-entering its round loop (re-sync, re-audit,
-# re-merge); `run_ship_plan()` has no round loop of its own to re-enter
-# (a single-shot tail, not `final_phase.run_final_stage()`'s multi-round
-# one), so it retries the merge call itself instead.
-_MERGE_RACE_RETRY_ATTEMPTS = 3
-_MERGE_RACE_RETRY_DELAY_SECONDS = 20
+def _merge_when_ready(workdir: Path, msg: SquashMessage, *, pr_num: int, repo_root: Path) -> tuple[bool, str]:
+    """`final_phase.squash_merge()`, after `final_phase.await_merge_readiness()`
+    -- so both merge paths ask GitHub the same "will this actually merge"
+    question before calling `gh pr merge`. A refusal is the caller's to
+    classify, as it is `run_final_stage()`'s.
 
-
-def _squash_merge_with_race_retry(
-    workdir: Path, msg: SquashMessage, *, pr_num: int, repo_root: Path, sleep_fn=time.sleep,
-) -> tuple[bool, str]:
-    """`final_phase.squash_merge()`, retried while the failure classifies
-    as a merge race -- see `_MERGE_RACE_RETRY_ATTEMPTS`'s own comment for
-    why a retry loop, not a round re-entry.
-
-    Bounded at `_MERGE_RACE_RETRY_ATTEMPTS`: the classifier is best-effort
-    (`final_phase.is_merge_race_failure()`'s own docstring), so a
-    misclassified permanent rejection must still fail within a few tries
-    rather than retry forever.
-
-    Before the FIRST attempt, waits for `final_phase.await_merge_readiness()`
-    the same way `run_final_stage()`'s own merge call does -- so both merge
-    paths ask GitHub the same "will this actually merge" question before
-    calling `gh pr merge`. The budget is resolved against `repo_root` (the
-    operator's own checkout), never `workdir` (the ship worktree this
-    function's own `gh` calls run in) -- a worktree carries no
-    `.reasona/reasona.yaml`, so resolving there would silently return the
-    default whatever the operator configured. A wait that exhausts still
-    merges -- the wait narrows a race, it must never become a second gate --
-    and the exhaustion is named in the returned reason rather than swallowed.
+    The budget is resolved against `repo_root` (the operator's own
+    checkout), never `workdir` (the ship worktree this function's own `gh`
+    calls run in) -- a worktree carries no `.reasona/reasona.yaml`, so
+    resolving there would silently return the default whatever the operator
+    configured. A wait that exhausts still merges -- the wait narrows a race,
+    it must never become a second gate -- and the exhaustion is named in the
+    returned reason rather than swallowed.
     """
     readiness_wait_s = config_file.resolve_limit(
         config_file.SHIP_PLAN, "merge_readiness_wait_s",
         project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
     )
     _readiness_state, readiness_exhausted = final_phase_mod.await_merge_readiness(
-        workdir, pr_num, max_wait_seconds=readiness_wait_s, sleep_fn=sleep_fn,
+        workdir, pr_num, max_wait_seconds=readiness_wait_s,
     )
 
     merged, reason = final_phase_mod.squash_merge(workdir, msg)
-    attempt = 1
-    while (
-        not merged and final_phase_mod.is_merge_race_failure(reason)
-        and attempt < _MERGE_RACE_RETRY_ATTEMPTS
-    ):
-        sleep_fn(_MERGE_RACE_RETRY_DELAY_SECONDS)
-        merged, reason = final_phase_mod.squash_merge(workdir, msg)
-        attempt += 1
     if readiness_exhausted:
         reason = f"{reason} (merge readiness wait exhausted after {readiness_wait_s}s)"
     return merged, reason
@@ -2185,7 +2154,7 @@ def run_ship_plan(
             head_after = _head_sha(worktree_dir)
             # A failed read on either side (`_head_sha()` returns "" on error)
             # must not be read as "nothing changed" -- see the identical
-            # fail-open risk on `pre_merge_head` below, in this same function.
+            # fail-open risk on `pre_merge_head` in the merge round below.
             if head_before and head_after and head_after == head_before:
                 continue
             if (id_reason := _identity_violation("the re-watch after syncing base in")) is not None:
@@ -2210,109 +2179,121 @@ def run_ship_plan(
         # converge" names when the driver gave up, never what it gave up on.
         return f"up-to-date gate did not converge after {final_phase_rounds} attempt(s): {gate_reason}"
 
-    if (gate_failure := _sync_until_fresh()) is not None:
-        base_outcome.passed, base_outcome.reason = False, gate_failure
-        return base_outcome
-
-    # --- squash-merge -----------------------------------------------------------------
-    # Routed through the same neutralizer `plan_doc_body._build_changes()`
-    # applies to a unit title before it reaches the PR body's own `##
-    # Changes` bullets -- the plan's stated reason for sharing this list is
-    # that "the squash body and the PR body cannot describe the change
-    # differently", which a raw `#12`-shaped title would break twice: the
-    # two bodies would read the reference differently (rendered vs. escaped)
-    # and the raw form would put a closing reference into the squash body
-    # `squash.guard()`'s own B1 exists to reject.
-    body_lines = [f"PR {u.index}: {plan_doc_body._neutralize_refs(u.title)}" for u in context.units]
-    # The manifest above is identical between two revisions of one plan, so
-    # on an update the body also names what THIS revision touched -- see
-    # `plan_doc_body.revised_sections()` for the two indistinguishable
-    # commits that motivated it. A new document needs no such line: its
-    # whole content is the revision.
-    if doc_state == plan_doc.DocState.UPDATE.value:
-        touched = plan_doc_body.revised_sections(
-            (worktree_dir / ship_set_path).read_text(encoding="utf-8"),
-            _revised_lines(worktree_dir, base, ship_set_path),
-        )
-        if touched:
-            body_lines.append(
-                "Revised: " + ", ".join(plan_doc_body._neutralize_refs(t) for t in touched)
-            )
-    msg, msg_reason = final_phase_mod.build_squash_message(
-        unit_type="docs", title=context.subject, body_lines=body_lines,
-    )
-    if msg is None:
-        base_outcome.passed, base_outcome.reason = False, msg_reason
-        return base_outcome
-
-    if (id_reason := _identity_violation("the merge")) is not None:
-        base_outcome.passed, base_outcome.reason = False, id_reason
-        return base_outcome
-
-    # The last thing before the merge, unconditionally -- `squash_merge()`
-    # runs `gh pr merge`, which squashes whatever ORIGIN's PR head holds, not
-    # the local checkout. Every earlier push in this driver is conditional on
-    # the path that reached it: `run_gh_review()` pushes only when its own
-    # fix-role adapter had something actionable to dispatch, and its
-    # backlog-cleanup branch treats a failed push as non-fatal and returns
-    # green regardless -- leaving a commit THIS driver's own adapter made
-    # (it commits the edit itself, see `_build_fix_role_adapter()`) sitting
-    # local while the up-to-date gate is perfectly fresh on it. Merging then
-    # ships the remote's stale head and silently drops that fix. A push here
-    # is an "Everything up-to-date" no-op whenever the earlier ones already
-    # landed, and the only thing that closes the gap when they did not.
-    pre_merge_head = _head_sha(worktree_dir)
-    # Read BEFORE the push: afterwards the remote necessarily equals the
-    # local head, so a comparison made then could never tell an
-    # "Everything up-to-date" no-op from a push that actually moved
-    # `origin` (and so raised the `pull_request` event the watch below
-    # exists to read).
-    remote_before_push = _remote_branch_head(worktree_dir, branch)
-    push_ok, push_reason = _push_branch(worktree_dir, branch)
-    if not push_ok:
-        base_outcome.passed, base_outcome.reason = False, push_reason
-        return base_outcome
-
-    # That push is a `pull_request` synchronize event whenever it actually
-    # moved the remote head, so it wakes the review bots on a state no watch
-    # has read -- the last `run_gh_review()` above ran before it. Reading
-    # their verdict is the only thing that makes the wakeup worth its cost,
-    # so one more bounded watch runs over it, the same pairing
-    # `run_final_stage()` uses for its own pre-merge push and the same one
-    # dev-ralf states ("Push the fix… Re-run /gh-review").
-    #
-    # Skipped when the push was an "Everything up-to-date" no-op: no event
-    # was raised, so there is no new verdict to read and a watch would only
-    # re-confirm what the previous one already passed. A failed local-head
-    # read (`_head_sha()` returns "" on error) is not that no-op case --
-    # it means whether the push moved `origin` is unknown, so it watches
-    # rather than silently skipping (fail-closed, matching `_status_porcelain()`
-    # and `_diff_against_base()` elsewhere in this module).
-    if not pre_merge_head or remote_before_push != pre_merge_head:
-        if (watch_reason := _watch(pre_merge_head)) is not None:
-            base_outcome.passed, base_outcome.reason = False, watch_reason
+    # --- gate -> squash message -> pre-merge push -> merge, one round at a time -------
+    # `run_final_stage()`'s own shape: a merge refused as a race
+    # (`final_phase.is_merge_race_failure()`) re-enters the round, so the gate
+    # fetches and merges in whatever `base` did since it last looked and the
+    # merge is attempted on that. The same `gh pr merge` retried as is meets
+    # `not up to date` or `base branch was modified` again. Any other refusal
+    # ends the run at once. Bounded by `final_phase_rounds`, read live.
+    merge_round = 0
+    while True:
+        merge_round += 1
+        if (gate_failure := _sync_until_fresh()) is not None:
+            base_outcome.passed, base_outcome.reason = False, gate_failure
             return base_outcome
-        # `run_gh_review()` normally pushes its own fix, but its
-        # backlog-cleanup branch treats a failed push as non-fatal and
-        # returns green anyway (the same hole the push above exists to
-        # close). Re-asserted here so the invariant this whole block sits
-        # under -- `origin` holds what the merge is about to squash -- is
-        # true AFTER the watch too, not just before it. An
-        # "Everything up-to-date" no-op whenever the watch changed nothing,
-        # which is the ordinary case.
+
+        # Routed through the same neutralizer `plan_doc_body._build_changes()`
+        # applies to a unit title before it reaches the PR body's own `##
+        # Changes` bullets -- the plan's stated reason for sharing this list is
+        # that "the squash body and the PR body cannot describe the change
+        # differently", which a raw `#12`-shaped title would break twice: the
+        # two bodies would read the reference differently (rendered vs. escaped)
+        # and the raw form would put a closing reference into the squash body
+        # `squash.guard()`'s own B1 exists to reject.
+        body_lines = [f"PR {u.index}: {plan_doc_body._neutralize_refs(u.title)}" for u in context.units]
+        # The manifest above is identical between two revisions of one plan, so
+        # on an update the body also names what THIS revision touched -- see
+        # `plan_doc_body.revised_sections()` for the two indistinguishable
+        # commits that motivated it. A new document needs no such line: its
+        # whole content is the revision.
+        if doc_state == plan_doc.DocState.UPDATE.value:
+            touched = plan_doc_body.revised_sections(
+                (worktree_dir / ship_set_path).read_text(encoding="utf-8"),
+                _revised_lines(worktree_dir, base, ship_set_path),
+            )
+            if touched:
+                body_lines.append(
+                    "Revised: " + ", ".join(plan_doc_body._neutralize_refs(t) for t in touched)
+                )
+        msg, msg_reason = final_phase_mod.build_squash_message(
+            unit_type="docs", title=context.subject, body_lines=body_lines,
+        )
+        if msg is None:
+            base_outcome.passed, base_outcome.reason = False, msg_reason
+            return base_outcome
+
+        if (id_reason := _identity_violation("the merge")) is not None:
+            base_outcome.passed, base_outcome.reason = False, id_reason
+            return base_outcome
+
+        # The last thing before the merge, unconditionally -- `squash_merge()`
+        # runs `gh pr merge`, which squashes whatever ORIGIN's PR head holds, not
+        # the local checkout. Every earlier push in this driver is conditional on
+        # the path that reached it: `run_gh_review()` pushes only when its own
+        # fix-role adapter had something actionable to dispatch, and its
+        # backlog-cleanup branch treats a failed push as non-fatal and returns
+        # green regardless -- leaving a commit THIS driver's own adapter made
+        # (it commits the edit itself, see `_build_fix_role_adapter()`) sitting
+        # local while the up-to-date gate is perfectly fresh on it. Merging then
+        # ships the remote's stale head and silently drops that fix. A push here
+        # is an "Everything up-to-date" no-op whenever the earlier ones already
+        # landed, and the only thing that closes the gap when they did not.
+        pre_merge_head = _head_sha(worktree_dir)
+        # Read BEFORE the push: afterwards the remote necessarily equals the
+        # local head, so a comparison made then could never tell an
+        # "Everything up-to-date" no-op from a push that actually moved
+        # `origin` (and so raised the `pull_request` event the watch below
+        # exists to read).
+        remote_before_push = _remote_branch_head(worktree_dir, branch)
         push_ok, push_reason = _push_branch(worktree_dir, branch)
         if not push_ok:
             base_outcome.passed, base_outcome.reason = False, push_reason
             return base_outcome
 
-    merged, merge_reason = _squash_merge_with_race_retry(
-        worktree_dir, msg, pr_num=pr_num, repo_root=repo_root,
-    )
-    base_outcome.merge_reason = merge_reason
-    if not merged:
-        base_outcome.passed = False
-        base_outcome.reason = merge_reason
-        return base_outcome
+        # That push is a `pull_request` synchronize event whenever it actually
+        # moved the remote head, so it wakes the review bots on a state no watch
+        # has read -- the last `run_gh_review()` above ran before it. Reading
+        # their verdict is the only thing that makes the wakeup worth its cost,
+        # so one more bounded watch runs over it, the same pairing
+        # `run_final_stage()` uses for its own pre-merge push and the same one
+        # dev-ralf states ("Push the fix… Re-run /gh-review").
+        #
+        # Skipped when the push was an "Everything up-to-date" no-op: no event
+        # was raised, so there is no new verdict to read and a watch would only
+        # re-confirm what the previous one already passed. A failed local-head
+        # read (`_head_sha()` returns "" on error) is not that no-op case --
+        # it means whether the push moved `origin` is unknown, so it watches
+        # rather than silently skipping (fail-closed, matching `_status_porcelain()`
+        # and `_diff_against_base()` elsewhere in this module).
+        if not pre_merge_head or remote_before_push != pre_merge_head:
+            if (watch_reason := _watch(pre_merge_head)) is not None:
+                base_outcome.passed, base_outcome.reason = False, watch_reason
+                return base_outcome
+            # `run_gh_review()` normally pushes its own fix, but its
+            # backlog-cleanup branch treats a failed push as non-fatal and
+            # returns green anyway (the same hole the push above exists to
+            # close). Re-asserted here so the invariant this whole block sits
+            # under -- `origin` holds what the merge is about to squash -- is
+            # true AFTER the watch too, not just before it. An
+            # "Everything up-to-date" no-op whenever the watch changed nothing,
+            # which is the ordinary case.
+            push_ok, push_reason = _push_branch(worktree_dir, branch)
+            if not push_ok:
+                base_outcome.passed, base_outcome.reason = False, push_reason
+                return base_outcome
+
+        merged, merge_reason = _merge_when_ready(worktree_dir, msg, pr_num=pr_num, repo_root=repo_root)
+        base_outcome.merge_reason = merge_reason
+        if merged:
+            break
+        rounds_cap = config_file.resolve_limit(
+            config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
+        )
+        if not final_phase_mod.is_merge_race_failure(merge_reason) or merge_round >= rounds_cap:
+            base_outcome.passed = False
+            base_outcome.reason = merge_reason
+            return base_outcome
 
     base_outcome.merged = True
     base_outcome.reason = merge_reason

@@ -947,9 +947,7 @@ def merge_state(workdir: Path, pr_num: int | str) -> str | None:
 # How often `await_merge_readiness()` re-asks GitHub while a merge reads
 # `BLOCKED` -- a fixed module constant rather than a second configurable
 # axis alongside `merge_readiness_wait_s`. What an operator tunes is how
-# long to wait, not how often to ask -- the same shape `ship_plan.
-# _MERGE_RACE_RETRY_DELAY_SECONDS` already uses for the retry this wait
-# sits in front of.
+# long to wait, not how often to ask.
 _MERGE_READINESS_POLL_SECONDS = 10
 
 #: The `mergeStateStatus` values that mean "GitHub has not settled this
@@ -1016,11 +1014,10 @@ def await_merge_readiness(
 # immediately rather than silently retrying forever, which is the safe
 # direction for this to be wrong in.
 #
-# Public (no leading underscore): `ship_plan.py`'s own single-shot merge
-# call has no round loop of its own to re-enter, but the same GitHub-side
-# race (a required check still finishing its propagation when `gh pr
-# merge` is called) produces the identical text there, so it reuses this
-# classifier rather than duplicating the marker list.
+# Public (no leading underscore): `ship_plan.run_ship_plan()` meets the
+# same refusals on its own merge and re-enters its own merge round on them
+# the same way, so it reuses this classifier rather than duplicating the
+# marker list.
 #
 # `722c93c`'s own commit body called this "the symptom, not the cause" --
 # read on its own, that reads as a note to delete the marker once the

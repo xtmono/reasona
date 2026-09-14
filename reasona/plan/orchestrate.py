@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, cycles_log, final_phase, run_artifacts, session_store, worktree
+from reasona import config_file, console, cycles_log, final_phase, open_decisions, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -761,16 +761,17 @@ def setup(paths: RunPaths) -> list[str]:
     exception here would exit `run()` itself, past any `RunResult` it could
     otherwise return.
 
-    On a RESUME (`existed` true), also warns when `operator_plan_file`'s
-    CURRENT content no longer matches `draft_orig` -- the baseline captured
-    from it before the FIRST call ever touched the worktree. Since nothing
-    in this run ever writes to `operator_plan_file` before `CONVERGED`, the
-    two can only differ because the operator hand-edited their own file
-    between two runs; without this check that edit is read nowhere (this
-    resume reseeds nothing -- `existed` skips it, by design, to protect the
-    worktree's own in-progress revision) and is then silently overwritten
-    for good once `_finish_converged()` copies the worktree's
-    stale-based result back over it.
+    On a RESUME (`existed` true), `operator_plan_file`'s CURRENT content is
+    compared against `draft_orig` -- the baseline captured from it before
+    the FIRST call ever touched the worktree. Since nothing in this run
+    ever writes to `operator_plan_file` before `CONVERGED`, the two can
+    only differ because the operator hand-edited their own file between two
+    runs. This resume reseeds nothing (`existed` skips it, by design, to
+    protect the worktree's own in-progress revision), so the edit would be
+    read nowhere and then overwritten once `_finish_converged()` copies the
+    revision back over it. `_take_operator_decisions()` carries its
+    `decided:` tags into the revision instead, and raises `AbortRun` on any
+    other edit.
     """
     warnings: list[str] = []
     paths.rundir.mkdir(parents=True, exist_ok=True)
@@ -780,11 +781,6 @@ def setup(paths: RunPaths) -> list[str]:
     if not paths.is_git_repo:
         return warnings
     existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE).is_dir()
-    if existed and paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
-        warnings.append(
-            f"{paths.operator_plan_file} has changed since this run's baseline -- this run "
-            "continues the worktree's in-progress revision; to pick up your edit, use --restart"
-        )
     try:
         wt_path, _branch = worktree.ensure_run_worktree(
             paths.workdir, paths.plan_name, base=RUN_WORKTREE_BASE, segment=worktree.RunSegment.MAKE,
@@ -797,8 +793,34 @@ def setup(paths: RunPaths) -> list[str]:
     if not existed:
         wt_plan_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(paths.operator_plan_file, wt_plan_file)
+    elif paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
+        warnings += _take_operator_decisions(paths, wt_plan_file)
     paths.plan_file = wt_plan_file
     return warnings
+
+
+def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
+    """Carry the `decided:` tags the operator added to their own file into
+    the run's revision (`open_decisions.take_decisions()`), and make that
+    file the new baseline. Any other edit raises `AbortRun`: a resume would
+    read it nowhere, and convergence would overwrite it.
+
+    The 57-dev report: a decision made mid-run had no way in -- only kill,
+    edit the run's own copy, resume."""
+    try:
+        revised, keys = open_decisions.take_decisions(
+            paths.draft_orig.read_text(encoding="utf-8"),
+            paths.operator_plan_file.read_text(encoding="utf-8"),
+            wt_plan_file.read_text(encoding="utf-8"),
+        )
+    except open_decisions.DecisionEditError as exc:
+        raise AbortRun(
+            f"{paths.operator_plan_file} was edited since this run started ({exc}) -- a resumed run takes "
+            "only `decided:` tags from it; undo the other edits, or --restart to begin again from your file"
+        ) from exc
+    wt_plan_file.write_text(revised, encoding="utf-8")
+    shutil.copy(paths.operator_plan_file, paths.draft_orig)
+    return [f"took the decision(s) on {', '.join(keys)} from {paths.operator_plan_file}"] if keys else []
 
 
 # ---------------------------------------------------------------------------
@@ -1487,9 +1509,9 @@ def _finish_converged(paths: RunPaths) -> list[str]:
 
     Backs up whatever is CURRENTLY at `operator_plan_file` to
     `operator.pre-copyback.md` under `paths.rundir`, immediately before
-    overwriting it -- insurance against `setup()`'s own hand-edit warning
-    going unread: even then, the operator's latest edit is still
-    recoverable from this file, not just from `draft.orig.md`'s
+    overwriting it: `setup()` checks the operator's file once, when a run
+    starts, so an edit made while the run goes is still overwritten here --
+    and stays recoverable from this file, not just from `draft.orig.md`'s
     before-the-FIRST-run baseline. Called from inside `run()`'s own
     `try`/`except AbortRun` block, so an `OSError` here (the worktree's
     plan file vanished, the operator's file went read-only, disk full)
@@ -1574,7 +1596,16 @@ def run(
             warnings=resolved["warnings"] + clear_warnings, paths=paths, **result_kwargs,
         )
 
-    setup_warnings = setup(paths)
+    try:
+        setup_warnings = setup(paths)
+    except AbortRun as e:
+        console.report(paths.plan_name, f"ABORT -- {str(e)[:160]}")
+        prior = state_mod.load(paths.state_path)
+        return RunResult(
+            outcome="ABORT", cycles=prior.cycle if prior else 0, reason=str(e),
+            warnings=resolved["warnings"] + clear_warnings, paths=paths,
+            worktree_path=_kept_worktree_path(paths), **result_kwargs,
+        )
     cap = _cycle_cap(paths, max_cycles)
     _write_run_meta(paths, cap)
     plan_size = paths.operator_plan_file.stat().st_size if paths.operator_plan_file.is_file() else 0

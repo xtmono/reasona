@@ -1,4 +1,6 @@
-from reasona.open_decisions import entry_summary, undecided_entries
+import pytest
+
+from reasona.open_decisions import DecisionEditError, entry_summary, take_decisions, undecided_entries
 
 PLAN_NO_SECTION = """\
 ---
@@ -82,3 +84,69 @@ def test_entry_summary_strips_the_key_tag_and_bullet_marker():
     summary = entry_summary(undecided[0])
     assert summary.startswith("Does the category axis")
     assert "[key:" not in summary
+
+
+# --- a resumed make-plan takes the operator's decisions, and only those ------
+
+_BASELINE = PLAN_NO_SECTION + """
+## Open decisions (human)
+
+- [key: retry] What should the retry policy be?
+  - Default if unresolved: none
+"""
+
+#: The run's own revision: the dev reworded `retry` and escalated `PR-1|cap`.
+_REVISION = PLAN_NO_SECTION.replace("## PR 1: x", "## PR 1: x (revised)") + """
+## Open decisions (human)
+
+- [key: retry] What should the retry policy be, per PR?
+  - Default if unresolved: none
+- [key: PR-1|cap] Which cap?
+  - escalated: recurred 3 cycles
+"""
+
+
+def test_a_decision_on_the_operators_own_entry_lands_in_the_revision():
+    edited = _BASELINE + "  - decided: exponential\n"
+
+    revised, keys = take_decisions(_BASELINE, edited, _REVISION)
+
+    assert keys == ["retry"]
+    assert "per PR?\n  - Default if unresolved: none\n  decided: exponential\n" in revised
+    assert undecided_entries(revised) == [e for e in undecided_entries(_REVISION) if "PR-1|cap" in e]
+
+
+def test_a_new_entry_decides_one_only_the_revision_has():
+    """An escalated entry exists only in the run's copy, so the operator
+    names it by its key in an entry of their own."""
+    edited = _BASELINE + "- [key: PR-1|cap] decided: 3\n"
+
+    revised, keys = take_decisions(_BASELINE, edited, _REVISION)
+
+    assert keys == ["PR-1|cap"]
+    assert "  - escalated: recurred 3 cycles\n  decided: 3\n" in revised
+    assert "## PR 1: x (revised)" in revised  # the run's revision, not the operator's text
+
+
+def test_an_edit_outside_the_section_is_refused():
+    edited = _BASELINE.replace("## PR 1: x", "## PR 1: y") + "  - decided: exponential\n"
+    with pytest.raises(DecisionEditError, match="outside"):
+        take_decisions(_BASELINE, edited, _REVISION)
+
+
+def test_an_entry_reworded_alongside_its_decision_is_refused():
+    edited = _BASELINE.replace("retry policy", "backoff policy") + "  - decided: exponential\n"
+    with pytest.raises(DecisionEditError):
+        take_decisions(_BASELINE, edited, _REVISION)
+
+
+def test_an_entry_edited_without_a_decision_is_refused():
+    edited = _BASELINE + "  - note: maybe later\n"
+    with pytest.raises(DecisionEditError, match="decided"):
+        take_decisions(_BASELINE, edited, _REVISION)
+
+
+def test_a_decision_for_a_key_the_revision_lacks_is_refused():
+    edited = _BASELINE + "- [key: PR-9|typo] decided: 3\n"
+    with pytest.raises(DecisionEditError, match="PR-9"):
+        take_decisions(_BASELINE, edited, _REVISION)

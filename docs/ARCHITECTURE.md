@@ -9237,3 +9237,13 @@ now take undecided entries only; decided ones are listed apart under "Already de
 unlinked `state.json`, `cycles.jsonl`, `draft.orig.md` and `non-blocking-closed.json`. `clear_run()`
 moves them to `restarted/<UTC time>/` under the run directory instead. **Deleted:** `state.clear()`, its
 last caller gone.
+
+**A decision reached mid-run had no way in.** The operator's file was read only when a run first
+started, a hand edit on resume drew a warning and was overwritten on convergence, and the guard reverts
+an edit to the run's copy. On a resume whose operator file differs from the baseline,
+`open_decisions.take_decisions()` carries its decisions into the run's revision: a `decided:` added to an
+entry the baseline has, or a new `- [key: <key>] decided: <choice>` entry for one only the revision has.
+The operator's file becomes the new baseline. Any other edit ends the resume with `ABORT` before
+anything is dispatched: text outside the section, an entry reworded or removed, a changed entry without
+a key or decision, or a key the revision lacks. An edit made while a run goes is still overwritten on
+convergence, and backed up first as before.

@@ -97,3 +97,79 @@ def entry_summary(entry: str) -> str:
     first_line = entry.splitlines()[0].strip().lstrip("- ").strip()
     first_line = _KEY_TAG.sub("", first_line).strip()
     return first_line[:120]
+
+
+_KEY_VALUE = re.compile(r"\[key:\s*([^\]]*?)\s*\]")
+_DECIDED_VALUE = re.compile(r"\bdecided:\s*(.*\S)", re.I)
+#: A continuation line holding only a decision: `  decided: x`, `  - decided: x`.
+_DECIDED_LINE = re.compile(r"^\s+(?:-\s+)?decided:", re.I)
+_INLINE_DECIDED = re.compile(r"\s*\bdecided:.*$", re.I)
+
+
+class DecisionEditError(ValueError):
+    """An edit `take_decisions()` will not carry: anything but a decision."""
+
+
+def take_decisions(baseline: str, edited: str, revision: str) -> tuple[str, list[str]]:
+    """`revision` with every decision `edited` adds to `baseline`, and the
+    keys it decided.
+
+    `make-plan` revises a copy of the plan; the operator's file stays the
+    `baseline` the run started from, and `edited` is that file now. A
+    decision is a `decided:` added to an entry `baseline` has, or a new
+    entry carrying `[key: ...]` and `decided:` -- how an entry only the
+    `revision` has (one the run escalated) is decided.
+
+    Raises `DecisionEditError` on any other edit: text outside the section,
+    an entry reworded or removed, a changed entry lacking a key or a
+    decision, or a key `revision` does not carry.
+    """
+    if _outside_section(edited) != _outside_section(baseline):
+        raise DecisionEditError("the plan was edited outside `## Open decisions (human)`")
+
+    untouched = set(_entries(baseline))
+    owed = {_undecided(e) for e in untouched}
+    decisions: dict[str, str] = {}
+    for entry in _entries(edited):
+        owed.discard(_undecided(entry))
+        if entry in untouched:
+            continue
+        key, decided = _KEY_VALUE.search(entry), _DECIDED_VALUE.search(entry)
+        if not key or not decided:
+            raise DecisionEditError(
+                f"entry {entry_summary(entry)!r} was edited but carries no `[key: ...]` and `decided:`"
+            )
+        decisions[key.group(1)] = decided.group(1)
+    if owed:
+        raise DecisionEditError(f"entry {entry_summary(next(iter(owed)))!r} was reworded or removed")
+
+    for key, decided in decisions.items():
+        target = next((e for e in _entries(revision) if (m := _KEY_VALUE.search(e)) and m.group(1) == key), None)
+        if target is None:
+            raise DecisionEditError(f"no entry in the run's revision carries `[key: {key}]`")
+        revision = revision.replace(target, _decide(target, decided), 1)
+    return revision, sorted(decisions)
+
+
+def _outside_section(plan_text: str) -> str:
+    """`plan_text` without its `## Open decisions (human)` section."""
+    lines = plan_text.splitlines()
+    span = _section_span(lines)
+    if span is None:
+        return plan_text
+    start, end = span
+    return "\n".join(lines[: start - 1] + lines[end:])
+
+
+def _undecided(entry: str) -> str:
+    """`entry` with its decision taken out."""
+    kept = [ln for ln in entry.split("\n") if not _DECIDED_LINE.match(ln)]
+    return "\n".join(_INLINE_DECIDED.sub("", ln) for ln in kept)
+
+
+def _decide(entry: str, decided: str) -> str:
+    """`entry` carrying `decided` as its last line, in place of any it had."""
+    lines = _undecided(entry).split("\n")
+    last = max(i for i, ln in enumerate(lines) if ln.strip())
+    lines.insert(last + 1, f"  decided: {decided}")
+    return "\n".join(lines)

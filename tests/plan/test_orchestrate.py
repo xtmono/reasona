@@ -1918,6 +1918,56 @@ def _git_repo_with_plan(tmp_path):
     return repo, plan
 
 
+_SECTION = "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  - Default if unresolved: none\n"
+
+
+def _resumable(tmp_path):
+    """A git target whose make-plan run already has its worktree -- what a
+    resume finds. The operator's draft carries one open decision."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    plan.write_text(VALID_PLAN + _SECTION, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    return repo, plan, paths
+
+
+def test_a_resume_takes_the_operators_decision_into_the_run(tmp_path):
+    """The 57-dev report: a decision made mid-run had no way in. The
+    operator's own file was read nowhere until convergence overwrote it,
+    and the guard reverted an edit to the run's copy."""
+    repo, plan, _ = _resumable(tmp_path)
+    plan.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    warnings = orchestrate.setup(resumed)
+
+    assert "decided: exponential" in resumed.plan_file.read_text(encoding="utf-8")
+    assert resumed.draft_orig.read_text(encoding="utf-8") == plan.read_text(encoding="utf-8")
+    assert any("retry" in w for w in warnings)
+
+
+def test_a_resume_refuses_an_operator_edit_beyond_a_decision(tmp_path):
+    repo, plan, paths = _resumable(tmp_path)
+    plan.write_text(VALID_PLAN + "\nAn operator note.\n" + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    with pytest.raises(orchestrate.AbortRun, match="outside"):
+        orchestrate.setup(resumed)
+
+    assert paths.plan_file.read_text(encoding="utf-8") == VALID_PLAN + _SECTION
+
+
+def test_run_ends_on_a_refused_operator_edit_before_dispatching_anything(tmp_path, monkeypatch):
+    repo, plan, _ = _resumable(tmp_path)
+    plan.write_text(VALID_PLAN + "\nAn operator note.\n" + _SECTION, encoding="utf-8")
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda **kw: pytest.fail("nothing may be dispatched"))
+
+    result = orchestrate.run(str(plan), workdir=repo)
+
+    assert result.outcome == "ABORT"
+    assert "only `decided:`" in result.reason
+
+
 def test_setup_creates_the_run_worktree_with_the_plan_document_inside_it(tmp_path):
     repo, plan = _git_repo_with_plan(tmp_path)
 
@@ -2055,15 +2105,14 @@ def test_a_leftover_worktree_branch_falls_back_to_running_in_place_instead_of_cr
     assert result.paths.plan_file == result.paths.operator_plan_file == plan
 
 
-def test_a_hand_edit_between_resumed_runs_is_warned_about_and_backed_up_not_silently_lost(tmp_path, monkeypatch):
+def test_a_hand_edit_between_resumed_runs_ends_the_resume_and_stays_in_place(tmp_path, monkeypatch):
     """final_audit HIGH finding (orchestrate.py:962 / setup): a RESUMED run
     (`existed=True`) never reseeds the worktree from `operator_plan_file`,
     by design -- so an edit the operator makes to their OWN file between
-    two runs was previously read nowhere, and CONVERGED's copy-back then
-    silently overwrote it with a revision based on the stale pre-edit text.
-    `setup()` must warn when it detects the divergence, and
-    `_finish_converged()` must back the operator's current file up before
-    overwriting it, so the edit survives even if the warning goes unread."""
+    two runs is read nowhere, and CONVERGED's copy-back then overwrote it
+    with a revision based on the pre-edit text. It used to be warned about
+    and the run carried on; an edit that is not a decision now ends the
+    resume before anything runs, and the operator's file keeps it."""
     repo, plan = _git_repo_with_plan(tmp_path)
     _no_lint(monkeypatch)
 
@@ -2078,18 +2127,32 @@ def test_a_hand_edit_between_resumed_runs_is_warned_about_and_backed_up_not_sile
 
     hand_edit = plan.read_text() + "\n<!-- operator's own hand edit between runs -->\n"
     plan.write_text(hand_edit, encoding="utf-8")
+    r2 = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+    assert r2.outcome == "ABORT"
+    assert str(plan) in r2.reason
+    assert plan.read_text(encoding="utf-8") == hand_edit
+    assert r2.worktree_path is not None and r2.worktree_path.is_dir()
+
+
+def test_a_hand_edit_made_while_a_run_goes_is_backed_up_before_the_copy_back(tmp_path, monkeypatch):
+    """A resume checks the operator's file once, at its start. An edit made
+    after that is still overwritten on CONVERGED, so it is backed up first
+    and stays recoverable."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    _no_lint(monkeypatch)
+    hand_edit = VALID_PLAN + "\n<!-- operator's own hand edit mid-run -->\n"
 
     def fake_pass(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        plan.write_text(hand_edit, encoding="utf-8")
         return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake_pass)
-    r2 = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+    result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
 
-    assert r2.outcome == "CONVERGED"
-    assert any("changed since" in w and str(plan) in w for w in r2.warnings)
-    backup = r2.paths.rundir / "operator.pre-copyback.md"
-    assert backup.is_file()
-    assert backup.read_text(encoding="utf-8") == hand_edit  # the hand edit is recoverable, even though overwritten
+    assert result.outcome == "CONVERGED"
+    backup = result.paths.rundir / "operator.pre-copyback.md"
+    assert backup.read_text(encoding="utf-8") == hand_edit
 
 
 def test_a_draft_too_empty_abort_never_creates_a_worktree_so_a_later_fix_reseeds_cleanly(tmp_path, monkeypatch):

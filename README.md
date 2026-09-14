@@ -582,7 +582,14 @@ edited it, with the in-progress revision recoverable from the worktree
 instead. `--restart` sets that state aside under
 `.reasona/log/plan/<plan-name>/restarted/<time>/`, removes the worktree and
 reruns everything from scratch (use it when the draft itself changed, or to
-review a finished plan again). On a
+review a finished plan again).
+
+A decision you reach while a run is interrupted goes into your own file:
+add `decided: <choice>` to the entry, or -- for an entry only the run's copy
+has, one it escalated -- add `- [key: <its key>] decided: <choice>` to your
+file's `## Open decisions (human)`, then re-run. The resume carries the
+decision into the revision. Any other edit to your file stops the resume
+instead of being overwritten on convergence: undo it, or `--restart`. On a
 target that is not a git repository, or a git repository where the run
 worktree itself failed to create and the run fell back to running in
 place, there is no worktree at all -- `dev`'s edits land directly on your

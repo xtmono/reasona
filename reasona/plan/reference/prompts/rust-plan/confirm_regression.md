@@ -1,6 +1,8 @@
 
-<confirm+regression mode — do NOT re-scan from scratch>: You are given your OWN prior findings and the
-dev's CHANGES since. Your own prior BLOCKING:
+<confirm+regression mode — do NOT re-scan from scratch>: The plan file was revised after your last
+review. Re-read it in full now and judge what it says NOW, never what you remember of an earlier
+revision: a finding the current text already resolves is resolved.
+You are given your OWN prior findings and the dev's CHANGES since. Your own prior BLOCKING:
 $prior_findings
 Dev's CHANGES: $dev_changes
 

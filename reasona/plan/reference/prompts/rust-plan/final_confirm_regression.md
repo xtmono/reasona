@@ -3,6 +3,8 @@
 from scratch and returned:
 $prior_findings
 The dev then applied: $dev_changes
+The plan file was revised after your last audit. Re-read it in full now and judge what it says NOW, never
+what you remember of an earlier revision.
 Every incremental reviewer has re-vetted and PASSed. Now check ONLY:
 (1) is YOUR OWN prior BLOCKING truly closed — verify against the actual code, cite file:line;
 (2) did that fix itself open a NEW side-effect nobody owns (a stricter schema breaking forward/backward

@@ -107,6 +107,24 @@ def test_final_review_prompt_pass_two_resumes_with_prior_context(tmp_path):
     assert "added metric" in p
 
 
+def test_a_resumed_reviewer_is_told_to_read_the_plan_again(tmp_path):
+    """The 57-dev report: a reviewer resumed with `--resume` answered from
+    the revision it remembered, and raised as BLOCKING what the current
+    text had already closed."""
+    prior = ReviewResult(verdict="FAIL", blocking=["x"])
+    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=1, result_path="/x/r.txt",
+                           workdir=tmp_path, prior=prior, dev_changes="y")
+    final = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=2, result_path="/x/r.txt",
+                                workdir=tmp_path, prior=prior, dev_changes="y")
+    assert "Re-read it in full now" in review
+    assert "Re-read it in full now" in final
+
+
+def test_a_first_review_carries_no_re_read_note(tmp_path):
+    p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    assert "Re-read it in full now" not in p
+
+
 def test_the_prompts_agree_on_what_an_escalated_entrys_key_looks_like(tmp_path):
     """The 57-dev report: dev_fix told the dev to copy the orchestrator's
     key (`PR-3|...`) while the plan format told every reviewer

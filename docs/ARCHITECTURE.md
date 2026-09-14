@@ -9247,3 +9247,9 @@ The operator's file becomes the new baseline. Any other edit ends the resume wit
 anything is dispatched: text outside the section, an entry reworded or removed, a changed entry without
 a key or decision, or a key the revision lacks. An edit made while a run goes is still overwritten on
 convergence, and backed up first as before.
+
+ship-plan's resume follows the same rule. It compares the operator's copy with its own `draft.orig.md`
+once the ship branch carries a revision (`worktree_commits_ahead`), where it used to warn and ship the
+branch's revision over the edit: decisions are carried into the ship worktree's copy and committed onto
+the branch, any other edit fails the run with the copy untouched. `ShipPlanResult.baseline_warning` is
+now `baseline_note`, naming the decisions taken.

@@ -84,7 +84,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reasona import (
-    _shell, config_file, console, gh_review, ledger, plan_doc, plan_doc_body, role_preamble, run_artifacts, worktree,
+    _shell, config_file, console, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, role_preamble,
+    run_artifacts, worktree,
 )
 from reasona import final_phase as final_phase_mod
 from reasona import gh_pr as gh_pr_mod
@@ -250,11 +251,10 @@ class ShipPlanResult:
     #: non-merged terminal path, per `[key: ship-worktree-lifetime]`. `None`
     #: once a merge has removed it (or before one was ever created).
     worktree_path: str | None = None
-    #: Set when the operator's own copy of the document changed since this
-    #: run's baseline while the ship worktree already carried an
-    #: in-progress revision -- a warning, never a reason to stop; see
-    #: `run_ship_plan()`'s own draft-baseline comparison.
-    baseline_warning: str | None = None
+    #: Set when a resume took decisions from the operator's own copy of the
+    #: document into the ship branch's revision; see `run_ship_plan()`'s own
+    #: draft-baseline comparison.
+    baseline_note: str | None = None
 
     def render(self) -> str:
         lines = [
@@ -276,8 +276,8 @@ class ShipPlanResult:
             worktree_line = "n/a"  # never created -- a rejection before ensure_run_worktree() ran
         lines.append(f"  ship worktree: {worktree_line}")
         lines.append(f"  units: {self.unit_count}, undecided decisions: {self.undecided_count}")
-        if self.baseline_warning:
-            lines.append(f"  baseline warning: {self.baseline_warning}")
+        if self.baseline_note:
+            lines.append(f"  from your copy: {self.baseline_note}")
         if self.cleanup_warning:
             lines.append(f"  cleanup warning: {self.cleanup_warning}")
         return "\n".join(lines)
@@ -460,8 +460,8 @@ def _diff_against_base(workdir: Path, base: str, ref: str = "HEAD") -> list[str]
 
 
 def _baseline_copy_path(repo_root: Path, plan_name: str) -> Path:
-    """The operator's own bytes as this run first saw them -- what the
-    baseline warning compares the current copy against, `make-plan`'s own
+    """The operator's own bytes as this run first saw them -- what a
+    resume's check compares the current copy against, `make-plan`'s own
     `draft.orig.md` under this stage's ledger directory."""
     return ledger.unit_dir(repo_root, plan_name, STAGE_NAME) / "draft.orig.md"
 
@@ -1511,13 +1511,13 @@ def run_ship_plan(
     unit_count = 0
     undecided_count = 0
     worktree_dir: Path | None = None
-    baseline_warning: str | None = None
+    baseline_note: str | None = None
 
     def _fail(reason: str, **kw) -> ShipPlanResult:
         kw.setdefault("unit_count", unit_count)
         kw.setdefault("undecided_count", undecided_count)
         kw.setdefault("worktree_path", str(worktree_dir) if worktree_dir is not None else None)
-        kw.setdefault("baseline_warning", baseline_warning)
+        kw.setdefault("baseline_note", baseline_note)
         return ShipPlanResult(plan_path=plan_file, passed=False, reason=reason, **kw)
 
     # `_baseline_fingerprints()` fails closed with a `RuntimeError` on a
@@ -1645,16 +1645,16 @@ def run_ship_plan(
     # not authoritative once a run has committed a revision -- a resume
     # after a fix-role cycle ALWAYS shows it differing from the branch, so a
     # rule that STOPPED on that difference would refuse every ordinary
-    # resume. This is `make-plan`'s own `setup()` mechanism (the same file,
-    # the same comparison), with one substitution: `--restart` re-adopts the
-    # PR rather than picking the operator's edit up, so the warning below
-    # names the ship worktree as where to put bytes the operator wants
-    # shipped instead. The baseline is taken here, before the worktree
-    # exists, but the warning itself is not raised until `worktree_commits_ahead`
-    # is known below -- see that comment for why. An `OSError` on the way in
-    # (a read-only source tree, a full disk) is contained rather than
-    # raised: an advisory message is worth losing, this function's own
-    # always-return-a-`ShipPlanResult` contract is not.
+    # resume. What a resume checks is the operator's copy against this
+    # baseline instead: `make-plan`'s own `setup()` rule (the same file, the
+    # same comparison, `open_decisions.take_decisions()`) -- decisions are
+    # carried into the branch's revision, any other edit ends the run. The
+    # baseline is taken here, before the worktree exists, but the check
+    # itself waits until `worktree_commits_ahead` is known below -- see that
+    # comment for why. An `OSError` on the way in (a read-only source tree,
+    # a full disk) is contained rather than raised: the check is worth
+    # losing, this function's own always-return-a-`ShipPlanResult` contract
+    # is not.
     draft_orig = _baseline_copy_path(repo_root, plan_name)
     repo_doc_path = Path(repo_root) / ship_set_path
     if not draft_orig.is_file() and repo_doc_path.is_file():
@@ -1788,6 +1788,7 @@ def run_ship_plan(
         )
 
     wt_doc_path = worktree_dir / ship_set_path
+    decisions_taken = False
     if not worktree_commits_ahead:
         try:
             wt_doc_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1805,15 +1806,15 @@ def run_ship_plan(
                 state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
             )
     elif draft_orig.is_file():
-        # The warning fires on the SAME fact seeding above just decided on --
+        # Checked on the SAME fact seeding above just decided on --
         # `worktree_commits_ahead` non-empty means the branch, not the
         # operator's copy, is what ships -- rather than on mere ship-worktree
         # directory presence, which can disagree with it in both directions
         # (a kept worktree from a failed run whose branch carries no such
         # commit yet; a branch that survives by itself once the worktree and
         # its scaffold branch are both gone by hand). An unreadable baseline
-        # costs the warning and nothing else, for the reason its capture
-        # above gives.
+        # costs the check and nothing else, for the reason its capture above
+        # gives.
         try:
             current = repo_doc_path.read_bytes() if repo_doc_path.is_file() else None
             changed_since_baseline = current != draft_orig.read_bytes()
@@ -1821,12 +1822,31 @@ def run_ship_plan(
             console.report(STAGE_NAME, f"could not read the baseline copy at {draft_orig}: {exc}")
             changed_since_baseline = False
         if changed_since_baseline:
-            baseline_warning = (
-                f"{repo_doc_path} has changed since this run's baseline -- this run "
-                "continues the ship worktree's in-progress revision; to ship your "
-                "own edit instead, copy it into the ship worktree at "
-                f"{worktree.run_worktree_path(repo_root, plan_name, segment=worktree.RunSegment.SHIP)}"
-            )
+            # Read nowhere and overwritten on delivery otherwise: a decision
+            # joins the branch's revision, anything else ends the run.
+            try:
+                revised, keys = open_decisions.take_decisions(
+                    draft_orig.read_text(encoding="utf-8"),
+                    (current or b"").decode("utf-8", errors="replace"),
+                    wt_doc_path.read_text(encoding="utf-8"),
+                )
+                wt_doc_path.write_text(revised, encoding="utf-8")
+                shutil.copy(repo_doc_path, draft_orig)
+            except open_decisions.DecisionEditError as exc:
+                return _fail(
+                    f"{repo_doc_path} was edited since this run started ({exc}) -- a resumed ship takes only "
+                    f"`decided:` tags from it; undo the other edits, or make them in the ship worktree's copy "
+                    f"at {wt_doc_path}",
+                    state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+                )
+            except OSError as exc:
+                return _fail(
+                    f"could not carry decisions from {repo_doc_path} into {wt_doc_path}: {exc}",
+                    state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch,
+                )
+            if keys:
+                decisions_taken = True
+                baseline_note = f"took the decision(s) on {', '.join(keys)} from {repo_doc_path}"
 
     # Re-taken here, once the ship set is in place, rather than reusing
     # `baseline` (`repo_root`'s own) -- the post-commit scope check and the
@@ -1862,7 +1882,7 @@ def run_ship_plan(
     # holds. `_stage_and_commit()` treats an unchanged worktree as
     # `NOTHING_STAGED`, a success, so running it unconditionally would be
     # just as safe; the guard here is kept as a cheap skip.
-    if doc_state != "committed" or not worktree_commits_ahead:
+    if doc_state != "committed" or not worktree_commits_ahead or decisions_taken:
         commit_outcome, reason = _stage_and_commit(worktree_dir, ship_set_path, body.pr_title)
         if commit_outcome is CommitOutcome.FAILED:
             return _fail(reason, state=doc_state, branch=branch, branch_created=branch_created, ship_branch=branch)
@@ -2112,7 +2132,7 @@ def run_ship_plan(
         state=doc_state, issue_num=issue_num, pr_num=pr_num, pr_url=pr_url,
         branch=branch, branch_created=branch_created, ship_branch=branch,
         unit_count=len(context.units), undecided_count=context.open_decision_undecided,
-        worktree_path=str(worktree_dir), baseline_warning=baseline_warning,
+        worktree_path=str(worktree_dir), baseline_note=baseline_note,
     )
 
     if not merge:
@@ -2316,7 +2336,7 @@ def run_ship_plan(
     # stale `pr_url` as a takeover target it can never reach.
     ledger.clear(repo_root, plan_name, [STAGE_NAME])
     # This run's own resume state is dropped for good on the merged path --
-    # the baseline warning's own baseline goes with it, so a LATER
+    # the resume check's own baseline goes with it, so a LATER
     # `ship-plan` run on the same document re-takes it fresh rather than
     # comparing against a merge this run has already delivered.
     _drop_baseline_copy(repo_root, plan_name)

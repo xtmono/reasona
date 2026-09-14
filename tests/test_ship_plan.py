@@ -2936,7 +2936,7 @@ def test_working_tree_changed_raises_when_the_on_disk_read_fails(repo, monkeypat
         ship_plan._working_tree_changed(repo, rel)
 
 
-# --- the ship worktree: seed rule, baseline warning, --restart teardown -----------
+# --- the ship worktree: seed rule, resume check, --restart teardown --------------
 
 
 def _all_local_branches(repo: Path) -> list[str]:
@@ -3122,6 +3122,11 @@ def test_resume_onto_a_base_sync_merge_commit_ships_end_to_end(repo, monkeypatch
     # `_stage_and_commit()` actually runs (and finds nothing to stage,
     # since the worktree's own tracked copy never changed).
     plan.write_text(plan.read_text(encoding="utf-8") + "\n<!-- unrelated operator note -->\n", encoding="utf-8")
+    # Made the run's baseline too: this test is about the merge-commit head,
+    # not the resume's check of the operator's copy, which would refuse a
+    # note that is not a decision.
+    draft_orig = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "draft.orig.md"
+    draft_orig.write_text(plan.read_text(encoding="utf-8"), encoding="utf-8")
 
     second_calls: list[str] = []
     _stub_gh(monkeypatch, calls=second_calls)
@@ -3134,69 +3139,110 @@ def test_resume_onto_a_base_sync_merge_commit_ships_end_to_end(repo, monkeypatch
     assert "create_issue" not in second_calls
 
 
-def test_resume_onto_a_fix_role_revision_keeps_the_worktree_copy_and_merges(repo, monkeypatch):
-    """[key: resume-state-basis] decided (i): once a revision is committed
-    onto the ship branch, the operator's own copy is not authoritative -- a
-    resume must not overwrite what the branch carries with the operator's
-    now-stale bytes (the seed rule's own guard), and must still ship
-    successfully rather than stop on the difference (the baseline warning's
-    own disposition). Both are pinned by the ONE scenario that actually
-    produces them together: a resume after a fix-role cycle."""
-    _skip_lint(monkeypatch)
-    plan = _write_plan(repo)
-
+def _ship_then_revise(repo, monkeypatch, plan):
+    """A first run that opens the PR unmerged, then a fix-role cycle that
+    commits a revision inside the ship worktree -- exactly what
+    `_build_fix_role_adapter()`'s own adapter does. Returns the worktree
+    and the revised text."""
     _stub_gh(monkeypatch)
     first = ship_plan.run_ship_plan(
         plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
     )
     assert first.passed is True
-    assert first.baseline_warning is None  # nothing to warn about on a first run
+    assert first.baseline_note is None
     wt_path = Path(first.worktree_path)
-    wt_doc = wt_path / "docs" / "plans" / "09-sample.md"
-
-    # A fix-role cycle commits a revision inside the worktree -- exactly
-    # what `_build_fix_role_adapter()`'s own adapter does.
-    fixed_text = wt_doc.read_text(encoding="utf-8") + "\n<!-- fix-role revision -->\n"
+    wt_doc = wt_path / "docs" / "plans" / plan.name
+    fixed_text = wt_doc.read_text(encoding="utf-8").replace("# Plan 9", "<!-- fix-role revision -->\n\n# Plan 9")
     wt_doc.write_text(fixed_text, encoding="utf-8")
-    _git(wt_path, "add", "docs/plans/09-sample.md")
+    _git(wt_path, "add", f"docs/plans/{plan.name}")
     _git(wt_path, "commit", "-m", "docs: address review findings (cycle 1)")
+    return first, wt_path, fixed_text
 
-    # The operator, meanwhile, edits their OWN copy -- a stale edit this
-    # resume must not ship.
-    stale_text = plan.read_text(encoding="utf-8") + "\n<!-- operator's own stale edit -->\n"
-    plan.write_text(stale_text, encoding="utf-8")
+
+def _resume(repo, monkeypatch, plan, calls=None):
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
+    return ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+
+def test_resume_onto_a_fix_role_revision_keeps_the_worktree_copy_and_merges(repo, monkeypatch):
+    """[key: resume-state-basis] decided (i): once a revision is committed
+    onto the ship branch, the operator's own copy is not authoritative -- a
+    resume must not overwrite what the branch carries with the operator's
+    older bytes (the seed rule's own guard), and must still ship: a resume
+    after a fix-role cycle always shows the two differing."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    original_text = plan.read_text(encoding="utf-8")
+    _, _, fixed_text = _ship_then_revise(repo, monkeypatch, plan)
 
     second_calls: list[str] = []
-    _stub_gh(monkeypatch, calls=second_calls)
-    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
-    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    second = _resume(repo, monkeypatch, plan, calls=second_calls)
 
     assert second.passed is True
     assert second.merged is True
     assert "create_issue" not in second_calls  # resumed, no second issue
-    assert second.baseline_warning is not None
-    assert "changed since this run's baseline" in second.baseline_warning
+    assert second.baseline_note is None
     # What shipped is the branch's own fix-role revision, delivered back
-    # over the operator's copy -- never the operator's stale edit, and no
-    # revert commit undid the fix.
+    # over the operator's copy -- no revert commit undid the fix.
     assert plan.read_text(encoding="utf-8") == fixed_text
-    # The operator's superseded (stale) bytes are recoverable at the
-    # copy-back backup, and the delivery step names the difference in its
-    # own cleanup warning rather than silently dropping it.
+    # The operator's superseded bytes are recoverable at the copy-back
+    # backup, and the delivery step names the difference in its own
+    # cleanup warning rather than silently dropping it.
     backup = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "operator.pre-copyback.md"
-    assert backup.read_text(encoding="utf-8") == stale_text
+    assert backup.read_text(encoding="utf-8") == original_text
     assert second.cleanup_warning is not None
     assert "differed from the shipped revision" in second.cleanup_warning
     assert str(backup) in second.cleanup_warning
 
 
-def test_baseline_warning_fires_when_only_the_ship_branch_survives(repo, monkeypatch):
-    """The warning must key on the same fact the seed step decides on
+def test_a_resume_refuses_an_operator_edit_beyond_a_decision(repo, monkeypatch):
+    """The 57-dev report's make-plan item, held on ship-plan too: an edit
+    to the operator's own copy on a resume used to draw a warning, ship the
+    branch's revision, and overwrite the edit on delivery. Anything but a
+    decision now ends the resume, and the operator's copy keeps it."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    _ship_then_revise(repo, monkeypatch, plan)
+    stale_text = plan.read_text(encoding="utf-8") + "\n<!-- operator's own edit -->\n"
+    plan.write_text(stale_text, encoding="utf-8")
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.passed is False
+    assert second.merged is False
+    assert "only `decided:`" in second.reason
+    assert plan.read_text(encoding="utf-8") == stale_text
+
+
+def test_a_resume_takes_the_operators_decision_into_the_shipped_revision(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan.write_text(
+        _plan_text() + "\n## Open decisions (human)\n\n- [key: retry] What retry policy?\n  - decided: none\n",
+        encoding="utf-8",
+    )
+    _ship_then_revise(repo, monkeypatch, plan)
+    plan.write_text(plan.read_text(encoding="utf-8").replace("decided: none", "decided: exponential"), encoding="utf-8")
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.passed is True
+    assert second.merged is True
+    shipped = plan.read_text(encoding="utf-8")
+    assert "<!-- fix-role revision -->" in shipped  # the branch's revision, not the operator's text
+    assert "decided: exponential" in shipped
+    assert "decided: none" not in shipped
+    assert "retry" in second.baseline_note
+
+
+def test_the_refusal_holds_when_only_the_ship_branch_survives(repo, monkeypatch):
+    """The check must key on the same fact the seed step decides on
     (`worktree_commits_ahead`, non-empty because the branch carries a
     fix-role revision), not on ship-worktree DIRECTORY presence -- a
     worktree torn down between runs, with the recorded ship branch
-    surviving on its own, must not silence the one warning that exists to
-    say the operator's edit will not ship."""
+    surviving on its own, must not skip the check that keeps the
+    operator's edit from being overwritten."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
 
@@ -3229,29 +3275,25 @@ def test_baseline_warning_fires_when_only_the_ship_branch_survives(repo, monkeyp
     ))
     assert first.branch in _all_local_branches(repo)
 
-    # The operator, meanwhile, edits their own copy -- a stale edit this
-    # resume must not ship, and must warn about.
+    # The operator, meanwhile, edits their own copy -- not a decision.
     stale_text = plan.read_text(encoding="utf-8") + "\n<!-- operator's own stale edit -->\n"
     plan.write_text(stale_text, encoding="utf-8")
 
-    second_calls: list[str] = []
-    _stub_gh(monkeypatch, calls=second_calls)
-    monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
-    second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+    second = _resume(repo, monkeypatch, plan)
 
-    assert second.passed is True
-    assert second.merged is True
-    assert second.baseline_warning is not None
-    assert "changed since this run's baseline" in second.baseline_warning
-    assert plan.read_text(encoding="utf-8") == fixed_text  # the branch's revision shipped, not the stale edit
+    assert second.passed is False
+    assert "only `decided:`" in second.reason
+    assert plan.read_text(encoding="utf-8") == stale_text
+    assert fixed_text not in plan.read_text(encoding="utf-8")
 
 
-def test_baseline_warning_does_not_fire_on_an_untouched_resume(repo, monkeypatch):
+def test_an_untouched_resume_takes_nothing_from_the_operators_copy(repo, monkeypatch):
     """Negative: [key: resume-state-basis]'s own point is that this rule
     must not stop the ORDINARY resume -- a fix-role cycle landing in the
     worktree always shows the operator's copy differing from the branch,
-    so a rule keyed on that alone would refuse every resume. Untouched
-    here, so nothing to warn about."""
+    so a rule keyed on that alone would refuse every resume. The check
+    compares the operator's copy with the run's baseline instead, and it
+    is untouched here."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     _stub_gh(monkeypatch)
@@ -3259,13 +3301,13 @@ def test_baseline_warning_does_not_fire_on_an_untouched_resume(repo, monkeypatch
         plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
     )
     assert first.passed is True
-    assert first.baseline_warning is None
+    assert first.baseline_note is None
 
     _stub_gh(monkeypatch)
     monkeypatch.setattr(ship_plan, "_pr_head_branch", lambda w, url: (_shipped_branch(), ""))
     second = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
     assert second.passed is True
-    assert second.baseline_warning is None
+    assert second.baseline_note is None
 
 
 def test_a_seed_copy_that_cannot_be_written_fails_the_run_rather_than_raising(repo, monkeypatch):
@@ -3295,11 +3337,11 @@ def test_a_seed_copy_that_cannot_be_written_fails_the_run_rather_than_raising(re
     assert result.worktree_path is not None  # the tree it left behind is still named
 
 
-def test_a_baseline_capture_that_cannot_be_written_costs_the_warning_not_the_run(repo, monkeypatch):
-    """The other half: the baseline feeds an ADVISORY message, so a
-    `.reasona/` that cannot be written (a read-only source tree, a full
-    disk) skips the capture and ships anyway -- the opposite disposition to
-    the seed copy above, for the opposite reason."""
+def test_a_baseline_capture_that_cannot_be_written_costs_the_check_not_the_run(repo, monkeypatch):
+    """The other half: the baseline feeds only a resume's check of the
+    operator's copy, so a `.reasona/` that cannot be written (a read-only
+    source tree, a full disk) skips the capture and ships anyway -- the
+    opposite disposition to the seed copy above, for the opposite reason."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
     real_copy = ship_plan.shutil.copy
@@ -3317,7 +3359,7 @@ def test_a_baseline_capture_that_cannot_be_written_costs_the_warning_not_the_run
     )
 
     assert result.passed is True
-    assert result.baseline_warning is None
+    assert result.baseline_note is None
     draft_orig = ledger.unit_dir(repo, plan.stem, ship_plan.STAGE_NAME) / "draft.orig.md"
     assert not draft_orig.exists()
 
@@ -3341,12 +3383,12 @@ def test_an_unreadable_commits_read_refuses_to_seed_rather_than_overwriting(repo
     assert "refusing to seed" in result.reason
 
 
-def test_baseline_resets_after_a_merge_so_the_next_ship_does_not_warn_falsely(repo, monkeypatch):
+def test_baseline_resets_after_a_merge_so_the_next_ship_does_not_refuse_falsely(repo, monkeypatch):
     """The MERGED path's own half of the reset: the baseline `draft.orig.md`
     is dropped alongside that path's `ledger.clear()`, or a document shipped
     a second time compares the operator's untouched copy against a STALE
-    baseline left over from before the FIRST run ever started, and warns
-    about an edit the operator never made. `--restart`'s own half of the
+    baseline left over from before the FIRST run ever started, and refuses
+    over an edit the operator never made. `--restart`'s own half of the
     same reset is pinned by the test below."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -3362,7 +3404,7 @@ def test_baseline_resets_after_a_merge_so_the_next_ship_does_not_warn_falsely(re
         plan_file=str(plan), workdir=repo, merge=False, resolved=_resolved(monkeypatch),
     )
     assert second.passed is True
-    assert second.baseline_warning is None  # nothing stale to warn about yet
+    assert second.baseline_note is None  # nothing stale to warn about yet
 
     # A plain re-run, with the operator's copy untouched since the run above.
     _stub_gh(monkeypatch)
@@ -3370,14 +3412,14 @@ def test_baseline_resets_after_a_merge_so_the_next_ship_does_not_warn_falsely(re
     third = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
 
     assert third.passed is True
-    assert third.baseline_warning is None
+    assert third.baseline_note is None
 
 
-def test_restart_resets_the_baseline_so_the_next_resume_does_not_warn_falsely(repo, monkeypatch):
+def test_restart_resets_the_baseline_so_the_next_resume_does_not_refuse_falsely(repo, monkeypatch):
     """`--restart`'s own half of the same reset. Without the unlink beside
     its `ledger.clear()`, the baseline from before the restart outlives it,
     and the very next resume compares the operator's untouched copy against
-    a run this restart discarded -- warning about an edit they never made,
+    a run this restart discarded -- refusing over an edit they never made,
     on the one flag whose whole point is starting over."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -3403,7 +3445,7 @@ def test_restart_resets_the_baseline_so_the_next_resume_does_not_warn_falsely(re
     )
 
     assert second.passed is True
-    assert second.baseline_warning is None
+    assert second.baseline_note is None
     # Re-taken from the operator's CURRENT copy, not left at the pre-restart bytes.
     assert draft_orig.read_text(encoding="utf-8") == revised
 
@@ -3415,7 +3457,7 @@ def test_restart_resets_the_baseline_so_the_next_resume_does_not_warn_falsely(re
     )
 
     assert third.passed is True
-    assert third.baseline_warning is None
+    assert third.baseline_note is None
 
 
 def test_post_commit_scope_check_reads_the_worktree_not_repo_root(repo, monkeypatch):

@@ -5,6 +5,7 @@ parity re-check (docs/ARCHITECTURE.md §3.14.7). Ports dev-ralf's
 report and never block.
 """
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -434,3 +435,78 @@ def test_build_catches_a_failure_confined_to_the_new_conflict_code_path(tmp_path
     out = plan_report.build(tmp_path, units, [broken_outcome])
     assert isinstance(out, str)
     assert out
+
+
+# --- completeness: what counts as evidence ---------------------------------
+
+
+def _git_repo(root: Path, files: dict[str, str]) -> Path:
+    """`root` as a git repository with `files` committed -- the tracked tree
+    the report reads."""
+    for rel, content in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(content, encoding="utf-8")
+    for args in (
+        ["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "Test"],
+        ["add", "-A"], ["commit", "-qm", "init"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+    return root
+
+
+def test_a_name_only_an_untracked_file_quotes_is_still_absent(tmp_path):
+    """An untracked file quotes a plan without implementing it -- make-plan's
+    own state under `.reasona/log/plan/` carries every name the plan wrote."""
+    repo = _git_repo(tmp_path, {"src/lib.rs": "fn other() {}\n"})
+    state = repo / ".reasona" / "log" / "plan" / "p" / "state.json"
+    state.parent.mkdir(parents=True)
+    state.write_text('{"quoted": "promised_fn"}', encoding="utf-8")
+
+    r = plan_report.completeness(repo, [_unit(section="Add `promised_fn`.")])
+
+    assert r.absent == {"1": ["promised_fn"]}
+
+
+def test_a_cited_plan_document_is_evidence_of_itself(tmp_path):
+    repo = _git_repo(tmp_path, {"docs/plans/07-other-plan.md": "# other\n", "src/lib.rs": "fn x() {}\n"})
+
+    r = plan_report.completeness(repo, [_unit(section="Follow `docs/plans/07-other-plan.md`, not `08-missing-plan.md`.")])
+
+    assert r.absent == {"1": ["08-missing-plan.md"]}
+
+
+def test_a_cited_file_of_an_unsearched_type_is_evidence_of_itself(tmp_path):
+    repo = _git_repo(tmp_path, {"fixtures/case_1/expected.txt": "ok\n"})
+
+    r = plan_report.completeness(repo, [_unit(section="Update `case_1/expected.txt`, not `case_2/expected.txt`.")])
+
+    assert r.absent == {"1": ["case_2/expected.txt"]}
+
+
+def test_a_parent_relative_citation_is_resolved(tmp_path):
+    repo = _git_repo(tmp_path, {"src/ext_proc.rs": "fn run() {}\n"})
+
+    r = plan_report.completeness(repo, [_unit(section="See `../src/ext_proc.rs` and `../src/gone.rs`.")])
+
+    assert r.absent == {"1": ["../src/gone.rs"]}
+
+
+def test_a_commit_id_or_a_version_is_not_a_promised_name(tmp_path):
+    (tmp_path / "src.py").write_text("x = 1\n")
+
+    r = plan_report.completeness(
+        tmp_path, [_unit(section="Reverts `dfc25ff`, pins `1.13.2`, adds `missing_fn`; keeps `deadbeef`.")],
+    )
+
+    assert r.checked == 2
+    assert r.absent == {"1": ["deadbeef", "missing_fn"]}
+
+
+def test_a_name_spelled_differently_in_the_code_is_present(tmp_path):
+    """dev-ralf's allowance, measured there as 12% of its identifier
+    absences: `generated_by` lands as `generatedBy`, `at_240` as `at240_`."""
+    (tmp_path / "src.ts").write_text("const generatedBy = 1; function at240_gate() {}\n")
+
+    r = plan_report.completeness(tmp_path, [_unit(section="Add `generated_by`, `at_240_gate` and `never_written`.")])
+
+    assert r.absent == {"1": ["never_written"]}

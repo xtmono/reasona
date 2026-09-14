@@ -14,9 +14,9 @@ landed on, though: later plans rename and delete what earlier ones built.
 So every absent name is also looked up in the history outside the plans
 directory and split four ways:
 
-    UNSEARCHED    a path the tree holds today, outside what the report
-                  searches (the plans directory, a file type it skips) --
-                  the report's own miss, never the plan's
+    UNSEARCHED    a name the tree holds today, in a tracked file of a type
+                  the report does not read -- the report's own miss, never
+                  the plan's
     EXISTED       some commit added it; it is gone since -- drift, which the
                   report run right after the plan merged would not flag
     LAST_SEGMENT  only the final segment of a qualified, dotted or colon
@@ -25,11 +25,10 @@ directory and split four ways:
                   a version, an external name) or a name the plan promised
                   and nothing built. Telling those two apart takes a person.
 
-A path matches at any depth (`src/x.rs` finds `crates/a/src/x.rs`), first
-against today's tree, then against every path history touched, plans
-included -- a plan citing another plan cites a real file. Everything else
-is looked up among the identifiers that lines added outside the plans
-directory carried.
+A path matches at any depth (`src/x.rs` finds `crates/a/src/x.rs`) against
+every path history touched, plans included. Any other name is looked up
+first in today's tracked files outside the plans directory, then among the
+identifiers that lines added there carried.
 
 **Scope.** Every shipped unit a reasona ledger records is replayed through
 `plan_report.scope_divergence()`, with the files its PR changed
@@ -105,7 +104,8 @@ class Calibration:
 class _History:
     idents: set[str] = field(default_factory=set)
     compounds: set[str] = field(default_factory=set)
-    paths_now: set[str] = field(default_factory=set)
+    now_idents: set[str] = field(default_factory=set)
+    now_compounds: set[str] = field(default_factory=set)
     paths_ever: set[str] = field(default_factory=set)
 
 
@@ -139,17 +139,24 @@ def _history(workdir: Path, plans_dir: str) -> _History:
     for line in _git_lines(workdir, "log", "--format=", "--name-only", "HEAD"):
         if line.strip():
             history.paths_ever.update(_suffixes(line))
-    for line in _git_lines(workdir, "ls-files"):
-        history.paths_now.update(_suffixes(line))
+    for rel in (line.strip() for line in _git_lines(workdir, "ls-files")):
+        if not rel or rel.startswith(plans_dir.rstrip("/") + "/"):
+            continue
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        history.now_idents.update(_IDENT_RE.findall(text))
+        history.now_compounds.update(_COMPOUND_RE.findall(text))
     return history
 
 
 def _origin(name: str, history: _History) -> Origin:
     if "/" in name or Path(name).suffix.lower() in _FILE_SUFFIXES:
         path = re.sub(r"^(\.\.?/)+", "", name)
-        if path in history.paths_now:
-            return Origin.UNSEARCHED
         return Origin.EXISTED if path in history.paths_ever else Origin.NEVER
+    if name in history.now_idents or name in history.now_compounds:
+        return Origin.UNSEARCHED
     if name in history.idents or name in history.compounds:
         return Origin.EXISTED
     last = _SEPARATOR_RE.split(name)[-1]
@@ -266,7 +273,7 @@ def render(c: Calibration) -> str:
     for origin in Origin:
         lines.append(f"    {origin.value:22s} {len(by_origin[origin]):5d}  {_rate(len(by_origin[origin]), checked):>6} of checked")
     listed_origins = (
-        (Origin.UNSEARCHED, "the report's own miss, it never searched there"),
+        (Origin.UNSEARCHED, "the report's own miss, in a file it does not read"),
         (Origin.NEVER, "extraction noise or a promise nothing built; read them"),
     )
     for origin, note in listed_origins:

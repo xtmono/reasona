@@ -40,7 +40,7 @@ pr_units:
 
 **Items**:
 - [ ] add `gadget_fn`, retire `src/old.rs` and `src/deep.rs`, never add `src/none.rs`
-- [ ] follow `docs/plans/02-draft.md`
+- [ ] follow `docs/plans/02-draft.md`; document `txt_only_fn`
 
 **Design / cross-PR notes**: notes
 
@@ -59,8 +59,9 @@ def repo(tmp_path) -> Path:
     """`gone_fn`, `shape`, `src/old.rs` and `crates/core/src/deep.rs`
     existed once and are gone; `present_fn`/`gadget_fn` exist;
     `never_fn`, `Widget` and `src/none.rs` only ever appear in the plan,
-    which identifier lookup leaves out; `docs/plans/02-draft.md` exists but
-    sits where the report does not search."""
+    which identifier lookup leaves out; `docs/plans/02-draft.md` exists and
+    counts as its own evidence; `txt_only_fn` lives only in a tracked
+    `.txt`, a type the report does not read."""
     root = tmp_path / "repo"
     (root / "src").mkdir(parents=True)
     (root / "crates" / "core" / "src").mkdir(parents=True)
@@ -75,6 +76,7 @@ def repo(tmp_path) -> Path:
     (root / "crates" / "core" / "src" / "deep.rs").unlink()
     (root / "src" / "lib.rs").write_text("fn present_fn() {}\n", encoding="utf-8")
     (root / "src" / "gadget.rs").write_text("fn gadget_fn() {}\n", encoding="utf-8")
+    (root / "notes.txt").write_text("call txt_only_fn first\n", encoding="utf-8")
     (root / "docs" / "plans" / "01-sample.md").write_text(PLAN, encoding="utf-8")
     (root / "docs" / "plans" / "02-draft.md").write_text("no manifest here\n", encoding="utf-8")
     _git(root, "add", "-A")
@@ -98,7 +100,7 @@ def test_absent_names_split_by_whether_history_ever_had_them(repo):
     assert [p.plan for p in c.plans] == ["01-sample.md"]
     assert c.skipped[0].startswith("02-draft.md")
     assert _absent(c) == {
-        "gone_fn", "never_fn", "Widget.shape", "src/old.rs", "src/deep.rs", "src/none.rs", "docs/plans/02-draft.md",
+        "gone_fn", "never_fn", "Widget.shape", "src/old.rs", "src/deep.rs", "src/none.rs", "txt_only_fn",
     }
     assert c.origins["gone_fn"] is Origin.EXISTED
     assert c.origins["Widget.shape"] is Origin.LAST_SEGMENT
@@ -112,8 +114,8 @@ def test_a_path_is_looked_up_among_the_paths_history_touched(repo):
     assert c.origins["src/old.rs"] is Origin.EXISTED
     assert c.origins["src/deep.rs"] is Origin.EXISTED  # cited from below its repository root
     assert c.origins["src/none.rs"] is Origin.NEVER
-    # In the tree today; the report only never looked there.
-    assert c.origins["docs/plans/02-draft.md"] is Origin.UNSEARCHED
+    # In the tree today, in a file the report does not read.
+    assert c.origins["txt_only_fn"] is Origin.UNSEARCHED
 
 
 def test_scope_counts_a_file_a_declared_directory_covers_apart(repo, monkeypatch):

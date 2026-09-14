@@ -29,7 +29,9 @@ section.
 
 from __future__ import annotations
 
+import functools
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -45,6 +47,16 @@ _BACKTICK_RE = re.compile(r"`([^`\n]{1,120})`")
 _PATHLIKE_RE = re.compile(r"^[\w./-]+\.[A-Za-z0-9]{1,8}$")
 _QUALIFIED_RE = re.compile(r"^[A-Za-z_][\w]*(?:[.:][A-Za-z_][\w]*)+$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{3,}$")
+
+# A commit id (`dfc25ff`) or a version (`1.13.2`) is a plan citing history or
+# a dependency, never a name it promises to build. A hex word with no digit
+# (`deadbeef`) could be either, and stays a name.
+_COMMIT_ID_RE = re.compile(r"[0-9a-f]{7,40}")
+_VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+")
+
+# A path cited from inside another directory (`../src/ext_proc.rs`); the
+# corpus holds repository-relative paths.
+_PARENT_PREFIX_RE = re.compile(r"^(?:\.\.?/)+")
 
 # Extensions worth searching for a promised name. Mirrors dev-ralf
 # `completeness.py`'s CORPUS_EXT.
@@ -110,37 +122,58 @@ def _candidate_names(section: str) -> set[str]:
         tok = tok.split("(", 1)[0].rstrip(".")
         if not tok:
             continue
+        if _VERSION_RE.fullmatch(tok) or (_COMMIT_ID_RE.fullmatch(tok) and any(c.isdigit() for c in tok)):
+            continue
         if _PATHLIKE_RE.match(tok) or _QUALIFIED_RE.match(tok) or _IDENT_RE.match(tok):
             names.add(tok)
     return names
 
 
+def _repo_files(workdir: Path) -> list[str]:
+    """Every file `git` tracks under `workdir` -- or, outside a git
+    repository, every file there but `.git/` and `.worktrees/`."""
+    proc = subprocess.run(
+        ["git", "-C", str(workdir), "ls-files", "-z"], capture_output=True, text=True, timeout=60, check=False,
+    )
+    if proc.returncode == 0:
+        return [rel for rel in proc.stdout.split("\0") if rel]
+    files = []
+    for path in workdir.rglob("*"):
+        rel = path.relative_to(workdir).as_posix()
+        if path.is_file() and not rel.startswith((".git/", ".worktrees/")) and "/.worktrees/" not in rel:
+            files.append(rel)
+    return files
+
+
 def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> str:
-    """Every searchable file's text, concatenated once.
+    """Every tracked file's path, and every searchable one's text,
+    concatenated once.
 
     One pass and one big string rather than a grep per name: a plan names
     on the order of hundreds of tokens, and re-walking the tree for each
     would dominate a teardown step that is supposed to be cheap.
+
+    Tracked files only: an untracked one quotes a plan without implementing
+    it -- make-plan's own `.reasona/log/plan/*/state.json`, a demo config
+    under `.tmp/`, a build output under `target/`. Read as evidence, they
+    hid 44 absent names in 15 target-repo plans
+    (docs/ARCHITECTURE.md §3.128). Every tracked path is evidence of a
+    promised FILE, the plans directory's and unread types' included: a plan
+    citing another plan, or a `.txt` fixture, cites a real file even though
+    its text is not searched for names.
     """
-    chunks: list[str] = []
-    for path in workdir.rglob("*"):
-        if not path.is_file() or path.suffix.lower() not in _CORPUS_EXT:
+    files = _repo_files(workdir)
+    chunks = list(files)
+    for rel in files:
+        if Path(rel).suffix.lower() not in _CORPUS_EXT or rel.startswith(_EXCLUDE_PREFIXES):
             continue
-        try:
-            rel = path.relative_to(workdir).as_posix()
-        except ValueError:  # pragma: no cover -- rglob always yields children
-            continue
-        if rel.startswith(".git/") or "/.worktrees/" in f"/{rel}" or rel.startswith(".worktrees/"):
-            continue
-        if any(rel.startswith(p) for p in _EXCLUDE_PREFIXES):
-            continue
+        path = workdir / rel
         if plan_paths and path.resolve() in plan_paths:
             continue
         try:
             chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
         except OSError:
             continue
-        chunks.append(rel)  # a promised FILE counts as present if the path exists
     return "\n".join(chunks)
 
 
@@ -176,13 +209,15 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
 
     `units` is a list of `plan_compile.PRUnit`. Reports; never blocks. A
     name is "present" if it appears anywhere in the searchable corpus, by
-    ANY unit -- see the module docstring on why this is plan-level. A
-    dotted/qualified name that fails the exact-substring check gets one
-    more chance via `_qualified_name_present()` before being reported
-    absent -- see that function's own docstring for why.
+    ANY unit -- see the module docstring on why this is plan-level -- with
+    three allowances before it is reported absent (`_present()`): a `../`
+    citation is matched below its `../`, a dotted/qualified name gets
+    `_qualified_name_present()`, and a plain identifier is matched once more
+    ignoring `_`, `-` and case.
     """
     plan_paths = frozenset({Path(plan_path).resolve()}) if plan_path is not None else frozenset()
-    return _absent(units, _corpus_text(Path(workdir), plan_paths))
+    corpus = _corpus_text(Path(workdir), plan_paths)
+    return _absent(units, corpus, functools.cache(lambda: _loose(corpus)))
 
 
 def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
@@ -193,18 +228,31 @@ def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
     either."""
     plans = list(plans)
     corpus = _corpus_text(Path(workdir), frozenset(Path(p).resolve() for _, p in plans))
-    return [_absent(units, corpus) for units, _ in plans]
+    loose_corpus = functools.cache(lambda: _loose(corpus))
+    return [_absent(units, corpus, loose_corpus) for units, _ in plans]
 
 
-def _absent(units, corpus: str) -> CompletenessReport:
+def _loose(text: str) -> str:
+    """`generated_by` and `generatedBy` alike -- dev-ralf's allowance for
+    naming drift, measured there as 12% of its identifier absences
+    (`completeness.py`'s `is_present()`)."""
+    return re.sub(r"[_\-]", "", text).lower()
+
+
+def _present(name: str, corpus: str, loose_corpus) -> bool:
+    """`loose_corpus()` is called only once a plain identifier has missed
+    exactly -- folding the whole corpus costs as much as reading it."""
+    if _PARENT_PREFIX_RE.sub("", name) in corpus or _qualified_name_present(name, corpus):
+        return True
+    return bool(_IDENT_RE.match(name)) and _loose(name) in loose_corpus()
+
+
+def _absent(units, corpus: str, loose_corpus) -> CompletenessReport:
     report = CompletenessReport()
     for unit in units:
         names = _candidate_names(unit.section or "")
         report.checked += len(names)
-        missing = sorted(
-            n for n in names
-            if n not in corpus and not _qualified_name_present(n, corpus)
-        )
+        missing = sorted(n for n in names if not _present(n, corpus, loose_corpus))
         if missing:
             report.absent[unit.index] = missing
     return report

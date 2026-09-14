@@ -25,6 +25,10 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["reasona"]
 
+# `hatch_build.py`: records the commit the wheel is built from
+# (`reasona.build_info`).
+[tool.hatch.build.targets.wheel.hooks.custom]
+
 # reasona/plan/reference/ ships plan-format.md + the packaged
 # prompts/rust-plan/*.md templates -- importlib.resources reads these at
 # runtime (reasona.plan.roles/prompt_profile), so they must land in the

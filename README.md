@@ -249,8 +249,13 @@ named `review` role on both halves never collides).
 ## CLI
 
 ```bash
+reasona --version   # e.g. reasona 0.1.68 (commit 1a2b3c4d5e6f)
 reasona compile-plan plan.md --workdir <target-repo>
 ```
+
+`--version` names the commit the installed build came from (`-dirty` when
+built from uncommitted edits); `run-plan`, `make-plan`, `make-prd` and
+`ship-plan` print the same line first.
 
 Parses and validates the plan (manifest structure, profile conflicts,
 acceptance criteria) and writes each PR unit's acceptance-criteria file --

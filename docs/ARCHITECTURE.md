@@ -9192,3 +9192,10 @@ terminates them (SIGTERM, then SIGKILL after the grace) and stops as the signal 
 outlive the handler long enough to reach another dispatch, so `run()` starts nothing afterwards
 (`STOPPED_RC`). SIGKILL cannot be caught; a `kill -9` still leaves the agents. `reasona stop` stays the
 way to stop without cutting a dispatch off, and remains `run-plan`'s alone.
+
+## 3.134 `reasona --version` names the commit
+
+A reinstall kept the version at 0.1.68, so which code a run had used could not be told. `hatch_build.py`
+writes the commit a wheel is built from (`-dirty` with uncommitted edits) into it as
+`reasona/_build_commit.txt`; `build_info.describe()` reads it, or git when running from a checkout.
+`reasona --version` prints it, and `run-plan`, `make-plan`, `make-prd` and `ship-plan` open with it.

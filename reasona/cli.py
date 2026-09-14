@@ -829,6 +829,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reasona", epilog=_ENV_VAR_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action=_VersionAction)
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_plan = sub.add_parser("compile-plan", help="Parse and validate a plan document, writing its acceptance criteria")
@@ -945,7 +946,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_ci_flags(p_run)
     _add_profile_map_flag(p_run)
     _add_limit_flags(p_run, RUN_PLAN)
-    p_run.set_defaults(func=_cmd_run_plan)
+    p_run.set_defaults(func=_cmd_run_plan, announce_build=True)
 
     p_stop = sub.add_parser(
         "stop",
@@ -1068,7 +1069,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_dashboard_flags(p_make_plan)
     _add_option_flags(p_make_plan, MAKE_PLAN)
     _add_limit_flags(p_make_plan, MAKE_PLAN)
-    p_make_plan.set_defaults(func=_cmd_make_plan)
+    p_make_plan.set_defaults(func=_cmd_make_plan, announce_build=True)
 
     p_make_prd = sub.add_parser(
         "make-prd",
@@ -1082,7 +1083,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dev", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
     )
-    p_make_prd.set_defaults(func=_cmd_make_prd)
+    p_make_prd.set_defaults(func=_cmd_make_prd, announce_build=True)
 
     p_ship_plan = sub.add_parser(
         "ship-plan",
@@ -1118,14 +1119,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_option_flags(p_ship_plan, SHIP_PLAN)
     _add_limit_flags(p_ship_plan, SHIP_PLAN)
-    p_ship_plan.set_defaults(func=_cmd_ship_plan)
+    p_ship_plan.set_defaults(func=_cmd_ship_plan, announce_build=True)
 
     return parser
+
+
+class _VersionAction(argparse.Action):
+    """`--version`: the version and the commit this build came from."""
+
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, help="Print reasona's version and the commit it was built from")
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from reasona import build_info
+
+        print(build_info.describe())
+        parser.exit()
 
 
 def main(argv: list[str] | None = None) -> int:
     import threading
 
+    from reasona import build_info, console
     from reasona.agent import runner
 
     parser = build_parser()
@@ -1134,6 +1149,8 @@ def main(argv: list[str] | None = None) -> int:
     # Agents run in sessions of their own, beyond any signal to this one.
     if threading.current_thread() is threading.main_thread():
         runner.reap_on_stop()
+    if getattr(args, "announce_build", False):
+        console.report("reasona", build_info.describe())
     return args.func(args)
 
 

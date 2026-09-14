@@ -9209,3 +9209,11 @@ report: it runs after the merges, and blocking belongs to §3.129's check before
 `calibrate-report` loses its count of flagged files a declared directory covered -- the report no longer
 flags them. **Deleted:** `report_calibration._covered()` (now `plan_compile.covers()`) and
 `UnitScope.covered`.
+
+## 3.136 make-plan's reviewers: one key rule, and the current revision
+
+**Open-decision keys.** `dev_fix.md` told the dev to copy the orchestrator's key verbatim
+(`PR-3|retry-budget-cap`); `plan-format.md` told every reviewer `[key: <slug>]`, and `review.md` made a
+form violation BLOCKING. Plan 57 spent cycles 1-5 rewriting keys back and forth. The deterministic gate
+never cared (`check_plan._KEY_TAG` takes any text). The format now says an escalated entry carries the
+orchestrator's key and that a key's spelling is never a defect; `review.md` says not to flag it.

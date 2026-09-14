@@ -91,7 +91,9 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    to make. **The section itself is EXPECTED; do not flag it as a stub merely for existing.** Its FORM is
    pinned in the PLAN-FORMAT block above; an entry violating that form (missing `[key: ...]`, written as a
    table row, etc.) is BLOCKING, because a malformed entry is not merely ugly — the parser does not see it
-   at all, so the decision goes uncounted by this gate and by reasona's own gate.
+   at all, so the decision goes uncounted by this gate and by reasona's own gate. Never flag how a key is
+   spelled: an escalated entry carries the orchestrator's own key verbatim, and rewriting it breaks the
+   match the orchestrator makes on it.
 
 8. SECURITY-SENSITIVE INFO — the plan body must not carry a concrete IP address, hostname, username,
    password, API key/token, or other credential. Grep for the giveaway shapes yourself (dotted-quad /

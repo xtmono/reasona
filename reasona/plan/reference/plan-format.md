@@ -122,7 +122,9 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   authoring pass, a default-value flip; for those, pin every field/row explicitly in Items.
 - Adding/removing/reordering a PR updates BOTH the manifest entry AND its prose section.
 - `## Open decisions (human)` is the LAST `##` section. Every entry is a column-0 `-` bullet carrying
-  `[key: <slug>]`. Continuation lines are indented two spaces and belong to the entry above; a column-0 line
+  `[key: <key>]`: for an escalated finding, the key the orchestrator shows beside that finding, copied
+  verbatim (`PR-3|retry-budget-cap`, `|` and all); otherwise a short kebab-case slug. How a key is spelled
+  is never a format defect — only a missing one is. Continuation lines are indented two spaces and belong to the entry above; a column-0 line
   that is NOT a bullet ENDS the entry. A markdown table row is NOT an entry and goes uncounted — indent a
   table two spaces to make it one entry's continuation. Resolve an entry by adding `decided: <choice>` to it
   IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the decision, even when the

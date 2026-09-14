@@ -107,6 +107,17 @@ def test_final_review_prompt_pass_two_resumes_with_prior_context(tmp_path):
     assert "added metric" in p
 
 
+def test_the_prompts_agree_on_what_an_escalated_entrys_key_looks_like(tmp_path):
+    """The 57-dev report: dev_fix told the dev to copy the orchestrator's
+    key (`PR-3|...`) while the plan format told every reviewer
+    `[key: <slug>]`, and cycles 1-5 went to rewriting keys back and forth."""
+    block = plan_format_block()
+    assert "[key: <slug>]" not in block
+    assert "never a format defect" in block
+    review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
+    assert "Never flag how a key is" in review
+
+
 def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
     p = final_review_prompt(plan_file="/x/plan.md", repo_root="/x", pass_number=1, result_path="/x/r.txt", workdir="/x")
     assert "plan<->code reconciliation depth boundary" in p

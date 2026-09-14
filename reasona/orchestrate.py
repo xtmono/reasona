@@ -1230,7 +1230,7 @@ def _process_unit(
             outcome = UnitOutcome(
                 unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="blocked",
                 reason=(
-                    f"cycle-0 CI {cycle0_ci.summary()} -- still failing after "
+                    f"cycle-0 CI {ci_fix.block_summary(cycle0_ci, log_base / up.stage_name)} -- still failing after "
                     f"{cycle0_fixes.rounds} fix round(s), "
                     + ("unchanged by the last one" if cycle0_fixes.repeat else "budget exhausted")
                 ),

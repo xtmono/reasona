@@ -529,7 +529,7 @@ def run_sync_cycle(
         if not sync_fixes.ci.passed:
             why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
             return (
-                "blocked", f"sync CI {sync_fixes.ci.summary()} and {why}",
+                "blocked", f"sync CI {ci_fix.block_summary(sync_fixes.ci, rundir)} and {why}",
                 dispatches, changed, substantive,
             )
 

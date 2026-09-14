@@ -1559,6 +1559,11 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     assert statuses == {"pr-1": "blocked", "pr-2": "skipped", "pr-3": "skipped"}
     assert cycle_fn.calls == []
     assert "cycle-0 CI failed" in result.outcomes[0].reason
+    # The failure the unit blocks on is kept whole and named in the reason.
+    import re
+
+    kept = re.search(r"\(full output: ([^)]+)\)", result.outcomes[0].reason)
+    assert kept and Path(kept.group(1)).is_file()
 
 
 def test_every_cycle0_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypatch):

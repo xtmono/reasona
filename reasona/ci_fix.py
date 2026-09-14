@@ -171,6 +171,19 @@ def run_rounds(
     return CiFixOutcome(ci, rounds, repeat=False)
 
 
+def block_summary(ci: ci_gate.CiRun, preserve_dir: Path | None) -> str:
+    """`ci.summary()` for the failure a unit blocks on, with its output kept
+    whole under `preserve_dir` and named.
+
+    cycle-0, sync and the pre-PR gate end a unit on their last failure,
+    which no round answered, and nothing after them keeps it -- a fix
+    gate's `discard()` does. target-repo plan 55's PR-7 and PR-8
+    cycle-0 blocks left a 2KB tail of a failure no dev was shown, in the
+    one place a person reads first."""
+    kept = _keep_failure(ci, preserve_dir) if ci.outcome is ci_gate.CiOutcome.FAIL else None
+    return ci.summary(kept)
+
+
 def _keep_failure(ci: ci_gate.CiRun, preserve_dir: Path | None) -> str | None:
     """`ci`'s output whole under `preserve_dir`, named for its content, so a
     failure repeated byte for byte is one file."""

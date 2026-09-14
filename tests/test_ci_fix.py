@@ -84,3 +84,30 @@ def test_a_round_given_no_preserve_dir_keeps_nothing(tmp_path):
     assert fail_log is None
     assert "full output" not in prompt
     assert list(tmp_path.iterdir()) == []
+
+
+# --- the failure a unit blocks on is kept whole -----------------------------
+
+def test_the_failure_a_unit_blocks_on_is_kept_whole_and_named_in_its_summary(tmp_path):
+    """cycle-0, sync and the pre-PR gate end a unit on their last failure,
+    and nothing after them keeps it: target-repo plan 55's PR-7
+    and PR-8 cycle-0 blocks left a 2KB tail of a failure no dev was shown."""
+    ci = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, _OUTPUT[-ci_gate.TAIL_BYTES:], output=_OUTPUT)
+
+    text = ci_fix.block_summary(ci, tmp_path / "logs")
+
+    [kept] = (tmp_path / "logs").iterdir()
+    assert kept.read_text() == _OUTPUT
+    assert f"(full output: {kept})" in text
+    assert text.endswith(ci.tail[-500:])
+
+
+def test_a_gate_that_did_not_fail_keeps_nothing(tmp_path):
+    for ci in (
+        ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""),
+        ci_gate.CiRun(ci_gate.CiOutcome.UNKNOWN, "timed out after 300s"),
+    ):
+        assert ci_fix.block_summary(ci, tmp_path / "logs") == ci.summary()
+    failed = ci_gate.CiRun(ci_gate.CiOutcome.FAIL, "boom", output="boom")
+    assert ci_fix.block_summary(failed, None) == failed.summary()
+    assert list(tmp_path.iterdir()) == []

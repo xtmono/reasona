@@ -9280,3 +9280,14 @@ log. **Deleted:** `gh_review._keep_ci_log()`, now `keep_log()`.
 `run_final_audit()` wrote its fix dispatches to `cycles.jsonl` without `ci_discard_log`, which the review
 and scan fixes record, so where a final-phase discard's full output was kept could be found only by
 listing the run directory. It is recorded now.
+
+## 3.142 The failure a unit blocks on is kept
+
+§3.140 keeps each failure a repair round answers. The last one, which ends a unit when no round is
+left, was kept only where `discard()` follows the rounds -- the fix gates. cycle-0, sync and the pre-PR
+full gate block on it with nothing after them, leaving a reason that carries its last 500 bytes: plan 55's
+PR-7 and PR-8 cycle-0 blocks, whose last failures no dev was shown. Their reasons now come from
+`ci_fix.block_summary()`, which keeps a FAIL whole as `ci-fail-<content hash>.log` under the run
+directory and names it through `CiRun.summary(full_log=...)`. The pre-PR gate without a budget runs no
+rounds at all and is covered the same way. The fix gates are left to `discard()`, so a discarded failure
+is still one file.

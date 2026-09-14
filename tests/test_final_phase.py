@@ -2548,6 +2548,12 @@ def test_sync_cycle_blocks_when_ci_fast_never_passes_after_resolution(tmp_path, 
     assert status == "blocked"
     assert "sync CI failed" in reason
     assert budget.sync_cycles == MAX_SYNC_CYCLES
+    # The failure the unit blocks on, which no round was left to answer, is
+    # kept whole and named in the reason.
+    import re
+
+    kept = re.search(r"\(full output: ([^)]+)\)", reason)
+    assert kept and Path(kept.group(1)).read_text().startswith("still broken")
     # the resolution commit is untouched -- a CI-gate revert never ran
     assert (work / "a.txt").read_text() == "resolved\n"
 

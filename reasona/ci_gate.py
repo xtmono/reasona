@@ -234,11 +234,13 @@ class CiRun:
     def passed(self) -> bool:
         return self.outcome is CiOutcome.PASS
 
-    def summary(self) -> str:
+    def summary(self, full_log: str | None = None) -> str:
         """Verb, recovery path, evidence -- for an operator reading a
         blocked run. Says nothing about reverting: only `discard()` ever
         reverts, so that wording belongs to its caller rather than here,
-        where `run_full()` would claim a rollback it never performed."""
+        where `run_full()` would claim a rollback it never performed.
+        `full_log` names where the whole output was kept, ahead of the
+        tail."""
         if self.outcome is CiOutcome.PASS:
             return "passed"
         verb = "did not finish" if self.outcome is CiOutcome.UNKNOWN else "failed"
@@ -247,7 +249,8 @@ class CiRun:
             f" (the discarded {what} is kept at {DISCARDED_REF_PREFIX}/{self.discarded})"
             if self.discarded else ""
         )
-        return f"{verb}{kept}: {self.tail[-500:]}"
+        where = f" (full output: {full_log})" if full_log else ""
+        return f"{verb}{kept}{where}: {self.tail[-500:]}"
 
 
 #: How much of a CI run's output `CiRun.tail` keeps. Enough to name a

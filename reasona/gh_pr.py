@@ -1615,7 +1615,7 @@ def run_gh_pr(
 
     if not full_ci.passed:
         return GhPrResult(
-            passed=False, reason=f"full CI {full_ci.summary()} -- refusing to open a PR",
+            passed=False, reason=f"full CI {ci_fix.block_summary(full_ci, rundir)} -- refusing to open a PR",
             issue_num=issue_num, branch=branch,
         )
 

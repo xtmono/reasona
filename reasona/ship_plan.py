@@ -2185,10 +2185,15 @@ def run_ship_plan(
     # fetches and merges in whatever `base` did since it last looked and the
     # merge is attempted on that. The same `gh pr merge` retried as is meets
     # `not up to date` or `base branch was modified` again. Any other refusal
-    # ends the run at once. Bounded by `final_phase_rounds`, read live.
+    # ends the run at once. A fix the watch after the pre-merge push leaves
+    # off `origin` re-enters it too (see there). Bounded by
+    # `final_phase_rounds`, read live every round.
     merge_round = 0
     while True:
         merge_round += 1
+        rounds_cap = config_file.resolve_limit(
+            config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
+        )
         if (gate_failure := _sync_until_fresh()) is not None:
             base_outcome.passed, base_outcome.reason = False, gate_failure
             return base_outcome
@@ -2272,24 +2277,29 @@ def run_ship_plan(
                 return base_outcome
             # `run_gh_review()` normally pushes its own fix, but its
             # backlog-cleanup branch treats a failed push as non-fatal and
-            # returns green anyway (the same hole the push above exists to
-            # close). Re-asserted here so the invariant this whole block sits
-            # under -- `origin` holds what the merge is about to squash -- is
-            # true AFTER the watch too, not just before it. An
-            # "Everything up-to-date" no-op whenever the watch changed nothing,
-            # which is the ordinary case.
-            push_ok, push_reason = _push_branch(worktree_dir, branch)
-            if not push_ok:
-                base_outcome.passed, base_outcome.reason = False, push_reason
+            # returns green anyway, leaving that fix local. Pushing it here
+            # would wake the bots on a head no watch reads, so the round
+            # re-enters instead -- `run_final_stage()` does the same on a head
+            # its post-push watch moved -- and the next pre-merge push carries
+            # the fix under a watch. Keyed on `origin` rather than on the head
+            # moving: a fix gh-review pushed itself was read by that same
+            # watch, and there is no audit here to re-run on it. An unreadable
+            # `origin` (`None`) re-enters too.
+            if _remote_branch_head(worktree_dir, branch) != _head_sha(worktree_dir):
+                if merge_round < rounds_cap:
+                    continue
+                base_outcome.passed = False
+                base_outcome.reason = (
+                    "a fix the watch after the pre-merge push made is still not on origin after "
+                    f"final_phase_rounds ({rounds_cap}) round(s) -- merging would drop it and "
+                    "pushing it would ship a head no watch read"
+                )
                 return base_outcome
 
         merged, merge_reason = _merge_when_ready(worktree_dir, msg, pr_num=pr_num, repo_root=repo_root)
         base_outcome.merge_reason = merge_reason
         if merged:
             break
-        rounds_cap = config_file.resolve_limit(
-            config_file.SHIP_PLAN, "final_phase_rounds", project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
-        )
         if not final_phase_mod.is_merge_race_failure(merge_reason) or merge_round >= rounds_cap:
             base_outcome.passed = False
             base_outcome.reason = merge_reason

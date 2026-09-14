@@ -8984,3 +8984,17 @@ document. A sync conflict fails rather than dispatching a fix: the one file it s
 too, for the same reason -- this driver ships without a person reading the merge. It checks no
 `reasona stop`, a `run-plan` marker. Its `total_fix_cycles` and `final_phase_rounds` stay 16 where
 `run-plan`'s went to 20 in `a92eb6c`, a raise that paid for CI repair rounds this path never runs.
+
+## 3.125 A fix the last watch leaves unpushed is watched before the merge
+
+`run_gh_review()`'s backlog-cleanup branch treats its own push failure as non-fatal and returns green
+with the fix commit still local. After the watch that follows the pre-merge push, `run_ship_plan()`
+pushed that commit and merged: the head `gh pr merge` squashed had woken the bots, and no watch read
+their verdict -- the gap that watch (`b0f771d`) exists to close, reopened one step later.
+`run_final_stage()` answers a head its post-push watch moved by re-entering its round, and ship-plan
+now does the same when `origin` no longer holds the local head after that watch: the next round's
+pre-merge push carries the fix and its watch reads it. The trigger is `origin`, not the head moving:
+a fix gh-review pushed itself was read by that same watch, and ship-plan has no audit to re-run on it.
+Bounded by `final_phase_rounds`, now read once at the top of each round, as `run_final_stage()` reads
+it; a round spent with the fix still off `origin` ends the run unmerged, since merging would drop it
+and pushing it would ship a head no watch read. **Deleted:** the unwatched re-push after that watch.

@@ -1123,8 +1123,12 @@ def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(re
     plan_name = plan.stem
     _stub_gh(monkeypatch)
 
+    watched: list[int] = []
+
     def _run_gh_review(**k):
-        _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+        if not watched:
+            _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+        watched.append(1)
         return GhReviewResult(passed=True, reason="ci green (backlog cleanup push failed: no network)")
 
     monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
@@ -1151,6 +1155,66 @@ def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(re
     assert result.passed is True
     assert result.merged is True
     assert captured["remote_head"] == captured["local_head"]
+
+
+def test_a_fix_the_post_push_watch_leaves_unpushed_is_watched_before_the_merge(repo, monkeypatch):
+    """The same hole one step later: the watch after the pre-merge push can
+    return green with its own fix still local. Pushing that and merging
+    would ship a head that woke the bots with no watch reading them, so the
+    round re-enters, as `run_final_stage()` does on a head that watch
+    moved, and the next pre-merge push is watched."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    watches: list[dict] = []
+    fix_heads: list[str] = []
+
+    def _run_gh_review(**k):
+        watches.append(k)
+        calls.append("run_gh_review")
+        # The first watch's fix makes the pre-merge push move `origin`; the
+        # second's is the one under test.
+        if len(watches) <= 2:
+            _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+            fix_heads.append(_rev(Path(k["workdir"]), "HEAD"))
+        return GhReviewResult(passed=True, reason="ci green (backlog cleanup push failed: no network)")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is True
+    assert len(watches) == 3
+    assert watches[2]["initial_head_sha"] == fix_heads[1]
+    assert calls[-2:] == ["run_gh_review", "squash_merge"]
+
+
+def test_a_fix_left_unpushed_every_round_ends_the_run_unmerged(repo, monkeypatch):
+    """Bounded by `final_phase_rounds`: with the rounds spent and a fix still
+    off `origin`, merging would drop it and pushing it would ship a head no
+    watch read, so the run ends with neither."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    cfg_dir = Path(repo) / ".reasona"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "reasona.yaml").write_text("ship_plan:\n  final_phase_rounds: 2\n", encoding="utf-8")
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+
+    def _run_gh_review(**k):
+        calls.append("run_gh_review")
+        _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+        return GhReviewResult(passed=True, reason="ci green (backlog cleanup push failed: no network)")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is False
+    assert "squash_merge" not in calls
+    assert calls.count("run_gh_review") == 3
+    assert "final_phase_rounds" in result.reason
 
 
 def test_a_pre_merge_push_that_fails_stops_before_the_merge(repo, monkeypatch):

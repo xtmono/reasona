@@ -115,7 +115,7 @@ def _candidate_names(section: str) -> set[str]:
     return names
 
 
-def _corpus_text(workdir: Path, plan_path: Path | None = None) -> str:
+def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> str:
     """Every searchable file's text, concatenated once.
 
     One pass and one big string rather than a grep per name: a plan names
@@ -134,7 +134,7 @@ def _corpus_text(workdir: Path, plan_path: Path | None = None) -> str:
             continue
         if any(rel.startswith(p) for p in _EXCLUDE_PREFIXES):
             continue
-        if plan_path is not None and path.resolve() == plan_path:
+        if plan_paths and path.resolve() in plan_paths:
             continue
         try:
             chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
@@ -181,9 +181,22 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     more chance via `_qualified_name_present()` before being reported
     absent -- see that function's own docstring for why.
     """
-    workdir = Path(workdir)
-    resolved_plan = Path(plan_path).resolve() if plan_path is not None else None
-    corpus = _corpus_text(workdir, resolved_plan)
+    plan_paths = frozenset({Path(plan_path).resolve()}) if plan_path is not None else frozenset()
+    return _absent(units, _corpus_text(Path(workdir), plan_paths))
+
+
+def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
+    """`completeness()` for several `(units, plan_path)` pairs against ONE
+    read of the repository -- the read is the expensive half, and
+    `report_calibration` checks a whole plan history at once. Every plan in
+    `plans` is left out of that read, so no plan is evidence for another
+    either."""
+    plans = list(plans)
+    corpus = _corpus_text(Path(workdir), frozenset(Path(p).resolve() for _, p in plans))
+    return [_absent(units, corpus) for units, _ in plans]
+
+
+def _absent(units, corpus: str) -> CompletenessReport:
     report = CompletenessReport()
     for unit in units:
         names = _candidate_names(unit.section or "")

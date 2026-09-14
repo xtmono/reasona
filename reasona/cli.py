@@ -690,6 +690,15 @@ def _cmd_cycles_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_calibrate_report(args: argparse.Namespace) -> int:
+    """`calibrate-report` -- how noisy run-plan's teardown reports are on
+    this repository's finished plans. See `reasona.report_calibration`."""
+    from reasona import report_calibration
+
+    print(report_calibration.render(report_calibration.calibrate(_workdir(args), plans_dir=args.plans)))
+    return 0
+
+
 def _cmd_make_plan(args: argparse.Namespace) -> int:
     """`make-plan` -- the former standalone `reasona-plan run`, merged into
     this CLI. See `reasona.plan.orchestrate.run()`'s own docstring for
@@ -1014,6 +1023,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also report the APPROXIMATE 'file touched again within 7d' proxy (base-rate caveat applies)",
     )
     p_report.set_defaults(func=_cmd_cycles_report)
+
+    p_calibrate = sub.add_parser(
+        "calibrate-report",
+        help="Measure how noisy run-plan's completeness and scope reports are on this repo's finished plans",
+    )
+    p_calibrate.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_calibrate.add_argument("--plans", default="docs/plans", metavar="DIR", help="Plans directory, relative to --workdir (default: docs/plans)")
+    p_calibrate.set_defaults(func=_cmd_calibrate_report)
 
     p_make_plan = sub.add_parser(
         "make-plan",

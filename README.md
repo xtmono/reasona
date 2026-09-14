@@ -616,6 +616,23 @@ plan-models:
   final_audit: claude:opus:high
 ```
 
+## Calibrating the teardown reports (`calibrate-report`)
+
+`run-plan` ends with two advisory reports (`reasona/plan_report.py`): names a
+plan promised that the repository does not contain, and source files a unit
+changed without declaring them. `calibrate-report` measures how noisy both
+are on a repository's finished plans, and only reads:
+
+```bash
+reasona calibrate-report --workdir <target-repo> [--plans docs/plans]
+```
+
+It checks every plan against today's tree and splits each absent name by
+history -- present but unsearched, gone since, only its last segment, never
+written -- then replays every shipped unit under `.reasona/log/dev/` against
+the files its PR changed (`gh` must be logged in). `docs/ARCHITECTURE.md`
+§3.127 records what target-repo measured.
+
 ## Reformatting an existing PRD (`make-prd`)
 
 `make-plan` authors a plan. When one already exists -- decomposed into PRs,

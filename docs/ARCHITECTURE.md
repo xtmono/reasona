@@ -9027,3 +9027,77 @@ conventions, and writes only a staging directory under `.reasona/log/prd/<source
 else fails the run and is NOT reverted: `worktree_guard.enforce()` reverts with `git reset --hard`,
 which in an operator's checkout would take their uncommitted work with it. Only a file that passed
 every check is copied to `--out`, never over an existing one.
+
+## 3.127 `calibrate-report` — how noisy the teardown reports are
+
+dev-ralf ships `calibrate_completeness.py` to measure its completeness probe's noise on a repository's
+finished plans. reasona ported the probe (`plan_report.completeness()`, the teardown in §3.14.7) with
+extraction and matching rules of its own, and not the calibrator, so its noise had never been measured.
+`reasona calibrate-report` (`reasona/report_calibration.py`) measures it, and the scope report beside it.
+It only reads.
+
+**Completeness.** Every plan with a manifest or `## PR` headings (`plan_compile.parse_plan_units()`) is
+checked against today's tree with one read of the repository (`plan_report.completeness_many()`).
+`resolve_plan_units()` is not used: what it refuses, an undecided open decision, is about running a plan,
+not about the names it wrote. Today's tree is not the tree a plan landed on, so each absent name is looked
+up in history too. A path matches at any depth, first in today's tree (UNSEARCHED: present, but where the
+report does not search) and then in any commit's paths (EXISTED); an identifier among the lines commits
+added outside the plans directory (EXISTED), or only its last segment (LAST_SEGMENT); anything else is
+NEVER.
+
+**Scope.** Every shipped unit a reasona ledger records is replayed through `scope_divergence()` with the
+files its PR changed (`gh_pr.pr_changed_files()`). Touched and undeclared is a fact, so the check can only
+be wrong where a declared directory or glob covers the file; those are counted apart.
+
+**Measured on target-repo, 2026-09-14** — 62 plans; 16 documents from before the plan format
+(neither a manifest nor a `## PR` heading) skipped:
+
+| Completeness | names | of checked |
+|---|---|---|
+| checked | 20,173 | |
+| absent against today's tree | 1,150 | 5.7% |
+| — existed, gone since | 986 | 4.9% |
+| — in the tree, unsearched | 10 | 0.05% |
+| — last segment only | 30 | 0.1% |
+| — never existed | 124 | 0.6% |
+
+dev-ralf's own rules, over its own 61 plans of the same repository, flag 612 of 10,272 (6.0%). The
+EXISTED share is drift: later plans renamed or deleted those names, and the report run at each plan's own
+teardown would not have flagged them. What that report does flag is the other 0.8%. Of those, the
+UNSEARCHED ten are the report's own misses — five cross-plan references (it never searches the plans
+directory, not even for paths), three `../` relative citations, two files of a type it skips — and so
+are 44 of the 109 distinct NEVER names: 12 commit ids, a version, 18 external API, specification or tool
+names (Istio kinds, Gemini fields, MITRE ids, rustc lints) and 13 documents that were never in the
+repository. The remaining 65 are names a plan promised that no commit ever wrote as spelled; whether each
+is a rename or a real incomplete merge takes a person. At teardown, then, about a third of what the
+report flags is its own error, roughly 0.3% of the names it checks.
+
+**Scope:** 20 of 77 shipped units (26%) touched 82 source files they did not declare, and none was
+covered by a declared directory or glob — no detection error. `plan-format.md` defines `files` as a
+superset of every file a PR touches, tests included, so each is a real under-declaration. By their
+patches, the first 80 were 35 test files, 33 substantive changes, 10 changes of five lines or fewer and
+2 module registrations; none was formatting alone. 34 files were touched by two or more units while
+fewer than two declared them.
+
+Not changed here: the completeness misses have fixes this section only names — every tracked path,
+plans included, as path evidence; `../` citations resolved; hex commit ids and version numbers dropped
+at extraction.
+
+**Against dev-ralf, on equal terms.** Both rules over the 60 plans both parse (58, still in progress,
+left out), every absent name classified the same way — identifiers also looked up in today's tracked
+tree, and a name spelled differently today counted as the report's miss, since dev-ralf's matching
+ignores `_`, `-` and case:
+
+| At teardown | dev-ralf | reasona |
+|---|---|---|
+| names checked | 10,090 | 13,919 |
+| flagged (absent, drift excluded) | 56 (0.56%) | 145 (1.04%) |
+| definite false positives | 27 (0.27%, 0.45 per plan) | 64 (0.46%, 1.07 per plan) |
+| — share of what it flags | 48% | 44% |
+| promised, never written | 23 | 56 |
+
+reasona was the noisier of the two per plan and per name, about as precise per flag, and found more
+than twice the promised-but-unwritten names, largely because it checks paths. Its extra noise was the
+paths (24), the spellings dev-ralf's loose match absorbs (10) and more external names. It also had a
+blind spot dev-ralf does not: its corpus read untracked files, so 44 names in 15 plans counted as
+present only through `.reasona/log/plan/*/state.json`, `.tmp/` demos and `target/`.

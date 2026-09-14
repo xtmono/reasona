@@ -228,6 +228,23 @@ def test_a_unit_that_declared_nothing_reports_every_source_file_it_touched():
     assert r.undeclared["pr-1"] == ["src/a.py"]
 
 
+def test_an_undeclared_ci_workflow_is_reported():
+    """A workflow is configuration, but it changes what every PR runs --
+    target-repo plan 57 shipped a labeler workflow edit no unit
+    declared, and this report did not name it."""
+    r = plan_report.scope_divergence(
+        [_outcome("pr-1", ["src/a.py"], ["src/a.py", ".github/workflows/labeler.yaml"])]
+    )
+    assert r.undeclared["pr-1"] == [".github/workflows/labeler.yaml"]
+
+
+def test_a_file_under_a_declared_directory_or_glob_is_not_reported():
+    r = plan_report.scope_divergence(
+        [_outcome("pr-1", ["src/", "tests/*.py"], ["src/deep/a.py", "tests/test_a.py"])]
+    )
+    assert r.clean
+
+
 # --- cross-unit conflicts --------------------------------------------------
 
 def test_two_units_sharing_an_undeclared_path_is_a_conflict():
@@ -363,7 +380,7 @@ def test_render_names_both_axes_when_clean(tmp_path):
         plan_report.scope_divergence([_outcome("pr-1", ["src/a.py"], ["src/a.py"])]),
     )
     assert "all present" in out
-    assert "none touched an undeclared source file" in out
+    assert "none touched an undeclared source or workflow file" in out
 
 
 def test_render_lists_the_offenders_when_not_clean(tmp_path):
@@ -395,7 +412,7 @@ def test_render_scope_line_is_unchanged_when_conflicts_is_added_but_empty(tmp_pa
         ln for ln in plan_report.render(completeness_report, scope_report).splitlines()
         if ln.startswith("  scope:")
     )
-    assert scope_line == "  scope: 1 unit(s) measured, none touched an undeclared source file"
+    assert scope_line == "  scope: 1 unit(s) measured, none touched an undeclared source or workflow file"
 
 
 def test_render_shows_a_conflict_line_naming_the_prs_and_path(tmp_path):
@@ -406,7 +423,7 @@ def test_render_shows_a_conflict_line_naming_the_prs_and_path(tmp_path):
     out = plan_report.render(plan_report.completeness(tmp_path, []), plan_report.scope_divergence(outcomes))
     lines = out.splitlines()
     conflict_line = next(ln for ln in lines if ln.startswith("  conflict:"))
-    assert "1 source file(s) touched by 2+ PRs" in conflict_line
+    assert "1 source or workflow file(s) touched by 2+ PRs" in conflict_line
     detail_line = next(ln for ln in lines if ln.startswith("    src/shared.py:"))
     assert "pr-1" in detail_line and "pr-2" in detail_line
 

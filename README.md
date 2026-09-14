@@ -628,8 +628,8 @@ plan-models:
 ## Calibrating the teardown reports (`calibrate-report`)
 
 `run-plan` ends with two advisory reports (`reasona/plan_report.py`): names a
-plan promised that the repository does not contain, and source files a unit
-changed without declaring them. `calibrate-report` measures how noisy both
+plan promised that the repository does not contain, and source or CI workflow
+files a unit changed without declaring them. `calibrate-report` measures how noisy both
 are on a repository's finished plans, and only reads:
 
 ```bash

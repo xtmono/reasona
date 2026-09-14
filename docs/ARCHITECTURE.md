@@ -9199,3 +9199,13 @@ A reinstall kept the version at 0.1.68, so which code a run had used could not b
 writes the commit a wheel is built from (`-dirty` with uncommitted edits) into it as
 `reasona/_build_commit.txt`; `build_info.describe()` reads it, or git when running from a checkout.
 `reasona --version` prints it, and `run-plan`, `make-plan`, `make-prd` and `ship-plan` open with it.
+
+## 3.135 The scope report counts workflows and reads declared directories
+
+`scope_divergence()` read `.rs`/`.py`-style sources only, so plan 57's undeclared workflow edit was
+invisible to it, and matched declared paths exactly, so a file under a declared directory read as
+undeclared. It now counts `.github/workflows/` too and matches through `plan_compile.covers()`. It stays a
+report: it runs after the merges, and blocking belongs to §3.129's check before the push.
+`calibrate-report` loses its count of flagged files a declared directory covered -- the report no longer
+flags them. **Deleted:** `report_calibration._covered()` (now `plan_compile.covers()`) and
+`UnitScope.covered`.

@@ -35,7 +35,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import final_phase, worktree
+from reasona import final_phase, plan_compile, worktree
 
 # Backtick-quoted spans are how a plan document names a concrete artifact.
 # Bounded length so a backticked prose sentence is not mistaken for an
@@ -72,6 +72,16 @@ _SOURCE_EXT = (
     ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
     ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
 )
+
+# Configuration the scope report counts as source all the same: a CI
+# workflow changes what every PR runs (target-repo plan 57's
+# undeclared labeler workflow edit).
+_BEHAVIOR_DIRS = (".github/workflows/",)
+
+
+def _scoped(path: str) -> bool:
+    """Whether the scope report counts `path` at all."""
+    return Path(path).suffix.lower() in _SOURCE_EXT or path.startswith(_BEHAVIOR_DIRS)
 
 # The plan documents themselves are not evidence that a plan was
 # implemented -- a name appearing only in the plan that promised it is
@@ -331,7 +341,7 @@ def _fold_touched_and_declared(
     stage_name = outcome.stage_name
     is_shipped = getattr(outcome, "status", None) == "shipped"
     for path in changed:
-        if Path(path).suffix.lower() in _SOURCE_EXT:
+        if _scoped(path):
             touched_by.setdefault(path, set()).add(stage_name)
             if is_shipped:
                 conflict_touched_by.setdefault(path, set()).add(stage_name)
@@ -413,11 +423,8 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
         if not changed:
             continue
         report.measured_units += 1
-        declared = set(getattr(getattr(outcome, "unit", None), "files", None) or [])
-        extra = sorted(
-            p for p in changed
-            if Path(p).suffix.lower() in _SOURCE_EXT and p not in declared
-        )
+        declared = list(getattr(getattr(outcome, "unit", None), "files", None) or [])
+        extra = sorted(p for p in changed if _scoped(p) and not plan_compile.covers(p, declared))
         if extra:
             report.undeclared[outcome.stage_name] = extra
             report.undeclared_units += 1
@@ -446,19 +453,20 @@ def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -
         lines.append("  scope: no unit recorded its changed files -- nothing to compare")
     elif scope_report.clean:
         lines.append(
-            f"  scope: {scope_report.measured_units} unit(s) measured, none touched an undeclared source file"
+            f"  scope: {scope_report.measured_units} unit(s) measured, "
+            "none touched an undeclared source or workflow file"
         )
     else:
         lines.append(
             f"  scope: {scope_report.undeclared_units} of {scope_report.measured_units} "
-            "unit(s) touched a source file they did not declare"
+            "unit(s) touched a source or workflow file they did not declare"
         )
         for stage_name, paths in sorted(scope_report.undeclared.items()):
             lines.append(f"    {stage_name}: {', '.join(paths)}")
 
     if scope_report.conflicts:
         lines.append(
-            f"  conflict: {len(scope_report.conflicts)} source file(s) touched by 2+ PRs "
+            f"  conflict: {len(scope_report.conflicts)} source or workflow file(s) touched by 2+ PRs "
             "while fewer than 2 declared them (the plan DAG could not have serialized these)"
         )
         for path, stage_names in sorted(scope_report.conflicts.items()):

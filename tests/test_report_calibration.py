@@ -118,7 +118,7 @@ def test_a_path_is_looked_up_among_the_paths_history_touched(repo):
     assert c.origins["txt_only_fn"] is Origin.UNSEARCHED
 
 
-def test_scope_counts_a_file_a_declared_directory_covers_apart(repo, monkeypatch):
+def test_scope_leaves_out_a_file_a_declared_directory_covers(repo, monkeypatch):
     _ledger(repo, "pr-1", status="shipped", pr_url="https://github.com/o/r/pull/7")
     _ledger(repo, "pr-2", status="blocked", pr_url="https://github.com/o/r/pull/8")
 
@@ -131,9 +131,7 @@ def test_scope_counts_a_file_a_declared_directory_covers_apart(repo, monkeypatch
     c = report_calibration.calibrate(repo)
 
     assert c.measured_units == 1
-    assert [(u.stage, u.undeclared, u.covered) for u in c.units] == [
-        ("pr-1", ["src/dir/x.rs", "src/extra.rs"], ["src/dir/x.rs"]),
-    ]
+    assert [(u.stage, u.undeclared) for u in c.units] == [("pr-1", ["src/extra.rs"])]
 
 
 def test_a_unit_whose_pr_files_cannot_be_read_is_listed_not_measured(repo, monkeypatch):
@@ -174,4 +172,4 @@ def test_cli_prints_both_halves(repo, monkeypatch, capsys):
     assert "completeness -- 1 plan(s) in docs/plans" in out
     assert "7 absent" in out
     assert "01-sample.md: never_fn, src/none.rs" in out
-    assert "1 of 1 unit(s) (100.0%) touched 1 undeclared source file(s)" in out
+    assert "1 of 1 unit(s) (100.0%) touched 1 undeclared source or workflow file(s)" in out

@@ -83,7 +83,6 @@ class UnitScope:
     plan: str
     stage: str
     undeclared: list[str]
-    covered: list[str]  # of `undeclared`: inside a declared directory or glob
 
 
 @dataclass
@@ -217,14 +216,10 @@ def _scope(workdir: Path, calibration: Calibration) -> None:
             ))
 
         report = plan_report.scope_divergence(outcomes)
-        declared = {o.stage_name: o.unit.files for o in outcomes}
         calibration.measured_units += report.measured_units
         calibration.conflicts += len(report.conflicts)
         for stage, paths in sorted(report.undeclared.items()):
-            calibration.units.append(UnitScope(
-                plan=plan_name, stage=stage, undeclared=paths,
-                covered=[p for p in paths if plan_compile.covers(p, declared[stage])],
-            ))
+            calibration.units.append(UnitScope(plan=plan_name, stage=stage, undeclared=paths))
 
 
 def calibrate(workdir: str | Path, *, plans_dir: str = "docs/plans") -> Calibration:
@@ -274,15 +269,12 @@ def render(c: Calibration) -> str:
             lines += [f"    {plan}: {', '.join(names)}" for plan, names in listed.items()]
 
     flagged = sum(len(u.undeclared) for u in c.units)
-    covered = sum(len(u.covered) for u in c.units)
     lines.append(f"scope -- {c.measured_units} shipped unit(s) with a reasona ledger, changed files read from their PRs")
     for u in c.units:
-        note = f", {len(u.covered)} inside a declared directory or glob" if u.covered else ""
-        lines.append(f"  {u.plan[:44]:46s} {u.stage:7s} {len(u.undeclared):3d} undeclared source file(s){note}")
+        lines.append(f"  {u.plan[:44]:46s} {u.stage:7s} {len(u.undeclared):3d} undeclared source or workflow file(s)")
     lines.append(
         f"  total: {len(c.units)} of {c.measured_units} unit(s) ({_rate(len(c.units), c.measured_units)}) touched "
-        f"{flagged} undeclared source file(s); {covered} of them inside a declared directory or glob; "
-        f"{c.conflicts} cross-unit conflict(s)"
+        f"{flagged} undeclared source or workflow file(s); {c.conflicts} cross-unit conflict(s)"
     )
     if c.unreadable:
         lines.append(f"  not measured: {'; '.join(c.unreadable)}")

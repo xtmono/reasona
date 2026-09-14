@@ -317,15 +317,20 @@ def test_run_ship_plan_threads_stage_name_and_plan_name_into_gh_review(repo, mon
 
 def test_run_ship_plan_leaves_committing_to_its_fix_role(repo, monkeypatch):
     """The doc adapter commits the ship-set itself and checks that commit
-    carries nothing else; gh-review's own fold would amend it afterwards."""
+    carries nothing else; gh-review's own fold would amend it afterwards --
+    on every watch, the one after the pre-merge push included."""
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
-    captured = {}
+    watches: list[dict] = []
 
     _stub_gh(monkeypatch, calls=[])
 
     def _run_gh_review(**k):
-        captured.update(k)
+        # Left unpushed by the first watch, so the pre-merge push moves the
+        # remote and the watch after it runs too.
+        if not watches:
+            _commit_on_top(Path(k["workdir"]), "a fix the watch made but never pushed\n")
+        watches.append(k)
         return GhReviewResult(passed=True, reason="ci green")
 
     monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
@@ -333,7 +338,8 @@ def test_run_ship_plan_leaves_committing_to_its_fix_role(repo, monkeypatch):
     result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
 
     assert result.passed is True
-    assert captured["fix_commit"] is gh_review.FixCommit.ROLE
+    assert len(watches) == 2
+    assert [w.get("fix_commit") for w in watches] == [gh_review.FixCommit.ROLE] * 2
 
 
 # --- call order ----------------------------------------------------------------

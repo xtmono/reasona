@@ -2320,6 +2320,7 @@ def run_ship_plan(
                 resolved=resolved, rundir=ledger.unit_dir(repo_root, plan_name, STAGE_NAME),
                 budget=budget, max_wait_seconds=gh_review_max_wait_seconds, base=base, run_role_fn=adapter,
                 scope=config_file.SHIP_PLAN, stage_name=STAGE_NAME, plan_name=plan_name,
+                fix_commit=gh_review.FixCommit.ROLE,
                 initial_head_sha=pre_merge_head,
             )
         except FixHalted as exc:

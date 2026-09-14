@@ -76,7 +76,7 @@ _OD_TABLE_ROW = re.compile(r"^\|.*\|\s*$")
 
 
 def _open_decisions(lines: list[str]) -> dict:
-    """Parse the Open-decisions section: entry count, escalated count, key tags.
+    """Parse the Open-decisions section: entry count, key tags, escalated keys.
 
     An entry is a column-0 `- ` bullet; it owns the blank/indented lines
     that follow. A column-0 line that is NOT a bullet ends the entry and
@@ -88,7 +88,7 @@ def _open_decisions(lines: list[str]) -> dict:
             start = i + 1
             break
     if start is None:
-        return {"present": False, "entries": 0, "escalated": 0, "keys": [], "escalated_keys": [],
+        return {"present": False, "entries": 0, "keys": [], "escalated_keys": [],
                  "decided": 0, "undecided": [], "violations": []}
 
     end = len(lines)
@@ -119,7 +119,6 @@ def _open_decisions(lines: list[str]) -> dict:
     v: list[str] = []
     keys: list[str] = []
     escalated_keys: list[str] = []
-    escalated = 0
     decided = 0
     undecided: list[str] = []
     if table_rows:
@@ -141,16 +140,13 @@ def _open_decisions(lines: list[str]) -> dict:
             )
         else:
             keys.append(m.group(0))
-        is_escalated = bool(_ESCALATED.search(text))
-        if is_escalated:
-            escalated += 1
-            if m:
-                escalated_keys.append(m.group(0))
+        if m and _ESCALATED.search(text):
+            escalated_keys.append(m.group(0))
         if _DECIDED.search(text):
             decided += 1
         else:
             undecided.append(text)
-    return {"present": True, "entries": len(blocks), "escalated": escalated,
+    return {"present": True, "entries": len(blocks),
              "keys": keys, "escalated_keys": escalated_keys,
              "decided": decided, "undecided": undecided, "violations": v}
 

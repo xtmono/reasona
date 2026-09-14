@@ -351,3 +351,34 @@ def test_escalation_overflow_is_measured_against_total_blocking_raised_not_open_
     text = report.render(result)
     assert "needs human RE-WORK" not in text
     assert "3 escalated of" in text
+
+
+def test_a_decided_escalation_is_neither_ranked_nor_counted_as_rework(tmp_path, monkeypatch):
+    """The 57-dev report: "13 items ESCALATED ... needs RE-WORK" and the
+    ranked "Human decisions" both counted entries a human had already
+    decided."""
+    decided = "".join(
+        f"- [key: plan-level|d{i}] decided question {i}\n  - escalated: recurred\n  - decided: yes\n" for i in range(4)
+    )
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + "\n## Open decisions (human)\n\n" + decided
+        + "- [key: plan-level|open] still open\n  - Default if unresolved: X\n",
+        encoding="utf-8",
+    )
+    from reasona.plan import state as state_mod
+
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    st = state_mod.State(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=8)
+    st.total_blocking_raised = 5  # 4 escalations of 5 raised would read as overflow
+    state_mod.save(st, paths.state_path)
+
+    text = report.render(orchestrate.RunResult(outcome="CONVERGED", cycles=3, final_verdict="PASS", paths=paths))
+
+    assert "RE-WORK" not in text
+    assert "ESCALATED" not in text
+    assert "[1] still open" in text
+    assert "[2]" not in text
+    assert "decided question 0 -- decided: yes" in text
+    assert "0 escalated of 1 open decision" in text

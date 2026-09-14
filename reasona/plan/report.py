@@ -3,9 +3,9 @@
 Reads `check_plan.check()`'s `dag` field for the PR execution order rather
 than recomputing waves here (SKILL.md: "A graph traversal has an exact
 answer, and deriving it by reading the manifest is where an off-by-one
-wave slips in unnoticed"), and counts escalation overflow from
-`open_decisions.escalated` against `state.total_blocking_raised` -- ALL
-BLOCKING raised across the whole run -- never `open_decisions.entries`. A
+wave slips in unnoticed"), and counts escalation overflow from the
+escalated entries still undecided against `state.total_blocking_raised` --
+ALL BLOCKING raised across the whole run -- never the entry count. A
 well-authored plan can legitimately carry several genuine open decisions
 with zero escalations (plan-ralf's own `reference/rationale.md`, measured:
 a clean run had 6 open decisions, 0 escalations); counting raw entries, or
@@ -210,8 +210,11 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
 
     plan_text = paths.plan_file.read_text(encoding="utf-8") if paths.plan_file.is_file() else ""
     entries = _open_decision_entries(plan_text)
-    escalated = [e for e in entries if e["escalated"]]
-    non_escalated = [e for e in entries if not e["escalated"]]
+    # Only what is still open ranks or counts: a decided entry asks nothing
+    # more of anyone (the 57-dev report's "13 items ESCALATED" counted them).
+    open_entries = [e for e in entries if not e["decided"]]
+    escalated = [e for e in open_entries if e["escalated"]]
+    non_escalated = [e for e in open_entries if not e["escalated"]]
     escalated.sort(key=lambda e: _escalation_rank(e["escalation_reason"]))
     non_escalated.sort(key=lambda e: -len(e["reach"]))
     ranked = escalated + non_escalated
@@ -225,14 +228,15 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
                 lines.append(f"      options: {e['options']}")
             if e["default"]:
                 lines.append(f"      default if unresolved: {e['default']}")
-            if e["decided"]:
-                lines.append(f"      decided: {e['decided']}")
-            else:
-                lines.append(
-                    "      NOT decided -- reasona refuses to start while this entry lacks an explicit "
-                    "`decided: <choice>` tag, even when the choice would equal the printed default"
-                )
-    elif "TBD" in plan_text or "assumption" in plan_text.lower():
+            lines.append(
+                "      NOT decided -- reasona refuses to start while this entry lacks an explicit "
+                "`decided: <choice>` tag, even when the choice would equal the printed default"
+            )
+    decided = [e for e in entries if e["decided"]]
+    if decided:
+        lines.append("Already decided:")
+        lines += [f"  - {e['text']} -- decided: {e['decided']}" for e in decided]
+    if not entries and ("TBD" in plan_text or "assumption" in plan_text.lower()):
         lines.append("Human decisions: section is absent/empty but the plan body still carries TBDs/assumptions -- this is a mis-authoring the reviewers should have caught.")
 
     if st and st.unaddressed_non_blocking:
@@ -242,10 +246,9 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         if result.non_blocking_closed:
             lines.append("Some of the above were, in fact, closed during the run: " + "; ".join(result.non_blocking_closed))
 
-    od = rep.get("open_decisions", {})
-    escalated_count = od.get("escalated", 0)
+    escalated_count = len(escalated)
     total_raised = st.total_blocking_raised if st else 0
-    total_open = od.get("entries", 0)
+    total_open = len(open_entries)
     overflow = escalated_count > 3 or (total_raised and escalated_count > total_raised / 3)
     if overflow and result.outcome == "CONVERGED":
         lines.append(
@@ -258,7 +261,7 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
             "high relative to the run's own volume"
         )
     elif total_open:
-        lines.append(f"{escalated_count} escalated of {total_open} open decisions")
+        lines.append(f"{escalated_count} escalated of {total_open} open decision(s)")
 
     if result.outcome != "CONVERGED":
         lines.append("remaining BLOCKING:")

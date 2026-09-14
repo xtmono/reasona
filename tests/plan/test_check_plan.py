@@ -304,14 +304,15 @@ def test_a_well_formed_entry_is_counted_and_carries_its_key(tmp_path):
     assert r["open_decisions"]["undecided"] != []
 
 
-def test_an_escalated_entry_is_counted_in_escalated_not_just_entries(tmp_path):
+def test_an_escalated_entrys_key_is_collected_apart_from_the_others(tmp_path):
     od = (
         "\n## Open decisions (human)\n\n"
         "- [key: plan-level|foo-bar] A stuck finding.\n"
         "  - escalated: recurred 2 cycles\n"
+        "- [key: plan-level|plain] An ordinary question.\n"
     )
     text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
     p = tmp_path / "plan.md"
     p.write_text(text, encoding="utf-8")
     r = check(str(p))
-    assert r["open_decisions"]["escalated"] == 1
+    assert r["open_decisions"]["escalated_keys"] == ["[key: plan-level|foo-bar]"]

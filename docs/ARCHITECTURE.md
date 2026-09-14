@@ -9223,3 +9223,10 @@ orchestrator's key and that a key's spelling is never a defect; `review.md` says
 that the file had changed. One raised as BLOCKING what the current text had closed. Both confirm blocks
 now say the file was revised and must be read again. A fresh session per revision would end session
 reuse outright: the dev revises the file every cycle.
+
+## 3.137 make-plan's report counts only what is still open
+
+The overflow warning ("N items ESCALATED ... needs RE-WORK") took `check_plan`'s escalated count, which
+includes decided entries, and "Human decisions, ranked" listed decided entries among the open ones. Both
+now take undecided entries only; decided ones are listed apart under "Already decided". **Deleted:**
+`check_plan`'s escalated count, which nothing reads now; `escalated_keys` stays.

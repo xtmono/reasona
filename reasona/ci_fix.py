@@ -13,8 +13,10 @@ which stage pays.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from reasona import ci_gate, console
 from reasona.cycle_gate import FixBudget
@@ -29,7 +31,7 @@ _FAIL_FAST_NOTE = (
 )
 
 
-def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
+def build_ci_fix_prompt(lead: str, ci_tail: str, full_log: str | None = None) -> str:
     """A dev-fix prompt carrying the CI output that provoked it.
 
     `lead` is the caller's own framing of what the dispatch is looking at
@@ -48,8 +50,13 @@ def build_ci_fix_prompt(lead: str, ci_tail: str) -> str:
     Measured: target-repo plan 55 `pr-8` cycle-0 hit three layers
     with a budget of two and blocked one round short of the only real
     defect (issue #36).
+
+    `full_log`, when the failure was kept whole, is named beside the tail:
+    a test runner can print more after a failing assertion than a prompt
+    carries.
     """
-    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", "CI output (tail):", ci_tail[-2000:]])
+    where = f" -- full output: {full_log}" if full_log else ""
+    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", f"CI output (tail{where}):", ci_tail[-2000:]])
 
 
 def note_formatted(ci: ci_gate.CiRun, *, subject: str, what: str) -> ci_gate.CiRun:
@@ -89,7 +96,7 @@ def run_rounds(
     ci: ci_gate.CiRun,
     *,
     rerun: Callable[[], ci_gate.CiRun],
-    dispatch: Callable[[int, str], None],
+    dispatch: Callable[[int, str, str | None], None],
     lead: str,
     budget: FixBudget,
     limits: Callable[[], Mapping],
@@ -97,6 +104,7 @@ def run_rounds(
     what: str,
     stage: str | None = None,
     max_rounds: int | None = None,
+    preserve_dir: Path | None = None,
 ) -> CiFixOutcome:
     """Spend fix rounds until `ci` passes.
 
@@ -107,8 +115,10 @@ def run_rounds(
     and so spend no stage's cap (`ci_repair_rounds`, §3.118). Exactly one of
     the two is given.
 
-    `dispatch(round, prompt)` runs one fix; `rerun()` runs the gate again
-    over what it left. `limits` is called once per round, so a
+    `dispatch(round, prompt, fail_log)` runs one fix; `fail_log` is where
+    the failure it answers was kept whole under `preserve_dir` (`None`
+    without one), for the dispatch's own `cycles_log` record. `rerun()` runs
+    the gate again over what it left. `limits` is called once per round, so a
     `reasona.yaml` edit reaches the very next decision (§3.46). `subject`
     and `what` name the report lines -- `what` is the gate as an operator
     reads it, e.g. `"cycle-0 CI"`.
@@ -149,9 +159,21 @@ def run_rounds(
             if stage is None else budget.position(stage, stage_limits)
         )
         console.report(subject, f"{what} {ci.summary()} -- dispatching fix {rounds} {position}")
-        dispatch(rounds, build_ci_fix_prompt(lead, ci.tail))
+        # Kept before the round, whatever follows: a failure the round
+        # repairs is never discarded, so nothing else would keep it
+        # (target-repo plan 55's `audit_target_selection`).
+        fail_log = _keep_failure(ci, preserve_dir)
+        dispatch(rounds, build_ci_fix_prompt(lead, ci.tail, fail_log), fail_log)
 
         previous = ci.tail
         ci = note_formatted(rerun(), subject=subject, what=what)
 
     return CiFixOutcome(ci, rounds, repeat=False)
+
+
+def _keep_failure(ci: ci_gate.CiRun, preserve_dir: Path | None) -> str | None:
+    """`ci`'s output whole under `preserve_dir`, named for its content, so a
+    failure repeated byte for byte is one file."""
+    output = ci.output or ci.tail
+    digest = hashlib.sha256(output.encode("utf-8", errors="replace")).hexdigest()[:12]
+    return ci_gate.keep_log(preserve_dir, f"ci-fail-{digest}.log", output)

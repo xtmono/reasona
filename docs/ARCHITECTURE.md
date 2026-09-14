@@ -9263,3 +9263,14 @@ after the assertion: target-repo plan 56's discarded test failures (459-603KB) c
 now share one pipe. cargo stops at the first failing binary, so the tail ends on its `failures:` block and
 the `error: test failed` line after it; measured on those logs, the assertion sits inside the last 1.9KB
 of that binary's output. A binary killed by a signal ends on the signal instead.
+
+## 3.140 The failure a repair round answers is kept
+
+Only `ci_gate.discard()` wrote a failing gate's full output. Repair rounds (§3.118) now stand before the
+discard, so a failure a round repairs, or one that passes on the rerun, is never discarded and left only
+the round's prompt: plan 55's `audit_target_selection` failed once and passed 180 reruns.
+`ci_fix.run_rounds(preserve_dir=...)` keeps each failure it dispatches on as `ci-fail-<content hash>.log`
+beside the dispatch logs, names it in the prompt, and hands it to the dispatch callback, which records it
+as `ci_fail_log` in `cycles.jsonl` -- the fix gate's rounds, cycle-0, sync and the pre-PR full gate. The
+discard-retry prompt names the discard log the same way. `ci_gate.keep_log()` writes all three kinds of
+log. **Deleted:** `gh_review._keep_ci_log()`, now `keep_log()`.

@@ -1183,7 +1183,7 @@ def _process_unit(
         # could widen them (project-e plan 55 §PR 7, issue #21).
         cycle0_pre_fix: str | None = None
 
-        def _cycle0_fix(round_num: int, prompt: str) -> None:
+        def _cycle0_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             nonlocal cycle0_pre_fix
             cycle0_pre_fix = _head_sha(unit_workdir)
             fix_result = run_role_fn(
@@ -1206,7 +1206,7 @@ def _process_unit(
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
-                timed_out=fix_result.timed_out,
+                timed_out=fix_result.timed_out, ci_fail_log=fail_log,
             )
 
         cycle0_fixes = ci_fix.run_rounds(
@@ -1222,7 +1222,7 @@ def _process_unit(
                 config_file.RUN_PLAN,
                 project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
             ),
-            subject=up.stage_name, what="cycle-0 CI",
+            subject=up.stage_name, what="cycle-0 CI", preserve_dir=log_base / up.stage_name,
         )
         cycle0_ci = cycle0_fixes.ci
 

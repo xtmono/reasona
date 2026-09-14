@@ -493,7 +493,7 @@ def run_sync_cycle(
         # fix above, so every dispatch this sync makes carries its own name.
         pre_ci_fix_head: str | None = None
 
-        def _sync_ci_fix(round_num: int, prompt: str) -> None:
+        def _sync_ci_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             nonlocal cycle, pre_ci_fix_head
             cycle += 1
             pre_ci_fix_head = _head_sha(workdir)
@@ -512,7 +512,7 @@ def run_sync_cycle(
                     result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
                     session_id=ci_fix_result.session_id or None,
                     returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
-                    timed_out=ci_fix_result.timed_out,
+                    timed_out=ci_fix_result.timed_out, ci_fail_log=fail_log,
                 )
 
         sync_fixes = ci_fix.run_rounds(
@@ -524,7 +524,7 @@ def run_sync_cycle(
             ),
             dispatch=_sync_ci_fix, lead=SYNC_CI_FIX_LEAD,
             budget=budget, stage="sync", limits=lambda: dev_limits,
-            subject=pr_title, what=f"{label}: sync CI",
+            subject=pr_title, what=f"{label}: sync CI", preserve_dir=rundir,
         )
         if not sync_fixes.ci.passed:
             why = "unchanged by the last fix" if sync_fixes.repeat else "budget exhausted"
@@ -1653,7 +1653,7 @@ def run_final_audit(
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out,
+                timed_out=dispatch.timed_out, ci_fail_log=dispatch.ci_fail_log,
             )
 
         # A description-only fix (`gh pr edit`, no commit) moves the PR's

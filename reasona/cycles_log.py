@@ -137,6 +137,7 @@ def record_dispatch(
     duration_seconds: float | None = None,
     timed_out: bool = False,
     ci_discard_log: str | None = None,
+    ci_fail_log: str | None = None,
 ) -> None:
     """Append one role dispatch's outcome. Never raises.
 
@@ -241,6 +242,13 @@ def record_dispatch(
             # only trace of a scan cycle reverted by a 13-test binary, and
             # which test failed was concluded to be gone.
             "ci_discard_log": ci_discard_log,
+            # Where the failing gate output a CI-fix round was sent to
+            # repair was kept in full (`ci_fix.run_rounds(preserve_dir=...)`),
+            # or `None` for any other dispatch. A failure a round repairs is
+            # never discarded, so `ci_discard_log` never names it:
+            # target-repo plan 55's `audit_target_selection` failed
+            # once, passed on the rerun, and left only a prompt's tail.
+            "ci_fail_log": ci_fail_log,
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

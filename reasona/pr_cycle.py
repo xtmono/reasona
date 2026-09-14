@@ -147,6 +147,11 @@ class RoleRunResult:
     # window cut it, and 180 later reruns under load reproduced nothing --
     # there was no original assertion left to compare against.
     ci_discard_log: str | None = None
+    # Set on a CI-fix round only: where the failing gate output it was sent
+    # to repair was kept in full (`ci_fix.run_rounds(preserve_dir=...)`). A
+    # failure a round repairs is never discarded, so `ci_discard_log` never
+    # names it.
+    ci_fail_log: str | None = None
     # What this fix left MODIFIED in the worktree without committing, when it
     # moved HEAD nowhere -- `()` otherwise, including every fix that
     # committed. Read after the CI gate, so it names only what is still
@@ -1902,7 +1907,9 @@ def _discard_notice(previous_fix) -> str:
     # how this module briefly carried a duplicate `DISCARDED_CI_FIX_LEAD`.
     from reasona.final_phase import DISCARDED_CI_FIX_LEAD
 
-    return ci_fix.build_ci_fix_prompt(DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail)
+    return ci_fix.build_ci_fix_prompt(
+        DISCARDED_CI_FIX_LEAD, previous_fix.ci_discard_tail, previous_fix.ci_discard_log,
+    )
 
 
 #: What a retry dispatch is told when the previous fix edited files and never
@@ -2192,19 +2199,21 @@ def _run_dev_fix(
         if ci_run.outcome is ci_gate.CiOutcome.FAIL and budget is not None:
             round_head: str | None = None
 
-            def _ci_round(round_num: int, prompt: str) -> None:
+            def _ci_round(round_num: int, prompt: str, fail_log: str | None) -> None:
                 nonlocal round_head
                 round_head = _head_sha(workdir)
-                result.ci_fix_rounds.append(run_role_fn(
+                ci_fix_result = run_role_fn(
                     workdir=workdir, role="backend", label=f"{label}-ci",
                     title=f"{pr_title} -- fix c{cycle} CI failure {round_num}",
                     phase=phase, name_scope=name_scope, suffix=(*name_suffix, f"ci{round_num}"),
                     prompt=prompt, model=model, rundir=rundir, cycle=cycle, files=files,
-                ))
+                )
+                ci_fix_result.ci_fail_log = fail_log
+                result.ci_fix_rounds.append(ci_fix_result)
 
             ci_run = ci_fix.run_rounds(
                 ci_run, rerun=lambda: _gate(round_head), dispatch=_ci_round,
-                lead=DEV_FIX_CI_LEAD, budget=budget,
+                lead=DEV_FIX_CI_LEAD, budget=budget, preserve_dir=rundir,
                 max_rounds=(limits or {}).get(
                     "ci_repair_rounds", config_file.RUN_PLAN_DEFAULTS["ci_repair_rounds"],
                 ),
@@ -2648,7 +2657,7 @@ def run_pr_cycle(
             fix_account=result.fix_account,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
             timed_out=result.timed_out,
-            ci_discard_log=result.ci_discard_log,
+            ci_discard_log=result.ci_discard_log, ci_fail_log=result.ci_fail_log,
         )
 
     def _log_decision(stage: str, cycle: int, decision) -> None:

@@ -234,3 +234,19 @@ def test_a_dispatch_that_discarded_nothing_records_no_log_path(tmp_path):
     )
     rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
     assert rows[-1]["ci_discard_log"] is None
+    assert rows[-1]["ci_fail_log"] is None
+
+
+def test_the_failure_a_ci_fix_round_answered_is_queryable(tmp_path):
+    """A failure a round repairs is never discarded, so `ci_discard_log`
+    never names it -- target-repo plan 55's
+    `audit_target_selection` failed once, passed on the rerun, and left only
+    a prompt's tail behind."""
+    cycles_log.record_dispatch(
+        workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
+        role="backend", model="m", adapter="a",
+        result=ReviewResult(role_status=RoleStatus.COMPLETE),
+        ci_fail_log="/runs/pr-1/ci-fail-0123456789ab.log",
+    )
+    rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
+    assert rows[-1]["ci_fail_log"] == "/runs/pr-1/ci-fail-0123456789ab.log"

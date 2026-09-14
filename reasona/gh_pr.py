@@ -1580,7 +1580,7 @@ def run_gh_pr(
     # running the full suite), and a flake is exactly the failure no dev edit
     # changes -- `ci_fix.run_rounds()` stops on one that repeats unchanged.
     if budget is not None:
-        def _preship_fix(round_num: int, prompt: str) -> None:
+        def _preship_fix(round_num: int, prompt: str, fail_log: str | None) -> None:
             pre_fix_head = _head_sha(workdir)
             dev_model = (resolved or {})["dev"]
             fix_result = run_role_fn(
@@ -1596,7 +1596,7 @@ def run_gh_pr(
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
-                timed_out=fix_result.timed_out,
+                timed_out=fix_result.timed_out, ci_fail_log=fail_log,
             )
             # `run_full()` folds nothing of its own, unlike `run_fast()`.
             ci_gate.fold_uncommitted(workdir, pre_fix_head)
@@ -1605,7 +1605,7 @@ def run_gh_pr(
             full_ci,
             rerun=lambda: ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"]),
             dispatch=_preship_fix, lead=PRESHIP_CI_FIX_LEAD,
-            budget=budget, stage="ship",
+            budget=budget, stage="ship", preserve_dir=rundir,
             limits=lambda: config_file.resolve_limits(
                 config_file.RUN_PLAN,
                 project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),

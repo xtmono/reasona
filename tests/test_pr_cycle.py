@@ -2595,6 +2595,24 @@ def test_a_fix_that_fails_ci_is_repaired_on_top_instead_of_reverted(tmp_path):
     assert budget.total_used == 1
 
 
+def test_the_failure_a_repair_round_answered_is_kept_beside_the_dispatch(tmp_path):
+    """A failure the round repairs is never discarded, so it used to leave
+    only the round's 2KB prompt behind -- target-repo plan 55's
+    `audit_target_selection` failed once and passed on the rerun."""
+    _git_repo(tmp_path)
+    spy = _CiRepairSpy(tmp_path, repairs=True)
+
+    result = _fix(
+        spy, tmp_path, pre_fix_head=pr_cycle._head_sha(tmp_path), ci_fast_command=_BROKEN_GATE,
+        budget=FixBudget(), limits={},
+    )
+
+    assert result.ci_fail_log is None  # the fix itself answered no gate failure
+    [repair] = result.ci_fix_rounds
+    assert repair.ci_fail_log is not None
+    assert "gate-still-red" in Path(repair.ci_fail_log).read_text()
+
+
 def test_a_ci_failure_the_rounds_cannot_move_still_reverts_the_fix(tmp_path):
     """The bound. A failure that comes back unchanged after a round ends
     the rounds, and the fix is then discarded exactly as before: pinned

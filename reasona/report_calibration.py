@@ -42,7 +42,6 @@ Reads only: nothing is written to the repository.
 
 from __future__ import annotations
 
-import fnmatch
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -57,7 +56,6 @@ _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _COMPOUND_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:(?:::|[.:])[A-Za-z_][A-Za-z0-9_]*)+")
 _SEPARATOR_RE = re.compile(r"::|[.:]")
 _PR_NUMBER_RE = re.compile(r"/pull/(\d+)")
-_GLOB_CHARS = "*?[{"
 
 #: What makes a name a file: a directory part or one of these suffixes.
 _FILE_SUFFIXES = frozenset({
@@ -190,17 +188,6 @@ def _completeness(workdir: Path, calibration: Calibration) -> None:
         calibration.origins = {n: _origin(n, history) for n in names}
 
 
-def _covered(path: str, declared: list[str]) -> bool:
-    """Whether a `files:` entry covers `path` as a directory or a glob."""
-    for entry in declared:
-        if any(c in entry for c in _GLOB_CHARS):
-            if fnmatch.fnmatch(path, entry):
-                return True
-        elif not Path(entry).suffix and path.startswith(entry.rstrip("/") + "/"):
-            return True
-    return False
-
-
 def _scope(workdir: Path, calibration: Calibration) -> None:
     for plan_file in sorted((workdir / calibration.plans_dir).glob("*.md")):
         plan_name = plan_file.stem
@@ -236,7 +223,7 @@ def _scope(workdir: Path, calibration: Calibration) -> None:
         for stage, paths in sorted(report.undeclared.items()):
             calibration.units.append(UnitScope(
                 plan=plan_name, stage=stage, undeclared=paths,
-                covered=[p for p in paths if _covered(p, declared[stage])],
+                covered=[p for p in paths if plan_compile.covers(p, declared[stage])],
             ))
 
 

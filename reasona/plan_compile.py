@@ -18,6 +18,7 @@ demand.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 from dataclasses import dataclass, field
@@ -46,6 +47,24 @@ class PRUnit:
     unit_type: str | None = None
     profile: str | None = None
     acceptance: list[AcceptanceCriterion] = field(default_factory=list)
+
+
+#: What makes a `files:` entry a glob rather than a path.
+_GLOB_CHARS = "*?[{"
+
+
+def covers(path: str, declared: list[str]) -> bool:
+    """Whether a unit's `files:` entries cover `path`: the path itself, a
+    directory above it (`crates/x/src/`), or a glob matching it."""
+    for entry in declared:
+        if path == entry:
+            return True
+        if any(c in entry for c in _GLOB_CHARS):
+            if fnmatch.fnmatch(path, entry):
+                return True
+        elif not Path(entry).suffix and path.startswith(entry.rstrip("/") + "/"):
+            return True
+    return False
 
 
 class PlanError(ValueError):

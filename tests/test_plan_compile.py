@@ -1,6 +1,6 @@
 import pytest
 
-from reasona.plan_compile import PlanError, compile_plan_units, parse_plan_units
+from reasona.plan_compile import PlanError, compile_plan_units, covers, parse_plan_units
 
 PLAN = """\
 # Sample plan
@@ -146,3 +146,21 @@ def test_legacy_legacy_kwargs_are_accepted_and_ignored(tmp_path):
     assert len(units) == 2
     assert not (tmp_path / "legacy.yaml").exists()
     assert not (tmp_path / ".legacy").exists()
+
+
+@pytest.mark.parametrize("path", [
+    "crates/x/src/lib.rs",       # the entry itself
+    "crates/x/src/deep/mod.rs",  # below a directory entry
+    "tests/fixtures/a.json",     # matched by a glob entry
+])
+def test_a_declared_entry_covers_its_path_directory_and_glob(path):
+    assert covers(path, ["crates/x/src/lib.rs", "crates/x/src/", "tests/fixtures/*.json"])
+
+
+@pytest.mark.parametrize("path", [
+    "crates/x/srcx/lib.rs",      # a sibling sharing the directory's prefix
+    "crates/x/Cargo.toml",       # above the directory entry
+    "tests/fixtures/a.yaml",     # outside the glob
+])
+def test_a_declared_entry_covers_nothing_else(path):
+    assert not covers(path, ["crates/x/src", "tests/fixtures/*.json"])

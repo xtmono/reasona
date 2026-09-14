@@ -2800,6 +2800,71 @@ def test_the_audit_fix_loop_passes_the_base_it_was_given(tmp_path, monkeypatch, 
     assert seen["base"] == "origin/release"
 
 
+# --- create_pr: a gh error that did or did not create the PR ---------------
+
+class _GhCreate:
+    """Scripted `_run`: `gh pr create` answers from `creates` in order, and
+    `gh pr view` finds a PR once `exists_after` creates have been tried."""
+
+    def __init__(self, creates, *, exists_after=None):
+        self.creates = list(creates)
+        self.exists_after = exists_after
+        self.calls = []
+
+    def tried(self):
+        return sum(1 for c in self.calls if c[:3] == ["gh", "pr", "create"])
+
+    def __call__(self, cmd, workdir, timeout=None, **_):
+        self.calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "view"]:
+            found = self.exists_after is not None and self.tried() >= self.exists_after
+            return (0, "https://gh/pr/9\n", "") if found else (1, "", "no pull requests found")
+        if cmd[:3] == ["gh", "pr", "create"]:
+            return self.creates.pop(0)
+        return 0, "", ""
+
+
+_HTTP_502 = (1, "", "HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+
+
+def _create(tmp_path, monkeypatch, gh):
+    monkeypatch.setattr(final_phase, "_run", gh)
+    monkeypatch.setattr(final_phase.time, "sleep", lambda s: None)
+    return final_phase.create_pr(tmp_path, title="t", body="b", head="issue/1-x", base="main")
+
+
+def test_a_pr_gh_created_before_failing_is_taken_not_blocked(tmp_path, monkeypatch):
+    """target-repo plan 57: `gh pr create` answered 502 after
+    GitHub had created the PR. The unit blocked, every later PR was
+    skipped, and only the next run found the PR."""
+    gh = _GhCreate([_HTTP_502], exists_after=1)
+
+    url, _ = _create(tmp_path, monkeypatch, gh)
+
+    assert url == "https://gh/pr/9"
+    assert gh.tried() == 1  # a second create would only fail on the duplicate
+    assert ["gh", "pr", "view", "issue/1-x", "--json", "url", "--jq", ".url"] in gh.calls
+
+
+def test_a_failed_pr_create_is_tried_again(tmp_path, monkeypatch):
+    gh = _GhCreate([_HTTP_502, (0, "https://gh/pr/10\n", "")])
+
+    url, reason = _create(tmp_path, monkeypatch, gh)
+
+    assert url == "https://gh/pr/10"
+    assert reason == "PR created"
+
+
+def test_a_pr_create_that_keeps_failing_still_fails(tmp_path, monkeypatch):
+    gh = _GhCreate([_HTTP_502] * final_phase._PR_CREATE_ATTEMPTS)
+
+    url, reason = _create(tmp_path, monkeypatch, gh)
+
+    assert url is None
+    assert "gh pr create failed" in reason and "502" in reason
+    assert gh.tried() == final_phase._PR_CREATE_ATTEMPTS
+
+
 # --- fast_forward_base: the operator's own checkout ------------------------
 
 def _origin_repo(tmp_path):

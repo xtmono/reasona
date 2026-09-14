@@ -787,11 +787,18 @@ def pr_meta_fingerprint(workdir: Path) -> str | None:
     return out
 
 
-def existing_pr_url(workdir: Path) -> str | None:
+def existing_pr_url(workdir: Path, *, head: str | None = None) -> str | None:
+    """The open PR for `head`, or for the branch checked out in `workdir`."""
     code, out, _ = _run(
-        ["gh", "pr", "view", "--json", "url", "--jq", ".url"], workdir, timeout=60
+        ["gh", "pr", "view", *([head] if head else []), "--json", "url", "--jq", ".url"], workdir, timeout=60
     )
     return out.strip() if code == 0 and out.strip() else None
+
+
+#: How many times `create_pr()` tries `gh pr create`, and the wait between
+#: tries. GitHub answers 5xx under load -- sometimes after creating the PR.
+_PR_CREATE_ATTEMPTS = 3
+_PR_CREATE_RETRY_SECONDS = 10
 
 
 def merge_commit_sha(workdir: Path, pr_num: int | str) -> str | None:
@@ -855,11 +862,21 @@ def create_pr(
         cmd += ["--head", head]
     if base:
         cmd += ["--base", base]
-    code, out, err = _run(cmd, workdir, timeout=120)
-    if code != 0:
-        return None, f"gh pr create failed: {err.strip()[:200]}"
-    url = out.strip().splitlines()[-1] if out.strip() else existing_pr_url(workdir)
-    return url, "PR created"
+    for attempt in range(_PR_CREATE_ATTEMPTS):
+        code, out, err = _run(cmd, workdir, timeout=120)
+        if code == 0:
+            url = out.strip().splitlines()[-1] if out.strip() else existing_pr_url(workdir)
+            return url, "PR created"
+
+        # Asked before any retry: a 502 can arrive after GitHub created the
+        # PR, and a second create would then fail on the duplicate
+        # (target-repo plan 57).
+        created = existing_pr_url(workdir, head=head)
+        if created:
+            return created, "PR created (gh pr create reported an error after creating it)"
+        if attempt + 1 < _PR_CREATE_ATTEMPTS:
+            time.sleep(_PR_CREATE_RETRY_SECONDS)
+    return None, f"gh pr create failed: {err.strip()[:200]}"
 
 
 def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:

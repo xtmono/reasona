@@ -9158,3 +9158,10 @@ its fix role already checks its own commit.
 **The last round no longer merges an unexamined fix.** A fix the post-push watch commits re-enters the
 round so `final_audit` and `ship_gate` read it -- except on the last round, which cannot re-enter and fell
 through to the merge. It now blocks there.
+
+## 3.130 `gh pr create` asked again, and asked first
+
+Plan 57's `gh pr create` answered 502 after GitHub had created the PR. `create_pr()` tried once, the unit
+blocked, and every PR after it was skipped; the next run found the PR. It now tries up to three times,
+10s apart, and before each retry asks `existing_pr_url(head=...)` whether the failed attempt created the
+PR anyway -- a retry would only fail on the duplicate.

@@ -9165,3 +9165,12 @@ Plan 57's `gh pr create` answered 502 after GitHub had created the PR. `create_p
 blocked, and every PR after it was skipped; the next run found the PR. It now tries up to three times,
 10s apart, and before each retry asks `existing_pr_url(head=...)` whether the failed attempt created the
 PR anyway -- a retry would only fail on the duplicate.
+
+## 3.131 A dirty file the fast-forward would only rewrite
+
+`fast_forward_base()` refused any dirty checked-out base. `make-plan` delivers its plan into the
+operator's checkout and `ship-plan` merges and delivers those same bytes, so the refusal fell on a tree
+that differed from the base in nothing. When every dirty path is a plain edit or an untracked file whose
+bytes are exactly the base's (`git hash-object` against `<base>:<path>`), those paths are cleared and the
+fast-forward runs. Anything else -- one differing file, a staged or deleted path -- refuses as before,
+touching nothing.

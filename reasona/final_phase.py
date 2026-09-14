@@ -645,10 +645,10 @@ def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bo
             return False, f"{branch} not fast-forwarded (diverged from {base}?): {err.strip()[:160]}"
         return True, f"{branch} fast-forwarded to {base} (ref only -- not checked out)"
 
-    code, dirty, _ = _run(["git", "status", "--porcelain"], repo_root, timeout=30)
+    code, dirty, _ = _run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], repo_root, timeout=30)
     if code != 0:
         return False, "could not read the repo root's working tree status"
-    if dirty.strip():
+    if dirty.strip("\0") and not _clear_base_copies(repo_root, base, dirty):
         return False, (
             f"{branch} is checked out with uncommitted changes -- not fast-forwarding, "
             "so your working tree keeps the base it was written against"
@@ -785,6 +785,38 @@ def pr_meta_fingerprint(workdir: Path) -> str | None:
     if code != 0 or not out.strip():
         return None
     return out
+
+
+def _clear_base_copies(repo_root: Path, base: str, porcelain_z: str) -> bool:
+    """Clear the dirty paths whose working-tree bytes are exactly `base`'s,
+    so a fast-forward to `base` lands on a clean tree -- only when every
+    dirty path is one, else nothing is touched.
+
+    What `make-plan` delivers into the operator's checkout, `ship-plan`
+    merges, and `ship-plan` delivers there again itself: a dirty file the
+    fast-forward would only write back byte for byte. Only a plain edit
+    (` M`) or an untracked file (`??`) qualifies; a staged, deleted or
+    renamed path is the operator's own state.
+    """
+    tracked: list[str] = []
+    untracked: list[str] = []
+    for entry in filter(None, porcelain_z.split("\0")):
+        status, path = entry[:2], entry[3:]
+        if status not in (" M", "??"):
+            return False
+        code, blob, _ = _run(["git", "rev-parse", "--verify", "--quiet", f"{base}:{path}"], repo_root, timeout=30)
+        if code != 0:
+            return False
+        code, local, _ = _run(["git", "hash-object", "--", path], repo_root, timeout=30)
+        if code != 0 or local.strip() != blob.strip():
+            return False
+        (untracked if status == "??" else tracked).append(path)
+
+    if tracked:
+        _run(["git", "checkout", "--", *tracked], repo_root, timeout=30)
+    for path in untracked:
+        (repo_root / path).unlink()
+    return True
 
 
 def existing_pr_url(workdir: Path, *, head: str | None = None) -> str | None:

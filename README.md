@@ -721,7 +721,9 @@ and a person already own those).
 A merged run also tries to fast-forward your own local base branch (`main`)
 to what it just shipped, best-effort: it declines when that branch is
 checked out with an uncommitted change, the same as it always does while
-you have work of your own in progress. If you see the merge succeed but
+you have work of your own in progress -- unless every uncommitted file
+already holds exactly what the branch is moving to (the document itself,
+delivered into your checkout), which it clears first. If you see the merge succeed but
 your local `main` stay behind, run `git pull --ff-only` once your own tree
 is clean.
 

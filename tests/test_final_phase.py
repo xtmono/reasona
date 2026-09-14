@@ -2944,6 +2944,48 @@ def test_fast_forward_base_refuses_a_diverged_local_base(tmp_path):
     assert _rev_parse_head(clone) == before
 
 
+def _origin_adds_plan(tmp_path):
+    """`_origin_repo()` with `origin` also adding `plan.md`."""
+    clone = _origin_repo(tmp_path)
+    origin = tmp_path / "origin"
+    (origin / "plan.md").write_text("converged\n")
+    _git(["add", "-A"], origin)
+    _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ship plan"], origin)
+    return clone
+
+
+def test_fast_forward_base_takes_dirty_files_that_already_match_the_base(tmp_path):
+    """The 57-dev report: make-plan leaves its converged plan in the
+    operator's checkout, ship-plan merges those same bytes (and delivers
+    them there itself), and the fast-forward was refused over a working
+    tree that differed from the base in nothing."""
+    clone = _origin_adds_plan(tmp_path)
+    (clone / "a.txt").write_text("v2\n")         # tracked, edited to the base's bytes
+    (clone / "plan.md").write_text("converged\n")  # untracked, the base's bytes
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok, detail
+    assert _rev_parse_head(clone) == _rev_parse(clone, "origin/main")
+    status = subprocess.run(["git", "status", "--porcelain"], cwd=clone, capture_output=True, text=True, check=True)
+    assert status.stdout == ""
+
+
+def test_fast_forward_base_refuses_when_any_dirty_file_differs_from_the_base(tmp_path):
+    clone = _origin_adds_plan(tmp_path)
+    (clone / "a.txt").write_text("v2\n")
+    (clone / "notes.txt").write_text("mine\n")  # not in the base at all
+    before = _rev_parse_head(clone)
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok is False
+    assert "uncommitted" in detail
+    assert _rev_parse_head(clone) == before
+    assert (clone / "a.txt").read_text() == "v2\n"
+    assert (clone / "notes.txt").read_text() == "mine\n"
+
+
 def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path, rust_dev_prompts, monkeypatch):
     """A discarded fix used to end the unit on a question dev was never
     asked: the CI output that provoked the revert went into an operator

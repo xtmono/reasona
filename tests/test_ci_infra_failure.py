@@ -140,6 +140,36 @@ def test_a_code_failure_still_becomes_a_fix_prompt(monkeypatch, tmp_path):
     assert not gh.argv("gh", "run", "rerun"), "a real failure must not be rerun away"
 
 
+def test_a_code_failures_log_is_kept_whole_and_its_prompt_carries_the_end(monkeypatch, tmp_path):
+    """The 57-dev report: which e2e scenario failed was never found. The
+    prompt carried the log's first lines, cargo prints its failure summary
+    last, and the log itself was kept nowhere."""
+    log = "\n".join(f"compile line {i}" for i in range(1000)) + "\nfailures:\n    route_e2e::scenario_7\n"
+    monkeypatch.setattr(gh_review._shell, "run", _Gh(log=log))
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}],
+        base="origin/main", log_dir=tmp_path / "logs",
+    )
+
+    kept = tmp_path / "logs" / "gh-ci-9001.log"
+    assert kept.read_text() == log
+    assert "route_e2e::scenario_7" in plan.fix_prompt
+    assert "compile line 0\n" not in plan.fix_prompt
+    assert str(kept) in plan.fix_prompt
+
+
+def test_a_code_failures_log_is_not_written_without_a_log_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(gh_review._shell, "run", _Gh(log=REAL_TEST_FAILURE))
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
+    )
+
+    assert "panicked" in plan.fix_prompt
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_a_mixed_cycle_reruns_one_and_dispatches_the_other(monkeypatch, tmp_path):
     """Both happening at once is the case a per-check decision exists for:
     the crashed job gets rerun, and the genuinely failing one still

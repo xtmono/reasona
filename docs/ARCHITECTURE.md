@@ -9174,3 +9174,10 @@ that differed from the base in nothing. When every dirty path is a plain edit or
 bytes are exactly the base's (`git hash-object` against `<base>:<path>`), those paths are cleared and the
 fast-forward runs. Anything else -- one differing file, a staged or deleted path -- refuses as before,
 touching nothing.
+
+## 3.132 gh-review keeps a failing check's whole log
+
+A CODE failure's prompt carried the first 300 lines of `gh run view --log-failed`; a test runner prints
+which tests failed at the end, and the log was kept nowhere. Plan 57 never found which e2e scenario
+failed. `plan_ci_response(log_dir=...)` now writes the whole log to `<rundir>/gh-ci-<run id>.log` and the
+prompt carries the last 300 lines with that path.

@@ -416,8 +416,9 @@ MAX_GH_RERUNS = config_file.RUN_PLAN_DEFAULTS["gh_rerun_attempts"]
 #: `gh_rerun_interval_s`.
 GH_RERUN_INTERVAL_S = config_file.RUN_PLAN_DEFAULTS["gh_rerun_interval_s"]
 
-#: A failing check's log, capped. Context economy -- matches the original
-#: skill's own note.
+#: How much of a failing check's log a prompt carries -- its END, where a
+#: test runner prints which tests failed. Context economy -- matches the
+#: original skill's own note. The whole log is kept beside the run.
 _CI_LOG_LINES = 300
 
 #: How many failing checks one prompt carries. Same reason.
@@ -517,6 +518,20 @@ def _failing_details(ci: dict) -> list[dict]:
     return [{"name": n, "conclusion": ""} for n in (ci.get("failing_checks") or [])]
 
 
+def _keep_ci_log(log_dir: Path | None, run_id: str, log: str) -> Path | None:
+    """`log` whole, under `log_dir`, for the operator reading a failure the
+    prompt's excerpt cut. Best-effort: forensics, never a gate."""
+    if log_dir is None:
+        return None
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        path = log_dir / f"gh-ci-{run_id}.log"
+        path.write_text(log, encoding="utf-8", errors="replace")
+        return path
+    except OSError:
+        return None
+
+
 def plan_ci_response(
     workdir: Path,
     failing_details: list[dict],
@@ -527,6 +542,7 @@ def plan_ci_response(
     max_reruns: int = MAX_GH_RERUNS,
     rerun_interval_s: int = GH_RERUN_INTERVAL_S,
     now_fn=time.monotonic,
+    log_dir: Path | None = None,
 ) -> CiResponse:
     """Decide, per failing check, between re-dispatching the job and asking
     a dev agent to fix the code.
@@ -585,8 +601,10 @@ def plan_ci_response(
             continue
 
         if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
-            head = "\n".join(log_out.splitlines()[:_CI_LOG_LINES])
-            excerpts.append(f"### {name}\n```\n{head}\n```")
+            tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
+            kept = _keep_ci_log(log_dir, run_id, log_out)
+            where = f" (full log: {kept})" if kept else ""
+            excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
             continue
 
         if counts.get(name, 0) >= max_reruns:
@@ -1851,6 +1869,7 @@ def run_gh_review(
                 base=base, rerun_counts=gh_rerun_counts, rerun_at=gh_rerun_at,
                 max_reruns=limits["gh_rerun_attempts"],
                 rerun_interval_s=limits["gh_rerun_interval_s"],
+                log_dir=rundir,
             )
             if ci_response.rerun:
                 console.report(

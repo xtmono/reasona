@@ -8998,3 +8998,8 @@ a fix gh-review pushed itself was read by that same watch, and ship-plan has no 
 Bounded by `final_phase_rounds`, now read once at the top of each round, as `run_final_stage()` reads
 it; a round spent with the fix still off `origin` ends the run unmerged, since merging would drop it
 and pushing it would ship a head no watch read. **Deleted:** the unwatched re-push after that watch.
+
+`run_ship_plan()`'s comment on its `FixBudget()` still set it against a `run-plan` that carried a
+unit's budget across runs, and read a fresh allowance on a re-run as ship-plan's own exception.
+`ledger.reset_allowances()` made that the rule for both: a budget bounds one invocation, and within
+one run it never refills. The comment now says so.

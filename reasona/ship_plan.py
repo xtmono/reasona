@@ -2053,18 +2053,11 @@ def run_ship_plan(
 
     # --- gh-review watch, with the fix-role adapter installed -----------------------
     # Constructed fresh on every invocation of this driver, never restored
-    # from the ledger: `ship_branch` alone is enough to resume (a fresh
-    # `FixBudget()` is never more permissive than the caps `can_spend()`
-    # itself enforces, only more permissive across an INTERRUPTED run's own
-    # resumes of ONE document). `run-plan`'s equivalent budget rides along
-    # in `pr_cycle.run_pr_cycle()`'s own per-cycle ledger checkpoint because
-    # that loop already checkpoints after every cycle; `run_gh_review()` has
-    # no such per-cycle checkpoint hook for a caller outside that loop, and
-    # adding one is a `gh_review.py` change this PR's own manifest does not
-    # carry (see `NOT_ON_DOCUMENT_PATH`'s own reasoning for why this driver
-    # does not reach into that module's internals). Deliberate, not an
-    # oversight: a resumed ship-plan run gets a full allowance again rather
-    # than none.
+    # from the ledger: `ship_branch` alone is enough to resume. That gives a
+    # re-run its allowance back -- the rule `run-plan` applies too: its
+    # `ledger.reset_allowances()` drops every unit's budget at the top of a
+    # run, since a budget bounds one invocation, not a unit's whole life.
+    # Within one run every watch spends from this one object.
     budget = FixBudget()
     watch_pass = 0
 

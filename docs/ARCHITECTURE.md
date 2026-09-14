@@ -9253,3 +9253,13 @@ once the ship branch carries a revision (`worktree_commits_ahead`), where it use
 branch's revision over the edit: decisions are carried into the ship worktree's copy and committed onto
 the branch, any other edit fails the run with the copy untouched. `ShipPlanResult.baseline_warning` is
 now `baseline_note`, naming the decisions taken.
+
+## 3.139 A CI gate's output in the order it was printed
+
+`ci_gate._run()` captured stdout and stderr apart and joined them stdout-first. cargo prints each test
+binary's `Running` line to stderr and its failing assertion to stdout, so every `Running` line landed
+after the assertion: target-repo plan 56's discarded test failures (459-603KB) carried no
+`panicked at` in the 2KB tail that a fix prompt, `CiRun.summary()` and a discard notice read. Both streams
+now share one pipe. cargo stops at the first failing binary, so the tail ends on its `failures:` block and
+the `error: test failed` line after it; measured on those logs, the assertion sits inside the last 1.9KB
+of that binary's output. A binary killed by a signal ends on the signal instead.

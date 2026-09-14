@@ -260,17 +260,23 @@ TAIL_BYTES = 2000
 def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
     """Returns the run's outcome and its output IN FULL -- callers truncate
     for `CiRun.tail`. Full because a discarded run's output is preserved on
-    disk, and truncating here would leave nothing to preserve."""
+    disk, and truncating here would leave nothing to preserve.
+
+    One pipe for both streams, so the output reads in the order it was
+    printed. cargo prints each test binary's `Running` line to stderr and
+    its failing assertion to stdout; joined stdout-first, every `Running`
+    line landed after the assertion and filled the tail
+    (target-repo plan 56)."""
     try:
         proc = subprocess.run(
             command, shell=True, cwd=str(workdir),
-            capture_output=True, text=True, timeout=timeout,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return CiOutcome.UNKNOWN, f"timed out after {timeout}s"
     except OSError as exc:
         return CiOutcome.UNKNOWN, str(exc)
-    full = proc.stdout + proc.stderr
+    full = proc.stdout
     outcome = CiOutcome.PASS if proc.returncode == 0 else CiOutcome.FAIL
     # A shell reports "could not start the program" as 126/127 rather than
     # by failing to spawn -- the OSError above never sees it, because the

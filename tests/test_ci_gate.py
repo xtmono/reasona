@@ -78,6 +78,25 @@ def test_run_fast_failure_output_is_captured(tmp_path):
     assert "compile-error-here" in run.tail
 
 
+def test_a_failing_assertion_stays_in_the_tail_ahead_of_the_runners_stderr(tmp_path):
+    """cargo prints each test binary's `Running` line to stderr and its
+    failing assertion to stdout. Captured apart and joined stdout-first,
+    every `Running` line landed after the assertion and filled the tail:
+    target-repo plan 56's discarded test failures carried no
+    `panicked at` in the 2KB a fix prompt gets."""
+    repo = _repo(tmp_path)
+    command = (
+        'for i in $(seq 60); do echo "     Running tests/t$i.rs (target/debug/deps/t$i-0123456789abcdef)" >&2; done; '
+        "echo \"thread 't60' panicked at tests/t60.rs:1:1: left != right\"; "
+        "echo 'error: test failed, to rerun pass -p x --test t60' >&2; exit 101"
+    )
+
+    run = ci_gate.run_fast(repo, command, pre_fix_head=_head(repo))
+
+    assert "panicked at tests/t60.rs" in run.tail
+    assert run.tail.rstrip().endswith("--test t60")
+
+
 def test_run_fast_with_no_pre_fix_head_does_not_attempt_a_revert(tmp_path):
     repo = _repo(tmp_path)
     _commit(repo, "broken\n")

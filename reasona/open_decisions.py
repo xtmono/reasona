@@ -38,21 +38,31 @@ _DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
 _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
 
 
-def _entries(plan_text: str) -> list[str]:
-    lines = plan_text.splitlines()
+def _section_span(lines: list[str]) -> tuple[int, int] | None:
+    """The section's body as `lines[start:end]` -- the heading is
+    `lines[start - 1]`; `None` without one."""
     start = None
     for i, ln in enumerate(lines):
         if _OD_HEADING.match(ln.strip()):
             start = i + 1
             break
     if start is None:
-        return []
+        return None
 
     end = len(lines)
     for j in range(start, len(lines)):
         if lines[j].startswith("## "):
             end = j
             break
+    return start, end
+
+
+def _entries(plan_text: str) -> list[str]:
+    lines = plan_text.splitlines()
+    span = _section_span(lines)
+    if span is None:
+        return []
+    start, end = span
 
     blocks: list[list[str]] = []
     cur: list[str] | None = None

@@ -9274,3 +9274,9 @@ beside the dispatch logs, names it in the prompt, and hands it to the dispatch c
 as `ci_fail_log` in `cycles.jsonl` -- the fix gate's rounds, cycle-0, sync and the pre-PR full gate. The
 discard-retry prompt names the discard log the same way. `ci_gate.keep_log()` writes all three kinds of
 log. **Deleted:** `gh_review._keep_ci_log()`, now `keep_log()`.
+
+## 3.141 The final audit's fix records its discard log
+
+`run_final_audit()` wrote its fix dispatches to `cycles.jsonl` without `ci_discard_log`, which the review
+and scan fixes record, so where a final-phase discard's full output was kept could be found only by
+listing the run directory. It is recorded now.

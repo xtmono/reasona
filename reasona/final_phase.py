@@ -1653,7 +1653,8 @@ def run_final_audit(
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out, ci_fail_log=dispatch.ci_fail_log,
+                timed_out=dispatch.timed_out,
+                ci_discard_log=dispatch.ci_discard_log, ci_fail_log=dispatch.ci_fail_log,
             )
 
         # A description-only fix (`gh pr edit`, no commit) moves the PR's

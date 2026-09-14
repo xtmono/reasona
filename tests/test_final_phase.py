@@ -3026,6 +3026,43 @@ def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path
     assert "reverted away" in carried[0]
 
 
+def test_a_final_audit_fixs_discard_log_is_recorded(tmp_path, rust_dev_prompts, monkeypatch):
+    """`cycles.jsonl` is where a forensic read starts. The review and scan
+    fixes recorded where their discarded CI output was kept; the final
+    audit's fix recorded nothing, so its discard log could only be found by
+    listing the run directory."""
+    import json
+
+    from reasona import cycles_log
+
+    _init_repo(tmp_path)
+
+    def _fn(*, role, cycle, **_):
+        text = MUST_FIX_TEXT if role == "compliance" else ""
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
+        result.ci_discard_tail = "FAILED tests/test_widget.py"
+        result.ci_discard_log = str(tmp_path / "r" / "ci-discard-c44a7a4820fb.log")
+        return result
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    rows = [json.loads(line) for line in cycles_log.cycles_path(tmp_path).read_text().splitlines()]
+    fixes = [r for r in rows if r.get("role") == "backend"]
+    assert fixes and all(r["ci_discard_log"] == str(tmp_path / "r" / "ci-discard-c44a7a4820fb.log") for r in fixes)
+
+
 def test_a_discard_retry_is_granted_once_not_every_cycle(tmp_path, rust_dev_prompts, monkeypatch):
     """The bound. Each cycle re-reports the same discard, so without a
     spent-flag the audit would hand out an informed retry forever and

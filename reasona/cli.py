@@ -718,6 +718,16 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     return 0 if result.passed else 1
 
 
+def _cmd_make_prd(args: argparse.Namespace) -> int:
+    """`make-prd` -- an existing free-form PRD rewritten into the strict
+    plan format. See `reasona.plan.make_prd`'s own docstring."""
+    from reasona.plan import make_prd
+
+    result = make_prd.run(args.source, workdir=_workdir(args), out_dir=args.out, scope=args.scope, dev_flag=args.dev)
+    print(result.render(), file=sys.stderr)
+    return 0 if result.passed else 1
+
+
 def _cmd_ship_plan(args: argparse.Namespace) -> int:
     """`ship-plan` -- the equivalent of `run-plan`'s ship path, for a plan
     DOCUMENT rather than a code unit: preflight -> issue -> PR -> gh-review
@@ -1042,6 +1052,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_option_flags(p_make_plan, MAKE_PLAN)
     _add_limit_flags(p_make_plan, MAKE_PLAN)
     p_make_plan.set_defaults(func=_cmd_make_plan)
+
+    p_make_prd = sub.add_parser(
+        "make-prd",
+        help="Rewrite an existing free-form PRD, already split into PRs, into the strict plan format",
+    )
+    p_make_prd.add_argument("source", help="The free-form PRD to reformat (never edited)")
+    p_make_prd.add_argument("--out", default=None, metavar="DIR", help="Directory the reformatted plan lands in (default: cwd)")
+    p_make_prd.add_argument("--scope", default=None, metavar="FOCUS", help="Reformat only this slice of the source")
+    p_make_prd.add_argument("--workdir", default=None, help="Target repo whose conventions the plan follows (default: cwd)")
+    p_make_prd.add_argument(
+        "--dev", default=None, metavar="MODEL",
+        help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
+    )
+    p_make_prd.set_defaults(func=_cmd_make_prd)
 
     p_ship_plan = sub.add_parser(
         "ship-plan",

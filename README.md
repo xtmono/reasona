@@ -616,6 +616,27 @@ plan-models:
   final_audit: claude:opus:high
 ```
 
+## Reformatting an existing PRD (`make-prd`)
+
+`make-plan` authors a plan. When one already exists -- decomposed into PRs,
+but in a free-form shape `run-plan` cannot parse -- `make-prd` rewrites it
+into the strict format and keeps every PR as it is: nothing merged, split or
+invented.
+
+```bash
+reasona make-prd <free-form-prd.md> --workdir <target-repo> --out docs/plans
+```
+
+One dispatch of `make-plan`'s dev model (`--dev`, `REASONA_PLAN_DEV_MODEL`,
+`plan-models.dev`) writes the result into a staging directory under
+`.reasona/log/prd/<source>/` and reports how many PRs the source has. The
+file must then parse, pass `make-plan`'s format gate, and carry exactly that
+many PRs; a failure goes back to the dev, up to `make_plan: format_fixes`
+times. Only a file that passes lands in `--out` (default: cwd), never over an
+existing one. The source is never edited, and a dispatch that changes
+anything else in the repository fails the run without being reverted.
+`--scope <focus>` reformats one slice of the source.
+
 ## Shipping a plan document (`ship-plan`)
 
 `make-plan` converges a document; it does not put it on `main`. Once a

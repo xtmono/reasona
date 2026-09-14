@@ -193,6 +193,24 @@ def parse_dev_result(text: str) -> DevResult:
     )
 
 
+@dataclass
+class ReformatResult:
+    dev: DevResult
+    baseline: int | None = None
+    files: list[str] = field(default_factory=list)
+
+
+def parse_reformat_result(text: str) -> ReformatResult:
+    """`make-prd`'s RESULT block: the dev fields `parse_dev_result()` reads,
+    plus `BASELINE:` -- how many PRs the source has, by the dev's own count
+    -- and `FILES:`, what it wrote. An unreadable `BASELINE:` is `None`,
+    never 0: a count nobody gave cannot be checked against."""
+    body = _extract_block(text) or ""
+    count = re.match(r"\d+", _kv(body, "BASELINE") or "")
+    files = [f.strip() for f in (_kv(body, "FILES") or "").split(",") if f.strip()]
+    return ReformatResult(dev=parse_dev_result(text), baseline=int(count.group()) if count else None, files=files)
+
+
 def _confirm_regression_block(*, workdir: str | Path, profile: str, prior: ReviewResult | None, dev_changes: str | None) -> str:
     template = prompt_profile.resolve("confirm_regression", workdir=workdir, profile=profile)
     prior_findings = "\n".join(prior.blocking) if prior and prior.blocking else "(none — you PASSed last cycle)"
@@ -223,6 +241,27 @@ def consolidate_prompt(*, plan_file: str, repo_root: str, result_path: str, work
     template = prompt_profile.resolve("consolidate", workdir=workdir, profile=profile)
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(), result_path=result_path,
+    ), "doc")
+
+
+def reformat_prompt(
+    *, source_file: str, repo_root: str, staging_dir: str, out_dir: str, result_path: str,
+    workdir: str | Path, scope: str | None = None, violations: list[str] | None = None,
+    profile: str = prompt_profile.DEFAULT_PROFILE,
+) -> str:
+    template = prompt_profile.resolve("reformat", workdir=workdir, profile=profile)
+    scope_clause = f"\nReformat only this slice of the source: {scope}. BASELINE counts the PRs in that slice." if scope else ""
+    violations_block = ""
+    if violations:
+        items = "\n".join(f"- {v}" for v in violations)
+        violations_block = (
+            f"\nYour previous pass left files in {staging_dir} that failed these checks. Fix them there, "
+            f"in place, and write the RESULT block again:\n{items}\n"
+        )
+    return role_preamble.prefix(Template(template).substitute(
+        source_file=source_file, repo_root=repo_root, staging_dir=staging_dir, out_dir=out_dir,
+        scope_clause=scope_clause, plan_format_block=plan_format_block(),
+        violations_block=violations_block, result_path=result_path,
     ), "doc")
 
 

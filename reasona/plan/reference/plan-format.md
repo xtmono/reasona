@@ -20,9 +20,9 @@ the result MUST be both:
    runbook) is covered by some PR. Silent scope loss is the #1 failure mode of plan authoring.
 
 Authoring the plan **directly here is the supported path** — you do NOT need a separate generator tool,
-and you should NOT try to derive a detail plan from an architecture doc with `make-prd` (that path
-under-extracts and silently drops whole features). Use **`make-prd`** for ONE thing only: reformatting
-an **already-written, free-form** PRD into the strict format below.
+and you should NOT try to derive a detail plan from an architecture doc with `reasona make-prd` (that
+path under-extracts and silently drops whole features). Use **`reasona make-prd`** for ONE thing
+only: reformatting an **already-written, free-form** PRD into the strict format below.
 
 ## Required structure
 
@@ -270,5 +270,5 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    equals the number of PRs you authored. Then run the **Invariants** checklist above.
 
 > To reformat an EXISTING free-form PRD (already decomposed into PRs) into this format, use the
-> **`make-prd`** skill — it preserves the existing PRs and only restructures them. Authoring from an
+> **`reasona make-prd`** — it preserves the existing PRs and only restructures them. Authoring from an
 > architecture doc, by contrast, is the work above and belongs here.

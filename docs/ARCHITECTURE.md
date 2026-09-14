@@ -9003,3 +9003,27 @@ and pushing it would ship a head no watch read. **Deleted:** the unwatched re-pu
 unit's budget across runs, and read a fresh allowance on a re-run as ship-plan's own exception.
 `ledger.reset_allowances()` made that the rule for both: a budget bounds one invocation, and within
 one run it never refills. The comment now says so.
+
+## 3.126 `make-prd` — an existing PRD reformatted, not re-authored
+
+target-dev-plugins' `/make-prd` was the one plan-side skill with no reasona counterpart, and reasona's own
+`plan-format.md` still sent readers to it. `reasona make-prd` (`reasona/plan/make_prd.py`) ports it: an
+existing free-form PRD, already decomposed into PRs, rewritten into the strict format with every PR
+preserved.
+
+The skill was one agent doing everything, its checks included. The port leaves the rewrite with the
+agent -- absorbing a free-form source's shape is what the model is for -- and moves every check the
+driver can make to the driver. The dev reports how many PRs the source has (`BASELINE:`) and which files
+it wrote (`FILES:`); each file must parse (`parse_plan`) and pass `format_gate`, and the unit total must
+equal the baseline. The count is the only source-to-output check a free-form source allows, and the
+skill ran the same one. A failure goes back to the dev with its violations, up to
+`make_plan.format_fixes` passes. The faithfulness read -- nothing dropped, altered or invented -- stays
+in the prompt, where the skill had it.
+
+Built from `make-plan`'s parts, adding no setting: its dev model, its `format_fixes` and dispatch
+timeouts, and `dispatch_role()`, which gained a `stage_name` so these dispatches are not logged as
+`make-plan`'s. The dispatch runs in the operator's own checkout, since it reads the repository's
+conventions, and writes only a staging directory under `.reasona/log/prd/<source>/`. A change anywhere
+else fails the run and is NOT reverted: `worktree_guard.enforce()` reverts with `git reset --hard`,
+which in an operator's checkout would take their uncommitted work with it. Only a file that passed
+every check is copied to `--out`, never over an existing one.

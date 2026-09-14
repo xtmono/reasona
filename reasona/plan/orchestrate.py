@@ -471,6 +471,7 @@ def dispatch_role(
     *, role: str, label: str, prompt: str, model: ResolvedModel, group: run_artifacts.DispatchGroup,
     paths: RunPaths, cycle: int, phase: str,
     cwd: Path | None = None, session_role: str = "", session_index: int = 1,
+    stage_name: str = CYCLES_LOG_STAGE_NAME,
 ) -> str:
     """Real dispatch via `reasona.agent.dispatch` (PR 7,
     docs/plans/01-native-agent-provider.md), then read the artifact file the
@@ -594,6 +595,9 @@ def dispatch_role(
     second time. A second, independent rebuild is exactly the drift this
     project's naming scheme (`reasona.run_artifacts.build_group()`)
     exists to remove -- see `docs/ARCHITECTURE.md` §3.92.
+
+    `stage_name` is the run `cycles_log` files this dispatch under --
+    `make-plan`'s own by default; `make-prd` passes its own.
     """
     dispatch_cwd = cwd or paths.worktree
     result_path = group.out
@@ -651,7 +655,7 @@ def dispatch_role(
         # `cycles_log` row uses for the identical reason.
         cycles_log.record_dispatch(
             workdir=dispatch_cwd, log_workdir=paths.workdir, plan_name=paths.plan_name,
-            stage_name=CYCLES_LOG_STAGE_NAME,
+            stage_name=stage_name,
             stage=role, cycle=cycle,
             role=label, model=model.model, adapter=model.adapter,
             result=_DispatchReviewResult(

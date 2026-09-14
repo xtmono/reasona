@@ -12,6 +12,7 @@ from reasona.plan.roles import (
     parse_dev_result,
     parse_review_result,
     plan_format_block,
+    reformat_prompt,
     review_prompt,
 )
 
@@ -262,7 +263,7 @@ CONFLICT: none
     assert r.role_status is RoleStatus.INCONCLUSIVE
 
 
-#: A rule the four make-plan roles must obey has exactly one home: the
+#: A rule every plan-side role must obey has exactly one home: the
 #: `<!-- BEGIN/END ROLE-INVARIANTS -->` fence, because `plan_format_block()`
 #: is the only path from `plan-format.md` into a dispatched prompt. Written
 #: anywhere else in that file it reaches a human editing `docs/plans/` and
@@ -284,7 +285,7 @@ _FENCED_RULES = [
     ("CROSS-PR PREMISES", "what the deletion leaves unused", "leaves unused"),
 ]
 
-_ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md"]
+_ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md", "reformat.md"]
 
 
 @pytest.mark.parametrize("headline,definition,copy_marker", _FENCED_RULES)
@@ -328,6 +329,10 @@ def test_every_role_prompt_receives_the_fenced_rule(tmp_path, headline, definiti
         consolidate_prompt(**common),
         dev_fix_prompt(blocking=[Finding(ref="PR 1", desc="split it")], cycle=1, **common),
         final_review_prompt(pass_number=1, **common),
+        reformat_prompt(
+            source_file="/x/prd.md", repo_root="/x", staging_dir="/x/s", out_dir="/x/o",
+            result_path="/x/r.txt", workdir=tmp_path,
+        ),
     ]
     for p in rendered:
         assert definition in p

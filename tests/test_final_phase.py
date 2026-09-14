@@ -1569,6 +1569,76 @@ def test_gh_review_is_seeded_from_origin_not_a_local_only_head(tmp_path, monkeyp
     assert captured["initial_head_sha"] != final_phase._head_sha(tmp_path)
 
 
+def test_gh_review_is_given_the_units_declared_files(tmp_path, monkeypatch):
+    """What a gh-review fix may touch beyond the PR's own diff
+    (`gh_review.FixScope`), on both the first watch and the post-push one."""
+    _stub(monkeypatch)
+    seen = []
+
+    def _capture(**kw):
+        seen.append(kw.get("declared_files"))
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _capture)
+    unit = PRUnit(index="1", title="add subtract()", files=["src/"], section=_UNIT.section)
+    run_final_stage(
+        workdir=tmp_path, stage_name="pr-1", pr_title="add subtract()",
+        unit_type="feat", unit=unit, profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        cycle_verdict="PASS", ship_gate_fn=_ship_fn(), budget=FixBudget(), recurrence=RecurrenceTracker(),
+    )
+    assert seen == [["src/"]]
+
+
+def _last_round_with_a_pushed_head(monkeypatch, *, watch_fixes: bool) -> list:
+    """A single final-phase round whose pre-merge push lands, followed by a
+    post-push watch that does or does not commit a fix of its own. Returns
+    the list `squash_merge()` appends to."""
+    _stub(monkeypatch)
+    real_limit = final_phase.config_file.resolve_limit
+    monkeypatch.setattr(
+        final_phase.config_file, "resolve_limit",
+        lambda scope, key, **kw: 1 if key == "final_phase_rounds" else real_limit(scope, key, **kw),
+    )
+    head = {"sha": "local-1"}
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: head["sha"])
+    monkeypatch.setattr(final_phase, "remote_head", lambda w: ("origin-0", "issue/1-x"))
+    real_run = final_phase._run
+    monkeypatch.setattr(
+        final_phase, "_run",
+        lambda cmd, w, **kw: (0, "", "") if cmd[:2] == ["git", "push"] else real_run(cmd, w, **kw),
+    )
+    watches = {"n": 0}
+
+    def _watch(**kw):
+        watches["n"] += 1
+        if watches["n"] == 2 and watch_fixes:
+            head["sha"] = "fixed-2"
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _watch)
+    merges: list = []
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: (merges.append(m), (True, "squash-merged"))[1])
+    return merges
+
+
+def test_a_fix_the_last_rounds_post_push_watch_makes_is_not_merged(tmp_path, monkeypatch):
+    """A fix the post-push watch commits re-enters the round so final_audit
+    and ship_gate see it. The last round cannot re-enter, and it used to
+    fall through to the merge with that fix unexamined."""
+    merges = _last_round_with_a_pushed_head(monkeypatch, watch_fixes=True)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == BLOCKED
+    assert "last final-phase round" in r.reason
+    assert merges == []
+
+
+def test_the_last_round_still_merges_when_its_post_push_watch_fixed_nothing(tmp_path, monkeypatch):
+    merges = _last_round_with_a_pushed_head(monkeypatch, watch_fixes=False)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert len(merges) == 1
+
+
 def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monkeypatch, rust_dev_prompts):
     """The actual defect this reorder fixes: gh-review's own fix commit
     (a CI failure / compliance fail / bugbot found repair) used to reach

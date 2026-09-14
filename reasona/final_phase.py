@@ -2185,7 +2185,7 @@ def run_final_stage(
         workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
         base=base, resolve_models_fn=resolve_models_fn,
-        stage_name=stage_name, plan_name=plan_name,
+        stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files),
         # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
         # `initial_head_sha`'s own contract is "the sha the caller knows it
         # just pushed", and local HEAD is not that whenever `run_gh_pr()`
@@ -2357,14 +2357,22 @@ def run_final_stage(
                 pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
                 max_wait_seconds=gh_review_max_wait_seconds, base=base,
                 resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
-                initial_head_sha=_head_sha(workdir),
+                initial_head_sha=_head_sha(workdir), declared_files=list(unit.files),
             )
             dispatches = dispatches + post_push_review.dispatches
             if not post_push_review.passed:
                 return _blocked(post_push_review.reason, pr_url=url, squash_message=msg,
                                 final_audit=audit, role_results=dispatches, ship_decision=decision)
-            if _head_sha(workdir) != local_sha and outer_round < outer_rounds_cap:
-                continue  # gh-review committed a fix -- re-verify it, then merge
+            if _head_sha(workdir) != local_sha:
+                # gh-review committed a fix final_audit/ship_gate have not seen.
+                if outer_round < outer_rounds_cap:
+                    continue  # re-verify it, then merge
+                return _blocked(
+                    "gh-review committed a fix on the last final-phase round -- not merging code "
+                    "final_audit and ship_gate have not seen",
+                    pr_url=url, squash_message=msg, final_audit=audit,
+                    role_results=dispatches, ship_decision=decision,
+                )
 
         # The LAST stop point in a unit, and the only one that guards an
         # irreversible step. Every other check in this file sits on a

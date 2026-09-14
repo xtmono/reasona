@@ -2952,3 +2952,117 @@ def test_a_fix_role_that_commits_its_own_work_gets_nothing_folded(tmp_path, monk
 
     assert "b.txt" not in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
     assert not any("uncommitted" in line for line in lines)
+
+
+# --- a fix stays inside what the PR already is ------------------------------
+
+def _dev_touching(*paths: str):
+    """A fix that commits an edit to each of `paths`."""
+    def _fn(*, workdir, role, cycle, **_):
+        for p in paths:
+            target = workdir / p
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fix\n")
+        _run_git(workdir, "add", "-A")
+        _run_git(workdir, "commit", "-qm", "fix")
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+    return _fn
+
+
+#: A PR that changes `a.txt`, for a unit that declared `src/`.
+_SCOPE = gh_review.FixScope(changed=frozenset({"a.txt"}), declared=("src/",))
+
+
+def test_a_gh_review_fix_outside_the_pr_is_kept_but_not_pushed(tmp_path, monkeypatch):
+    """target-repo plan 57: a fix for a failing `labeler` check
+    rewrote `.github/workflows/labeler.yaml` -- a file the PR never changed
+    and its unit never declared -- and reached the PR as the unit's own
+    work. Such a fix is pinned under `refs/discarded/` and reset away."""
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+    before = _run_git(origin, "rev-parse", branch)
+
+    with pytest.raises(gh_review.FixOutOfScope) as caught:
+        _push_fix(
+            work, tmp_path, monkeypatch, _dev_touching("a.txt", ".github/workflows/labeler.yaml"), scope=_SCOPE,
+        )
+
+    assert caught.value.paths == [".github/workflows/labeler.yaml"]
+    assert _run_git(origin, "rev-parse", branch) == before
+    assert _run_git(work, "rev-parse", "HEAD") == before
+    kept = _run_git(work, "show", "--name-only", "--format=", f"{gh_review.ci_gate.DISCARDED_REF_PREFIX}/{caught.value.kept}")
+    assert ".github/workflows/labeler.yaml" in kept.split()
+
+
+def test_a_gh_review_fix_inside_the_pr_or_its_declared_files_is_pushed(tmp_path, monkeypatch):
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+
+    _push_fix(work, tmp_path, monkeypatch, _dev_touching("a.txt", "src/new.rs"), scope=_SCOPE)
+
+    assert "src/new.rs" in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
+
+
+def _dispatch_out_of_scope_on(call: int, scopes: list):
+    """A `_dispatch_fix_and_push()` whose `call`-th dispatch strays outside
+    the PR; the others land a commit and leave one backlog note."""
+    calls = {"n": 0}
+
+    def _fake(**kw):
+        calls["n"] += 1
+        scopes.append(kw.get("scope"))
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=Path("/dev/null"))
+        if calls["n"] == call:
+            raise gh_review.FixOutOfScope([".github/workflows/labeler.yaml"], "abc123", result)
+        return result, [], ["a leftover nit"], f"sha{calls['n']}", True, None
+
+    return _fake
+
+
+def _review_with(tmp_path, monkeypatch, snapshots, dispatch, **kw):
+    it = iter(snapshots)
+    monkeypatch.setattr(watch, "take_snapshot", lambda owner, name, pr, work_dir, gh_timeout=None: next(it))
+    monkeypatch.setattr(gh_review._shell, "run", _shell_run_landing_commits())
+    monkeypatch.setattr(gh_review, "_dispatch_fix_and_push", dispatch)
+    return gh_review.run_gh_review(
+        workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        poll_interval_seconds=0, run_role_fn=_fn, **kw,
+    )
+
+
+def test_a_content_fix_outside_the_pr_fails_the_watch(tmp_path, monkeypatch):
+    scopes: list = []
+    result = _review_with(
+        tmp_path, monkeypatch, [_snap(compliance="fail", comp_body="fix this")],
+        _dispatch_out_of_scope_on(1, scopes), declared_files=["src/"],
+    )
+    assert not result.passed
+    assert "outside this PR" in result.reason and "labeler.yaml" in result.reason
+    assert len(result.dispatches) == 1
+    assert scopes[0].declared == ("src/",)
+
+
+def test_a_backlog_cleanup_outside_the_pr_is_dropped_and_the_watch_passes(tmp_path, monkeypatch):
+    """The backlog cycle runs only once every gate is green -- its fix is
+    optional, so straying outside the PR costs the cleanup, not the run."""
+    scopes: list = []
+    result = _review_with(
+        tmp_path, monkeypatch, [_snap(compliance="fail", comp_body="fix this"), _snap()],
+        _dispatch_out_of_scope_on(2, scopes), declared_files=["src/"],
+    )
+    assert result.passed
+    assert "backlog cleanup dropped" in result.reason
+    assert result.deferred_notes == ["a leftover nit"]
+
+
+def test_a_watch_given_no_declared_files_checks_no_scope(tmp_path, monkeypatch):
+    """ship-plan's fix role checks its own commit; it passes no files."""
+    scopes: list = []
+    _review_with(tmp_path, monkeypatch, [_snap(compliance="fail", comp_body="fix this")],
+                 _dispatch_out_of_scope_on(1, scopes))
+    assert scopes == [None]

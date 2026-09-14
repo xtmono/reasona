@@ -187,7 +187,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch
+from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _head_sha, _uncommitted_paths, run_role
@@ -779,6 +779,45 @@ class FixCommit(Enum):
     ROLE = "role"
 
 
+@dataclass(frozen=True)
+class FixScope:
+    """What a gh-review fix may touch: the files the PR already changes and
+    the ones its unit declared (`plan_compile.covers()`).
+
+    A fix answers a check on this PR. A file outside both is a change no
+    review saw and no plan asked for -- target-repo plan 57, where
+    a fix for a failing `labeler` check rewrote the repository's labeler
+    workflow and reached the PR as the unit's own work."""
+
+    changed: frozenset[str]
+    declared: tuple[str, ...]
+
+    def outside(self, paths: list[str]) -> list[str]:
+        return sorted(
+            p for p in paths if p not in self.changed and not plan_compile.covers(p, list(self.declared))
+        )
+
+
+class FixOutOfScope(Exception):
+    """Raised by `_dispatch_fix_and_push()` in place of the push when the
+    fix touched files outside its `FixScope`. The fix is already pinned
+    under `ci_gate.DISCARDED_REF_PREFIX` and reset away; `result` is the
+    dispatch that made it."""
+
+    def __init__(self, paths: list[str], kept: str | None, result: RoleRunResult):
+        self.paths = paths
+        self.kept = kept
+        self.result = result
+        where = f"; kept at {ci_gate.DISCARDED_REF_PREFIX}/{kept}" if kept else ""
+        super().__init__(f"gh-review fix touched files outside this PR ({name_paths(paths)}) -- not pushed{where}")
+
+
+def _committed_since(workdir: Path, base_sha: str) -> list[str]:
+    """The paths the commits after `base_sha` touch."""
+    code, out, _ = _shell.run(["git", "diff", "--name-only", base_sha, "HEAD"], workdir, timeout=30)
+    return out.splitlines() if code == 0 else []
+
+
 def _fold_before_push(workdir: Path, pre_fix_head: str | None, *, pr_title: str, cycle: int) -> None:
     """Fold what the fix left uncommitted into its commit, since the push
     carries only commits (`ci_gate.fold_uncommitted()`). A fix that
@@ -807,6 +846,7 @@ def _dispatch_fix_and_push(
     limits: dict | None = None,
     stage_name: str | None = None, plan_name: str | None = None, log_workdir: Path | None = None,
     fix_commit: FixCommit = FixCommit.FOLD,
+    scope: FixScope | None = None,
 ) -> tuple[RoleRunResult, list[str], list[str] | None, str, bool, str | None]:
     """One backend fix dispatch + one push, charging the `review`-stage
     budget when (and only when) the push actually landed a NEW commit --
@@ -907,6 +947,15 @@ def _dispatch_fix_and_push(
 
     if fix_commit is FixCommit.FOLD:
         _fold_before_push(workdir, fold_base, pr_title=pr_title, cycle=cycle)
+
+    # Checked on the commits the push would carry, after the fold: a file
+    # left uncommitted never leaves this worktree.
+    if scope is not None and fold_base:
+        outside = scope.outside(_committed_since(workdir, fold_base))
+        if outside:
+            kept, _ = ci_gate.pin_and_reset(workdir, fold_base)
+            raise FixOutOfScope(outside, kept, result)
+
     code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
         return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]
@@ -1048,6 +1097,10 @@ def run_gh_review(
     #: Who commits a fix's work before the push -- see `FixCommit`.
     #: `ship-plan` passes `ROLE`; every other caller folds.
     fix_commit: FixCommit = FixCommit.FOLD,
+    #: The unit's declared `files`. Given, a fix may touch only these and
+    #: what the PR already changes (`FixScope`). `None` -- ship-plan, whose
+    #: fix role checks its own commit -- checks nothing.
+    declared_files: list[str] | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -1062,6 +1115,11 @@ def run_gh_review(
     # test), falls back to `workdir` -- unchanged prior behavior.
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
+    # Taken before any fix: what the PR changes now is what its review saw.
+    fix_scope = (
+        FixScope(frozenset(ci_gate.changed_files(workdir, base)), tuple(declared_files))
+        if declared_files is not None else None
+    )
     owner_repo = owner_repo_from_pr_url(pr_url)
     if owner_repo is None:
         return GhReviewResult(passed=False, reason=f"could not parse owner/repo from PR url: {pr_url}")
@@ -1705,13 +1763,24 @@ def run_gh_review(
                 )
                 console.report(pr_title, f"gh-review cycle {cycle}: dispatching backlog cleanup fix")
                 dispatch_started_at = time.monotonic()
-                result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
-                    workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
-                    resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
-                    limits=limits,
-                    stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
-                    fix_commit=fix_commit,
-                )
+                try:
+                    result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
+                        workdir=workdir, pr_title=pr_title, cycle=cycle, prompt=prompt + _FIXED_BULLETS_INSTRUCTION,
+                        resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+                        limits=limits,
+                        stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
+                        fix_commit=fix_commit, scope=fix_scope,
+                    )
+                except FixOutOfScope as exc:
+                    # Dropped, for the same reason a failed push below is
+                    # not fatal: every gating signal is already green.
+                    dispatches.append(exc.result)
+                    return GhReviewResult(
+                        passed=True, reason=f"{reason} (backlog cleanup dropped: {exc})",
+                        ci_green=True, bots_approved=approved, fix_commits=fix_commits,
+                        watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start,
+                        dispatches=dispatches, deferred_notes=deferred_notes,
+                    )
                 dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
                 dispatches.append(result)
                 if deferred_bullets is not None:
@@ -1926,14 +1995,23 @@ def run_gh_review(
             f"(ci={snap['ci']['state']} compliance={snap['compliance']['state']} bugbot={snap['bugbot']['state']})",
         )
         dispatch_started_at = time.monotonic()
-        result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
-            workdir=workdir, pr_title=pr_title, cycle=cycle,
-            prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
-            resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
-            limits=limits,
-            stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
-            fix_commit=fix_commit,
-        )
+        try:
+            result, fixed_bullets, deferred_bullets, post_sha, landed_new_commit, push_err = _dispatch_fix_and_push(
+                workdir=workdir, pr_title=pr_title, cycle=cycle,
+                prompt="\n\n---\n\n".join(prompts) + _FIXED_BULLETS_INSTRUCTION,
+                resolved=models, rundir=rundir, budget=budget, run_role_fn=run_role_fn,
+                limits=limits,
+                stage_name=stage_name, plan_name=plan_name, log_workdir=log_workdir,
+                fix_commit=fix_commit, scope=fix_scope,
+            )
+        except FixOutOfScope as exc:
+            dispatches.append(exc.result)
+            return GhReviewResult(
+                passed=False, reason=str(exc),
+                fix_commits=fix_commits, watcher_calls=watcher_calls,
+                elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                deferred_notes=deferred_notes,
+            )
         dispatch_and_push_elapsed = time.monotonic() - dispatch_started_at
         dispatches.append(result)
         if deferred_bullets is not None:

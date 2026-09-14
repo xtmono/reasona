@@ -2095,8 +2095,8 @@ def run_final_stage(
     any) is offered to `gh_pr.run_gh_pr()`/`create_pr()` as a fallback --
     see their own docstrings for why that's a fallback and not a
     replacement for the live `gh` check. A newly created PR/issue is
-    recorded back to the same ledger entry so the NEXT call (e.g. the
-    `--merge` run after a `--ship` run already opened the PR) has it
+    recorded back to the same ledger entry so the NEXT call (e.g. a plain
+    re-run after a `--no-merge` run already opened the PR) has it
     available too.
     """
     workdir = Path(workdir)

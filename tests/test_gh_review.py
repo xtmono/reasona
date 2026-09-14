@@ -2696,7 +2696,7 @@ def test_run_gh_review_syncs_again_on_a_second_actionable_cycle(tmp_path, monkey
 
 
 def test_run_gh_review_syncs_against_a_caller_supplied_base(tmp_path, monkeypatch):
-    """`--base origin/develop --ship` must sync THIS loop against develop
+    """`--base origin/develop` must sync THIS loop against develop
     too, not silently check `origin/main` regardless of the run's own
     base -- every other base-branch operation in this codebase
     (`final_phase.sync_main()`, `is_up_to_date()`,

@@ -64,8 +64,8 @@ _SOURCE_EXT = (
 # The plan documents themselves are not evidence that a plan was
 # implemented -- a name appearing only in the plan that promised it is
 # exactly the absence being looked for. dev-ralf hardcodes `docs/plans/`
-# because that is where its plans live; reasona takes an arbitrary
-# `--plan` path, so the file actually being reported on is excluded BY
+# because that is where its plans live; `run-plan` takes a plan file from
+# anywhere, so the file actually being reported on is excluded BY
 # PATH too (`completeness(..., plan_path=...)`). Without that, a plan kept
 # anywhere else is its own evidence and the report is silently always
 # clean -- caught by running the report against a real repo rather than

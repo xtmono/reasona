@@ -102,7 +102,7 @@ def test_plan_documents_are_excluded_from_the_corpus(tmp_path):
 
 
 def test_the_plan_file_itself_is_excluded_even_outside_docs_plans(tmp_path):
-    """reasona takes an arbitrary `--plan` path, so the `docs/plans/`
+    """`run-plan` takes a plan file from anywhere, so the `docs/plans/`
     prefix dev-ralf hardcodes is not enough: a plan kept anywhere else was
     its own evidence and made this report silently always clean. Caught by
     running the reporter against a real repo, not by the fixture above

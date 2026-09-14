@@ -453,7 +453,7 @@ def preflight(
 
     # Both calls below open `plan_file` with no guard of their own (`parse()`
     # directly, `gate()` through its own `check_plan.check()`), so a mistyped
-    # `--plan` path -- nonexistent, unreadable, not UTF-8 -- raises out of
+    # `plan_file` path -- nonexistent, unreadable, not UTF-8 -- raises out of
     # either one instead of reaching the structure-gate rejection this
     # function documents. Catching it here, at this function's one boundary
     # with the filesystem, keeps that raise from being the caller's problem.
@@ -475,7 +475,7 @@ def preflight(
     except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as e:
         # A distinct reason from the structure gate's own -- the violation
         # already carries the real cause, and reporting the generic
-        # structure-gate reason here reads a mistyped `--plan` path as a
+        # structure-gate reason here reads a mistyped `plan_file` path as a
         # malformed plan document to whatever reports this to the operator.
         return _rejected(
             reason="plan document could not be read",

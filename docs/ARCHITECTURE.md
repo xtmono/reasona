@@ -2312,7 +2312,7 @@ squash-merge (`final_phase.capture_changed_files()`, carried on `TailResult.chan
 constraint worker.md states as "Capture `changed_files` FIRST".
 
 One reasona-specific difference was needed: dev-ralf excludes `docs/plans/` from its search
-corpus because that is where its plans live, but reasona takes an arbitrary `--plan` path, so
+corpus because that is where its plans live, but `run-plan` takes a plan file from anywhere, so
 the plan file being reported on is excluded BY PATH as well. Without that a plan kept anywhere else
 is its own evidence and the report is silently always clean — found by running the reporter against
 a real repository, not by the fixtures, which had used the conventional directory.

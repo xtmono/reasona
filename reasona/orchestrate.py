@@ -1265,7 +1265,7 @@ def _process_unit(
     # `known_pr_url` was already resolved above, before the session warmup --
     # see that block's own comment for why. Re-running `_dispatch_cycle()`
     # from scratch (the previous default -- every non-"shipped" resume,
-    # including a `--ship`-only unit whose PR merely sat open, or a
+    # including a `--no-merge` unit whose PR merely sat open, or a
     # `blocked` unit whose only problem was gh-review's own wall-clock or an
     # unrelated infra hiccup) redid a full review+scan pass for no reason:
     # the PR's own diff had not changed at all. This closes that gap for the
@@ -1428,7 +1428,7 @@ def _process_unit(
                 if not synced:
                     base_sync_warnings.append(f"{up.stage_name}: {sync_detail}")
         else:
-            # No `--ship`: no sync, no final_audit, no PR, no merge --
+            # `--no-ship`: no sync, no final_audit, no PR, no merge --
             # just the review/scan verdict's own preview of whether
             # ship_gate would pass right now. Not the authoritative
             # check (that only exists inside the merge tail, on

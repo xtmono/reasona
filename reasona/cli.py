@@ -854,7 +854,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="SECONDS",
         help=(
             "Stall budget for gh-review's CI/bot-watch loop per unit "
-            "(--ship only) -- resets on any progress (a changed signal, a "
+            "(not under --no-ship) -- resets on any progress (a changed signal, a "
             "pushed fix), never a cumulative total. This is wait "
             "time for GitHub's own workflows to finish, not a dev-fix "
             "attempt count -- see cycle_gate.GH_REVIEW_MAX_CYCLE for that "
@@ -894,7 +894,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Skip the final stage (sync-main, conditional final audit, ship_gate, "
             "gh-pr, gh-review) and stop at the review/scan verdict's own preview "
-            "instead. --ship runs by default -- opening a real PR is run-plan's own "
+            "instead. Shipping runs by default -- opening a real PR is run-plan's own "
             "point; use this to preview a plan without touching GitHub. Implies "
             "--no-merge."
         ),
@@ -903,7 +903,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-merge", action="store_true",
         help=(
             "Stop at an open PR instead of squash-merging it once it passes the "
-            "up-to-date gate. Merging runs by default alongside --ship; use this "
+            "up-to-date gate. Merging runs by default whenever the run ships; use this "
             "to review the PR by hand before merging."
         ),
     )

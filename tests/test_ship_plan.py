@@ -976,10 +976,10 @@ def test_no_merge_never_calls_the_up_to_date_gate_or_squash_message(repo, monkey
     plan = _write_plan(repo)
 
     def _fail_is_up_to_date(*a, **k):
-        pytest.fail("must not check up-to-date without --merge")
+        pytest.fail("must not check up-to-date under --no-merge")
 
     def _fail_build_squash(**k):
-        pytest.fail("must not build a squash message without --merge")
+        pytest.fail("must not build a squash message under --no-merge")
 
     _stub_gh(monkeypatch)
     monkeypatch.setattr(final_phase, "is_up_to_date", _fail_is_up_to_date)

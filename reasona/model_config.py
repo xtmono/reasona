@@ -22,7 +22,10 @@ it no longer does. Every role, including `recheck`, `bugbot` and
     bugbot:         --bugbot         -> REASONA_DEV_BUGBOT_MODEL         -> project cfg -> global cfg -> claude:opus:high
     compliance:     --compliance     -> REASONA_DEV_COMPLIANCE_MODEL     -> project cfg -> global cfg -> claude:sonnet:high
     final_audit:    --final-audit    -> REASONA_DEV_FINAL_AUDIT_MODEL    -> project cfg -> global cfg -> claude:opus:high
-    dev_escalation: --dev-escalation -> REASONA_DEV_DEV_ESCALATION_MODEL -> project cfg -> global cfg -> claude:opus:high
+    dev_escalation:                     REASONA_DEV_DEV_ESCALATION_MODEL -> project cfg -> global cfg -> claude:opus:high
+
+`dev_escalation` has no flag: `run-plan` registers one only for the roles
+in `cli._ROLE_FLAGS`, so this row starts at its env var.
 
 Every layer accepts `reasona.model_spec`'s shared `agent[:model[:effort]]`
 grammar (`parse_spec`) -- not a local copy of it (see that module's own
@@ -322,8 +325,5 @@ def resolve_all(
             "final_audit", flag=flags.get("final_audit"), env=env,
             project_cfg=project_cfg, global_cfg=global_cfg,
         ),
-        "dev_escalation": resolve(
-            "dev_escalation", flag=flags.get("dev_escalation"), env=env,
-            project_cfg=project_cfg, global_cfg=global_cfg,
-        ),
+        "dev_escalation": resolve("dev_escalation", env=env, project_cfg=project_cfg, global_cfg=global_cfg),
     }

@@ -936,7 +936,7 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     every other base-branch operation in this codebase (`final_phase.
     sync_main()`, `is_up_to_date()`, `capture_changed_files()` all take the
     same `base: str = "origin/main"`) -- `reasona run-plan <plan>
-    --base origin/develop --ship` must sync THIS loop against develop too,
+    --base origin/develop` must sync THIS loop against develop too,
     not silently check main regardless of what the rest of the run does.
 
     A merge conflict here means a DIFFERENT PR's changes overlap this

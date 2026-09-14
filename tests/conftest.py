@@ -1,7 +1,28 @@
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+
+
+def _drop_repo_git_env() -> None:
+    """Clear the variables that pin git to one repository, as git itself
+    does before a hook (`git rev-parse --local-env-vars`).
+
+    `git rebase -x` and hooks export the repository's own GIT_DIR, and a
+    fixture's `git init`/`git commit` in its tmp directory then ran against
+    that repository: reasona's `.git/config` got `core.bare = true` and a
+    test identity. Done at import, ahead of every fixture of any scope."""
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    names = subprocess.run(
+        ["git", "rev-parse", "--local-env-vars"], env=clean, capture_output=True, text=True, check=True,
+    ).stdout.split()
+    for name in names:
+        os.environ.pop(name, None)
+
+
+_drop_repo_git_env()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # The packaged copy, not `.reasona/prompts/` -- that directory no longer

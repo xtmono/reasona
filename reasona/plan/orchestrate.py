@@ -1307,18 +1307,26 @@ def _effective_escalated_keys(paths: RunPaths, st: state_mod.State) -> set[str]:
     return set(st.escalated_keys) | _plan_escalated_keys(paths)
 
 
-def _tag_recurrence(paths: RunPaths, findings: list[Finding], escalated_keys: set[str]) -> list[Finding]:
+def _tag_recurrence(
+    paths: RunPaths, findings: list[Finding], escalated_keys: set[str], *, cycle: int, phase: str,
+) -> list[Finding]:
     """Compute (or recompute -- idempotent, deterministic) each finding's
     key, then tag ESCALATE candidates. Recomputing here rather than trusting
     a caller-set `f.key` keeps this function correct regardless of which
     phase produced `findings` (`review_all` already sets `.key`; the final
-    phase's raw strings do not)."""
+    phase's raw strings do not).
+
+    `cycle`/`phase` name the `cycles.jsonl` record `findings` were logged
+    under, which `finding_key.recur()` skips: that record is this cycle,
+    not an earlier one."""
     for f in findings:
         k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
         f.key = k["key"]
         if f.key in escalated_keys or f.tag:
             continue
-        rec = finding_key.recur(str(paths.plan_file), str(paths.cycles_path), f.ref, f.desc)
+        rec = finding_key.recur(
+            str(paths.plan_file), str(paths.cycles_path), f.ref, f.desc, current=(cycle, phase),
+        )
         if rec["escalate_candidate"]:
             f.tag = "ESCALATE"
     return findings
@@ -1715,7 +1723,7 @@ def run(
                         console.report(paths.plan_name, "review PASS -- entering final-audit phase")
                         continue
 
-                    blocking = _tag_recurrence(paths, review.blocking, escalated_keys)
+                    blocking = _tag_recurrence(paths, review.blocking, escalated_keys, cycle=st.cycle, phase="review")
                     if review.codedepth.get("boundary_reached") and not st.codedepth_deferred:
                         # demoted repo-scope findings were dropped from `blocking`
                         # already (`kept` excludes them) -- feed them back in so
@@ -1770,7 +1778,7 @@ def run(
                     escalated_keys = _effective_escalated_keys(paths, st)
                     parsed = [_parse_finding(b, None) for b in fr.blocking]
                     st.total_blocking_raised += len(parsed)
-                    blocking = _tag_recurrence(paths, parsed, escalated_keys)
+                    blocking = _tag_recurrence(paths, parsed, escalated_keys, cycle=st.final_pass, phase="final")
                     st.last_blocking = _findings_to_desc_lines(blocking)
                     # Checkpoint the verdict BEFORE dev_fix starts -- same
                     # rationale as the review-phase branch above.

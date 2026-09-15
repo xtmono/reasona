@@ -123,6 +123,27 @@ def test_a_finding_re_raised_on_a_later_cycle_is_a_recurrence(tmp_path):
     assert r["escalate_candidate"] is True
 
 
+def test_a_finding_is_not_a_recurrence_of_its_own_cycle_record(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    r = recur(str(p), str(cycles), None, "no open decisions section present", current=(0, "review"))
+    assert r["recurrence"] == 0
+    assert r["escalate_candidate"] is False
+
+
+def test_skipping_the_current_record_keeps_earlier_ones_and_the_other_phase(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    append_cycle(str(p), str(cycles), 1, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    append_cycle(str(p), str(cycles), 1, "final", "FAIL", [{"desc": "no open decisions section present"}])
+    r = recur(str(p), str(cycles), None, "no open decisions section present", current=(1, "final"))
+    assert r["matched_cycles"] == [0, 1]
+    assert {m["phase"] for m in r["matches"]} == {"review"}
+    assert r["escalate_candidate"] is True
+
+
 def test_a_brand_new_finding_is_not_a_recurrence(tmp_path):
     p = _write_plan(tmp_path)
     cycles = tmp_path / "cycles.jsonl"

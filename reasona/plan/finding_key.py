@@ -213,7 +213,19 @@ def codedepth(cycles: str, min_share: float = 0.5, consecutive: int = 2) -> dict
     }
 
 
-def recur(plan: str, cycles: str, ref: str | None, desc: str, thr: float = 0.5) -> dict:
+def recur(
+    plan: str, cycles: str, ref: str | None, desc: str, thr: float = 0.5,
+    *, current: tuple[int, str] | None = None,
+) -> dict:
+    """How many earlier cycles logged a finding like this one.
+
+    `current` is the `(cycle, phase)` record the finding itself comes from.
+    Callers log a cycle before asking about it, so without skipping that
+    record every finding matches itself and escalates on first sight
+    (plan 07, 2026-09-15: 40 of 41). A record of the other phase with the
+    same number stays a prior record -- that is final<->reviewer
+    oscillation.
+    """
     cur = make_key(plan, ref, desc)
     matches = []
     if os.path.isfile(cycles):
@@ -224,6 +236,8 @@ def recur(plan: str, cycles: str, ref: str | None, desc: str, thr: float = 0.5) 
             try:
                 rec = json.loads(ln)
             except json.JSONDecodeError:
+                continue
+            if current is not None and (rec.get("cycle"), rec.get("phase")) == current:
                 continue
             for b in rec.get("blocking") or []:
                 k = b.get("key", "")

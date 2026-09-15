@@ -3211,3 +3211,68 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
     # existed, so `is_file()` alone would pass with the delivery skipped.
     assert plan.read_text() == revised
     assert len(warnings) == 1 and "uncommitted" in warnings[0]
+
+
+def _review_paths(tmp_path, monkeypatch, desc: str):
+    """A set-up run whose every review/final dispatch raises `desc`."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        return review_fail(desc)
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    return paths
+
+
+_REVIEWER = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+_FINAL = ResolvedModel(role="final_audit", model="opus", adapter="claude", effort="high", source="default")
+
+
+def test_a_review_finding_is_not_escalated_on_the_cycle_that_first_raises_it(tmp_path, monkeypatch):
+    """`review_all()` logs the cycle before `_tag_recurrence()` looks it up,
+    so the finding must not count its own record as a recurrence. Measured
+    on plan 07 (2026-09-15): 40 of 41 findings escalated on first sight."""
+    paths = _review_paths(tmp_path, monkeypatch, "the rollback note omits the config migration")
+
+    r0 = orchestrate.review_all(paths=paths, reviewers=[_REVIEWER], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    tagged = orchestrate._tag_recurrence(paths, r0.blocking, set(), cycle=0, phase="review")
+
+    assert [f.tag for f in tagged] == [None]
+
+
+def test_a_review_finding_raised_again_next_cycle_is_escalated(tmp_path, monkeypatch):
+    paths = _review_paths(tmp_path, monkeypatch, "the rollback note omits the config migration")
+
+    orchestrate.review_all(paths=paths, reviewers=[_REVIEWER], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    r1 = orchestrate.review_all(paths=paths, reviewers=[_REVIEWER], cycle=1, prior=None, escalated_keys=set(), dev_changes=None)
+    tagged = orchestrate._tag_recurrence(paths, r1.blocking, set(), cycle=1, phase="review")
+
+    assert [f.tag for f in tagged] == ["ESCALATE"]
+
+
+def test_a_final_finding_is_not_escalated_on_the_pass_that_first_raises_it(tmp_path, monkeypatch):
+    desc = "the plan claims a default the config file contradicts"
+    paths = _review_paths(tmp_path, monkeypatch, desc)
+
+    fr, _ = orchestrate.final_review(paths=paths, final_model=_FINAL, pass_number=1, prior=None, dev_changes=None)
+    parsed = [orchestrate._parse_finding(b, None) for b in fr.blocking]
+    tagged = orchestrate._tag_recurrence(paths, parsed, set(), cycle=1, phase="final")
+
+    assert [f.tag for f in tagged] == [None]
+
+
+def test_a_final_finding_a_review_cycle_already_raised_is_escalated(tmp_path, monkeypatch):
+    """Final<->reviewer oscillation: a review record with the same cycle
+    number as the final pass is still a prior record, not the pass's own."""
+    desc = "the plan claims a default the config file contradicts"
+    paths = _review_paths(tmp_path, monkeypatch, desc)
+
+    orchestrate.review_all(paths=paths, reviewers=[_REVIEWER], cycle=1, prior=None, escalated_keys=set(), dev_changes=None)
+    fr, _ = orchestrate.final_review(paths=paths, final_model=_FINAL, pass_number=1, prior=None, dev_changes=None)
+    parsed = [orchestrate._parse_finding(b, None) for b in fr.blocking]
+    tagged = orchestrate._tag_recurrence(paths, parsed, set(), cycle=1, phase="final")
+
+    assert [f.tag for f in tagged] == ["ESCALATE"]

@@ -4218,7 +4218,11 @@ docstring table for the summary — this section adds the "why" for two non-obvi
   "recurrence" as a key that FAILed twice in the review phase. This is not an approximation of two
   separate mechanisms — plan-ralf's own SKILL.md table lists them as distinct *modes* (different
   narrative), but the *mechanical signal* is the same edit-invariant key re-appearing, so one
-  detector legitimately covers both.
+  detector legitimately covers both. The one record it skips is the finding's own: `review_all()`
+  and `final_review()` log a cycle before `_tag_recurrence()` looks it up, so `recur()` takes the
+  `(cycle, phase)` being judged and ignores that record. Without the skip every finding matched
+  itself and escalated on first sight — measured on plan 07 (2026-09-15), 40 of 41 findings, each
+  turned into an undecided Open decision.
 - **Code-scope demotion runs on every finding, not just cycle >= 1 obviously code-scoped ones**,
   because a finding's scope (`repo`/`pr`/`plan-level`) is only knowable AFTER
   `finding_key.make_key()` resolves it — the reviewer's own BLOCKING line does not self-report

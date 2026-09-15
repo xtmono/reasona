@@ -519,6 +519,82 @@ def test_a_commit_id_or_a_version_is_not_a_promised_name(tmp_path):
     assert r.absent == {"1": ["deadbeef", "missing_fn"]}
 
 
+def _commit(root: Path, files: dict[str, str | None]) -> None:
+    """Write (or, for `None`, delete) `files` and commit them."""
+    for rel, content in files.items():
+        if content is None:
+            (root / rel).unlink()
+            continue
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(content, encoding="utf-8")
+    for args in (["add", "-A"], ["commit", "-qm", "change"]):
+        subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+
+_REMOVAL_PLAN = "Delete `disposition_tag` and `skip_source_tag`; add `disposition_label` and `disposition_detail`."
+
+
+def test_a_name_the_plan_removed_is_not_reported_missing(tmp_path):
+    """project-e plan 58 PR 7 deleted `disposition_tag` and `skip_source_tag` as
+    promised, and the report listed both as promised names the repo lacks."""
+    repo = _git_repo(tmp_path, {
+        "docs/plans/p.md": _REMOVAL_PLAN,
+        "tests/golden.rs": "fn disposition_tag() {}\nfn skip_source_tag() {}\n",
+    })
+    _commit(repo, {"tests/golden.rs": None, "src/labels.rs": "fn disposition_label() {}\n"})
+
+    r = plan_report.completeness(repo, [_unit(section=_REMOVAL_PLAN)], plan_path=repo / "docs/plans/p.md")
+
+    assert r.absent == {"1": ["disposition_detail"]}
+    assert r.removed == {"1": ["disposition_tag", "skip_source_tag"]}
+    assert r.checked == 2
+
+
+def test_a_name_built_after_the_plan_and_gone_again_is_still_missing(tmp_path):
+    """Only the tree the plan was committed against makes a name a citation;
+    one a unit built and a later change lost was still a promise."""
+    repo = _git_repo(tmp_path, {"docs/plans/p.md": _REMOVAL_PLAN, "src/lib.rs": "fn x() {}\n"})
+    _commit(repo, {"src/labels.rs": "fn disposition_detail() {}\n"})
+    _commit(repo, {"src/labels.rs": None})
+
+    r = plan_report.completeness(repo, [_unit(section=_REMOVAL_PLAN)], plan_path=repo / "docs/plans/p.md")
+
+    assert r.absent == {"1": ["disposition_detail", "disposition_label", "disposition_tag", "skip_source_tag"]}
+    assert r.removed == {}
+
+
+def test_an_uncommitted_plan_reports_every_missing_name(tmp_path):
+    repo = _git_repo(tmp_path, {"tests/golden.rs": "fn disposition_tag() {}\n"})
+    _commit(repo, {"tests/golden.rs": None, "src/lib.rs": "fn x() {}\n"})
+    plan = repo / "plan.md"
+    plan.write_text(_REMOVAL_PLAN, encoding="utf-8")
+
+    r = plan_report.completeness(repo, [_unit(section=_REMOVAL_PLAN)], plan_path=plan)
+
+    assert "disposition_tag" in r.absent["1"]
+    assert r.removed == {}
+
+
+def test_render_lists_removed_names_apart_from_missing_ones(tmp_path):
+    repo = _git_repo(tmp_path, {
+        "docs/plans/p.md": _REMOVAL_PLAN,
+        "tests/golden.rs": "fn disposition_tag() {}\nfn skip_source_tag() {}\n",
+    })
+    _commit(repo, {
+        "tests/golden.rs": None,
+        "src/labels.rs": "fn disposition_label() {}\nfn disposition_detail() {}\n",
+    })
+    report = plan_report.completeness(repo, [_unit(section=_REMOVAL_PLAN)], plan_path=repo / "docs/plans/p.md")
+
+    lines = plan_report.render(report, plan_report.scope_divergence([])).splitlines()
+
+    assert lines[1:4] == [
+        "  completeness: 2 promised name(s) checked, all present",
+        "  removed: 2 name(s) the repo had when the plan was committed are gone",
+        "    PR 1: disposition_tag, skip_source_tag",
+    ]
+
+
 def test_a_name_spelled_differently_in_the_code_is_present(tmp_path):
     """dev-ralf's allowance, measured there as 12% of its identifier
     absences: `generated_by` lands as `generatedBy`, `at_240` as `at240_`."""

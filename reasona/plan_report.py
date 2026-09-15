@@ -100,6 +100,7 @@ class CompletenessReport:
     """Names a plan promised that no file in the repo contains."""
 
     absent: dict[str, list[str]] = field(default_factory=dict)  # unit index -> names
+    removed: dict[str, list[str]] = field(default_factory=dict)  # unit index -> names
     checked: int = 0
 
     @property
@@ -155,6 +156,45 @@ def _repo_files(workdir: Path) -> list[str]:
     return files
 
 
+def _tree_files(workdir: Path, commit: str) -> list[str]:
+    """Every file `commit`'s tree holds."""
+    proc = subprocess.run(
+        ["git", "-C", str(workdir), "ls-tree", "-r", "-z", "--name-only", commit],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    return [rel for rel in proc.stdout.split("\0") if rel]
+
+
+def _commit_texts(workdir: Path, commit: str, files: list[str]) -> list[str]:
+    """`files`' text as `commit` holds it, through one `git cat-file --batch`.
+
+    Each answer is `<sha> blob <size>\\n<content>\\n`, or `<spec> missing\\n`
+    for a submodule entry.
+    """
+    specs = "".join(f"{commit}:{rel}\n" for rel in files).encode()
+    proc = subprocess.run(
+        ["git", "-C", str(workdir), "cat-file", "--batch"],
+        input=specs, capture_output=True, timeout=120, check=False,
+    )
+    if proc.returncode != 0:
+        return []
+
+    texts: list[str] = []
+    out, pos = proc.stdout, 0
+    while pos < len(out):
+        end = out.index(b"\n", pos)
+        header = out[pos:end]
+        pos = end + 1
+        if header.endswith(b" missing"):
+            continue
+        size = int(header.split(b" ")[2])
+        texts.append(out[pos:pos + size].decode("utf-8", errors="ignore"))
+        pos += size + 1
+    return texts
+
+
 def _worktree_texts(workdir: Path, files: list[str]) -> list[str]:
     texts = []
     for rel in files:
@@ -165,9 +205,9 @@ def _worktree_texts(workdir: Path, files: list[str]) -> list[str]:
     return texts
 
 
-def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> str:
+def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset(), commit: str | None = None) -> str:
     """Every tracked file's path, and every searchable one's text,
-    concatenated once.
+    concatenated once -- from the working tree, or from `commit`'s tree.
 
     One pass and one big string rather than a grep per name: a plan names
     on the order of hundreds of tokens, and re-walking the tree for each
@@ -182,13 +222,14 @@ def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> st
     citing another plan, or a `.txt` fixture, cites a real file even though
     its text is not searched for names.
     """
-    files = _repo_files(workdir)
+    files = _repo_files(workdir) if commit is None else _tree_files(workdir, commit)
     searched = [
         rel for rel in files
         if Path(rel).suffix.lower() in _CORPUS_EXT and not rel.startswith(_EXCLUDE_PREFIXES)
         and not (plan_paths and (workdir / rel).resolve() in plan_paths)
     ]
-    return "\n".join([*files, *_worktree_texts(workdir, searched)])
+    texts = _worktree_texts(workdir, searched) if commit is None else _commit_texts(workdir, commit, searched)
+    return "\n".join([*files, *texts])
 
 
 #: Splits a qualified/dotted name's final segment off from its qualifier --
@@ -228,10 +269,50 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     citation is matched below its `../`, a dotted/qualified name gets
     `_qualified_name_present()`, and a plain identifier is matched once more
     ignoring `_`, `-` and case.
+
+    A missing name the tree held when the plan file was first committed is
+    a citation, not a promise: the plan named it to delete or change, and
+    the run or later work removed it (target-repo plan 58 PR 7's
+    `disposition_tag`). It moves from `absent` and `checked` to `removed`.
     """
-    plan_paths = frozenset({Path(plan_path).resolve()}) if plan_path is not None else frozenset()
-    corpus = _corpus_text(Path(workdir), plan_paths)
-    return _absent(units, corpus, functools.cache(lambda: _loose(corpus)))
+    workdir = Path(workdir)
+    plan = Path(plan_path).resolve() if plan_path is not None else None
+    plan_paths = frozenset({plan}) if plan is not None else frozenset()
+    corpus = _corpus_text(workdir, plan_paths)
+    report = _absent(units, corpus, functools.cache(lambda: _loose(corpus)))
+
+    base = _plan_commit(workdir, plan) if plan is not None and not report.clean else None
+    if base is not None:
+        _split_removed(report, _corpus_text(workdir, plan_paths, base))
+    return report
+
+
+def _plan_commit(workdir: Path, plan: Path) -> str | None:
+    """The commit that first added `plan`, across renames; `None` when git
+    has no record of it (an uncommitted plan, or no repository)."""
+    proc = subprocess.run(
+        ["git", "-C", str(workdir), "log", "--follow", "--format=%H", "--", str(plan)],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    commits = proc.stdout.split() if proc.returncode == 0 else []
+    return commits[-1] if commits else None
+
+
+def _split_removed(report: CompletenessReport, base_corpus: str) -> None:
+    """Move each missing name `base_corpus` holds from `absent` to `removed`."""
+    loose_base = functools.cache(lambda: _loose(base_corpus))
+    for index, names in list(report.absent.items()):
+        removed = [n for n in names if _present(n, base_corpus, loose_base)]
+        if not removed:
+            continue
+
+        report.removed[index] = removed
+        report.checked -= len(removed)
+        kept = [n for n in names if n not in removed]
+        if kept:
+            report.absent[index] = kept
+        else:
+            del report.absent[index]
 
 
 def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
@@ -436,6 +517,10 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
     return report
 
 
+def _per_pr(names_by_unit: dict[str, list[str]]) -> list[str]:
+    return [f"    PR {index}: {', '.join(names)}" for index, names in sorted(names_by_unit.items())]
+
+
 def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -> str:
     """One compact block for the end of a run. Never raises."""
     lines = ["plan report (reporting only -- nothing here blocked a merge):"]
@@ -450,8 +535,12 @@ def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -
             f"  completeness: {total} promised name(s) not found in the repo "
             f"(of {completeness_report.checked} checked)"
         )
-        for index, names in sorted(completeness_report.absent.items()):
-            lines.append(f"    PR {index}: {', '.join(names)}")
+        lines.extend(_per_pr(completeness_report.absent))
+
+    if completeness_report.removed:
+        total = sum(len(v) for v in completeness_report.removed.values())
+        lines.append(f"  removed: {total} name(s) the repo had when the plan was committed are gone")
+        lines.extend(_per_pr(completeness_report.removed))
 
     if scope_report.measured_units == 0:
         lines.append("  scope: no unit recorded its changed files -- nothing to compare")

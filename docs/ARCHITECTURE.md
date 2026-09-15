@@ -9330,3 +9330,20 @@ now ask `final_phase.unmergeable_reason()`, which reads the required list and th
 block the unit on that refusal, and the reason names them. A pending record, an unreadable answer, or a
 snapshot that cannot show absence keeps the retry. The judgement keys off the check's absence, not
 GitHub's refusal text, which reads the same for a missing required review.
+
+## 3.145 A name the plan's own tree held is a citation, not a promise
+
+Measured 2026-09-15 on target-repo plan 58: PR 7 deleted `disposition_tag` and `skip_source_tag`
+as its Items asked, and the teardown listed both as promised names the repo lacks. `_candidate_names()`
+takes every backticked name in a unit's section, so a name cited for deletion read as one promised.
+
+The tree the plan file was first committed against tells them apart. For the names still missing,
+`completeness()` reads that commit (`git log --follow`, the oldest) with the same matching as the working
+tree. A name it holds existed before any unit ran; the run or later work removed it, and nothing owed it.
+It leaves `absent` and `checked` for `removed`, printed on its own line. A name built after that commit and
+lost again stays missing, as does every name of an uncommitted plan.
+
+Not taken: delete verbs in the Items (지운다, remove) -- prose in two languages, and the Design notes name
+the same symbol without one; `exit_nonzero` acceptance -- plan 58's held `disposition_tag` but not
+`skip_source_tag`. `calibrate-report` keeps its own history split (`Origin.EXISTED`) and reads no plan's
+commit.

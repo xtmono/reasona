@@ -155,6 +155,16 @@ def _repo_files(workdir: Path) -> list[str]:
     return files
 
 
+def _worktree_texts(workdir: Path, files: list[str]) -> list[str]:
+    texts = []
+    for rel in files:
+        try:
+            texts.append((workdir / rel).read_text(encoding="utf-8", errors="ignore"))
+        except OSError:
+            continue
+    return texts
+
+
 def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> str:
     """Every tracked file's path, and every searchable one's text,
     concatenated once.
@@ -173,18 +183,12 @@ def _corpus_text(workdir: Path, plan_paths: frozenset[Path] = frozenset()) -> st
     its text is not searched for names.
     """
     files = _repo_files(workdir)
-    chunks = list(files)
-    for rel in files:
-        if Path(rel).suffix.lower() not in _CORPUS_EXT or rel.startswith(_EXCLUDE_PREFIXES):
-            continue
-        path = workdir / rel
-        if plan_paths and path.resolve() in plan_paths:
-            continue
-        try:
-            chunks.append(path.read_text(encoding="utf-8", errors="ignore"))
-        except OSError:
-            continue
-    return "\n".join(chunks)
+    searched = [
+        rel for rel in files
+        if Path(rel).suffix.lower() in _CORPUS_EXT and not rel.startswith(_EXCLUDE_PREFIXES)
+        and not (plan_paths and (workdir / rel).resolve() in plan_paths)
+    ]
+    return "\n".join([*files, *_worktree_texts(workdir, searched)])
 
 
 #: Splits a qualified/dotted name's final segment off from its qualifier --

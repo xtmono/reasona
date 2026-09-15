@@ -7,7 +7,10 @@ reasona's, and the scope report as well, which dev-ralf never calibrated.
 
 **Completeness.** Every plan under the plans directory whose manifest
 resolves is checked against today's tree, with one read of the repository
-for all of them (`plan_report.completeness_many()`). A plan that already
+for all of them (`plan_report.completeness_many()`). A name the tree held
+when a plan was first committed, and lacks now, is counted apart as
+removed: the plan cited it and never promised it (docs/ARCHITECTURE.md
+§3.145), the same split `run-plan`'s report makes. A plan that already
 landed should come back clean, so each name it reports is noise -- unless
 the repository really lacks it. Today's tree is not the tree each plan
 landed on, though: later plans rename and delete what earlier ones built.
@@ -17,8 +20,9 @@ directory and split four ways:
     UNSEARCHED    a name the tree holds today, in a tracked file of a type
                   the report does not read -- the report's own miss, never
                   the plan's
-    EXISTED       some commit added it; it is gone since -- drift, which the
-                  report run right after the plan merged would not flag
+    EXISTED       some commit added it, and neither the plan's own tree nor
+                  today's holds it -- drift, which the report run right
+                  after the plan merged would not flag
     LAST_SEGMENT  only the final segment of a qualified, dotted or colon
                   name was ever written; the whole never was
     NEVER         no commit ever added it -- extraction noise (a commit id,
@@ -76,6 +80,7 @@ class PlanCompleteness:
     plan: str
     checked: int
     absent: dict[str, list[str]]  # unit index -> names
+    removed: dict[str, list[str]] = field(default_factory=dict)  # unit index -> names
 
 
 @dataclass
@@ -179,7 +184,9 @@ def _completeness(workdir: Path, calibration: Calibration) -> None:
 
     reports = plan_report.completeness_many(workdir, [(units, path) for path, units in plans])
     for (path, _), report in zip(plans, reports):
-        calibration.plans.append(PlanCompleteness(plan=path.name, checked=report.checked, absent=report.absent))
+        calibration.plans.append(PlanCompleteness(
+            plan=path.name, checked=report.checked, absent=report.absent, removed=report.removed,
+        ))
 
     names = {n for p in calibration.plans for ns in p.absent.values() for n in ns}
     if names:
@@ -237,6 +244,7 @@ def _rate(part: int, whole: int) -> str:
 def render(c: Calibration) -> str:
     checked = sum(p.checked for p in c.plans)
     absent = sum(len(ns) for p in c.plans for ns in p.absent.values())
+    removed = sum(len(ns) for p in c.plans for ns in p.removed.values())
     clean = sum(1 for p in c.plans if not p.absent)
     lines = [
         f"completeness -- {len(c.plans)} plan(s) in {c.plans_dir} against today's tree"
@@ -246,7 +254,10 @@ def render(c: Calibration) -> str:
         n = sum(len(ns) for ns in p.absent.values())
         if n:
             lines.append(f"  {p.plan[:52]:54s} {p.checked:5d} checked {n:4d} absent {_rate(n, p.checked):>6}")
-    lines.append(f"  total: {checked} name(s) checked, {absent} absent ({_rate(absent, checked)}), {clean} plan(s) clean")
+    lines.append(
+        f"  total: {checked} name(s) checked, {absent} absent ({_rate(absent, checked)}), "
+        f"{removed} removed after their plan's commit, {clean} plan(s) clean"
+    )
 
     by_origin: dict[Origin, list[str]] = {o: [] for o in Origin}
     for name in (n for p in c.plans for ns in p.absent.values() for n in ns):

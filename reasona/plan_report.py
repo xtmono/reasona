@@ -275,16 +275,7 @@ def completeness(workdir: str | Path, units, *, plan_path: str | Path | None = N
     the run or later work removed it (target-repo plan 58 PR 7's
     `disposition_tag`). It moves from `absent` and `checked` to `removed`.
     """
-    workdir = Path(workdir)
-    plan = Path(plan_path).resolve() if plan_path is not None else None
-    plan_paths = frozenset({plan}) if plan is not None else frozenset()
-    corpus = _corpus_text(workdir, plan_paths)
-    report = _absent(units, corpus, functools.cache(lambda: _loose(corpus)))
-
-    base = _plan_commit(workdir, plan) if plan is not None and not report.clean else None
-    if base is not None:
-        _split_removed(report, _corpus_text(workdir, plan_paths, base))
-    return report
+    return completeness_many(workdir, [(units, plan_path)])[0]
 
 
 def _plan_commit(workdir: Path, plan: Path) -> str | None:
@@ -320,11 +311,23 @@ def completeness_many(workdir: str | Path, plans) -> list[CompletenessReport]:
     read of the repository -- the read is the expensive half, and
     `report_calibration` checks a whole plan history at once. Every plan in
     `plans` is left out of that read, so no plan is evidence for another
-    either."""
-    plans = list(plans)
-    corpus = _corpus_text(Path(workdir), frozenset(Path(p).resolve() for _, p in plans))
+    either. A plan with a name missing also reads its own first commit's
+    tree, one plan at a time: those trees differ per plan, and keeping them
+    all would hold a copy of the repository per plan."""
+    workdir = Path(workdir)
+    plans = [(units, Path(p).resolve() if p is not None else None) for units, p in plans]
+    plan_paths = frozenset(p for _, p in plans if p is not None)
+    corpus = _corpus_text(workdir, plan_paths)
     loose_corpus = functools.cache(lambda: _loose(corpus))
-    return [_absent(units, corpus, loose_corpus) for units, _ in plans]
+
+    reports = []
+    for units, plan in plans:
+        report = _absent(units, corpus, loose_corpus)
+        base = _plan_commit(workdir, plan) if plan is not None and not report.clean else None
+        if base is not None:
+            _split_removed(report, _corpus_text(workdir, plan_paths, base))
+        reports.append(report)
+    return reports
 
 
 def _loose(text: str) -> str:

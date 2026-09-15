@@ -118,6 +118,28 @@ def test_a_path_is_looked_up_among_the_paths_history_touched(repo):
     assert c.origins["txt_only_fn"] is Origin.UNSEARCHED
 
 
+def test_a_name_the_plans_own_commit_held_is_set_apart_as_removed(repo):
+    """`present_fn` was in the tree the plan was committed against, so its
+    deletion is a cited name gone, not a promise missed -- the split
+    run-plan's report makes. `never_fn`, added after the plan and deleted
+    again, is the drift EXISTED is left to name."""
+    (repo / "src" / "lib.rs").write_text("fn other() {}\n", encoding="utf-8")
+    (repo / "src" / "later.rs").write_text("fn never_fn() {}\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "later")
+    (repo / "src" / "later.rs").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "gone")
+
+    c = report_calibration.calibrate(repo)
+
+    assert c.plans[0].removed == {"1": ["present_fn"]}
+    assert "present_fn" not in _absent(c)
+    assert "present_fn" not in c.origins
+    assert c.origins["never_fn"] is Origin.EXISTED
+    assert "1 removed after their plan's commit" in report_calibration.render(c)
+
+
 def test_scope_leaves_out_a_file_a_declared_directory_covers(repo, monkeypatch):
     _ledger(repo, "pr-1", status="shipped", pr_url="https://github.com/o/r/pull/7")
     _ledger(repo, "pr-2", status="blocked", pr_url="https://github.com/o/r/pull/8")

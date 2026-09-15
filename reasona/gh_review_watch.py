@@ -1208,6 +1208,15 @@ def required_context_producers(contexts: list[dict], name: str) -> frozenset:
     )
 
 
+def _evaluable(ci: dict) -> bool:
+    """Whether `ci["contexts"]` can show a required check is ABSENT: a walk
+    that was exhausted, and entries that all carry `required`. The three
+    cases `apply_required()` leaves untouched are the three this rejects."""
+    if ci.get("contexts_truncated") or "contexts" not in ci:
+        return False
+    return all("required" in c for c in (ci.get("contexts") or []))
+
+
 def apply_required(snap: dict, required: dict[str, int] | None) -> dict:
     """Rewrite an otherwise-passing `ci` into a synthetic `pending` for a
     required check with no record at all -- `parse_ci()`'s rollup can only
@@ -1267,13 +1276,9 @@ def apply_required(snap: dict, required: dict[str, int] | None) -> dict:
     forced = dict(snap)
     forced["ci"] = new_ci = {**ci, "required": required}
 
-    if not required or new_ci.get("state") != "passing" or new_ci.get("contexts_truncated"):
-        return forced
-    if "contexts" not in ci:
+    if not required or new_ci.get("state") != "passing" or not _evaluable(ci):
         return forced
     contexts = ci.get("contexts") or []
-    if any("required" not in c for c in contexts):
-        return forced
 
     missing = []
     for name, need in required.items():

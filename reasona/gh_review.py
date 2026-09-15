@@ -373,6 +373,11 @@ class GhReviewResult:
     deferred_notes: list[str] = field(default_factory=list)
 
 
+def _base_branch(base: str) -> str:
+    """`origin/main` -> `main`, the branch name GitHub's own APIs take."""
+    return base.split("/", 1)[1] if "/" in base else base
+
+
 def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
     m = re.search(r"github\.com/([^/]+)/([^/]+)/pull/\d+", pr_url)
     if not m:
@@ -1172,8 +1177,7 @@ def run_gh_review(
         scope, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
     )
     required_checks = watch.fetch_required_checks(
-        owner_repo[0], owner_repo[1],
-        base.split("/", 1)[1] if "/" in base else base,
+        owner_repo[0], owner_repo[1], _base_branch(base),
         workdir, timeout=required_limits["gh_timeout_s"],
     )
     if required_checks is None:

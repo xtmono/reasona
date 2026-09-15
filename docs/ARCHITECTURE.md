@@ -20,7 +20,7 @@ It is measured, not guessed.
 > `legacy_config.py`, `reasona/plugin.py`, `reasona/adapters/`, a
 > `legacy.yaml`/`.legacy/` file, or a `--port` flag describes a module or file
 > that no longer exists in this repository.
-
+>
 > **2026-09-10 — the skill names this package grew out of are history, not interface.**
 > `dev-ralf`, `plan-ralf`, `/gh-plan`, `/gh-pr` and `/gh-review` were Claude Code skills.
 > They are retired; nothing invokes them and nothing in reasona depends on one. They still
@@ -3166,29 +3166,29 @@ primitive).
    only `budget` (a pure resource-spend counter, not diff-specific) is dev-ralf's own explicit
    "never reset" invariant.
 
-**What that invariant does NOT cover: re-running the command.** Every sentence above is about one
-invocation — "never reset **mid-PR**", "cumulative, never reset **per round**". Re-running is
-neither. It is a person deciding to try again, and `ledger.reset_allowances()` now gives every unit
-its allowances back at the top of each run for that reason. Measured on target-repo plan
-`56`: PR-5 failed with review 5 of 8 spent and PR-7 blocked with final 6 of 6, so a re-run handed the
-first three cycles and the second none at all — the operator's only recourse was to raise a cap or
-delete the ledger by hand, neither of which is what re-running means. Treating a spent budget as
-"this unit has had its chance, forever" also makes the machine's tally outrank the judgment of the
-person who knows the plan was wrong and has since fixed it.
+   **What that invariant does NOT cover: re-running the command.** Every sentence above is about one
+   invocation — "never reset **mid-PR**", "cumulative, never reset **per round**". Re-running is
+   neither. It is a person deciding to try again, and `ledger.reset_allowances()` now gives every unit
+   its allowances back at the top of each run for that reason. Measured on target-repo plan
+   `56`: PR-5 failed with review 5 of 8 spent and PR-7 blocked with final 6 of 6, so a re-run handed the
+   first three cycles and the second none at all — the operator's only recourse was to raise a cap or
+   delete the ledger by hand, neither of which is what re-running means. Treating a spent budget as
+   "this unit has had its chance, forever" also makes the machine's tally outrank the judgment of the
+   person who knows the plan was wrong and has since fixed it.
 
-It resets exactly what a substantive resync already resets — `recurrence`, both convergence windows,
-the inconclusive counters — **plus** `budget`, which a resync deliberately carries. That one
-difference is the whole line between mid-run and a new run. It keeps the phase, the cycle counts,
-the route, the findings awaiting confirmation, and the facts later checks compare against
-(`manifest_fingerprint`, `final_audit_clean_sha`), so a resumed unit still picks up where it was
-rather than re-reviewing from cycle 1 — the gap §3.24 closed.
+   It resets exactly what a substantive resync already resets — `recurrence`, both convergence windows,
+   the inconclusive counters — **plus** `budget`, which a resync deliberately carries. That one
+   difference is the whole line between mid-run and a new run. It keeps the phase, the cycle counts,
+   the route, the findings awaiting confirmation, and the facts later checks compare against
+   (`manifest_fingerprint`, `final_audit_clean_sha`), so a resumed unit still picks up where it was
+   rather than re-reviewing from cycle 1 — the gap §3.24 closed.
 
-The earlier reading was the opposite, and `_persist_budget()` exists because of it: a
-final-stage spend that never reached the ledger made `MAX_FINAL_CYCLES` per-invocation *by accident*
-(01-4-review-ship-hardening / project-e `51-identity-attribute-model-plan`, 2026-08-27). The accident is
-now the rule, on purpose — but only for the budget, and only across invocations. That function still
-earns its place: the ledger's record of what a run spent has to be true for a reader, the dashboard
-and a later query, whatever the next run is allowed to do.
+   The earlier reading was the opposite, and `_persist_budget()` exists because of it: a
+   final-stage spend that never reached the ledger made `MAX_FINAL_CYCLES` per-invocation *by accident*
+   (01-4-review-ship-hardening / project-e `51-identity-attribute-model-plan`, 2026-08-27). The accident is
+   now the rule, on purpose — but only for the budget, and only across invocations. That function still
+   earns its place: the ledger's record of what a run spent has to be true for a reader, the dashboard
+   and a later query, whatever the next run is allowed to do.
 
 2. **`MAX_SUBSTANTIVE_RESYNC_ROUNDS` is gone -- retries are unconditional now, matching dev-ralf
    exactly.** dev-ralf's `worker.md` §228/§277 never state a numbered bound on how many times a

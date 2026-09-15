@@ -8367,46 +8367,50 @@ why the watch refused.
 
 Every acceptance test in `docs/plans/06-required-checks.md` runs against a stub — `<reasona-owner>/reasona`
 cannot require a check at all, so nothing in this repository's own test suite can observe the behaviour
-this section exists to produce. This runbook is what closes that gap, run against `target-repo`
-on its `main` branch, the repository §Measured inputs in the plan was measured against.
+this section exists to produce. This runbook closes that gap on a real repository whose default branch
+requires a status check. `target-repo`, the repository §Measured inputs was measured against,
+dropped its `changes` requirement on 2026-09-09 and can no longer serve; the 2026-09-15 observation
+(§3.143, §3.144) ran on a scratch public repository set up as step 2 describes.
 
 1. **Prove the run about to be observed executes THIS revision.** reasona is an installed package
-   operating against a target repository (§0.1), so a `target-repo` run can be driven by an
-   older build and observe nothing while looking like a clean result. Reinstall from a checkout synced to
-   the merged trunk (`docs/INSTALL.md` §0's `uv pip install -e .`), then confirm the module the
-   interpreter actually loads carries this section's code:
+   operating against a target repository (§0.1), so a run can be driven by an older build and observe
+   nothing while looking like a clean result. Reinstall from a checkout synced to the merged trunk
+   (`docs/INSTALL.md` §0's `uv pip install -e .`), then confirm the module the interpreter actually loads
+   carries this section's code:
    `python -c "from reasona import gh_review_watch as w; print(w.__file__); assert hasattr(w, 'apply_required')"`.
    That assertion is a post-condition, not a version pin — it fails on any build predating this change and
    needs no edit when the version number moves.
-2. **The rulesets source names `changes` as required** — the read `fetch_required_checks()` itself
-   makes, spelled against the concrete target and runnable as written:
+2. **The target requires a status check nothing else posts.** A public repository (rulesets need no paid
+   plan there) with no workflows, and a default-branch ruleset whose only rule is `required_status_checks`
+   naming one context — `changes` below — with no bypass actor. Confirm the read `fetch_required_checks()`
+   itself makes:
 
    ```
-   gh api repos/example-org/target-repo/rules/branches/main --paginate --slurp
+   gh api repos/<owner>/<repo>/rules/branches/main --paginate --slurp
    ```
 
-   The response must carry a `required_status_checks` rule whose `parameters.required_status_checks[]`
-   names the context `changes` (the plan's own §Measured inputs reading pins it beside
-   `integration_id` 15368). A `200 []` instead means no ruleset targets `main`, and the observation is
-   void rather than negative — the run about to be watched requires nothing, so it can show nothing.
+   It must name that context. A `200 []` means no ruleset targets the branch, and the observation is void
+   rather than negative — the run about to be watched requires nothing, so it can show nothing.
 3. **The classic source reads, and contributes nothing:**
 
    ```
-   gh api repos/example-org/target-repo/branches/main --jq .protection.required_status_checks
+   gh api repos/<owner>/<repo>/branches/main --jq .protection.required_status_checks
    ```
 
    The expected answer carries empty `checks` and `contexts` — the branch has no classic protection, so
    the rulesets source's `changes` stands on its own. Any failure here is the unreadable row, and an
    unreadable source makes the whole answer `None`. The branch document answers any reader, so this step
    does not depend on the token's admin right (§3.143).
-4. The run log carries `gh-review: required checks -- changes`, and then the hold's own start line naming
-   the context it is waiting for.
-5. The post-push watch reports a `pending` state on the empty rollup instead of terminating, and the
-   hold's end line names which of the exits above ended it — on a healthy run that is record appearance,
-   since `changes` does report.
+4. **A record that appears late.** Ship a scratch plan (`reasona ship-plan docs/plans/<plan>.md`). The run
+   log carries `gh-review: required checks -- changes`, the hold's start line naming the context, and
+   `ci=pending` on the empty rollup instead of a terminal verdict. Post the status on the PR head
+   (`gh api -X POST repos/<owner>/<repo>/statuses/<sha> -f state=success -f context=changes`): the hold's
+   end line reads `record appearance for changes`, and the PR merges.
+5. **A record that never appears.** Ship a second plan and post nothing. The hold ends on its 300s bound,
+   the one merge attempt that follows is refused, and the run ends on that refusal with a reason naming
+   `changes` (§3.144) — no re-entered rounds.
 6. `[key: external-validation]` decides who runs this, when, and what happens if it fails: the operator
-   who runs the next `target-repo` plan performs this runbook on that run and records the result
-   as a comment on the tracking issue this PR's own `/gh-pr` run opened
+   who runs it records the result as a comment on the tracking issue this PR's own `/gh-pr` run opened
    (`gh issue comment <N> --repo <reasona-owner>/reasona --body-file -`); a contradicted observation opens
    a new plan against the same cause rather than reverting a green tree.
 

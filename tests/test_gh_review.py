@@ -416,6 +416,41 @@ def test_run_gh_review_a_nonempty_required_answer_does_not_change_the_verdict(tm
     assert len(result.fix_commits) == 1
 
 
+# --- required_never_reported: what a refused merge is still waiting on ----------
+
+
+def test_required_never_reported_reads_the_base_branch_and_the_pr_head(monkeypatch):
+    asked = {}
+
+    def _required(owner, name, branch, work_dir, **k):
+        asked["required"] = (owner, name, branch)
+        return {"changes": 1}
+
+    def _snapshot(owner, name, pr, work_dir, **k):
+        asked["snapshot"] = (owner, name, pr)
+        return {"ci": {"state": "passing", "contexts": [], "contexts_truncated": False}}
+
+    monkeypatch.setattr(watch, "fetch_required_checks", _required)
+    monkeypatch.setattr(watch, "take_snapshot", _snapshot)
+    missing = gh_review.required_never_reported(
+        Path("."), pr_url="https://github.com/o/r/pull/4", pr_num=4, base="origin/main",
+    )
+    assert missing == ["changes"]
+    assert asked == {"required": ("o", "r", "main"), "snapshot": ("o", "r", 4)}
+
+
+def test_required_never_reported_is_unknown_when_github_cannot_answer(monkeypatch):
+    monkeypatch.setattr(watch, "fetch_required_checks", lambda *a, **k: {"changes": 1})
+
+    def _fail(*a, **k):
+        raise watch.FetchError("gh api graphql failed")
+
+    monkeypatch.setattr(watch, "take_snapshot", _fail)
+    url = "https://github.com/o/r/pull/4"
+    assert gh_review.required_never_reported(Path("."), pr_url=url, pr_num=4, base="origin/main") is None
+    assert gh_review.required_never_reported(Path("."), pr_url="not-a-pr", pr_num=4, base="origin/main") is None
+
+
 # --- required checks (PR 4: apply_required, the synthetic hold) -----------------
 
 

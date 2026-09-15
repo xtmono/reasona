@@ -1060,6 +1060,36 @@ def _held_ci(state="passing", contexts=None, truncated=False):
     return {"ci": {"state": state, "contexts": contexts if contexts is not None else [], "contexts_truncated": truncated}}
 
 
+def test_unreported_required_names_a_required_check_with_no_record():
+    assert watch.unreported_required(_held_ci()["ci"], {"changes": 1}) == ["changes"]
+
+
+def test_unreported_required_leaves_out_a_record_still_pending():
+    """A record that has not finished can still settle, so it is not
+    what a refused merge is stuck on."""
+    ci = _held_ci(contexts=[_entry("changes", ok=False, producer=1)])["ci"]
+    assert watch.unreported_required(ci, {"changes": 1}) == []
+
+
+def test_unreported_required_counts_a_non_required_record_as_none():
+    ci = _held_ci(contexts=[_entry("changes", required=False)])["ci"]
+    assert watch.unreported_required(ci, {"changes": 1}) == ["changes"]
+
+
+def test_unreported_required_nothing_required_is_empty():
+    assert watch.unreported_required(_held_ci()["ci"], {}) == []
+
+
+def test_unreported_required_is_unknown_where_absence_is_no_evidence():
+    """An unreadable answer, and the three snapshots `apply_required()`
+    leaves alone: none of them shows a check is absent."""
+    assert watch.unreported_required(_held_ci()["ci"], None) is None
+    assert watch.unreported_required(_held_ci(truncated=True)["ci"], {"changes": 1}) is None
+    assert watch.unreported_required({"state": "passing"}, {"changes": 1}) is None
+    no_key = _held_ci(contexts=[_entry("lint", no_required_key=True)])["ci"]
+    assert watch.unreported_required(no_key, {"changes": 1}) is None
+
+
 def test_apply_required_holds_an_empty_rollup_for_a_required_context():
     out = watch.apply_required(_held_ci(), {"changes": 1})
     assert out["ci"]["state"] == "pending"

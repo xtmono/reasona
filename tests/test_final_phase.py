@@ -906,6 +906,9 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
     # inserted before the merge does not spawn a real `gh pr view` in
     # every merge-path test.
     monkeypatch.setattr(final_phase, "merge_state", lambda w, n: merge_state)
+    # The fresh required-check read `unmergeable_reason()` makes after a
+    # race-classified refusal, stubbed for the same reason.
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: None)
     # The pre-merge push gate reads `origin`'s own sha for this branch.
     # These fixtures have no remote, so it is stubbed to "already in sync"
     # -- the gate's own behaviour has its own tests below.
@@ -1451,6 +1454,51 @@ def test_a_race_that_never_clears_exhausts_the_round_cap(tmp_path, monkeypatch):
     r = _tail(tmp_path, merge=True)
     assert r.status == BLOCKED and "not mergeable" in r.reason
     assert calls["phase"] == MAX_FINAL_PHASE_ROUNDS
+
+
+def test_a_race_refusal_on_a_required_check_never_reported_blocks_at_once(tmp_path, monkeypatch):
+    """Measured on the test repository PR #4: a required status nothing ever
+    posts held the watch for its bound, and every merge attempt after it
+    was refused as `not mergeable`. With no record of the check on the
+    head, no round can change that, so the first refusal blocks and names
+    the check."""
+    _stub(monkeypatch)
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: ["changes"])
+    calls = {"phase": 0, "merge": 0}
+    real_run_final_phase = final_phase.run_final_phase
+
+    def counting_phase(**kw):
+        calls["phase"] += 1
+        return real_run_final_phase(**kw)
+
+    def refused(w, m):
+        calls["merge"] += 1
+        return False, "gh pr merge failed: not mergeable"
+
+    monkeypatch.setattr(final_phase, "run_final_phase", counting_phase)
+    monkeypatch.setattr(final_phase, "squash_merge", refused)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == BLOCKED
+    assert "changes" in r.reason and "not mergeable" in r.reason
+    assert calls == {"phase": 1, "merge": 1}
+
+
+def test_a_race_refusal_with_every_required_check_recorded_still_retries(tmp_path, monkeypatch):
+    """A record that exists can still settle -- the propagation race
+    target-repo PR #1522 met -- so that refusal keeps its retry."""
+    _stub(monkeypatch)
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: [])
+    calls = {"merge": 0}
+
+    def flaky_merge(w, m):
+        calls["merge"] += 1
+        return (False, "gh pr merge failed: not mergeable") if calls["merge"] == 1 else (True, "squash-merged")
+
+    monkeypatch.setattr(final_phase, "squash_merge", flaky_merge)
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert calls["merge"] == 2
 
 
 def test_a_non_race_merge_failure_never_retries(tmp_path, monkeypatch):

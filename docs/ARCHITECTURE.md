@@ -8244,10 +8244,10 @@ the stall-budget exit being the one that prints none:
   spent it, so a push that landed no commit — which re-pins `last_pushed_sha` and restarts that shared
   clock without moving the head — leaves the hold spent rather than charging the same SHA a second full
   wait and a second start/end pair. Once spent, the state is rewritten back to `passing` on every poll
-  for as long as the record stays absent, `classify()` proceeds, and the merge is attempted — a required check
-  that never runs (a path-filtered workflow, a disabled integration) costs one bounded wait rather than a
-  blocked unit, and `final_phase.MERGE_RACE_MARKERS`' `required status check` marker is what catches the
-  refusal GitHub still gives and retries it.
+  for as long as the record stays absent, `classify()` proceeds, and the merge is attempted — once. GitHub
+  refuses it while a required check has no record, and `final_phase.unmergeable_reason()` blocks the unit on
+  that first refusal, naming the check, instead of re-entering on a refusal no round can change (§3.144). A
+  record that exists but has not settled keeps the `MERGE_RACE_MARKERS` retry.
 - **The watch's stall budget is spent first.** `run_gh_review()`'s existing stall branch, unchanged by
   this section: `passed=False` when `reached_terminal` is `False`, which `run_final_stage()` turns into
   `_blocked()` before any merge is attempted. This exit emits no end line of the hold's own — the watch's
@@ -9307,3 +9307,22 @@ does (cli/cli, microsoft/vscode, kubernetes/kubernetes, read without admin). `_c
 reads it there. The document answers neither `Branch not protected` nor the feature `403`, so both
 classic rows are gone and only the rulesets source can settle a repository. Not measured: a private
 repository with classic protection, read without admin.
+
+## 3.144 A merge refused on a required check that never reported blocks at once
+
+§3.109 let the required-check hold release after its bound and attempt the merge, and left GitHub's refusal
+to `MERGE_RACE_MARKERS`, which re-enters the round. Measured 2026-09-15 on the test repository PR #4, a
+ruleset requiring a `changes` status nothing ever posted: the hold released after 306s, `gh pr merge` was
+refused (`not mergeable: the base branch policy prohibits the merge`), and ship-plan re-entered on it for
+all 16 `final_phase_rounds`, each paying the 120s readiness wait -- 37 minutes with no log line -- before
+failing anyway. run-plan's `run_final_stage()` re-enters the same way, re-running the final phase each
+round.
+
+A refusal only a retry can clear is one whose cause can still change. A required check with a record that
+has not settled can (target-repo PR #1522); one with no record at all after the hold and the
+readiness wait cannot, since no round makes it report. After a race-classified refusal both merge loops
+now ask `final_phase.unmergeable_reason()`, which reads the required list and the PR head afresh
+(`gh_review.required_never_reported()`, `watch.unreported_required()`). Required names with no record
+block the unit on that refusal, and the reason names them. A pending record, an unreadable answer, or a
+snapshot that cannot show absence keeps the retry. The judgement keys off the check's absence, not
+GitHub's refusal text, which reads the same for a missing required review.

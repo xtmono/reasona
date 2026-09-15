@@ -1078,10 +1078,11 @@ def await_merge_readiness(
 # test's own conservative fallback (unidentified producers collapsing to
 # one) prices a genuine refusal as an accepted cost rather than designing
 # it away -- see `[key: required-wait]`. Both reach `gh pr merge` before
-# the required check settles, on purpose, and this marker is what turns
-# that refusal into a retry instead of a stalled unit. Closing the cause
-# narrowed how often the symptom fires; it did not remove the reason this
-# classifier exists.
+# the required check settles, on purpose. A check whose record exists but
+# has not settled is the race this marker retries; one with no record at
+# all after the hold is not, and `unmergeable_reason()` blocks on it rather
+# than re-entering. Closing the cause narrowed how often the symptom
+# fires; it did not remove the reason this classifier exists.
 MERGE_RACE_MARKERS = (
     "not mergeable", "base branch was modified", "not up to date", "conflict",
     # The propagation race the paragraph above names, in GitHub's own
@@ -1117,6 +1118,28 @@ def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[s
 def is_merge_race_failure(reason: str) -> bool:
     lowered = reason.lower()
     return any(marker in lowered for marker in MERGE_RACE_MARKERS)
+
+
+def unmergeable_reason(workdir: Path, *, pr_url: str, pr_num: int, base: str, refusal: str) -> str | None:
+    """Why a refusal `is_merge_race_failure()` accepted cannot clear on a
+    retry, or `None` when it still might.
+
+    A required check with no record at all on the PR head, once the
+    watch's required-check hold and the readiness wait have both run out,
+    is no race: GitHub refuses every attempt until that check reports, and
+    nothing a round does makes it report. Measured on the test repository
+    PR #4: a status nothing ever posted cost ship-plan all 16
+    `final_phase_rounds` readiness waits -- 37 minutes with no log line --
+    before it failed anyway. A record still pending keeps the retry, and so
+    does an answer that cannot be read.
+    """
+    missing = gh_review_mod.required_never_reported(workdir, pr_url=pr_url, pr_num=pr_num, base=base)
+    if not missing:
+        return None
+    return (
+        f"{refusal} -- required check(s) {', '.join(missing)} never reported on the PR head after the "
+        "required-check hold and the merge readiness wait, so every retry meets the same refusal"
+    )
 
 
 # --- final audit ------------------------------------------------------------
@@ -2480,8 +2503,14 @@ def run_final_stage(
 
         merged, merge_reason = squash_merge(workdir, msg)
         if not merged:
-            if is_merge_race_failure(merge_reason) and outer_round < outer_rounds_cap:
-                continue  # re-enter the final phase round loop at round+1
+            if is_merge_race_failure(merge_reason):
+                stuck = unmergeable_reason(
+                    workdir, pr_url=url, pr_num=gh_pr_result.pr_num, base=base, refusal=merge_reason,
+                )
+                if stuck is not None:
+                    merge_reason = stuck
+                elif outer_round < outer_rounds_cap:
+                    continue  # re-enter the final phase round loop at round+1
             return _blocked(merge_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
 

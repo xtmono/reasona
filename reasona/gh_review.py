@@ -378,6 +378,23 @@ def _base_branch(base: str) -> str:
     return base.split("/", 1)[1] if "/" in base else base
 
 
+def required_never_reported(workdir: str | Path, *, pr_url: str, pr_num: int, base: str) -> list[str] | None:
+    """Required checks with no record at all on the PR's current head, read
+    fresh from GitHub -- see `watch.unreported_required()`. `None` when the
+    PR url, the required list or the snapshot cannot be read."""
+    owner_repo = owner_repo_from_pr_url(pr_url)
+    if owner_repo is None:
+        return None
+    required = watch.fetch_required_checks(owner_repo[0], owner_repo[1], _base_branch(base), workdir)
+    if not required:
+        return None if required is None else []
+    try:
+        snap = watch.take_snapshot(owner_repo[0], owner_repo[1], pr_num, workdir)
+    except watch.FetchError:
+        return None
+    return watch.unreported_required(snap.get("ci") or {}, required)
+
+
 def owner_repo_from_pr_url(pr_url: str) -> tuple[str, str] | None:
     m = re.search(r"github\.com/([^/]+)/([^/]+)/pull/\d+", pr_url)
     if not m:

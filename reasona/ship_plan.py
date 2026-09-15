@@ -2317,9 +2317,13 @@ def run_ship_plan(
         base_outcome.merge_reason = merge_reason
         if merged:
             break
-        if not final_phase_mod.is_merge_race_failure(merge_reason) or merge_round >= rounds_cap:
+        race = final_phase_mod.is_merge_race_failure(merge_reason)
+        stuck = final_phase_mod.unmergeable_reason(
+            worktree_dir, pr_url=pr_url, pr_num=pr_num, base=base, refusal=merge_reason,
+        ) if race else None
+        if not race or stuck is not None or merge_round >= rounds_cap:
             base_outcome.passed = False
-            base_outcome.reason = merge_reason
+            base_outcome.reason = stuck or merge_reason
             return base_outcome
 
     base_outcome.merged = True

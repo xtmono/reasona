@@ -182,6 +182,9 @@ def _stub_gh(
     # `gh pr view --json mergeCommit`, the same shape `_pr_head_branch()`
     # reads and stubbed for the same reason: no test may reach the network.
     monkeypatch.setattr(ship_plan, "_merge_commit_sha", lambda w, url: merge_sha)
+    # The fresh required-check read `final_phase.unmergeable_reason()` makes
+    # after a race-classified refusal, stubbed for the same reason.
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: None)
 
 
 def _resolved(monkeypatch):
@@ -530,6 +533,30 @@ def test_a_merge_race_that_never_clears_is_bounded_by_final_phase_rounds(repo, m
     assert result.merged is False
     assert calls.count("squash_merge") == 2
     assert _BASE_MOVED_REFUSAL in result.reason
+
+
+def test_a_race_refusal_on_a_required_check_never_reported_ends_the_run_at_once(repo, monkeypatch):
+    """Measured on the test repository PR #4: re-entering on this refusal spent
+    `final_phase_rounds` (16) readiness waits of 120s -- 37 minutes with no
+    log line -- and failed anyway, since the check was never posted."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    calls: list[str] = []
+    _stub_gh(monkeypatch, calls=calls)
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: ["changes"])
+    refusal = "gh pr merge failed: X Pull request o/r#5 is not mergeable: the base branch policy prohibits the merge."
+
+    def _squash_merge(workdir, msg):
+        calls.append("squash_merge")
+        return False, refusal
+
+    monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
+
+    result = ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert result.merged is False
+    assert calls.count("squash_merge") == 1
+    assert "changes" in result.reason
 
 
 def test_a_merge_refusal_that_is_no_race_ends_the_run_at_once(repo, monkeypatch):

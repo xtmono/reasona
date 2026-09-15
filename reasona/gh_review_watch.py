@@ -1217,6 +1217,21 @@ def _evaluable(ci: dict) -> bool:
     return all("required" in c for c in (ci.get("contexts") or []))
 
 
+def unreported_required(ci: dict, required: dict[str, int] | None) -> list[str] | None:
+    """The required names with no record at all in `ci["contexts"]` -- what
+    a merge GitHub refused is still waiting on once the hold has run out.
+
+    A record still pending is left out: it can settle, as
+    target-repo PR #1522's did minutes after the refusal. `None`
+    when absence cannot be told -- an unreadable `required`, or a snapshot
+    `_evaluable()` rejects.
+    """
+    if required is None or not _evaluable(ci):
+        return None
+    contexts = ci.get("contexts") or []
+    return [name for name in required if not required_context_producers(contexts, name)]
+
+
 def apply_required(snap: dict, required: dict[str, int] | None) -> dict:
     """Rewrite an otherwise-passing `ci` into a synthetic `pending` for a
     required check with no record at all -- `parse_ci()`'s rollup can only

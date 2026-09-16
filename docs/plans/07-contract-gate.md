@@ -11,11 +11,13 @@ pr_units:
       - reasona/pr_cycle.py
       - reasona/gh_pr.py
       - reasona/final_phase.py
+      - reasona/fix_account.py
       - docs/ARCHITECTURE.md
       - tests/agent/test_role_prompt.py
       - tests/test_pr_cycle.py
       - tests/test_gh_pr.py
       - tests/test_final_phase.py
+      - tests/test_fix_account.py
     acceptance:
       - id: AC-1-1
         cmd: "uv run --extra test pytest -q tests/agent/test_role_prompt.py tests/test_pr_cycle.py tests/test_gh_pr.py tests/test_final_phase.py"

@@ -979,7 +979,7 @@ def _process_unit(
     # The criteria `ship_gate` runs, from the plan as it reads NOW -- on
     # every run, because a resumed unit never reaches cycle-0 again and kept
     # gating on the plan it started under.
-    _write_acceptance_file(unit_workdir, up.stage_name, up.unit.acceptance)
+    _write_acceptance_file(workdir, up.stage_name, up.unit.acceptance, plan_name)
 
     # RESUME-MERGE MODE (dev-ralf's own term, worker.md: "this PR already
     # passed all pre-ship gates -- that's why an open PR exists. SKIP
@@ -1434,7 +1434,10 @@ def _process_unit(
             # check (that only exists inside the merge tail, on
             # post-sync/post-audit code), but a real signal costs
             # nothing extra here since nothing merges either way.
-            decision = ship_gate_fn(unit_workdir, up.stage_name, cycle_verdict=cycle.verdict, log_workdir=workdir)
+            decision = ship_gate_fn(
+                unit_workdir, up.stage_name, cycle_verdict=cycle.verdict, log_workdir=workdir,
+                plan_name=plan_name,
+            )
         # `tail.status == NEEDS_REVIEW` never reaches here -- the branch
         # above always retries unconditionally, so `tail` at this point is
         # never that status (see its own comment for why that is safe).

@@ -933,7 +933,7 @@ def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
 def _ship_fn(*, passed=True, reason="ok"):
     outcome = GateOutcome("review", passed, reason)
 
-    def fn(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def fn(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         return ShipDecision(stage_name=stage_name, passed=passed, outcomes=[outcome])
 
     return fn
@@ -977,7 +977,7 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     `ship_gate_fn` after every fix and returns as soon as it passes."""
     calls = {"n": 0}
 
-    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         calls["n"] += 1
         return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
@@ -1009,7 +1009,7 @@ def test_run_ship_cycle_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path):
     bare = _add_origin(tmp_path)
     calls = {"n": 0}
 
-    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         calls["n"] += 1
         return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
@@ -1057,7 +1057,7 @@ def test_run_ship_cycle_does_not_block_when_the_backup_mirror_fails(tmp_path):
 
     calls = {"n": 0}
 
-    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         calls["n"] += 1
         return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
@@ -1088,7 +1088,7 @@ def test_run_ship_cycle_labels_its_fix_by_round_and_reports_each_attempt(tmp_pat
     seen_labels: list[str | None] = []
     seen_naming: list[tuple[str | None, str | None]] = []
 
-    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         return _ship_fn(passed=len(seen_labels) > 0, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
@@ -1120,7 +1120,7 @@ def test_run_ship_cycle_logs_its_fix_dispatch_to_cycles_log(tmp_path):
     file existed, unlike review/scan's identical fix dispatches."""
     from reasona import cycles_log
 
-    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         return _ship_fn(passed=flaky_ship_gate.calls > 0, reason="AC-1 failed")(
             workdir, stage_name, cycle_verdict=cycle_verdict
         )
@@ -1763,7 +1763,7 @@ def test_final_phase_stops_immediately_on_a_substantive_sync_resolution(tmp_path
         lambda **kw: (audit_calls.append(1), (True, "ok", []))[1],
     )
 
-    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         ship_calls.append(1)
         return _ship_fn()(workdir, stage_name, cycle_verdict=cycle_verdict)
 
@@ -1788,7 +1788,7 @@ def test_final_phase_reruns_from_sync_when_a_round_changed_something(tmp_path, m
         calls["sync"] += 1
         return "ok", "ok", [], calls["sync"] == 1, False  # only round 1 "changes" anything, never substantive
 
-    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         calls["ship"] += 1
         return _ship_fn()(workdir, stage_name, cycle_verdict=cycle_verdict)
 
@@ -1809,7 +1809,7 @@ def test_final_phase_gives_up_if_it_never_settles(tmp_path, monkeypatch):
     monkeypatch.setattr(final_phase, "should_run_final_audit", lambda budget, *_: False)
     ship_calls = []
 
-    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None):
+    def ship_fn(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
         ship_calls.append(1)
         return _ship_fn()(workdir, stage_name, cycle_verdict=cycle_verdict)
 

@@ -8912,8 +8912,8 @@ skips an audit already passed at the same HEAD.
 ## 3.121 reasona's own state is never part of a fix
 
 `ci_gate.fold_uncommitted()` amends everything git does not ignore (§3.116), and reasona writes its
-own state into every unit worktree: the synced `.reasona/reasona.yaml` copy and
-`acceptance-<stage>.json`. Nothing in reasona makes sure `.reasona/` is ignored; that was left to
+own state into every unit worktree: the synced `.reasona/reasona.yaml` copy, and at the time also
+`acceptance-<stage>.json` (which §3.146 later moved out of the worktree). Nothing in reasona makes sure `.reasona/` is ignored; that was left to
 the target repository's `.gitignore`. In a repository that does not ignore it, the fold put those
 files into a fix commit, and `run_gh_pr()` refused a PR over them. Both now leave `.reasona/` out by
 pathspec (`ci_gate._OWN_STATE_EXCLUDE`), in `fold_uncommitted()` and in `pr_cycle._uncommitted_paths()`,
@@ -9400,3 +9400,28 @@ target-repo's 62 plans:
 
 The 8 NEVER and 17 LAST_SEGMENT names that left matched the plan's own tree under the report's matching,
 which the history lookup does not share.
+
+## 3.146 The criteria the ship gate runs live outside the unit worktree
+
+`plan_compile.acceptance_path()` wrote `<unit worktree>/.reasona/acceptance-<stage>.json`, and
+`ship_gate._acceptance_outcome()` read it back from there. `.reasona/` is gitignored (§3.121), so an
+edit to that file appeared in no diff: an agent working in the unit's own worktree could rewrite,
+weaken or delete the criteria its merge is gated on, and review, the audit and the PR all saw a tree
+that had not changed.
+
+The file now lives in the unit's run directory, `ledger.unit_dir(<repository workdir>, <plan>,
+<stage>)/acceptance.json`, beside that unit's `ledger.json` -- the same reason `cycles.jsonl` records
+go to the top-level repository rather than the worktree, which is deleted on merge. `acceptance_path()`
+takes the plan name and is the one definition of the location; `_write_acceptance_file()`
+(`orchestrate._process_unit()` on every run, and `compile-plan`'s own `write_acceptance`) and the gate
+all go through it. The criteria still RUN in the unit's worktree, against that unit's code; only where
+they are read from changed.
+
+A caller with no plan name has no run directory. `reasona ship-gate` therefore gains `--plan`
+(`python3 -m reasona.ship_gate` takes it as a third positional), and without it the gate reports "no
+criteria declared" with its warning -- the path an absent file already took. `compile-plan` passes the
+plan document's stem, the same name the ledger uses.
+
+This is containment against an agent, not against the operator: under `--yolo`, and until the sandbox
+work lands, an agent can still reach the run directory. What it buys today is that the gate's contract
+is no longer stored in the one place a unit's own dispatches are expected to write.

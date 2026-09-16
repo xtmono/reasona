@@ -620,7 +620,8 @@ def _resume_with_stale_acceptance(tmp_path, plan) -> Path:
 
     repo = _repo(tmp_path)
     ledger.mark_dev_dispatched(repo, "testplan", "pr-1")
-    path = acceptance_path(repo, "pr-1")
+    path = acceptance_path(repo, "pr-1", plan_name="testplan")
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"stage_name": "pr-1", "criteria": [{"id": "AC-OLD", "cmd": "false"}]}))
 
     cycle_fn, ship_fn = _recorder()

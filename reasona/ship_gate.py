@@ -113,13 +113,19 @@ def _review_outcome(cycle_verdict: str | None) -> GateOutcome:
 def _acceptance_outcome(
     workdir: Path, stage_name: str, record: bool, log_workdir: Path, plan_name: str | None,
 ) -> GateOutcome:
-    criteria, declared = acceptance.load_criteria_file(
-        acceptance_path(workdir, stage_name),
-        default_timeout_s=config_file.resolve_limit(
-            config_file.RUN_PLAN, "acceptance_timeout_s",
-            project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
-        ),
-    )
+    # No plan name, no run directory to read: a gate invoked outside a run
+    # (a CI call) has nothing to find, which reads the same as a plan that
+    # declared nothing.
+    if plan_name:
+        criteria, declared = acceptance.load_criteria_file(
+            acceptance_path(log_workdir, stage_name, plan_name=plan_name),
+            default_timeout_s=config_file.resolve_limit(
+                config_file.RUN_PLAN, "acceptance_timeout_s",
+                project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+            ),
+        )
+    else:
+        criteria, declared = [], False
     if not declared or not criteria:
         if record:
             cycles_log.record_acceptance(
@@ -203,14 +209,21 @@ def evaluate(
 def main(argv: list[str]) -> int:
     """CLI, same exit convention as the gates it composes.
 
-        python3 -m reasona.ship_gate <stage_name> [workdir]
+        python3 -m reasona.ship_gate <stage_name> [workdir] [plan_name]
+
+    Without `plan_name` there is no run directory to read the criteria
+    from, and the acceptance gate reports "no criteria declared" --
+    `evaluate()`'s own rule.
     """
     import sys
 
     if not argv:
-        print("usage: python3 -m reasona.ship_gate <stage_name> [workdir] [base] [head]", file=sys.stderr)
+        print("usage: python3 -m reasona.ship_gate <stage_name> [workdir] [plan_name]", file=sys.stderr)
         return 2
-    decision = evaluate(argv[1] if len(argv) > 1 else ".", argv[0])
+    decision = evaluate(
+        argv[1] if len(argv) > 1 else ".", argv[0],
+        plan_name=argv[2] if len(argv) > 2 else None,
+    )
     print(decision.render(), file=sys.stderr)
     return 0 if decision.passed else 1
 

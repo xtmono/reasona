@@ -293,7 +293,8 @@ def render(report: AcceptanceReport) -> str:
 def load_criteria_file(
     path: str | Path, *, default_timeout_s: int = DEFAULT_TIMEOUT_S,
 ) -> tuple[list[AcceptanceCriterion], bool]:
-    """Read the `.reasona/acceptance-<stage>.json` `plan_compile` wrote.
+    """Read the `acceptance.json` `plan_compile` wrote into the unit's
+    run directory (`plan_compile.acceptance_path()`).
 
     Returns `(criteria, declared)`. `declared=False` means the file is
     absent -- a unit whose plan named no criteria, which is currently a

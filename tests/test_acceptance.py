@@ -1,8 +1,10 @@
 import json
+import pathlib
 
 import pytest
 
-from reasona import acceptance, plan_compile
+from reasona import acceptance, ledger, plan_compile, ship_gate
+from reasona.cycle_gate import FixBudget
 from reasona.acceptance import AcceptanceCriterion, parse_criteria, run_all, run_criterion
 from reasona.plan_compile import PlanError, compile_plan_units, parse_manifest_units, parse_plan_units
 
@@ -176,9 +178,9 @@ def test_compile_writes_acceptance_file_only_for_units_that_declare_criteria(tmp
         MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
         write_legacy_yaml=False,
     )
-    written = plan_compile.acceptance_path(repo, "pr-1")
+    written = plan_compile.acceptance_path(repo, "pr-1", plan_name="s")
     assert json.loads(written.read_text())["criteria"][0]["id"] == "AC-1-1"
-    assert not plan_compile.acceptance_path(repo, "pr-2").exists()
+    assert not plan_compile.acceptance_path(repo, "pr-2", plan_name="s").exists()
 
 
 def test_removing_criteria_from_a_plan_removes_the_stale_gate_file(tmp_path):
@@ -188,7 +190,7 @@ def test_removing_criteria_from_a_plan_removes_the_stale_gate_file(tmp_path):
         MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
         write_legacy_yaml=False,
     )
-    assert plan_compile.acceptance_path(repo, "pr-1").exists()
+    assert plan_compile.acceptance_path(repo, "pr-1", plan_name="s").exists()
 
     stripped = MANIFEST_PLAN.replace(
         """    acceptance:
@@ -205,7 +207,7 @@ def test_removing_criteria_from_a_plan_removes_the_stale_gate_file(tmp_path):
         stripped, plan_name="s", description="d", workdir=repo,
         write_legacy_yaml=False,
     )
-    assert not plan_compile.acceptance_path(repo, "pr-1").exists()
+    assert not plan_compile.acceptance_path(repo, "pr-1", plan_name="s").exists()
 
 
 def test_strict_plan_refuses_a_manifest_with_defects(tmp_path):
@@ -235,3 +237,77 @@ def test_cli_warns_but_passes_when_no_criteria_are_declared(tmp_path):
     """Refusing outright is the target, but flipping it today blocks every
     plan written before the field existed."""
     assert acceptance.main([str(tmp_path / "missing.json"), str(tmp_path)]) == 0
+
+
+# --- where the gate file lives ----------------------------------------------
+
+
+def test_the_criteria_file_lives_in_the_units_run_directory(tmp_path):
+    """Not in the unit's own worktree: `.reasona/` is gitignored there, so
+    an edit to the file the ship gate runs appears in no diff and no
+    reviewer reads it."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    compile_plan_units(
+        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
+        write_legacy_yaml=False,
+    )
+    written = plan_compile.acceptance_path(repo, "pr-1", plan_name="s")
+    assert written.parent == ledger.unit_dir(repo, "s", "pr-1")
+    assert json.loads(written.read_text())["criteria"][0]["id"] == "AC-1-1"
+
+
+def test_the_gate_reads_the_run_directory_not_the_unit_worktree(tmp_path):
+    repo = tmp_path / "repo"
+    worktree = tmp_path / "worktree"
+    (worktree / ".reasona").mkdir(parents=True)
+    repo.mkdir()
+    compile_plan_units(
+        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
+        write_legacy_yaml=False,
+    )
+    # The pre-move location, written by an agent that can reach its own
+    # worktree: a criterion the gate must not read, and one that would fail
+    # it if it did.
+    (worktree / ".reasona" / "acceptance-pr-1.json").write_text(
+        json.dumps({"criteria": [{"id": "planted", "cmd": "false", "expect": "exit0"}]}),
+    )
+    decision = ship_gate.evaluate(
+        worktree, "pr-1", cycle_verdict="PASS", record=False, log_workdir=repo, plan_name="s",
+    )
+    outcome = next(o for o in decision.outcomes if o.name == "acceptance")
+    assert outcome.passed
+    assert outcome.detail == "2/2 criteria met"
+
+
+def test_the_gate_without_a_plan_name_declares_nothing(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    compile_plan_units(
+        MANIFEST_PLAN, plan_name="s", description="d", workdir=repo,
+        write_legacy_yaml=False,
+    )
+    decision = ship_gate.evaluate(repo, "pr-1", cycle_verdict="PASS", record=False)
+    acceptance_outcome = next(o for o in decision.outcomes if o.name == "acceptance")
+    assert acceptance_outcome.detail == "no criteria declared"
+
+
+def test_the_driver_tells_the_gate_which_plan_the_unit_belongs_to():
+    """The gate reads the criteria from the unit's run directory, which is
+    named by `(plan_name, stage_name)`. A driver that leaves `plan_name`
+    out gets "no criteria declared" for every unit -- the gate silently
+    stops enforcing instead of failing."""
+    from reasona import final_phase
+
+    seen = {}
+
+    def _fake_gate(workdir, stage_name, **kw):
+        seen.update(kw)
+        return ship_gate.ShipDecision(stage_name=stage_name, passed=True, outcomes=[])
+
+    final_phase.run_ship_cycle(
+        workdir=pathlib.Path("."), stage_name="pr-1", pr_title="t", resolved={},
+        rundir=pathlib.Path("."), budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=_fake_gate, plan_name="testplan",
+    )
+    assert seen.get("plan_name") == "testplan"

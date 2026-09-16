@@ -26,6 +26,7 @@ from pathlib import Path
 
 import yaml
 
+from reasona import ledger
 from reasona.acceptance import AcceptanceCriterion, parse_criteria
 from reasona.model_config import ResolvedModel
 
@@ -207,16 +208,23 @@ def _stage_name(pr_index: str) -> str:
     return f"pr-{pr_index}"
 
 
-def acceptance_path(workdir: str | Path, stage_name: str) -> Path:
-    """`<workdir>/.reasona/acceptance-<stage>.json` -- the same `.reasona/`
-    convention `review-<stage>.json` already uses, so the driver finds a
-    unit's criteria by stage name without needing the plan document again
-    at gate time.
-    """
-    return Path(workdir) / ".reasona" / f"acceptance-{stage_name}.json"
+def acceptance_path(workdir: str | Path, stage_name: str, *, plan_name: str) -> Path:
+    """`<workdir>/.reasona/log/dev/<plan>/<stage>/acceptance.json` -- this
+    unit's run directory, beside its `ledger.json` (`ledger.unit_dir()`).
+
+    `workdir` is the REPOSITORY checkout, never the unit's own worktree.
+    The file used to live in the worktree, where `.reasona/` is gitignored:
+    an agent could rewrite the criteria the ship gate runs and the edit
+    appeared in no diff, so no reviewer ever saw it. The run directory sits
+    outside every unit worktree, which is also where the gate's own
+    `cycles.jsonl` record has to go for the same reason -- the worktree is
+    deleted the moment the unit merges."""
+    return ledger.unit_dir(workdir, plan_name, stage_name) / "acceptance.json"
 
 
-def _write_acceptance_file(workdir: Path, stage_name: str, criteria: list[AcceptanceCriterion]) -> None:
+def _write_acceptance_file(
+    workdir: Path, stage_name: str, criteria: list[AcceptanceCriterion], plan_name: str,
+) -> None:
     """Write a unit's criteria, or REMOVE a stale file when it now has none.
 
     A unit with no declared criteria writes nothing at all -- an empty file
@@ -227,7 +235,7 @@ def _write_acceptance_file(workdir: Path, stage_name: str, criteria: list[Accept
     previous compile would keep gating on a contract the plan no longer
     states.
     """
-    path = acceptance_path(workdir, stage_name)
+    path = acceptance_path(workdir, stage_name, plan_name=plan_name)
     if not criteria:
         if path.is_file():
             path.unlink()
@@ -360,8 +368,11 @@ def compile_plan_units(
     # any orchestration engine's janitor (see reasona/acceptance.py on
     # why), so they are written beside the other `.reasona/` runtime
     # artifacts rather than embedded in a plan step.
-    if write_acceptance:
+    # No plan name, no run directory to write into: the caller is parsing
+    # the document rather than preparing a run (the gate then reports "no
+    # criteria declared", the same as for a plan that declares none).
+    if write_acceptance and plan_name:
         for u in units:
-            _write_acceptance_file(workdir, _stage_name(u.index), u.acceptance)
+            _write_acceptance_file(workdir, _stage_name(u.index), u.acceptance, plan_name)
 
     return units

@@ -1818,7 +1818,10 @@ def run_ship_cycle(
         )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         console.report(stage_name, f"ship gate: evaluating acceptance criteria (attempt {cycle + 1})")
-        decision = ship_gate_fn(workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir)
+        decision = ship_gate_fn(
+            workdir, stage_name, cycle_verdict=cycle_verdict, log_workdir=log_workdir,
+            plan_name=plan_name,
+        )
         if decision.passed or not budget.can_spend("ship", limits=dev_limits):
             return decision, changed, dispatches
         # Checked right before the actual fix dispatch below -- a real

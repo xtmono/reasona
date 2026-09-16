@@ -260,7 +260,12 @@ built from uncommitted edits); `run-plan`, `make-plan`, `make-prd` and
 Parses and validates the plan (manifest structure, profile conflicts,
 acceptance criteria) and writes each PR unit's acceptance-criteria file --
 `-o <path>` additionally dumps the parsed units as YAML for manual
-inspection. Role flags (`--dev`, `--review`, `--recheck`, `--bugbot`,
+inspection. That file goes to the unit's run directory
+(`.reasona/log/dev/<plan>/<stage>/acceptance.json`), outside every unit
+worktree, so an agent's own worktree does not hold the criteria its merge is
+gated on. Running the gate by hand therefore names the plan:
+`reasona ship-gate pr-1 --plan <plan> --workdir <target-repo>`; without
+`--plan` there is no run directory to read and the gate reports no criteria. Role flags (`--dev`, `--review`, `--recheck`, `--bugbot`,
 `--compliance`, `--final-audit`) are accepted for a stable CLI surface but
 no longer change anything here; the real model resolution happens per
 dispatch, in `run-plan`.

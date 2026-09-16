@@ -129,8 +129,8 @@ pr_units:
 def test_write_acceptance_can_be_disabled(tmp_path):
     from reasona import plan_compile
 
-    compile_plan_units(PLAN, workdir=tmp_path, write_acceptance=False)
-    assert not plan_compile.acceptance_path(tmp_path, "pr-1").exists()
+    compile_plan_units(PLAN, plan_name="s", workdir=tmp_path, write_acceptance=False)
+    assert not plan_compile.acceptance_path(tmp_path, "pr-1", plan_name="s").exists()
 
 
 def test_legacy_legacy_kwargs_are_accepted_and_ignored(tmp_path):

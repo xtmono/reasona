@@ -375,7 +375,9 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
     try:
-        units = compile_plan_units(plan_text, workdir=_workdir(args))
+        units = compile_plan_units(
+            plan_text, plan_name=Path(args.plan_file).stem, workdir=_workdir(args),
+        )
     except PlanError as exc:
         # A plan defect is the author's to fix, so it exits as a clean
         # diagnostic rather than a traceback.
@@ -682,7 +684,7 @@ def _cmd_ship_gate(args: argparse.Namespace) -> int:
     from reasona import ship_gate
 
     decision = ship_gate.evaluate(
-        _workdir(args), args.stage,
+        _workdir(args), args.stage, plan_name=args.plan,
         cycle_verdict=args.cycle_verdict, record=not args.no_record,
     )
     print(decision.render(), file=sys.stderr)
@@ -992,6 +994,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ship.add_argument("stage", help="Stage name, e.g. pr-1")
     p_ship.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_ship.add_argument(
+        "--plan", default=None,
+        help="Plan name (the plan document's stem) -- names the run directory the unit's "
+             "acceptance criteria were written to. Omitted = no criteria are read.",
+    )
     p_ship.add_argument(
         "--cycle-verdict", default=None,
         help="The review/scan verdict from pr_cycle (PASS/PASS_WITH_NOTES/FAIL). Omitted = not asserted.",

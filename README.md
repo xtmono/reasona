@@ -404,6 +404,19 @@ requires one of them, which blocks the unit instead
 re-read at every poll, so flipping it in `reasona.yaml` reaches a watch
 already stalled rather than only the next run.
 
+### Putting a person before the merge
+
+Turn on required approving reviews in the base branch's protection rule or
+ruleset. reasona then opens the PR, waits out its own gates, and blocks the
+unit at the merge with the review decision named, instead of retrying a
+refusal no round can clear. Approving the PR and re-running the same command
+resumes that unit and merges it — the ledger keeps a blocked unit's
+progress, and a head that already passed the final audit is not re-audited.
+
+This needs a second account: GitHub does not let a PR's author approve their
+own PR, and reasona opens the PR under the operator's token. With a single
+maintainer, use `--no-merge` and merge by hand.
+
 The `gh_` prefix is load-bearing: `gh_*` settings are about GitHub, `ci_*`
 about this repository's own `ci:` commands. `ci_fast_timeout_s` bounds a
 local `ci.fast` run; `gh_rerun_attempts` bounds re-dispatches of a GitHub

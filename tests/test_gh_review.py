@@ -3101,3 +3101,42 @@ def test_a_watch_given_no_declared_files_checks_no_scope(tmp_path, monkeypatch):
     _review_with(tmp_path, monkeypatch, [_snap(compliance="fail", comp_body="fix this")],
                  _dispatch_out_of_scope_on(1, scopes))
     assert scopes == [None]
+
+
+# --- review_pending: a merge that only a human review can clear ----------------
+
+
+def _gh_answer(monkeypatch, code, out):
+    calls = []
+
+    def _run(cmd, workdir, **k):
+        calls.append(cmd)
+        return code, out, ""
+
+    monkeypatch.setattr(gh_review._shell, "run", _run)
+    return calls
+
+
+def test_review_pending_returns_the_decision_that_blocks(monkeypatch):
+    for decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
+        calls = _gh_answer(monkeypatch, 0, f'{{"reviewDecision": "{decision}"}}')
+        assert gh_review.review_pending(Path("."), pr_num=4) == decision
+        assert calls[0][:4] == ["gh", "pr", "view", "4"]
+
+
+def test_an_approved_or_unruled_pr_is_not_pending(monkeypatch):
+    _gh_answer(monkeypatch, 0, '{"reviewDecision": "APPROVED"}')
+    assert gh_review.review_pending(Path("."), pr_num=4) is None
+    # No review rule applies to the base branch: GitHub answers with an
+    # empty decision, which is not something a human has to clear.
+    _gh_answer(monkeypatch, 0, '{"reviewDecision": ""}')
+    assert gh_review.review_pending(Path("."), pr_num=4) is None
+
+
+def test_an_unreadable_answer_keeps_todays_retry(monkeypatch):
+    _gh_answer(monkeypatch, 1, "")
+    assert gh_review.review_pending(Path("."), pr_num=4) is None
+    _gh_answer(monkeypatch, 0, "not json")
+    assert gh_review.review_pending(Path("."), pr_num=4) is None
+    _gh_answer(monkeypatch, 0, "{}")
+    assert gh_review.review_pending(Path("."), pr_num=4) is None

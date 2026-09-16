@@ -181,6 +181,7 @@ failure) rather than spending a fix cycle on it.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -376,6 +377,38 @@ class GhReviewResult:
 def _base_branch(base: str) -> str:
     """`origin/main` -> `main`, the branch name GitHub's own APIs take."""
     return base.split("/", 1)[1] if "/" in base else base
+
+
+#: The `reviewDecision` values no retry can clear -- both need a person.
+_REVIEW_BLOCKING = ("REVIEW_REQUIRED", "CHANGES_REQUESTED")
+
+
+def review_pending(workdir: str | Path, *, pr_num: int) -> str | None:
+    """The PR's `reviewDecision` when only a human review can clear the
+    merge, else `None`.
+
+    GitHub refuses a merge awaiting a required approving review with `not
+    mergeable: the base branch policy prohibits the merge` -- the same text
+    §3.144 recorded for a required check that never reported. That text is
+    in `final_phase.MERGE_RACE_MARKERS`, so the refusal is classified a
+    race and both merge loops retry it until their round cap runs out. A
+    review cannot arrive through a retry, so the decision is read here
+    rather than the refusal text, for the reason §3.144 gave: the text is
+    identical for two different causes.
+
+    `None` on any unreadable answer -- "cannot verify" keeps today's
+    retry, exactly as `required_never_reported()` treats a snapshot it
+    could not take."""
+    code, out, _ = _shell.run(
+        ["gh", "pr", "view", str(pr_num), "--json", "reviewDecision"], workdir, timeout=60,
+    )
+    if code != 0:
+        return None
+    try:
+        decision = json.loads(out).get("reviewDecision")
+    except (ValueError, AttributeError):
+        return None
+    return decision if decision in _REVIEW_BLOCKING else None
 
 
 def required_never_reported(workdir: str | Path, *, pr_url: str, pr_num: int, base: str) -> list[str] | None:

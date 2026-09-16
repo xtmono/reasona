@@ -1124,6 +1124,11 @@ def unmergeable_reason(workdir: Path, *, pr_url: str, pr_num: int, base: str, re
     """Why a refusal `is_merge_race_failure()` accepted cannot clear on a
     retry, or `None` when it still might.
 
+    A required approving review that has not arrived is no race either:
+    only a person can supply it, and `run-plan`/`ship-plan` both re-enter
+    the merge on a resume, so blocking the unit costs nothing a retry
+    would have earned.
+
     A required check with no record at all on the PR head, once the
     watch's required-check hold and the readiness wait have both run out,
     is no race: GitHub refuses every attempt until that check reports, and
@@ -1133,6 +1138,13 @@ def unmergeable_reason(workdir: Path, *, pr_url: str, pr_num: int, base: str, re
     before it failed anyway. A record still pending keeps the retry, and so
     does an answer that cannot be read.
     """
+    decision = gh_review_mod.review_pending(workdir, pr_num=pr_num)
+    if decision:
+        return (
+            f"{refusal} -- the PR's review decision is {decision}, which only a person can clear, so "
+            "every retry meets the same refusal: approve the PR, then re-run the same command to merge it"
+        )
+
     missing = gh_review_mod.required_never_reported(workdir, pr_url=pr_url, pr_num=pr_num, base=base)
     if not missing:
         return None

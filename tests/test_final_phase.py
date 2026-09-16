@@ -3624,3 +3624,29 @@ def test_the_sync_loop_reports_where_its_budget_stands(tmp_path, capsys):
     from reasona.cycle_gate import MAX_TOTAL_FIX_CYCLES
 
     assert f"(sync 1/{MAX_SYNC_CYCLES}, total 1/{MAX_TOTAL_FIX_CYCLES})" in err, err
+
+
+# --- unmergeable_reason: a pending required review ------------------------------
+
+
+def _unmergeable(monkeypatch, *, pending, missing=None):
+    monkeypatch.setattr(gh_review, "review_pending", lambda *a, **k: pending)
+    monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: missing)
+    return final_phase.unmergeable_reason(
+        Path("."), pr_url="https://github.com/o/r/pull/4", pr_num=4, base="origin/main",
+        refusal="not mergeable: the base branch policy prohibits the merge",
+    )
+
+
+def test_a_pending_review_is_named_as_the_reason_the_merge_cannot_clear(monkeypatch):
+    reason = _unmergeable(monkeypatch, pending="REVIEW_REQUIRED")
+    assert reason is not None
+    assert "REVIEW_REQUIRED" in reason
+    assert "approve" in reason.lower()
+
+
+def test_an_approved_pr_falls_through_to_the_required_check_logic(monkeypatch):
+    assert _unmergeable(monkeypatch, pending=None, missing=None) is None
+    reason = _unmergeable(monkeypatch, pending=None, missing=["changes"])
+    assert reason is not None
+    assert "changes" in reason and "never reported" in reason

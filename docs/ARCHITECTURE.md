@@ -9347,6 +9347,17 @@ block the unit on that refusal, and the reason names them. A pending record, an 
 snapshot that cannot show absence keeps the retry. The judgement keys off the check's absence, not
 GitHub's refusal text, which reads the same for a missing required review.
 
+That second cause is now judged the same way, ahead of the check read: `unmergeable_reason()` asks
+`gh_review.review_pending()` for the PR's own `reviewDecision`, and `REVIEW_REQUIRED` or
+`CHANGES_REQUESTED` blocks the unit on the first refusal with a reason naming the decision. A review
+cannot arrive through a retry -- only a person supplies it -- so spending `final_phase_rounds` on one buys
+nothing. `APPROVED`, an empty decision (no review rule applies to the base branch) and any answer that
+cannot be read fall through to the required-check logic above with today's retry. Resuming needs no new
+code: `ledger.mark_unit_terminal()` keeps a blocked unit's progress and §3.67 skips re-auditing a head that
+already passed, so the same command re-run after the approval goes straight back to the merge. A
+repository with one maintainer cannot use this gate -- GitHub does not let a PR's author approve their own
+PR, and reasona opens the PR under the operator's token -- and uses `--no-merge` instead.
+
 ## 3.145 A name the plan's own tree held is a citation, not a promise
 
 Measured 2026-09-15 on target-repo plan 58: PR 7 deleted `disposition_tag` and `skip_source_tag`

@@ -71,6 +71,52 @@ def test_korean_josa_variants_of_one_finding_tokenize_to_the_same_stem():
     assert a == b
 
 
+def test_a_particle_on_an_ascii_identifier_is_stripped():
+    # `_ko_stem()` used to stem all-Hangul tokens only, so an identifier
+    # carrying a particle stayed one token and never matched the same
+    # identifier under a different particle.
+    a = tokens("schema_id에 계약을 기록한다")
+    b = tokens("schema_id의 계약을 기록한다")
+    assert a == b
+    assert "schema_id" in a
+
+
+def test_every_particle_shape_seen_on_an_identifier_is_stripped():
+    for word in ("payload와", "warn으로", "causal_part도", "payload별", "schema_id를"):
+        stem = word.rstrip("와으로도별를")
+        assert tokens(word) == [stem], word
+
+
+def test_boilerplate_is_dropped_even_under_a_particle():
+    # Stemming runs before the stop check, so `items와` is dropped as
+    # `items`; the other order would let every inflected form through.
+    assert tokens("items와 tests를 PR 에") == []
+
+
+def test_an_identifier_without_a_particle_is_left_alone():
+    assert tokens("causal_part payload schema_id") == [
+        "causal_part", "payload", "schema_id",
+    ]
+
+
+def test_a_short_hangul_word_ending_like_a_particle_is_not_stemmed():
+    # Stripping needs at least two characters left, so a two-character word
+    # whose tail happens to match a suffix survives whole.
+    assert tokens("구별 원인") == ["구별", "원인"]
+
+
+def test_plan_section_boilerplate_does_not_reach_the_signature():
+    # `pr`, `items` and `tests` head almost every plan finding, so they
+    # inflate Jaccard between findings that share nothing else.
+    assert tokens("PR 의 Items 와 Tests") == []
+
+
+def test_a_word_that_merely_contains_boilerplate_is_kept():
+    assert tokens("prompt itemize testsuite") == [
+        "itemize", "prompt", "testsuite",
+    ]
+
+
 def test_append_cycle_always_records_tokens(tmp_path):
     p = _write_plan(tmp_path)
     cycles = tmp_path / "cycles.jsonl"

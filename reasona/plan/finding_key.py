@@ -47,12 +47,18 @@ from reasona import open_decisions
 from reasona.plan.parse_plan import parse
 
 # Deliberately small: dropping too much collapses distinct findings onto
-# one key (a false recurrence would escalate prematurely).
+# one key (a false recurrence would escalate prematurely). `pr`, `items`
+# and `tests` earn their place on the opposite ground: they name the plan
+# format's own sections, so they sit in nearly every plan finding and
+# separate none of them. Measured on `target-repo` plan 59, `pr`
+# appeared in 12 of 15 signature keys and `items` in 8, inflating Jaccard
+# between findings that shared nothing else.
 _STOP = {
     "the", "and", "for", "that", "this", "with", "not", "but", "are", "was",
     "has", "have", "its", "it's", "from", "into", "onto", "than", "then",
     "which", "when", "where", "what", "must", "should", "would", "could",
     "add", "fix", "use", "via", "per", "any", "all", "one", "two",
+    "pr", "items", "tests",
     "은", "는", "이", "가", "을", "를", "의", "에", "에서", "으로", "로",
     "하고", "하는", "한다", "된다", "있다", "없다", "것", "수", "및", "또는",
 }
@@ -66,7 +72,10 @@ _REF = re.compile(r"^(?P<path>[^\s:]+?)(?::(?P<line>\d+))?$")
 # Korean josa / verb endings. Without stripping these, `섹션이` and `섹션은`
 # are different tokens and two identically-meant Korean findings score
 # ~0.5 Jaccard (right at the threshold) -- a slight rewording would then
-# miss the recurrence.
+# miss the recurrence. A particle attaches to an identifier just as readily
+# as to a Hangul word, so stripping is not restricted to all-Hangul tokens:
+# `items에` and `items의` would otherwise never match each other, nor the
+# bare `items`.
 _KO_SUFFIX = (
     "에서는", "으로는", "이라는", "않는다", "습니다", "합니다", "된다는",
     "에서", "에게", "으로", "부터", "까지", "보다", "처럼", "같이", "마다",
@@ -74,14 +83,17 @@ _KO_SUFFIX = (
     "하며", "되며", "하지", "되지", "한다", "된다", "했다", "됐다", "이다",
     "있다", "없다", "이고", "만이", "만을", "만은",
     "은", "는", "이", "가", "을", "를", "의", "에", "와", "과", "도", "만",
-    "로", "고", "며", "한", "된", "뿐",
+    "로", "고", "며", "한", "된", "뿐", "별",
 )
-_HANGUL = re.compile(r"^[가-힣]+$")
 
 
 def _ko_stem(tok: str) -> str:
-    if not _HANGUL.match(tok):
-        return tok
+    """Strip one trailing particle, leaving at least two characters.
+
+    The length floor is what keeps a short word whose tail merely looks
+    like a particle (`구별`) whole, and it is also why a pure-ASCII token
+    is safe here: no suffix in `_KO_SUFFIX` can end one.
+    """
     for suf in _KO_SUFFIX:  # longest-first (tuple is ordered that way)
         if tok.endswith(suf) and len(tok) - len(suf) >= 2:
             return tok[: -len(suf)]

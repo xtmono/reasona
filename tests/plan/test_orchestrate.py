@@ -3276,3 +3276,88 @@ def test_a_final_finding_a_review_cycle_already_raised_is_escalated(tmp_path, mo
     tagged = orchestrate._tag_recurrence(paths, parsed, set(), cycle=1, phase="final")
 
     assert [f.tag for f in tagged] == ["ESCALATE"]
+
+
+DECISION_PLAN = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: sandbox-cli-gate] How is a CLI release kept from failing open?
+  - Default if unresolved: (i)
+- [key: main-checkout-writes] What may a main-checkout dispatch write?
+  - Default if unresolved: (i)
+"""
+
+
+def _decision_plan(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(DECISION_PLAN, encoding="utf-8")
+    line = next(
+        i for i, ln in enumerate(DECISION_PLAN.splitlines(), 1)
+        if "[key: sandbox-cli-gate]" in ln
+    )
+    return plan, f"{plan}:{line}"
+
+
+def test_a_reworded_escalated_decision_finding_is_dropped(tmp_path, monkeypatch):
+    """The six-cycle loop measured on plan 07 (2026-09-16): one operator
+    choice re-raised each cycle in different words, never matching the
+    escalated key it was already recorded under."""
+    plan, ref = _decision_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            if cycle == 0:
+                return review_fail("`[sandbox-cli-gate]` applies its default but carries no `decided:`", ref)
+            return review_fail(
+                "the escalation entry cannot substitute for the operator's choice on "
+                "`[sandbox-cli-gate]` -- record `decided:` in the original entry",
+                ref,
+            )
+        if role == "plan_reviewer" and label == "final":
+            return REVIEW_PASS
+        if role == "dev" and label == "dev" and cycle == 0:
+            return """=== reasona-plan-dev RESULT ===
+RESULT: PASS
+CHANGES: recorded the operator choice as an escalation
+CONFLICT: none
+ESCALATED: [key: decision|sandbox-cli-gate]
+SCOPE: n/a
+=== END ==="""
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert result.cycles == 1
+
+
+def test_a_finding_about_another_decision_is_not_dropped(tmp_path, monkeypatch):
+    """The negative half: escalating one decision must not silence a
+    finding about a different one."""
+    plan, ref = _decision_plan(tmp_path)
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            if cycle == 0:
+                return review_fail("`[sandbox-cli-gate]` carries no `decided:`", ref)
+            if cycle == 1:
+                return review_fail("`[main-checkout-writes]` carries no `decided:` either", ref)
+            return REVIEW_PASS
+        if role == "plan_reviewer" and label == "final":
+            return REVIEW_PASS
+        if role == "dev" and label == "dev" and cycle == 0:
+            return """=== reasona-plan-dev RESULT ===
+RESULT: PASS
+CHANGES: recorded one operator choice as an escalation
+CONFLICT: none
+ESCALATED: [key: decision|sandbox-cli-gate]
+SCOPE: n/a
+=== END ==="""
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert result.cycles == 2

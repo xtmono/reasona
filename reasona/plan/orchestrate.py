@@ -1158,8 +1158,10 @@ def review_all(
         if r.verdict != "PASS":
             raw.extend(_parse_finding(line, i) for line in r.blocking)
 
-    # Escalation drop (A) -- string-match against the plan file's own
-    # `[key: ...]` tags UNIONED with this run's self-reported keys; a
+    # Escalation drop (A) -- matched against the plan file's own
+    # `[key: ...]` tags UNIONED with this run's self-reported keys
+    # (`finding_key.covered_by_escalated()`, which also covers a decision
+    # finding re-raised for a subset of an escalated entry's keys); a
     # re-raised escalated key is dropped BEFORE it ever reaches the
     # verdict, the log, or code-scope demotion.
     after_drop: list[Finding] = []
@@ -1167,7 +1169,7 @@ def review_all(
     for f in raw:
         k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
         f.key = k["key"]
-        if f.key in escalated_keys or f.key in seen_keys:
+        if finding_key.covered_by_escalated(f.key, escalated_keys) or f.key in seen_keys:
             continue
         seen_keys.add(f.key)
         after_drop.append(f)
@@ -1322,7 +1324,7 @@ def _tag_recurrence(
     for f in findings:
         k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
         f.key = k["key"]
-        if f.key in escalated_keys or f.tag:
+        if finding_key.covered_by_escalated(f.key, escalated_keys) or f.tag:
             continue
         rec = finding_key.recur(
             str(paths.plan_file), str(paths.cycles_path), f.ref, f.desc, current=(cycle, phase),

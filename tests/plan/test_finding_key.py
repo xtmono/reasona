@@ -1,6 +1,14 @@
 import json
 
-from reasona.plan.finding_key import append_cycle, audit_cycles, codedepth, make_key, recur, tokens
+from reasona.plan.finding_key import (
+    append_cycle,
+    audit_cycles,
+    codedepth,
+    covered_by_escalated,
+    make_key,
+    recur,
+    tokens,
+)
 
 PLAN = """---
 plan: sample
@@ -190,3 +198,103 @@ def test_codedepth_reaches_boundary_after_two_consecutive_fresh_repo_cycles(tmp_
     rep = codedepth(str(cycles))
     assert rep["boundary_reached"] is True
     assert rep["boundary_first_hit_cycle"] == 2
+
+
+# --- decision-scoped findings ------------------------------------------------
+
+DECISION_PLAN = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Add a feature"
+    type: feat
+    depends_on: []
+    files: [src/x.py]
+---
+
+## PR 1: Add a feature
+
+**Items**:
+- [ ] do the thing, and leave `[key: cargo-home]` to its own entry
+
+## Open decisions (human)
+
+- [key: sandbox-cli-gate] How is a CLI release kept from failing open?
+  - Default if unresolved: (i)
+- [key: main-checkout-writes] What may a main-checkout dispatch write?
+  - Default if unresolved: (i)
+"""
+
+
+def _plan_with_decisions(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(DECISION_PLAN, encoding="utf-8")
+    return plan
+
+
+def _line_of(needle: str) -> int:
+    return next(i for i, ln in enumerate(DECISION_PLAN.splitlines(), 1) if needle in ln)
+
+
+def test_two_rewordings_of_one_decision_finding_share_a_key(tmp_path):
+    """The failure this closes (plan 07, 2026-09-16): a reviewer asked for
+    the same operator choice in six cycles, worded differently each time.
+    The token signatures scored 0.14-0.52 Jaccard and the decision keys
+    themselves were stripped with the inline code, so escalation drop --
+    exact key equality -- missed every re-raise and the run spent six of
+    its eight cycles on one unresolvable item."""
+    plan = _plan_with_decisions(tmp_path)
+    ref = f"{plan}:{_line_of('[key: main-checkout-writes]')}"
+    first = make_key(
+        str(plan), ref,
+        "`[sandbox-cli-gate]` and `[main-checkout-writes]` apply defaults in PR 8 but carry no `decided:`",
+    )
+    second = make_key(
+        str(plan), ref,
+        "the five escalation entries cannot substitute for the operator's choice on "
+        "`[main-checkout-writes]` and `[sandbox-cli-gate]` -- record `decided:` in both",
+    )
+    assert first["scope"] == "decision"
+    assert first["key"] == second["key"] == "decision|main-checkout-writes+sandbox-cli-gate"
+
+
+def test_findings_about_different_decisions_keep_different_keys(tmp_path):
+    plan = _plan_with_decisions(tmp_path)
+    ref = f"{plan}:{_line_of('[key: sandbox-cli-gate]')}"
+    one = make_key(str(plan), ref, "`[sandbox-cli-gate]` carries no `decided:`")
+    other = make_key(str(plan), ref, "`[main-checkout-writes]` carries no `decided:`")
+    assert one["key"] != other["key"]
+
+
+def test_a_decision_key_named_inside_a_pr_section_stays_pr_scoped(tmp_path):
+    plan = _plan_with_decisions(tmp_path)
+    ref = f"{plan}:{_line_of('leave `[key: cargo-home]`')}"
+    k = make_key(str(plan), ref, "this Item leaves `[cargo-home]` unstated")
+    assert k["scope"] == "pr"
+    assert k["key"].startswith("PR-1|")
+
+
+def test_a_decision_finding_naming_no_key_stays_plan_level(tmp_path):
+    plan = _plan_with_decisions(tmp_path)
+    ref = f"{plan}:{_line_of('[key: sandbox-cli-gate]')}"
+    k = make_key(str(plan), ref, "this section lists its entries in no stable order")
+    assert k["scope"] == "plan-level"
+
+
+def test_a_subset_of_an_escalated_decision_is_already_escalated():
+    escalated = {"decision|main-checkout-writes+sandbox-cli-gate"}
+    assert covered_by_escalated("decision|sandbox-cli-gate", escalated)
+    assert covered_by_escalated("decision|main-checkout-writes+sandbox-cli-gate", escalated)
+
+
+def test_a_decision_finding_naming_a_new_key_is_not_covered():
+    escalated = {"decision|main-checkout-writes+sandbox-cli-gate"}
+    assert not covered_by_escalated("decision|sandbox-cli-gate+tmp-writes", escalated)
+
+
+def test_covered_by_escalated_still_matches_every_other_scope_exactly():
+    escalated = {"plan-level|one-two-three", "reasona/gh_pr.py:12"}
+    assert covered_by_escalated("plan-level|one-two-three", escalated)
+    assert covered_by_escalated("reasona/gh_pr.py:12", escalated)
+    assert not covered_by_escalated("plan-level|one-two-four", escalated)

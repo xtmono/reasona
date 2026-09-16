@@ -99,6 +99,29 @@ def entry_summary(entry: str) -> str:
     return first_line[:120]
 
 
+#: A key as a finding names one: `[key: cargo-home]` or the bare `[cargo-home]`
+#: a reviewer writes when it is quoting the entry rather than the tag.
+_CITED_KEY = re.compile(r"\[(?:key:\s*)?([a-z][a-z0-9-]{2,})\]")
+
+
+def decision_keys_cited(plan_text: str, line: int, desc: str) -> tuple[str, ...]:
+    """The Open-decisions keys a finding at `line` is about, sorted.
+
+    Empty unless the finding's own line falls INSIDE the section: a PR
+    section that names a key is discussing its own Items, not the decision
+    (`finding_key` keeps such a finding PR-scoped). Empty too when the text
+    names no key, which leaves the finding on its token signature.
+
+    The keys are what makes two such findings the same one. Their wording
+    is not: measured on plan 07 (2026-09-16), one reviewer asked for the
+    same operator choice in six cycles and no two rewordings scored above
+    the recurrence threshold, so escalation drop missed every re-raise."""
+    span = _section_span(plan_text.splitlines())
+    if span is None or not (span[0] < line <= span[1]):
+        return ()
+    return tuple(sorted(set(_CITED_KEY.findall(desc))))
+
+
 _KEY_VALUE = re.compile(r"\[key:\s*([^\]]*?)\s*\]")
 _DECIDED_VALUE = re.compile(r"\bdecided:\s*(.*\S)", re.I)
 #: A continuation line holding only a decision: `  decided: x`, `  - decided: x`.

@@ -4223,6 +4223,18 @@ docstring table for the summary — this section adds the "why" for two non-obvi
   `(cycle, phase)` being judged and ignores that record. Without the skip every finding matched
   itself and escalated on first sight — measured on plan 07 (2026-09-15), 40 of 41 findings, each
   turned into an undecided Open decision.
+- **A finding about an open decision is keyed by the decision, not by its wording.** A reviewer that
+  asks for an operator choice restates the ask every cycle, against a document that has meanwhile
+  grown another escalation entry, and the `[key: ...]` names it cites are inline code, which
+  `tokens()` strips. Measured on plan 07 (2026-09-16): one such ask ran for six cycles, its
+  rewordings scoring 0.14 to 0.52 Jaccard, so escalation drop — exact key equality — missed every
+  re-raise and the run ended at `max_cycles` with five duplicate Open-decision entries the dev had
+  added, one per cycle. A finding whose plan line falls inside `## Open decisions (human)` and which
+  names entries therefore gets scope `decision` and the key `decision|<key>+<key>`
+  (`open_decisions.decision_keys_cited()`), and `finding_key.covered_by_escalated()` treats a
+  re-raise naming a SUBSET of an escalated entry's keys as already escalated. Naming a key outside
+  that set is not covered: it carries something the human has not seen. Replayed over that run's
+  `cycles.jsonl`, five of the six re-raises drop.
 - **Code-scope demotion runs on every finding, not just cycle >= 1 obviously code-scoped ones**,
   because a finding's scope (`repo`/`pr`/`plan-level`) is only knowable AFTER
   `finding_key.make_key()` resolves it — the reviewer's own BLOCKING line does not self-report

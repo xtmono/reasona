@@ -1,6 +1,12 @@
 import pytest
 
-from reasona.open_decisions import DecisionEditError, entry_summary, take_decisions, undecided_entries
+from reasona.open_decisions import (
+    DecisionEditError,
+    decision_keys_cited,
+    entry_summary,
+    take_decisions,
+    undecided_entries,
+)
 
 PLAN_NO_SECTION = """\
 ---
@@ -150,3 +156,47 @@ def test_a_decision_for_a_key_the_revision_lacks_is_refused():
     edited = _BASELINE + "- [key: PR-9|typo] decided: 3\n"
     with pytest.raises(DecisionEditError, match="PR-9"):
         take_decisions(_BASELINE, edited, _REVISION)
+
+
+# --- decision_keys_cited ----------------------------------------------------
+
+PLAN_TWO_UNDECIDED = PLAN_NO_SECTION + """
+## Open decisions (human)
+
+- [key: sandbox-cli-gate] How is a CLI release kept from failing open?
+  - Default if unresolved: (i)
+- [key: main-checkout-writes] What may a main-checkout dispatch write?
+  - Default if unresolved: (i)
+"""
+
+
+def _line_of(text: str, needle: str) -> int:
+    """The 1-based line a finding's `ref` would name."""
+    return next(i for i, ln in enumerate(text.splitlines(), 1) if needle in ln)
+
+
+def test_a_finding_in_the_section_cites_the_decision_keys_it_names():
+    line = _line_of(PLAN_TWO_UNDECIDED, "[key: main-checkout-writes]")
+    desc = "`[sandbox-cli-gate]` and `[main-checkout-writes]` still lack `decided:`"
+    assert decision_keys_cited(PLAN_TWO_UNDECIDED, line, desc) == ("main-checkout-writes", "sandbox-cli-gate")
+
+
+def test_the_key_tag_spelling_is_cited_the_same_as_the_bare_one():
+    line = _line_of(PLAN_TWO_UNDECIDED, "[key: main-checkout-writes]")
+    desc = "[key: sandbox-cli-gate] carries no decision"
+    assert decision_keys_cited(PLAN_TWO_UNDECIDED, line, desc) == ("sandbox-cli-gate",)
+
+
+def test_a_finding_outside_the_section_cites_nothing():
+    line = _line_of(PLAN_TWO_UNDECIDED, "## PR 1: x")
+    desc = "`[sandbox-cli-gate]` is named here, but this finding is about the PR"
+    assert decision_keys_cited(PLAN_TWO_UNDECIDED, line, desc) == ()
+
+
+def test_a_finding_in_the_section_naming_no_key_cites_nothing():
+    line = _line_of(PLAN_TWO_UNDECIDED, "[key: main-checkout-writes]")
+    assert decision_keys_cited(PLAN_TWO_UNDECIDED, line, "this section has no heading above it") == ()
+
+
+def test_a_plan_without_the_section_cites_nothing():
+    assert decision_keys_cited(PLAN_NO_SECTION, 1, "`[sandbox-cli-gate]` is undecided") == ()

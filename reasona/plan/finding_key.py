@@ -13,7 +13,12 @@ Scope resolution (in order):
      key = `<repo-relative path>:<line>` (stable across plan edits)
   2. the finding cites a plan line INSIDE a `## PR <n>:` section -> scope
      `pr`, key = `PR-<n>|<signature>`
-  3. the finding cites a plan line OUTSIDE every PR section -> scope
+  3. the finding cites a plan line inside `## Open decisions (human)`
+     and names the entries it is about -> scope `decision`, key =
+     `decision|<key>+<key>`. The named keys are the identity; the wording
+     is not, because a reviewer restates the same operator choice
+     differently every cycle.
+  4. the finding cites a plan line OUTSIDE every PR section -> scope
      `plan-level`, key = `plan-level|<signature>`
 
 `<signature>` is a token signature of the description: lowercased, inline
@@ -38,6 +43,7 @@ import json
 import os
 import re
 
+from reasona import open_decisions
 from reasona.plan.parse_plan import parse
 
 # Deliberately small: dropping too much collapses distinct findings onto
@@ -101,6 +107,42 @@ def signature(toks: list[str], cap: int = 10) -> str:
     return "-".join(toks[:cap]) or "empty"
 
 
+#: Scope 3's key prefix. The keys that follow it ARE the identity, so this
+#: scope matches by key set rather than by token similarity.
+_DECISION_PREFIX = "decision|"
+
+
+def _decision_keys_for_line(plan: str, line: int, desc: str) -> tuple[str, ...]:
+    try:
+        text = open(plan, encoding="utf-8").read()
+    except OSError:
+        return ()
+    return open_decisions.decision_keys_cited(text, line, desc)
+
+
+def _decision_keys_of(key: str) -> set[str]:
+    """The keys a `decision|` key names; empty for every other scope."""
+    if not key.startswith(_DECISION_PREFIX):
+        return set()
+    return set(key[len(_DECISION_PREFIX):].split("+"))
+
+
+def covered_by_escalated(key: str, escalated: set[str]) -> bool:
+    """Is this finding already escalated?
+
+    Exact equality for every scope whose key is a token signature, plus one
+    rule for `decision` scope: a finding naming a SUBSET of an escalated
+    entry's keys asks for nothing new, so it is covered. A finding that
+    names a key outside the escalated set is not -- it carries something
+    the human has not seen."""
+    if key in escalated:
+        return True
+    mine = _decision_keys_of(key)
+    if not mine:
+        return False
+    return any(mine <= _decision_keys_of(e) for e in escalated)
+
+
 def _pr_index_for_line(plan: str, line: int) -> str | None:
     d = parse(plan)
     if not d.get("has_manifest"):
@@ -132,6 +174,9 @@ def make_key(plan: str, ref: str | None, desc: str) -> dict:
         idx = _pr_index_for_line(plan_abs, line)
         if idx is not None:
             return {"scope": "pr", "pr_index": idx, "key": f"PR-{idx}|{signature(toks)}", "tokens": toks}
+        cited = _decision_keys_for_line(plan_abs, line, desc)
+        if cited:
+            return {"scope": "decision", "decision_keys": list(cited), "key": _DECISION_PREFIX + "+".join(cited), "tokens": toks}
     return {"scope": "plan-level", "key": f"plan-level|{signature(toks)}", "tokens": toks}
 
 
@@ -145,6 +190,8 @@ def jaccard(a: list[str], b: list[str]) -> float:
 
 
 def _scope_of(key: str) -> str:
+    if key.startswith(_DECISION_PREFIX):
+        return "decision"
     if key.startswith("plan-level|"):
         return "plan-level"
     if key.startswith("PR-") and "|" in key:
@@ -243,8 +290,11 @@ def recur(
                 k = b.get("key", "")
                 if _scope_of(k) != cur["scope"]:
                     continue
-                if cur["scope"] == "repo":
-                    if k == cur["key"]:
+                if cur["scope"] in ("repo", "decision"):
+                    # Both identify a finding by something the reviewer
+                    # cannot reword: a repo path, or the decision entries
+                    # the finding is about.
+                    if covered_by_escalated(cur["key"], {k}):
                         matches.append({"cycle": rec.get("cycle"), "phase": rec.get("phase"), "key": k, "jaccard": 1.0})
                     continue
                 if cur["scope"] == "pr" and k.split("|", 1)[0] != cur["key"].split("|", 1)[0]:

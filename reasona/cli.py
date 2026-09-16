@@ -97,6 +97,12 @@ _OPTION_HELP: dict[str, str] = {
                       "next port rather than failing the run.",
     "quiet": "Suppress the per-unit progress lines this prints to stderr as each unit's state changes. "
              "Off by default -- a plan can otherwise run for a long time with nothing on the console.",
+    "no_ship": "Skip the final stage (sync-main, conditional final audit, ship_gate, gh-pr, gh-review) "
+               "and stop at the review/scan verdict's own preview instead. Shipping runs by default -- "
+               "opening a real PR is run-plan's own point; use this to preview a plan without touching "
+               "GitHub. Implies no_merge.",
+    "no_merge": "Stop at an open PR instead of squash-merging it once it passes the up-to-date gate. "
+                "Merging runs by default whenever the run ships; use this to review the PR by hand.",
     "gh_unresolved": "What to do with a GitHub check that never produced a verdict about this PR, once "
                      "--gh-rerun-attempts re-dispatches are spent: 'stop' reports it and blocks, 'skip' "
                      "proceeds without that check and names it in the result. Use 'skip' only for a check "
@@ -518,8 +524,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             job=None,
             base=opts["base"],
             head=opts["head"],
-            ship=not args.no_ship,
-            merge=not args.no_ship and not args.no_merge,
+            ship=not opts["no_ship"],
+            merge=not opts["no_ship"] and not opts["no_merge"],
             until_pr=until_pr,
             skip_dev=args.skip_dev,
             dev_flag=flags.get("dev"),
@@ -765,7 +771,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     resolved = resolve_all(workdir=workdir, flags={"dev": args.dev} if args.dev else {})
     result = ship_plan.run_ship_plan(
         plan_file=plan_file, workdir=workdir, base=opts["base"],
-        merge=not args.no_merge, gh_review_max_wait_seconds=args.gh_review_max_wait,
+        merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
         resolved=resolved, restart=args.restart,
     )
     print(result.render(), file=sys.stderr)
@@ -907,24 +913,6 @@ def build_parser() -> argparse.ArgumentParser:
             "the plan itself changed since the last run, not for a plain retry after an "
             "interruption -- a plain re-run of the same command already resumes "
             "automatically."
-        ),
-    )
-    p_run.add_argument(
-        "--no-ship", action="store_true",
-        help=(
-            "Skip the final stage (sync-main, conditional final audit, ship_gate, "
-            "gh-pr, gh-review) and stop at the review/scan verdict's own preview "
-            "instead. Shipping runs by default -- opening a real PR is run-plan's own "
-            "point; use this to preview a plan without touching GitHub. Implies "
-            "--no-merge."
-        ),
-    )
-    p_run.add_argument(
-        "--no-merge", action="store_true",
-        help=(
-            "Stop at an open PR instead of squash-merging it once it passes the "
-            "up-to-date gate. Merging runs by default whenever the run ships; use this "
-            "to review the PR by hand before merging."
         ),
     )
     p_run.add_argument(
@@ -1091,10 +1079,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ship_plan.add_argument("plan_file", help="Path to the plan document under docs/plans/")
     p_ship_plan.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
-    p_ship_plan.add_argument(
-        "--no-merge", action="store_true",
-        help="Stop at an open PR instead of squash-merging it once it passes the up-to-date gate.",
-    )
     p_ship_plan.add_argument(
         "--gh-review-max-wait", type=int, default=None, dest="gh_review_max_wait", metavar="SECONDS",
         help="Stall budget for gh-review's CI/bot-watch loop, same meaning as run-plan's own flag -- "

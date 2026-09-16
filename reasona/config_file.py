@@ -531,12 +531,17 @@ SHIP_PLAN_DEFAULTS: dict[str, int] = {
 #: not knowable until the run is under way (docs/ARCHITECTURE.md §3.100).
 #:
 #: A flag that selects what THIS invocation does rather than what value it
-#: uses is deliberately absent -- `--restart`, `--skip-dev`, `--no-ship`,
-#: `--no-merge`, `--until-pr`. Those are instructions, not settings, and a
-#: standing `restart: true` in a config file is a footgun with no use case.
+#: uses is deliberately absent -- `--restart`, `--skip-dev`, `--until-pr`.
+#: Those are instructions, not settings, and a standing `restart: true` in a
+#: config file is a footgun with no use case. `no_ship` and `no_merge` are
+#: settings by the same test: how far a repository's runs go is a standing
+#: property of the repository (a maintainer who merges by hand always merges
+#: by hand), not a choice about this invocation.
 RUN_PLAN_OPTIONS: dict[str, object] = {
     "gh_unresolved": "stop",
     "job": 4,
+    "no_ship": False,
+    "no_merge": False,
     "base": "origin/main",
     "head": "HEAD",
     "rundir": "",  # empty = derive from workdir, the flag's own default
@@ -554,6 +559,8 @@ MAKE_PLAN_OPTIONS: dict[str, object] = {
 SHIP_PLAN_OPTIONS: dict[str, object] = {
     "base": "origin/main",
     "gh_unresolved": "stop",
+    # No `no_ship`: shipping the document IS this command.
+    "no_merge": False,
 }
 
 

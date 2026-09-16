@@ -7180,8 +7180,16 @@ one-answer question, which is the mirror image of the mistake §3.84 corrected: 
 serving three questions.
 
 **Flags that instruct rather than configure are deliberately absent.** `--restart`, `--skip-dev`,
-`--no-ship`, `--no-merge`, `--until-pr` say what this invocation does, not what value it uses. A standing
-`restart: true` in a config file is a footgun with no use case.
+`--until-pr` say what this invocation does, not what value it uses. A standing `restart: true` in a config
+file is a footgun with no use case. `no_ship` and `no_merge` failed that test and were moved to
+`RUN_PLAN_OPTIONS`/`SHIP_PLAN_OPTIONS`: how far a repository's runs go is a standing property of the
+repository — a maintainer who cannot approve their own PR (§3.144) merges by hand on every run — not a
+choice about one invocation. Their hand-written `add_argument` calls are gone; `_add_option_flags()`
+generates the same `--no-ship`/`--no-merge` spelling from the option table. A generated bool flag is
+`store_true`, so it switches a setting on and never off: a `no_merge: true` in `reasona.yaml` is lifted for
+one run through the env layer (`REASONA_RUN_PLAN_NO_MERGE=off`), which outranks the file. That is the
+existing contract for every bool option (`quiet`), not a new rule for these two. `ship_plan` takes
+`no_merge` only — shipping the document is what the command is.
 
 Two mechanical notes. Every generated flag defaults to `None` rather than to its value — without that, an
 unpassed flag is indistinguishable from one passed at the default, and the env-var and file layers below

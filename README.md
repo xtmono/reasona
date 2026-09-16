@@ -497,9 +497,13 @@ merge requires that check (`docs/ARCHITECTURE.md` §3.109), and `job`, so concur
 retuned without killing the run.
 
 Flags that select what *this invocation does* rather than what value it
-uses — `--restart`, `--skip-dev`, `--no-ship`, `--no-merge`, `--until-pr` —
-are deliberately not options. A standing `restart: true` in a config file
-is a footgun with no use case.
+uses — `--restart`, `--skip-dev`, `--until-pr` — are deliberately not
+options. A standing `restart: true` in a config file is a footgun with no
+use case. `no_ship` and `no_merge` are options by that same test: how far a
+repository's runs go is a standing property of the repository, not a choice
+about one invocation. Both are generated as `store_true` flags, so a
+`no_merge: true` in `reasona.yaml` is switched off for a single run through
+the env layer (`REASONA_RUN_PLAN_NO_MERGE=off`), which outranks the file.
 
 ## Everything else in the chain
 
@@ -546,7 +550,8 @@ than attempting it), and gives every unit its own git worktree from before
 cycle-0 even runs. Progress is recorded in a ledger (`reasona/
 ledger.py`) as each unit ships, so a re-run after an interruption resumes
 at the first not-yet-shipped unit automatically -- no flags needed for the
-common case. `--no-ship`/`--no-merge` opt OUT of PR creation and squash-merge
+common case. `--no-ship`/`--no-merge` -- or `no_ship`/`no_merge` under
+`run_plan:` in `reasona.yaml` -- opt OUT of PR creation and squash-merge
 (both on by default -- see the PR caveat above); `--until-pr`/`--skip-dev`
 manually override the ledger, and `--restart` discards it for the units
 that have not shipped. Design rationale
@@ -698,8 +703,9 @@ reasona ship-plan docs/plans/<plan>.md --workdir <target-repo>
 reasona ship-plan docs/plans/<plan>.md --workdir <target-repo> --no-merge  # open the PR, stop before merging
 ```
 
-Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`
-opts out and stops at the open PR. The CI/bot-watch stall budget comes from
+Merging runs by default, matching `run-plan`'s own convention -- `--no-merge`,
+or `ship_plan: no_merge: true` in `reasona.yaml`, opts out and stops at the
+open PR. The CI/bot-watch stall budget comes from
 `ship_plan: gh_review_max_wait_s` and is re-read on every poll, so it can
 be raised on a watch already stalled; `--gh-review-max-wait` pins it for the
 run instead, the same meaning `run-plan --gh-review-max-wait` has. `--dev` selects the model for

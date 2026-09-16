@@ -1032,3 +1032,93 @@ def test_a_command_line_pin_does_not_leak_into_the_next_command(tmp_path, monkey
 
     main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert config_file.flag_pin(config_file.RUN_PLAN, "scan_cycles") is None
+
+
+# --- no_ship / no_merge as settings -------------------------------------------
+
+
+def _ship_merge(tmp_path, monkeypatch, argv_extra, *, cfg=None, env=None):
+    """What `run-plan` resolved `ship`/`merge` to for this invocation."""
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    if cfg is not None:
+        (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
+        (workdir / ".reasona" / "reasona.yaml").write_text(cfg, encoding="utf-8")
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen.update(ship=kw["ship"], merge=kw["merge"])
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    assert main(["run-plan", str(plan), "--workdir", str(workdir), *argv_extra]) == 0
+    return seen
+
+
+def test_no_merge_resolves_from_the_project_config(tmp_path, monkeypatch):
+    seen = _ship_merge(tmp_path, monkeypatch, [], cfg="run_plan:\n  no_merge: true\n")
+    assert seen == {"ship": True, "merge": False}
+
+
+def test_no_ship_from_the_config_also_disables_merge(tmp_path, monkeypatch):
+    seen = _ship_merge(tmp_path, monkeypatch, [], cfg="run_plan:\n  no_ship: true\n")
+    assert seen == {"ship": False, "merge": False}
+
+
+def test_the_env_var_switches_a_configured_no_merge_off(tmp_path, monkeypatch):
+    """The bool-option contract: a generated `--no-merge` is `store_true`
+    and cannot switch a file's `true` back off, so the env layer above it
+    is how one run opts out."""
+    seen = _ship_merge(
+        tmp_path, monkeypatch, [],
+        cfg="run_plan:\n  no_merge: true\n", env={"REASONA_RUN_PLAN_NO_MERGE": "off"},
+    )
+    assert seen == {"ship": True, "merge": True}
+
+
+def test_nothing_set_still_ships_and_merges(tmp_path, monkeypatch):
+    assert _ship_merge(tmp_path, monkeypatch, []) == {"ship": True, "merge": True}
+
+
+def test_a_non_boolean_no_merge_is_a_config_error(tmp_path, monkeypatch):
+    """Same treatment as every other bool option: a value this code cannot
+    use stops the run rather than being read as "not configured"."""
+    from reasona import config_file, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    (workdir / ".reasona").mkdir(parents=True, exist_ok=True)
+    (workdir / ".reasona" / "reasona.yaml").write_text("run_plan:\n  no_merge: maybe\n", encoding="utf-8")
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+    with pytest.raises(config_file.ConfigError, match="no_merge"):
+        main(["run-plan", str(plan), "--workdir", str(workdir)])
+
+
+def test_ship_plan_reads_no_merge_from_the_config(tmp_path, monkeypatch):
+    from reasona import ship_plan
+
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+    workdir = tmp_path / "target-repo"
+    (workdir / ".reasona").mkdir(parents=True)
+    (workdir / ".reasona" / "reasona.yaml").write_text("ship_plan:\n  no_merge: true\n", encoding="utf-8")
+    seen = {}
+
+    def _fake_run_ship_plan(*, plan_file, workdir, merge, **kw):
+        seen["merge"] = merge
+        from reasona.ship_plan import ShipPlanResult
+
+        return ShipPlanResult(plan_path=plan_file, passed=True, reason="ok")
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+    assert main(["ship-plan", str(plan), "--workdir", str(workdir)]) == 0
+    assert seen == {"merge": False}
+
+
+def test_ship_plan_has_no_no_ship_option(tmp_path):
+    from reasona import config_file
+
+    assert "no_ship" not in config_file.SHIP_PLAN_OPTIONS
+    assert config_file.SHIP_PLAN_OPTIONS["no_merge"] is False

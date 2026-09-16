@@ -99,6 +99,13 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   job: 4                         # PR units in flight at once
   rundir: ""                     # where logs go; empty = derive from the workdir
 
+  # --- how far the run goes ------------------------------------------------
+  # Both are `store_true` flags as well, so a `true` here is switched off for
+  # one run through the env layer (REASONA_RUN_PLAN_NO_MERGE=off), not by a
+  # flag.
+  no_ship: false                 # stop at the review/scan verdict, open no PR
+  no_merge: false                # stop at an open PR, merge by hand
+
   # --- what the run reports ------------------------------------------------
   quiet: false                   # suppress per-stage progress lines
   dashboard_host: 0.0.0.0        # live dashboard bind address
@@ -119,6 +126,7 @@ make_plan:                       # models: `plan-models:` above
 ship_plan:                       # models: `dev-models:` above, `dev` role only
   # --- how the run is laid out ---------------------------------------------
   base: origin/main              # branch the plan document's PR targets
+  no_merge: false                # stop at an open PR, merge by hand
 
   # --- local ---------------------------------------------------------------
   total_fix_cycles: 16           # shared ceiling for this document's fixes

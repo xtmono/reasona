@@ -202,6 +202,60 @@ def test_no_discard_still_reports_the_plain_no_op():
     assert "discarded" not in d.reason
 
 
+def test_meta_landed_excuses_the_plain_no_op_when_neither_discard_nor_uncommitted_explains_it():
+    """A dispatch that only corrects the PR's own description leaves `HEAD`
+    exactly where it was, and `unchanged_since_last_fix` reads that as a
+    plain no-op unless something explains it. `meta_landed` is that
+    explanation for the one case neither `last_fix_discarded` nor
+    `last_fix_uncommitted` covers: the code truly did not move, but the
+    dispatch was not idle -- it corrected the description instead. A
+    fresh finding with nothing yet survived falls through to an ordinary
+    `spawn_fix`, the same one a cycle with `unchanged_since_last_fix=False`
+    would get."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, meta_landed=True,
+    )
+    assert d.action == "spawn_fix"
+    assert "made no new commit" not in d.reason
+
+
+def test_meta_landed_excuses_only_the_no_op_and_lets_recurrence_still_escalate():
+    """`meta_landed` must not bypass `observed_recurrence`: a finding that
+    already survived a prior cycle still escalates even when the previous
+    cycle's dispatch only corrected the PR's own description. An earlier
+    version of this contract returned `spawn_fix` unconditionally whenever
+    `meta_landed` was True, which let a dev alternate valid-but-still-wrong
+    descriptions and spend the whole final budget at the same model
+    without the recurring finding ever escalating."""
+    finding = _mf()
+    tracker = RecurrenceTracker(survived={finding.key(): 1})
+    d = evaluate(
+        _result_with([finding]), FixBudget(), "final", tracker, 0,
+        unchanged_since_last_fix=True, meta_landed=True,
+    )
+    assert d.action == "spawn_fix_escalated"
+    assert d.escalation_trigger == "observed_recurrence"
+    assert "made no new commit" not in d.reason
+    assert "corrected the PR's own title or description" not in d.reason
+
+
+def test_meta_landed_never_overrides_an_explained_discard_or_uncommitted_state():
+    """`meta_landed` is checked LAST, after discard and uncommitted -- a
+    dispatch that BOTH corrects the description and has its code commit
+    discarded (or left uncommitted) must still get the discard/uncommitted
+    priority for the surviving code finding, not the generic 'nothing to
+    explain' spawn_fix `meta_landed` alone grants."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, meta_landed=True,
+        last_fix_discarded="c44a7a4820fbd6db824ceb298b5e46328a64526e", discard_retry_used=True,
+    )
+    assert d.action == "fail"
+    assert "discarded it" in d.reason
+    assert "corrected the PR's own title or description" not in d.reason
+
+
 def test_unchanged_since_last_fix_does_not_affect_a_clean_result():
     """The flag is a FIX_REQUIRED-only axis -- it must never turn a
     genuinely clean verdict into a failure."""
@@ -578,6 +632,78 @@ def test_omitting_dev_model_keeps_the_escalated_dispatch_unconditional():
     d = evaluate(_result_with([f]), budget, "review", tracker, 0,
                  convergent_keys={f.key()}, escalation_model="opus")
     assert d.action == "spawn_fix_escalated"
+
+
+def test_desc_fix_retry_outranks_the_no_op_fast_fail():
+    """`unchanged_since_last_fix` reads "the previous fix produced no new
+    commit" as a no-op -- true for an ordinary fix, but wrong for a
+    `PR-DESCRIPTION-FIX` block the orchestrator itself failed to land: dev
+    DID write a correction, HEAD just never had to move for it to apply.
+    `desc_fix_retry` must win this priority regardless of which one a
+    caller also happens to set."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, desc_fix_retry=True,
+    )
+    assert d.action == "spawn_fix"
+    assert "PR-DESCRIPTION-FIX" in d.reason
+
+
+def test_desc_fix_retry_outranks_observed_recurrence_even_when_escalations_are_exhausted():
+    """Real gap this closes: a `PR-DESCRIPTION-FIX` block fails to land two
+    cycles running (same reviewer finding both times, so the SAME key
+    survives -- `observed_recurrence`), and by the second cycle every
+    escalation is already spent. Without its own priority, `desc_fix_retry`
+    would never even be consulted -- `escalation_decision()`'s own
+    exhausted-budget branch returns `fail` before this function's caller-
+    supplied `desc_fix_retry` flag is read at all -- ending the stage one
+    cycle before the retry's prompt could ever carry the reason."""
+    tracker = RecurrenceTracker()
+    f = _mf()
+    budget = FixBudget()
+    tracker.escalation_count = MAX_ESCALATIONS  # every escalation already spent
+    tracker.record_cycle([f])
+    tracker.record_cycle([f])  # same key survives -> observed_recurrence
+
+    without_retry = evaluate(_result_with([f]), budget, "final", tracker, 0)
+    assert without_retry.action == "fail"
+
+    d = evaluate(
+        _result_with([f]), budget, "final", tracker, 0, desc_fix_retry=True,
+    )
+    assert d.action == "spawn_fix"
+
+
+def test_desc_fix_retry_outranks_the_same_model_escalation_skip():
+    """`observed_recurrence` with `dev_model == escalation_model` normally
+    skips straight to `fail` (no capability increase to offer) -- the OTHER
+    path that would otherwise swallow a `desc_fix_retry` cycle before its
+    reason ever reaches a prompt."""
+    tracker = RecurrenceTracker()
+    f = _mf()
+    budget = FixBudget()
+    tracker.record_cycle([f])
+    tracker.record_cycle([f])  # same key survives -> observed_recurrence
+
+    d = evaluate(
+        _result_with([f]), budget, "final", tracker, 0,
+        escalation_model="sonnet", dev_model="sonnet", desc_fix_retry=True,
+    )
+    assert d.action == "spawn_fix"
+
+
+def test_desc_fix_retry_still_respects_the_exhausted_stage_budget():
+    """The allowance is a priority ORDERING among FIX_REQUIRED exits, not a
+    free cycle -- an exhausted stage budget fails exactly as it does for
+    every other FIX_REQUIRED verdict."""
+    budget = FixBudget()
+    budget.final_cycles = MAX_FINAL_CYCLES  # nothing left to spend
+
+    d = evaluate(
+        _result_with([_mf()]), budget, "final", RecurrenceTracker(), 0, desc_fix_retry=True,
+    )
+    assert d.action == "fail"
+    assert "budget exhausted" in d.reason
 
 
 def test_the_total_is_what_actually_bounds_a_pr_not_the_stage_caps():

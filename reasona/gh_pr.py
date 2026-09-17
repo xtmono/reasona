@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -109,10 +110,28 @@ _TITLE_CC_RE = re.compile(
 #: width test does not see it either.
 _TITLE_MULTI_LINE_RE = re.compile(r"\n")
 _BODY_CLOSES_RE = re.compile(r"\bcloses\s+#(?P<n>\d+)\b", re.IGNORECASE)
-_BODY_CHANGES_RE = re.compile(r"^## Changes\s*$", re.MULTILINE)
-_BODY_WHY_RE = re.compile(r"^## Why we need this\s*$", re.MULTILINE)
-_BODY_TEST_RE = re.compile(r"^## Test\s*$", re.MULTILINE)
-_BODY_PLAN_REF_RE = re.compile(r"^## Plan reference\s*$", re.MULTILINE)
+#: The four `##` headings every PR body in this repository carries, in the
+#: order `build_pr_body()` writes them. Three readers inside this module:
+#: the regexes below check for them, `build_pr_body()` writes them, and
+#: `_PR_META_CONDITIONS` quotes them to a role being asked to keep them.
+#:
+#: Two copies live outside it and a heading that changes has to change in
+#: all three places. `role_prompt.fix_task()`'s block instruction keeps
+#: one, for the import cycle its own comment records.
+#: `plan_doc_body._body()` keeps the other: the plan-document ship path
+#: assembles its own PR body, and what it assembles is validated by the
+#: regexes here (`tests/test_plan_doc_body.py` asserts
+#: `validate_pr_meta(...) == []` over it), so a heading edited here alone
+#: fails there.
+_CHANGES_HEADING = "## Changes"
+_WHY_HEADING = "## Why we need this"
+_TEST_HEADING = "## Test"
+_PLAN_REF_HEADING = "## Plan reference"
+
+_BODY_CHANGES_RE = re.compile(rf"^{re.escape(_CHANGES_HEADING)}\s*$", re.MULTILINE)
+_BODY_WHY_RE = re.compile(rf"^{re.escape(_WHY_HEADING)}\s*$", re.MULTILINE)
+_BODY_TEST_RE = re.compile(rf"^{re.escape(_TEST_HEADING)}\s*$", re.MULTILINE)
+_BODY_PLAN_REF_RE = re.compile(rf"^{re.escape(_PLAN_REF_HEADING)}\s*$", re.MULTILINE)
 _BODY_CLOSES_LAST_LINE_RE = re.compile(r"^closes\s+#(?P<n>\d+)$", re.IGNORECASE)
 
 
@@ -660,6 +679,8 @@ def pr_changed_files(workdir: Path, pr_number: int) -> set[str]:
         data = json.loads(out)
     except json.JSONDecodeError:
         return set()
+    if not isinstance(data, dict):
+        return set()
     return {f["path"] for f in data.get("files", []) if f.get("path")}
 
 
@@ -713,10 +734,10 @@ def build_pr_body(*, issue_num: int, plan_name: str, unit: PRUnit, summary: dict
     reference = plan_unit_reference(plan_name or "none", unit.index)
     return "\n\n".join(
         [
-            "## Changes", changes,
-            "## Why we need this", why,
-            "## Test", test,
-            "## Plan reference", reference,
+            _CHANGES_HEADING, changes,
+            _WHY_HEADING, why,
+            _TEST_HEADING, test,
+            _PLAN_REF_HEADING, reference,
             f"Closes #{issue_num}",
         ]
     )
@@ -889,6 +910,40 @@ def validate_pr_meta(*, title: str, body: str, issue_num: int) -> list[str]:
     if _display_width(title) > _TITLE_WIDTH_LIMIT:
         violations.append("P10")
     return violations
+
+
+#: What each `validate_pr_meta()` code means, said the way the rule itself
+#: reads. The codes are this validator's own vocabulary: useful in a log,
+#: useless to a role being asked to satisfy the rule, which is the state a
+#: rejected `PR-DESCRIPTION-FIX` block leaves a dev fix cycle in. The
+#: sentences below are kept beside the checks that produce them so the two
+#: move together, and both the heading names and the width limit are
+#: interpolated from the constants that define them rather than copied.
+_PR_META_CONDITIONS = {
+    "P1": "the title must not open with a `#<number>` prefix",
+    "P2": "the title must read `<type>: <subject>` on a single line",
+    "P3": "the title must not end in a period",
+    "P4": "the body must carry a `Closes #<N>` line for this PR's own issue",
+    "P5": f"the body must keep its `{_CHANGES_HEADING}` heading",
+    "P6": f"the body must keep its `{_WHY_HEADING}` heading",
+    "P7": f"the body must keep its `{_TEST_HEADING}` heading",
+    "P8": f"the body must keep its `{_PLAN_REF_HEADING}` heading",
+    "P9": "the body's last non-blank line must be `Closes #<N>` for this PR's own issue",
+    "P10": f"the title must fit within {_TITLE_WIDTH_LIMIT} display columns",
+}
+
+
+def describe_pr_meta(codes: Collection[str]) -> str:
+    """`validate_pr_meta()`'s codes as the conditions they stand for, joined
+    for a sentence. A code with no entry is passed through as itself rather
+    than dropped -- an unexplained code is still evidence, and silence is
+    not.
+
+    `run_final_audit()` renders a refused `PR-DESCRIPTION-FIX` block's
+    reason through this, so the refusal and the block instruction
+    `role_prompt.fix_task()` prints describe the same rules in the same
+    words."""
+    return "; ".join(_PR_META_CONDITIONS.get(code, code) for code in codes)
 
 
 def _body_identifies_unit(body: str, reference: str, unit_index: str, identity: TitleIdentity) -> bool:
@@ -1265,6 +1320,21 @@ def branch_name(issue_num: int, subject: str) -> str:
     return f"issue/{issue_num}-{_kebab(subject)}"
 
 
+#: The reverse of `branch_name()` -- `issue_num_from_branch()`'s own match.
+_BRANCH_ISSUE_RE = re.compile(r"^issue/(\d+)(?:-|$)")
+
+
+def issue_num_from_branch(branch: str) -> int | None:
+    """The issue number encoded in a checked-out `issue/<N>-<slug>` branch,
+    or `None` when `branch` does not carry that shape (not yet renamed onto
+    it, or a branch this pipeline never created). The live counterpart to
+    `branch_name()`: given a branch this project renamed onto, recovers the
+    number `rename_branch_for_pr()` put there, without threading it down
+    from the call that created it."""
+    m = _BRANCH_ISSUE_RE.match(branch)
+    return int(m.group(1)) if m else None
+
+
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
     """`git branch -m issue/<N>-<slug>` -- always the rename path (see
     module docstring on why `checkout -b` never applies here)."""
@@ -1292,13 +1362,69 @@ def _view_meta(workdir: Path, *, kind: str, ref: str) -> tuple[str, str, str]:
         data = json.loads(out)
     except json.JSONDecodeError:
         return "", "", f"gh {kind} view returned unparsable output: {out.strip()[:200]!r}"
+    # Valid JSON of the wrong shape (`null`, `[]`, a bare string) parses
+    # cleanly and then has no `.get()` -- an AttributeError out of a
+    # confirmation read, which every caller here treats as "could not
+    # confirm", never as a crash.
+    if not isinstance(data, dict):
+        return "", "", f"gh {kind} view returned no object: {out.strip()[:200]!r}"
     return data.get("title", ""), data.get("body", ""), ""
+
+
+#: `role_prompt.fix_task()`'s own `PR-DESCRIPTION-FIX` block, when `pr_url`
+#: is given: dev's proposed correction for a finding about the PR's own
+#: title or body, ending its final message. `re.DOTALL` so `BODY:` may span
+#: several lines; the last match wins, the same tolerance
+#: `fix_account.parse()` gives a model that revises its own answer mid-
+#: message. `TITLE:` itself is bounded by `[ \t]*`, not `\s*` -- under
+#: `re.DOTALL`, `\s*` also eats the newline after an EMPTY title, so the
+#: title capture (needing at least one character) then has to swallow the
+#: literal `BODY:` line hunting for one, and the whole block fails to
+#: match instead of parsing an empty title `validate_pr_meta()` can refuse
+#: with a reason.
+_DESCRIPTION_FIX_RE = re.compile(
+    r"===\s*PR-DESCRIPTION-FIX\s*===\s*\n"
+    r"TITLE:[ \t]*(?P<title>.*?)[ \t]*\n"
+    r"BODY:\s*\n?"
+    r"(?P<body>.*?)"
+    r"\n?\s*===\s*END PR-DESCRIPTION-FIX\s*===",
+    re.DOTALL,
+)
+
+
+def parse_description_fix(text: str) -> tuple[str, str] | None:
+    """`(title, body)` from dev's `PR-DESCRIPTION-FIX` block in `text` --
+    dev's own raw output for one fix dispatch -- or `None` when no block is
+    present, the ordinary case: most fix cycles correct code, not the
+    description.
+
+    This is data, not a verdict: the caller (`final_phase.run_final_audit()`)
+    runs `validate_pr_meta()` on whatever comes back BEFORE writing it and
+    `repair_pr()` re-validates the PR's ACTUAL post-edit state after, rather
+    than trusting `title`/`body` here directly -- see
+    `role_prompt.fix_task()`'s own docstring on what is and is not trusted
+    from this block.
+
+    Nothing here judges the CONTENT, deliberately, and the caller's
+    pre-write check is what that leans on. The unfilled template from the
+    prompt (`TITLE: <corrected title, one line>`) parses as cleanly as a
+    real answer, and what stops it reaching the PR is `validate_pr_meta()`
+    refusing a title of that shape; a change that drops the pre-write check
+    has to put an equivalent one somewhere.
+    """
+    matches = list(_DESCRIPTION_FIX_RE.finditer(text))
+    if not matches:
+        return None
+    m = matches[-1]
+    return m.group("title").strip(), m.group("body").strip()
 
 
 def repair_pr(
     workdir: Path, *, pr_url: str, title: str, body: str, issue_num: int,
     max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
-) -> tuple[bool, str]:
+    expected: tuple[str, str] | None = None,
+    owned: list[tuple[str, str]] | None = None,
+) -> tuple[bool | None, str]:
     """Push the correctly-built title/body via `gh pr edit` (never
     `gh pr create` again), re-validating after each attempt against the
     PR's actual post-edit state (`gh pr view`), not the local `title`/`body`
@@ -1307,24 +1433,235 @@ def repair_pr(
     retried forever. A failed confirmation read spends an attempt like any
     other -- absorbing a transient `gh` failure is what the budget is for,
     and `run_gh_pr()`'s own detection reads treat the same failure as
-    "could not confirm," never as a verdict."""
+    "could not confirm," never as a verdict.
+
+    `expected`, when given, is the title/body baseline `title`/`body` were
+    composed against (`final_phase._apply_description_fix()`'s own
+    `current`), and it guards EVERY `gh pr edit` this call makes, not only
+    the first. Before each one the PR is read and classified, and the
+    classification differs before and after this call's own first
+    confirmed write:
+
+    - before any write of this call's has landed: still `expected` --
+      nothing has changed yet, write; anything else -- a third party's
+      pair (an operator's own edit, landing before this call ever wrote)
+      -- nothing is written, and the return is `(None, <reason>)`;
+    - after a write of this call's has landed: exactly the requested pair
+      -- the write is on the PR: validate it, and write again only if it
+      violates. `expected` reappearing is NOT treated as still-safe here,
+      even though it is the same value that was safe to write over before
+      the first write: an operator can restore that exact baseline between
+      two attempts, and writing over it a second time would silently
+      discard the restoration. So `expected` reappearing, or any other
+      pair that is not the exact requested one -- including what a
+      confirmation read shows right after one of this call's own edits,
+      when it differs from what was just requested -- is third-party/
+      ambiguous once this call has written -- nothing more is written, and
+      the return is `(False, <reason>)`, never `(None, ...)`: a write this
+      call made may be what the PR now carries, so the state is unsafe,
+      not untouched.
+
+    `(None, ...)` therefore means "the PR carries nothing this call put
+    there", which is true only for a pre-mutation guard refusing before
+    `gh pr edit` was ever invoked on this attempt -- the `expected`-baseline
+    checks above, or a confirmation read that fails before the first landed
+    edit; `final_phase._apply_description_fix()` relies on `None` to skip
+    `_settle_failed_repair()`'s restore, which would otherwise put the old
+    baseline over an edit this call never made. Once `gh pr edit` has been
+    invoked, nothing is `None` again, landed or not: a nonzero exit does
+    not prove the mutation never reached GitHub -- the client can time out
+    or lose the response after the edit already applied -- so a `gh pr
+    edit` failure, an unconfirmed read, or a confirmed read that differs
+    from the exact pair this call requested -- right after its own edit --
+    is `False`, because this call's own write may be what the PR now
+    carries and only the exact requested pair is ever attributable to it.
+    Without `expected`, the loop is the unguarded one `run_gh_pr()` and
+    `ship_plan` rely on to repair a pair they built themselves.
+
+    `owned`, when given, is filled in place with every pair this call
+    counts as its own doing. With `expected` (the guarded path above),
+    that is the exact requested pair alone: a confirmation read that
+    differs from it is ambiguous, per the classification above, and the
+    call stops rather than count it as owned. Without `expected`, there is
+    no operator baseline to protect, so the requested pair and whatever a
+    confirmation read showed right after one of its edits both count
+    (GitHub can store a pair that differs from the one sent). A `False`
+    return leaves the PR in one of those states or in a third party's, and
+    only this list can tell them apart afterwards: `final_phase.
+    _settle_failed_repair()` restores over a pair in it, and refuses any
+    other. Passed as a list rather than returned so every caller that
+    unpacks `ok, reason` keeps its shape."""
     violations: list[str] = []
     view_reason = ""
+    ours: list[tuple[str, str]] = owned if owned is not None else []
+    if (title, body) not in ours:
+        ours.append((title, body))
+    wrote = False
     for attempt in range(1, max_attempts + 1):
+        if expected is not None:
+            live_title, live_body, live_reason = _view_meta(workdir, kind="pr", ref=pr_url)
+            live = (live_title, live_body)
+            if live_reason:
+                if not wrote:
+                    return None, f"could not confirm the expected baseline before writing: {live_reason}"
+                return False, f"could not re-read the PR before repair attempt {attempt}: {live_reason}"
+            if wrote:
+                # `expected` reappearing here is not "nothing has landed" --
+                # this call already wrote once, so the baseline coming back
+                # means an operator restored it between attempts, and it is
+                # exactly as third-party as any other pair we did not write.
+                if live in ours:
+                    violations = validate_pr_meta(title=live_title, body=live_body, issue_num=issue_num)
+                    if not violations:
+                        return True, f"repaired after {attempt - 1} attempt(s)"
+                else:
+                    return False, (
+                        "the PR changed to a title/body this repair did not write, between two "
+                        "repair attempts -- stopping without overwriting it"
+                    )
+            elif live != expected:
+                return None, (
+                    "stale baseline: the PR no longer carries the title/body this correction was "
+                    "composed against"
+                )
         code, _, err = _shell.run(
             ["gh", "pr", "edit", pr_url, "--title", title, "--body", body], workdir, timeout=60,
         )
         if code != 0:
+            # A nonzero exit does not prove this edit never reached GitHub
+            # -- the client can time out or lose the response after the
+            # write already landed -- so the mutation this call just
+            # attempted is uncertain, never provably a no-op. `None` is
+            # reserved for a refusal before `gh pr edit` was ever invoked
+            # (the `expected`-guard checks above); once the mutation itself
+            # has been attempted, only `False` is safe.
             return False, f"gh pr edit failed (attempt {attempt}): {err.strip()[:200]}"
+        wrote = True
         actual_title, actual_body, view_reason = _view_meta(workdir, kind="pr", ref=pr_url)
         if view_reason:
             continue
+        if expected is not None and (actual_title, actual_body) != (title, body):
+            # An operator can edit in the window between this call's own
+            # `gh pr edit` and this confirmation read, and a pair that
+            # differs from what was requested cannot be told apart from
+            # that: it is not necessarily GitHub normalizing this call's
+            # own write. Only the exact requested pair is attributable
+            # here, so anything else is third-party/ambiguous -- stop
+            # without counting it as owned and without writing again.
+            # `gh pr edit` just succeeded, so `None` (reserved for a path
+            # that never wrote) would read this as untouched when a write
+            # may in fact be sitting on the PR right now -- `False` carries
+            # that to `_settle_failed_repair()` instead of skipping it.
+            return False, (
+                "the PR reads differently than the title/body this call requested right after "
+                "its own edit -- an operator edit may have landed before this confirmation read, "
+                "so it was not counted as this call's own"
+            )
+        # Outside the guarded path there is no baseline to protect
+        # (`run_gh_pr()`/`ship_plan` repairing a pair they just built), so
+        # what GitHub shows right after this call's own edit is still this
+        # call's doing, even where it differs from the requested pair.
+        if (actual_title, actual_body) not in ours:
+            ours.append((actual_title, actual_body))
         violations = validate_pr_meta(title=actual_title, body=actual_body, issue_num=issue_num)
         if not violations:
             return True, f"repaired after {attempt} attempt(s)"
     if view_reason:
         return False, f"{view_reason} (after {max_attempts} repair attempt(s))"
     return False, f"pr-meta violation persisted after {max_attempts} repair attempt(s): {violations}"
+
+
+def restore_pr_meta(
+    workdir: Path, *, pr_url: str, title: str, body: str,
+    max_attempts: int = MAX_PR_REPAIR_ATTEMPTS,
+    rejected: tuple[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Put an EXACT title/body back on the PR and confirm that pair is what
+    GitHub now holds. `(True, <reason>)` only on a confirmed match.
+
+    Deliberately not `repair_pr()`, and deliberately not validating: this
+    restores a state the PR already had, which may be the very state a
+    finding was raised about, so `validate_pr_meta()` would refuse to put
+    back what was there and leave the PR holding a description nobody
+    chose. What must be verified here is identity, not format -- the PR
+    reads exactly as it did before the write being undone.
+
+    The caller is `final_phase._apply_description_fix()`, undoing a write
+    `repair_pr()` made before it rejected its own result: `gh pr edit` runs
+    first and the validation second, so a refused repair can leave the
+    edited pair on the PR. Bounded by the same `MAX_PR_REPAIR_ATTEMPTS`
+    budget for the same reason -- a transient `gh` failure is worth another
+    try, an unrecoverable one is the caller's problem to report, and this
+    never loops forever.
+
+    `rejected`, when given, is the pair this restore is undoing --
+    `final_phase._settle_failed_repair()`'s own fresh read of what the PR
+    holds right now -- and it guards EVERY write this call makes, not only
+    the first. Before each attempt the PR is read: already `title`/`body`
+    is a confirmed restore with nothing to write; still `rejected`, with
+    this call never yet having attempted a mutation, is the one state this
+    call may write over; anything else, or an unreadable answer, stops the
+    loop without writing, as `(False, <reason>)`, which the caller treats
+    as `_DESC_UNSAFE` rather than a confirmed restore.
+
+    That `rejected` check alone is an ABA hole once this call has attempted
+    a `gh pr edit`, landed or not: `wrote` marks the attempt itself, set
+    before the exit code is even checked, because a nonzero exit does not
+    prove the edit never reached GitHub -- the client can time out or lose
+    the response after the write already landed, the same uncertainty
+    `repair_pr()` treats the same way. Once `wrote` is `True`, a live read
+    of `rejected` reappearing on a later attempt is no longer "still hasn't
+    been restored" -- it can only be an operator deliberately putting that
+    exact pair back after this call's own attempt may have landed, which is
+    a decision to leave alone, not a stale state safe to overwrite again.
+    So after `wrote`, anything other than the confirmed `title`/`body`
+    target stops the loop as unsafe, `rejected` included.
+    """
+    reason = "no attempt was made"
+    wrote = False
+    for attempt in range(1, max_attempts + 1):
+        if rejected is not None:
+            live_title, live_body, live_reason = _view_meta(workdir, kind="pr", ref=pr_url)
+            if live_reason:
+                return False, (
+                    f"could not confirm the write being undone before restore attempt {attempt}: "
+                    f"{live_reason}"
+                )
+            live = (live_title, live_body)
+            if live == (title, body):
+                return True, f"restored after {attempt - 1} attempt(s)"
+            if wrote:
+                return False, (
+                    "a previous restore attempt's edit may have already landed, and what the PR "
+                    "reads now cannot be told apart from an operator putting the prior pair back "
+                    "deliberately -- stopping without writing over it again"
+                )
+            if live != rejected:
+                return False, (
+                    "the PR no longer carries the write being undone, so restoring now could "
+                    "overwrite an unrelated change"
+                )
+        # A nonzero exit below does not prove this edit never reached
+        # GitHub -- the client can time out or lose the response after the
+        # write already landed -- so this call's state is uncertain from
+        # the moment the mutation is attempted, not only once it succeeds;
+        # the `rejected` guard above must refuse another write on the next
+        # attempt even when `gh pr edit` itself reports failure.
+        wrote = True
+        code, _, err = _shell.run(
+            ["gh", "pr", "edit", pr_url, "--title", title, "--body", body], workdir, timeout=60,
+        )
+        if code != 0:
+            reason = f"gh pr edit failed (attempt {attempt}): {err.strip()[:200]}"
+            continue
+        actual_title, actual_body, view_reason = _view_meta(workdir, kind="pr", ref=pr_url)
+        if view_reason:
+            reason = view_reason
+            continue
+        if (actual_title, actual_body) == (title, body):
+            return True, f"restored after {attempt} attempt(s)"
+        reason = "the PR still does not read as it did before the write"
+    return False, f"{reason} (after {max_attempts} restore attempt(s))"
 
 
 def repair_issue(

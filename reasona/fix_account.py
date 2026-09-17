@@ -48,6 +48,7 @@ evidence to make yet. Measure first.
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from reasona.finding_adapter import Finding
@@ -148,8 +149,8 @@ class ParsedAccount:
     counters: int = 0
 
 
-def _paths(location: str) -> list[str]:
-    """Every file `location` names, in order, deduplicated.
+def _paths(location: str, dispatched: Collection[str] = ()) -> list[str]:
+    """Every location `location` names, in order, deduplicated.
 
     Each comma-separated fragment is cut at its first `:` (a line number)
     and then at its first space (a trailing symbol or parenthetical), and
@@ -157,16 +158,54 @@ def _paths(location: str) -> list[str]:
     bare line (`:524`, the `a.rs / :524` shorthand's second half) leaves
     nothing path-shaped and drops out, which is why the shorthand resolves
     to the one file it always meant.
+
+    `dispatched` is the set of `Finding.path` values this dispatch's own
+    findings carry (`summarize()` passes them), and it widens the
+    path-shaped test by exactly that set -- never further. What is compared
+    against it is the same first token every fragment is already cut down
+    to, not the whole fragment: a finding about the PR's own description
+    renders as `PR description` in the prompt (`path` `PR`, `symbol`
+    `description`), so dev's `- fixed: PR description` line cuts to `PR`,
+    which is the `path` the dispatch handed out. The symbol plays no part
+    in the match, here or for a file path.
+
+    Not every finding names a file, which is why this exists: the fix loop
+    now dispatches findings about the PR's own title and body
+    (`role_prompt.fix_task()`'s `PR-DESCRIPTION-FIX` block), whose location
+    carries neither `.` nor `/`, so exactly the line the prompt asks for
+    parsed to nothing and left the finding permanently `unaccounted`.
+    Accepting a token this dispatch itself handed out closes that without
+    reopening what `_PATHISH_RE` exists to keep out: `fixed: everything
+    looks good` cuts to `everything`, which no dispatched finding names, so
+    it is still dropped.
+
+    A PR-metadata finding may also be filed under the PR's own URL
+    (`final_phase._pr_meta_fix_authorized()`), which renders as
+    `https://github.com/o/r/pull/41 description`. Cutting at the first `:`
+    before checking `dispatched` lands on the URL's own scheme colon --
+    `https` -- which names no dispatched finding and drops out, leaving an
+    authorized finding permanently unaccounted. So every dispatched
+    location is tried as a literal prefix FIRST, longest first so a short
+    one never wins a match a longer, more specific one also fits; only a
+    fragment matching none of them falls back to the `:`/space cut above.
     """
     out: list[str] = []
+    by_length = sorted(dispatched, key=len, reverse=True)
     for fragment in _PATH_SPLIT_RE.split(location):
         # `**` survives a `**fixed:**` line's own closing emphasis, and a
         # backtick-quoted path is as common as a bare one.
         cleaned = fragment.strip(" \t*`")
         if not cleaned:
             continue
-        head = cleaned.split(":")[0].split()[0] if cleaned.split(":")[0].split() else ""
-        if head and _PATHISH_RE.search(head) and head not in out:
+        head = next(
+            (d for d in by_length if cleaned == d or cleaned.startswith((d + " ", d + ":"))),
+            None,
+        )
+        if head is None:
+            head = cleaned.split(":")[0].split()[0] if cleaned.split(":")[0].split() else ""
+        if not head or head in out:
+            continue
+        if _PATHISH_RE.search(head) or head in dispatched:
             out.append(head)
     return out
 
@@ -179,9 +218,13 @@ def _prior_verdict(text: str) -> str | None:
     return None
 
 
-def parse(text: str) -> ParsedAccount:
+def parse(text: str, dispatched: Collection[str] = ()) -> ParsedAccount:
     """Every account line in a dev dispatch's raw output, in order, with the
     summary-block counters separated out.
+
+    `dispatched`, when given, is this dispatch's own finding locations --
+    see `_paths()` for the one thing it changes and the one thing it does
+    not.
 
     Deliberately permissive about the shape around the line (a leading
     bullet, `**fixed:**`, trailing prose) and strict about what follows the
@@ -210,7 +253,7 @@ def parse(text: str) -> ParsedAccount:
         if _COUNTER_RE.match(location):
             counters += 1
             continue
-        paths = _paths(location)
+        paths = _paths(location, dispatched)
         if not paths:
             # A keyword and a colon over prose ("fixed: everything looks
             # good") is a sentence about the work, not an account of a
@@ -389,5 +432,9 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
 
 
 def summarize(text: str, findings: list[Finding], advisory: list[Finding] | None = None) -> dict:
-    """`reconcile(parse(text), findings, advisory)` -- the one call `pr_cycle` makes."""
-    return reconcile(parse(text), findings, advisory)
+    """`reconcile(parse(text), findings, advisory)` -- the one call `pr_cycle` makes.
+
+    The findings are handed to `parse()` as well as to `reconcile()`, for
+    their locations alone -- see `_paths()`."""
+    dispatched = {f.path for f in findings + (advisory or [])}
+    return reconcile(parse(text, dispatched), findings, advisory)

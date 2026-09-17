@@ -678,6 +678,8 @@ def evaluate(
     discard_retry_used: bool = False,
     last_fix_uncommitted: Sequence[str] | None = None,
     uncommitted_retry_used: bool = False,
+    desc_fix_retry: bool = False,
+    meta_landed: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -729,7 +731,9 @@ def evaluate(
     THIS cycle's own `FIX_REQUIRED` verdict follows a PREVIOUS cycle's fix
     dispatch that produced no new commit `HEAD` the caller could observe
     (`pre_fix_head == post_fix_head` after `_run_dev_fix()` returned -- local
-    HEAD, which is what every caller's next verdict re-reads).
+    HEAD, which is what every caller's next verdict re-reads). This is the
+    WORKTREE signal alone -- see `meta_landed` for why it is kept apart
+    from whether the PR's own metadata moved.
     Real incident (target-repo PR #1454): three escalated fix
     cycles ran to completion, each reporting the identical MUST_FIX, because
     the fix that supposedly addressed cycle 1's finding never reached the
@@ -758,6 +762,50 @@ def evaluate(
     files may include leftovers the role did not mean to keep; the retry's
     prompt says so, and the role decides what to commit. This gate never
     commits anything itself.
+
+    `desc_fix_retry`, when True, is the caller's own gate allowance
+    for a `PR-DESCRIPTION-FIX` block the previous cycle wrote but this
+    orchestrator could not apply (`final_phase._apply_description_fix()`
+    returned a refusal or `_settle_failed_repair()` a rejection) --
+    `docs/ARCHITECTURE.md` §3.147's own "An unapplied block earns one
+    bounded retry." Checked BEFORE `unchanged_since_last_fix` and before
+    `recurrence.escalation_decision()` below, taking priority over both:
+    the previous dispatch DID produce a fix (the block), this orchestrator
+    is the half that could not land it, so `unchanged_since_last_fix`'s
+    no-op reading is wrong for this cycle, and `observed_recurrence`'s own
+    exhausted-escalation fail (or its same-model skip, `escalation_from ==
+    escalation_to`) would otherwise end the stage one cycle before any
+    prompt could carry the reason -- exactly the same finding surviving to
+    a SECOND cycle looks like from either signal's own evidence, with no
+    way to tell the two apart from `result` alone. Bypassing them here,
+    rather than only suppressing `unchanged_since_last_fix` at the call
+    site, is what actually grants the retry regardless of which of the two
+    would otherwise have fired. Still spends the shared `budget` like any
+    other `spawn_fix` -- this is a priority ordering among FIX_REQUIRED
+    exits, not a free cycle. How many cycles it is passed on is the
+    CALLER'S bookkeeping (`final_phase.py`'s `last_desc_fix_reason` and
+    `desc_fix_retry_used`), not anything tracked in here: this function is
+    called once per cycle and has no memory of the last one. The caller
+    passes it until the reason reaches a prompt that can use it, so on
+    every such cycle the convergence record and the escalation evidence
+    below are skipped along with the fail paths.
+
+    `meta_landed`, when True, is the caller's own fact that the previous
+    cycle's fix corrected the PR's own title or description (`final_phase.
+    _apply_description_fix()` returned `_DESC_APPLIED`) -- kept OUT of
+    `unchanged_since_last_fix` rather than folded into it, unlike an
+    earlier version of this contract. A single dispatch can write a
+    metadata correction AND a code commit the CI gate then discards (or
+    leaves uncommitted): folding the two into one "landed" signal made
+    `unchanged_since_last_fix` False whenever the metadata half landed,
+    which skipped this whole branch -- discard/uncommitted priority
+    included -- for a REPOSITORY finding that survived for a reason this
+    branch exists to name. Checked only where `unchanged_since_last_fix`
+    is already True and neither `last_fix_discarded` nor
+    `last_fix_uncommitted` explains it: the previous cycle's code truly
+    left `HEAD` where it was, but "no new commit" is the wrong reading of
+    a cycle that fixed the description instead -- that one case, and only
+    that one, is what `meta_landed` excuses from the generic no-op fail.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -795,6 +843,20 @@ def evaluate(
     if not budget.can_spend(stage, limits=limits):
         total_cap = limits.get("total_fix_cycles", MAX_TOTAL_FIX_CYCLES)
         return GateDecision("fail", f"{stage} budget exhausted ({budget.total_used}/{total_cap})")
+
+    # See this function's own docstring for `desc_fix_retry`. Checked before
+    # BOTH the no-op fast-fail immediately below and `observed_recurrence`'s
+    # own fail paths further down -- a repeated finding whose previous fix
+    # WAS written (just not landed by this orchestrator) must not be read
+    # as either kind of dead end.
+    if desc_fix_retry:
+        budget.spend(stage)
+        return GateDecision(
+            "spawn_fix",
+            f"{_block_prefix(gate, len(result.must_fix), round_num, cycle)}, and the previous "
+            "cycle's PR-DESCRIPTION-FIX block was not applied -- retrying with the pending reason "
+            "before recurrence/no-op accounting could end the stage on it",
+        )
 
     # See this function's own docstring for `unchanged_since_last_fix`.
     # Checked before spending another cycle on it: the previous fix already
@@ -866,12 +928,24 @@ def evaluate(
                 "work is still in the worktree, uncommitted; another dispatch would "
                 "repeat the omission",
             )
-        return GateDecision(
-            "fail",
-            f"{prefix}, and the previous fix cycle made no new commit, so the tree this "
-            "verdict re-checks did not move -- dispatching another fix would repeat the "
-            "same no-op",
-        )
+        if not meta_landed:
+            return GateDecision(
+                "fail",
+                f"{prefix}, and the previous fix cycle made no new commit, so the tree this "
+                "verdict re-checks did not move -- dispatching another fix would repeat the "
+                "same no-op",
+            )
+        # See this function's own docstring for `meta_landed`. Neither
+        # discard nor uncommitted explains the unmoved tree above, so
+        # without this the surviving repository finding(s) would be read
+        # as a repeat of a no-op the previous cycle did not actually
+        # commit -- it corrected the PR's own description instead, on a
+        # cycle this verdict is not re-checking. That excuses only the
+        # plain no-op fail above: it falls through to the same
+        # recurrence/convergence accounting below rather than returning
+        # `spawn_fix` unconditionally, so a finding that keeps surviving
+        # while only the description changes still escalates or fails by
+        # the same policy as any other cycle.
 
     # Recorded here so the window always reflects THIS cycle's count, but
     # CHECKED below, after recurrence -- the two rules are independent

@@ -552,8 +552,9 @@ def test_fix_prompt_flags_a_finding_that_survived_devs_own_prior_fix():
 def test_the_pr_description_affordance_is_absent_before_a_pr_exists():
     """The review/scan loops run before `gh_pr` has created anything, so a
     finding there cannot be about a description that does not yet exist.
-    Telling dev to `gh pr edit` at that point would point it at nothing --
-    the instruction appears only once a URL is actually available."""
+    Dev is never told to run `gh pr edit` -- it holds no GitHub credential --
+    and the `PR-DESCRIPTION-FIX` block instruction appears only once a URL
+    is actually available."""
     text = (
         "MUST_FIX:\n"
         "- [HIGH] src/a.rs:10 foo\n"
@@ -566,11 +567,17 @@ def test_the_pr_description_affordance_is_absent_before_a_pr_exists():
     findings = parse_text_contract(text).must_fix
 
     without_pr = _build_fix_prompt("PR 1", findings)
-    with_pr = _build_fix_prompt("PR 1", findings, pr_url="https://gh/pr/9")
+    with_pr = _build_fix_prompt(
+        "PR 1", findings, pr_url="https://gh/pr/9",
+        pr_current_title="fix: old title", pr_current_body="old body", pr_issue_num=9,
+    )
 
     assert "gh pr edit" not in without_pr
-    assert "gh pr edit" in with_pr
-    assert "https://gh/pr/9" in with_pr
+    assert "gh pr edit" not in with_pr
+    assert "PR-DESCRIPTION-FIX" not in without_pr
+    assert "PR-DESCRIPTION-FIX" in with_pr
+    assert "fix: old title" in with_pr
+    assert "old body" in with_pr
 
 
 def test_dev_fix_sweep_stays_narrow_when_not_escalated(tmp_path):

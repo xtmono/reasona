@@ -271,6 +271,112 @@ def test_fix_prompt_broaden_sweep_restricts_the_edit_to_the_matching_pattern():
     assert "stays untouched" in wide
 
 
+def test_fix_prompt_carries_no_description_block_without_a_pr_url():
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "gh pr edit" not in prompt
+    assert "PR-DESCRIPTION-FIX" not in prompt
+
+
+def test_fix_prompt_with_a_pr_url_carries_the_current_title_and_body():
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+        pr_issue_num=9,
+    )
+    assert "gh pr edit" not in prompt
+    assert "PR-DESCRIPTION-FIX" in prompt
+    assert "feat: old title" in prompt
+    assert "old body text" in prompt
+    # The accounting demand still covers a description finding, unchanged.
+    assert "fixed: <path>" in prompt
+    assert "not fixed: <path> -- <why>" in prompt
+
+
+def test_fix_prompt_states_what_the_orchestrator_checks_before_writing():
+    """The block is validated against this repository's PR-format rules
+    BEFORE it reaches the PR, so a prompt that asks only for "a corrected
+    title and body" sets dev up to return one that is refused every cycle
+    until the escalation budget is gone -- the exact ending the block exists
+    to prevent."""
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+        pr_issue_num=9,
+    )
+    assert "## Changes" in prompt
+    assert "## Why we need this" in prompt
+    assert "## Test" in prompt
+    assert "## Plan reference" in prompt
+    # Named CONCRETELY, not as a placeholder dev has to fill in from
+    # whatever the current body happens to show -- see
+    # `test_fix_prompt_with_a_pr_url_but_unresolved_issue_num_...` below for
+    # the case where no concrete number is available at all.
+    assert "Closes #9" in prompt
+    assert "does not end in a period" in prompt
+    # Described as the conditions themselves; the `P<n>` codes are the
+    # validator's own vocabulary and mean nothing to the role reading this.
+    assert "P4" not in prompt and "P9" not in prompt
+
+
+def test_a_description_findings_own_account_line_reconciles():
+    """The plan asks for a description finding accounted on its own line to
+    leave `fix_account`'s `unaccounted` empty. Its location is not a
+    repository path (`PR description`), and an account location carrying
+    neither `.` nor `/` is dropped -- so the line the prompt below asks for
+    reconciled to nothing until `fix_account` learned to accept a location
+    this dispatch itself handed out."""
+    from reasona import fix_account
+
+    description = _finding(path="PR", symbol="description", line=None)
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[description], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+        pr_issue_num=9,
+    )
+    assert "- [CRITICAL] PR description" in prompt
+
+    accounted = fix_account.summarize("- fixed: PR description\n", [description])
+    assert accounted["unaccounted"] == []
+    assert accounted["fixed"] == 1
+
+    # And prose that names no dispatched finding is still not an account.
+    prose = fix_account.summarize("- fixed: everything looks good\n", [description])
+    assert prose["unaccounted"] == [description.key()]
+    assert prose["fixed"] == 0
+
+
+def test_fix_prompt_with_a_pr_url_but_unreadable_meta_tells_dev_not_to_guess():
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9", pr_issue_num=9,
+    )
+    assert "PR-DESCRIPTION-FIX" in prompt
+    assert "could not be read" in prompt
+    assert "do not" in prompt.lower() or "rather than guessing" in prompt
+
+
+def test_fix_prompt_with_a_pr_url_but_unresolved_issue_num_tells_dev_not_to_emit_a_block():
+    """`_apply_description_fix()` validates a `Closes #N` line against the
+    issue number resolved live from the checked-out branch. A cycle that
+    could not resolve one has nothing to check a block against, so asking
+    for "the number the body currently carries" would let dev copy a wrong
+    or stale number straight into a write this orchestrator can never
+    validate -- telling it not to emit a block at all is the honest
+    instruction."""
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding()], pr_url="https://gh/pr/9",
+        pr_current_title="feat: old title", pr_current_body="old body text",
+    )
+    # The instruction NAMES the block (to tell dev not to emit one), but the
+    # block TEMPLATE itself -- what a cycle with a resolved number prints --
+    # is absent.
+    assert "=== PR-DESCRIPTION-FIX ===" not in prompt
+    assert "Do not end your final message" in prompt
+    assert "could not resolve the issue number" in prompt
+    # The accounting demand for every OTHER finding must still be intact.
+    assert "fixed: <path>" in prompt
+    assert "not fixed: <path> -- <why>" in prompt
+
+
 def test_fix_prompt_never_asserts_the_prior_finding_is_the_same_problem():
     """About half of these matches are a new defect at an already-busy
     location. Asserted as a repeat, the note makes the dev re-fix something

@@ -1,3 +1,4 @@
+import json
 import subprocess
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from reasona.final_phase import (
 )
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
-from reasona.pr_cycle import RoleRunResult
+from reasona.pr_cycle import UNCOMMITTED_FIX_LEAD, RoleRunResult
 from reasona.ship_gate import GateOutcome, ShipDecision
 
 _UNIT = PRUnit(index="1", title="add subtract()", section="## PR 1: add subtract()\n\n- [ ] x\n")
@@ -48,6 +49,25 @@ _RESOLVED = {
 PASS_TEXT = "VERDICT: PASS\n"
 MUST_FIX_TEXT = (
     "MUST_FIX:\n- [HIGH] src/a.py:1 f\n  || contract: c\n  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+)
+#: A finding about the PR's own metadata, not repository content -- one of
+#: the spellings `_pr_meta_fix_authorized()` accepts. Every description-fix
+#: test below needs one of these in the cycle's MUST_FIX list: a
+#: `PR-DESCRIPTION-FIX` block no current finding asked for is ignored, so
+#: `MUST_FIX_TEXT` (a code-only finding) is not enough to reach the
+#: behavior these tests are actually about.
+PR_META_MUST_FIX_TEXT = (
+    "MUST_FIX:\n- [HIGH] PR description\n  || contract: c\n  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+)
+#: One cycle, two findings of different kinds -- a PR-metadata one
+#: (authorizing a `PR-DESCRIPTION-FIX` block) alongside an ordinary code
+#: one, so a single dispatch can land the description half while its code
+#: half is discarded by the CI gate.
+MIXED_MUST_FIX_TEXT = (
+    "MUST_FIX:\n"
+    "- [HIGH] PR description\n  || contract: c\n  || scenario: s\n  || fix: x\n"
+    "- [HIGH] src/a.py:1 f\n  || contract: c\n  || scenario: s\n  || fix: x\n"
+    "\nVERDICT: FAIL\n"
 )
 
 
@@ -437,29 +457,221 @@ def test_final_audit_fails_fast_when_a_fix_cycle_lands_no_commit(tmp_path, rust_
     assert len(audit_dispatches) == 2
 
 
+# --- the PR's own description: dev returns a block, the orchestrator writes it
+
+# One definition of "a body `gh_pr.validate_pr_meta()` accepts", imported
+# rather than copied: the skeleton it checks is `gh_pr`'s own, and a second
+# copy here would drift the moment that changes.
+from tests.test_gh_pr import _clean_pr_body  # noqa: E402
+
+
+def _dev_raw(tmp_path, text, name="dev-raw.txt"):
+    """A dev raw-output file, placed OUTSIDE the unit worktree.
+
+    Production writes a dispatch's raw output under the run directory, which
+    is never the worktree the fix is judged in. A fixture that writes it
+    inside `workdir` instead leaves an untracked file there, so
+    `_run_dev_fix()` records uncommitted work and `evaluate()` grants the
+    uncommitted-work retry -- and a negative test about the DESCRIPTION path
+    then passes on a retry no production run would have granted.
+    """
+    path = tmp_path.parent / f"{tmp_path.name}-raw" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _description_fix_block(tmp_path, title="fix: corrected title", body=None, name="dev-raw.txt", lead=""):
+    """A dev raw output carrying a `PR-DESCRIPTION-FIX` block --
+    `gh_pr.parse_description_fix()`'s own input shape. The default pair
+    passes `validate_pr_meta()` for issue 1, which is what the apply path
+    requires before it writes anything."""
+    body = _clean_pr_body(1) if body is None else body
+    return _dev_raw(
+        tmp_path,
+        f"{lead}=== PR-DESCRIPTION-FIX ===\nTITLE: {title}\nBODY:\n{body}\n=== END PR-DESCRIPTION-FIX ===\n",
+        name,
+    )
+
+
+def _dev_dispatches(dispatches):
+    return [d for d in dispatches if not d.is_final_audit]
+
+
 def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rust_dev_prompts, monkeypatch):
     """Real incident (target-repo PR #1454): three of the findings
-    were about the PR's own DESCRIPTION. `gh pr edit` is the only way to
-    fix one and it makes no commit, so judging "did this fix land" by HEAD
-    alone fails the very fix the finding asked for -- the same fast-fail
-    that exists to catch a genuine no-op. The PR's title+body is the other
-    surface the audit re-reads, so a move there counts too."""
+    were about the PR's own DESCRIPTION. `gh_pr.repair_pr()` is the only way
+    to fix one and it makes no commit, so judging "did this fix land" by
+    HEAD alone fails the very fix the finding asked for -- the same
+    fast-fail that exists to catch a genuine no-op. The PR's title+body is
+    the other surface the audit re-reads, so a move there counts too. Dev
+    itself never touches the PR: it returns a `PR-DESCRIPTION-FIX` block,
+    which `run_final_audit()` applies outside the agent."""
     _init_repo(tmp_path)
     _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
 
-    meta = {"value": "old title\told body"}
-    monkeypatch.setattr(final_phase, "pr_meta_fingerprint", lambda w: meta["value"])
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
     monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    repair_calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        repair_calls.append((pr_url, title, body, issue_num))
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        # Dev returns the block -- no commit, by design.
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert repair_calls == [("https://gh/pr/1", "fix: corrected title", _clean_pr_body(1).strip(), 1)]
+    # The fix landed on the PR's metadata alone -- nothing was left behind
+    # in the worktree, so no uncommitted-work retry is in play here.
+    assert [d.uncommitted_paths for d in _dev_dispatches(dispatches)] == [()]
+
+
+def test_a_confirmed_description_fix_still_counts_as_landed_when_the_post_fix_read_fails(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """`repair_pr()` already confirms the edit landed via its OWN post-edit
+    read (`gh_pr._view_meta()`) before this orchestrator ever reaches its
+    SEPARATE, later `pr_meta()` call for `post_fix_meta` -- an unrelated
+    transient `gh` failure on THAT read must not erase evidence the fix
+    already confirmed. Before this, an unreadable post-fix read left
+    `meta_moved` (and so `last_fix_landed`) `False`, and the identical
+    MUST_FIX surviving to the next cycle was fast-failed by `evaluate()`'s
+    `unchanged_since_last_fix` no-op check even though the description fix
+    that answered it had, in fact, landed."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    reads = {"n": 0}
+
+    def _pr_meta(_workdir):
+        reads["n"] += 1
+        if reads["n"] == 3:
+            # The post-fix read this test is about -- separate from, and
+            # AFTER, `repair_pr()`'s own already-confirmed write below.
+            return None
+        return meta["pair"]
+
+    monkeypatch.setattr(final_phase, "pr_meta", _pr_meta)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PR_META_MUST_FIX_TEXT if cycle <= 2 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    # If `last_fix_landed` had wrongly read `False` here, `evaluate()`'s
+    # `unchanged_since_last_fix` branch would have ended the stage as a
+    # no-op right after cycle 1 -- a second dev dispatch (cycle 2) proves
+    # the confirmed fix was credited instead.
+    assert {d.cycle for d in _dev_dispatches(dispatches)} == {1, 2}
+
+
+def test_a_description_fix_matching_the_current_pair_is_rejected_without_writing(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """A block that already matches the PR's current title and body -- dev
+    copied the `Current title:`/`Current body:` shown to it, or found
+    nothing left to change -- must not count as landed. `repair_pr()`
+    writes before it validates, so even a no-op write comes back `True`
+    once GitHub confirms it, and crediting that as `_DESC_APPLIED` would
+    make `last_fix_landed` `True` for a cycle where nothing moved: the
+    `unchanged_since_last_fix` fast-fail this test's siblings above rely on
+    would never fire, and a dev that keeps returning the same unchanged
+    block would spend the stage's whole fix budget on it. This must be
+    refused BEFORE `repair_pr()` is ever called."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    current_pair = ("fix: corrected title", _clean_pr_body(1).strip())
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: current_pair)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    repair_calls = []
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: repair_calls.append((a, k)) or (True, "repaired after 1 attempt(s)"))
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PR_META_MUST_FIX_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        # Dev keeps returning the same block every cycle -- the PR already
+        # carries it, so there is nothing left for it to change.
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    # Never written: the no-op guard refuses before `repair_pr()` runs.
+    assert repair_calls == []
+    # The identical MUST_FIX finding never moves the tree or the PR's
+    # metadata, so the stage's own no-op fast-fail ends it, rather than
+    # burning the fix budget on a block that could never land anything.
+    assert passed is False
+
+
+def test_a_dev_result_with_no_block_calls_no_repair_pr(tmp_path, rust_dev_prompts, monkeypatch):
+    """The ordinary cycle: dev fixes code, says nothing about the
+    description, and nothing outside the agent touches the PR."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    repair_calls = []
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: repair_calls.append((a, k)) or (True, "ok"))
+    raw = _dev_raw(tmp_path, "- fixed: src/a.py\n")
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "compliance":
             text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
                                  raw_output_path=Path("/dev/null"))
-        # Dev corrects the PR description -- no commit, by design.
-        meta["value"] = "corrected title\tcorrected body"
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
         return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                             raw_output_path=Path("/dev/null"))
+                             raw_output_path=raw)
 
     passed, reason, _ = final_phase.run_final_audit(
         workdir=tmp_path, stage_name="pr-1", pr_title="t",
@@ -467,16 +679,409 @@ def test_a_description_only_fix_counts_as_landed_despite_no_commit(tmp_path, rus
         budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
     )
     assert passed is True, reason
+    assert repair_calls == []
+
+
+def test_a_block_is_refused_when_no_finding_is_about_the_pr_itself(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """A `PR-DESCRIPTION-FIX` block is dev's answer to a finding, never a
+    finding of its own. This cycle's audit reports only a code finding
+    (`MUST_FIX_TEXT`: `src/a.py:1 f`) -- nothing about the PR's own title or
+    body -- so a structurally valid block dev returns anyway must not
+    reach `gh`: nothing this cycle found justifies writing to the PR. Dev
+    keeps returning the identical block every cycle (it never touches the
+    worktree either), so the stage's own no-op fast-fail is what ends it --
+    the same way an unauthorized no-op does for a plain code finding."""
+    _init_repo(tmp_path)
+    _add_code_file(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("old title", "old body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    # Never written -- the PR's metadata never moved, and the same code
+    # finding recurring with no landed fix is what ends the stage.
+    assert final_phase.pr_meta(tmp_path) == ("old title", "old body")
+    assert passed is False
+    # Treated as no block at all: no retry allowance, no second dispatch
+    # asking for the block again -- the stage ends on its own no-op check
+    # after the one fix it would have run anyway.
+    assert "made no new commit" in reason
+    assert len([d for d in dispatches if not d.is_final_audit]) == 1
+
+
+def _add_code_file(workdir: Path) -> None:
+    """A real `src/a.py` -- the file `MUST_FIX_TEXT` names -- for a stub dev
+    that commits a code fix to it each cycle."""
+    (workdir / "src").mkdir(exist_ok=True)
+    (workdir / "src" / "a.py").write_text("x = 1\n")
+    _run_git("git", "add", "-A", cwd=workdir)
+    _run_git("git", "commit", "-q", "-m", "code", cwd=workdir)
+
+
+def _one_finding(line: str, contract: str = "c") -> str:
+    return (
+        f"MUST_FIX:\n{line}\n  || contract: {contract}\n  || scenario: s\n  || fix: x\n\n"
+        "VERDICT: FAIL\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- [HIGH] PR description",
+        "- [HIGH] PR title",
+        "- [HIGH] PR body",
+        "- [HIGH] pr Description",
+        "- [HIGH] PR:1 description",
+        # This PR's own URL stands in for `PR` -- whatever words its
+        # repository name holds, and allowing a trailing slash or case.
+        "- [HIGH] https://example.invalid/org/ci-infra/pull/12 description",
+        "- [HIGH] https://example.invalid/org/ci-infra/pull/12/ body",
+        "- [HIGH] https://example.invalid/Org/CI-Infra/pull/12 title",
+    ],
+)
+def test_the_documented_pr_metadata_location_authorizes_a_block(line):
+    findings = parse_text_contract(_one_finding(line)).must_fix
+    assert final_phase._pr_meta_fix_authorized(findings, pr_url=_OWN_PR_URL)
+
+
+#: The PR the authorization tests are run for.
+_OWN_PR_URL = "https://example.invalid/org/ci-infra/pull/12"
+
+
+@pytest.mark.parametrize(
+    "line, contract",
+    [
+        # Repository content, existing or not -- a review asking for a
+        # missing test file is the case that must never write to the PR.
+        ("- [HIGH] tests/missing_regression.py", "add a regression test for the description path"),
+        ("- [HIGH] src/does_not_exist.py", "c"),
+        ("- [HIGH] a.txt description", "the title is wrong"),
+        # Any other location that is not the documented one.
+        ("- [HIGH] PR checks", "required checks must pass before the body is reviewed"),
+        ("- [HIGH] PR labels", "c"),
+        ("- [HIGH] PR summary", "c"),
+        ("- [HIGH] Pull request", "c"),
+        ("- [HIGH] PR", "the description is wrong"),
+        ("- [HIGH] PR-description", "c"),
+        ("- [HIGH] somewhere-else description", "c"),
+        # Another page of this PR, or its URL with no subject.
+        ("- [HIGH] https://example.invalid/org/ci-infra/pull/12/checks description", "c"),
+        ("- [HIGH] https://example.invalid/org/ci-infra/pull/12", "the description is wrong"),
+        # Some OTHER PR's description -- a linked PR, another repository,
+        # another number -- is not this PR's.
+        ("- [HIGH] https://example.invalid/other/repo/pull/12 description", "c"),
+        ("- [HIGH] https://example.invalid/org/ci-infra/pull/13 description", "c"),
+        ("- [HIGH] https://example.invalid/org/ci-infra/issues/12 description", "c"),
+        # Decorated forms of the marker, which the item parser reads as a
+        # different path.
+        ("- [HIGH] `PR description`", "c"),
+        ("- [HIGH] **PR description**", "c"),
+    ],
+)
+def test_a_block_is_not_authorized_by_any_other_location(line, contract):
+    """The gate accepts the marker the audit is told to use and nothing it
+    would have to guess at: a missing file is not PR metadata, neither is a
+    spelling the audit was never given, and neither is another PR's URL."""
+    findings = parse_text_contract(_one_finding(line, contract)).must_fix
+    assert not final_phase._pr_meta_fix_authorized(findings, pr_url=_OWN_PR_URL)
+
+
+def test_no_url_location_is_authorized_when_this_pr_has_no_url():
+    findings = parse_text_contract(_one_finding(f"- [HIGH] {_OWN_PR_URL} description")).must_fix
+    assert not final_phase._pr_meta_fix_authorized(findings, pr_url="")
+
+
+def test_the_audit_is_told_where_to_file_a_pr_metadata_finding(tmp_path, rust_dev_prompts):
+    """The location the gate accepts is stated in the audit's own prompt,
+    appended by `run_final_audit()` -- so it reaches every profile, an
+    operator's override of `final_audit.md` included."""
+    _init_repo(tmp_path)
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert "[PR metadata findings]" in audit_prompts[0]
+    # The example is the plain item shape the gate reads, not a decorated one.
+    assert "\n- [HIGH] PR description" in audit_prompts[0]
+    assert "no backticks" in audit_prompts[0]
+    example = parse_text_contract(_one_finding("- [HIGH] PR description")).must_fix
+    assert final_phase._pr_meta_fix_authorized(example, pr_url="")
+
+
+def test_a_url_located_description_finding_reaches_the_write(tmp_path, rust_dev_prompts, monkeypatch):
+    """End to end: a finding filed under the PR's own URL, in a repository
+    whose name holds an attribute word, is applied once and the audit ends
+    clean."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: _OWN_PR_URL)
+    repair_calls = []
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        repair_calls.append(title)
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+
+    passed, reason, _prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path), pass_from=2,
+        must_fix_text=_one_finding(
+            f"- [HIGH] {_OWN_PR_URL} description",
+            "the description cites a section the plan does not have",
+        ),
+    )
+    assert passed is True, reason
+    assert repair_calls == ["fix: corrected title"]
+
+
+def test_a_finding_about_another_prs_description_never_writes_here(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """End to end: the audit names a linked PR's description, under that
+    PR's URL. Dev returns a block anyway; it is ignored, and this PR's
+    description is never touched."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("old title", "old body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: _OWN_PR_URL)
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path), pass_from=2,
+        must_fix_text=_one_finding(
+            "- [HIGH] https://example.invalid/other/repo/pull/12 description",
+            "the linked PR's description is out of date",
+        ),
+    )
+    assert passed is True, reason
+    assert final_phase.pr_meta(tmp_path) == ("old title", "old body")
+
+
+def test_an_ignored_block_is_named_in_the_next_prompt(tmp_path, rust_dev_prompts, monkeypatch):
+    """Dev is told once why its block went unused -- otherwise nothing
+    explains why a block it keeps sending never lands -- without being
+    asked to build one again or getting a retry for it."""
+    _init_repo(tmp_path)
+    _add_code_file(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("old title", "old body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    block = _description_fix_block(tmp_path)
+
+    def _answer(cycle):
+        # A real code fix each cycle, so the stage keeps going.
+        (tmp_path / "src" / "a.py").write_text(f"x = {cycle + 1}\n")
+        _run_git("git", "commit", "-q", "-am", f"fix {cycle}", cwd=tmp_path)
+        return block
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _answer, must_fix_text=MUST_FIX_TEXT,
+    )
+
+    assert passed is True, reason
+    assert len(fix_prompts) == 2
+    assert "was not used" not in fix_prompts[0]
+    assert "was not used" in fix_prompts[1]
+    assert "build the block AGAIN" not in fix_prompts[1]
+
+
+def _failing_apply_run(tmp_path, monkeypatch, *, block, issue_branch=True):
+    """Drive two fix cycles whose description block is never applied, and
+    return every fix prompt and dev dispatch the audit produced."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    if issue_branch:
+        _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    fix_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PASS_TEXT if cycle >= 3 else PR_META_MUST_FIX_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        fix_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    _passed, _reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return fix_prompts, _dev_dispatches(dispatches)
+
+
+def test_a_failed_description_repair_applies_nothing_and_notes_it_next_cycle(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """`repair_pr()` failing (a `gh` error, a violation that persisted) must
+    not silently drop the finding: the reason rides into the NEXT fix
+    cycle's prompt, and the finding itself stays open for the reviewer to
+    re-report, exactly as an unfixed code finding would.
+
+    The second dispatch exists because an unapplied block earns its own
+    bounded retry. Nothing else could have earned it here -- dev committed
+    nothing, left nothing uncommitted, and the PR's metadata never moved, so
+    `evaluate()`'s generic no-op fast-fail is exactly what the retry has to
+    step past."""
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (False, "gh pr edit failed: boom"))
+    fix_prompts, dev_dispatches = _failing_apply_run(
+        tmp_path, monkeypatch, block=_description_fix_block(tmp_path),
+    )
+
+    assert len(fix_prompts) >= 2
+    assert "was NOT applied" not in fix_prompts[0]
+    assert "was NOT applied" in fix_prompts[1]
+    assert "gh pr edit failed: boom" in fix_prompts[1]
+    # The retry came from the description path, not from work left lying in
+    # the worktree -- the accident that used to grant it.
+    assert [d.uncommitted_paths for d in dev_dispatches] == [(), ()]
+    assert UNCOMMITTED_FIX_LEAD not in fix_prompts[1]
+
+
+def test_a_block_that_fails_the_pre_write_check_is_never_written(tmp_path, rust_dev_prompts, monkeypatch):
+    """`repair_pr()` writes first and validates second, so a block missing
+    its `Closes #N` line would already BE the PR's description by the time
+    the violation was reported -- and nothing revalidates PR metadata
+    between the final audit and the merge. The same `validate_pr_meta()`
+    therefore runs before the write, and a block that fails it is never
+    handed to `gh` at all."""
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    no_closes = _clean_pr_body(1).replace("Closes #1\n", "")
+    fix_prompts, _dev = _failing_apply_run(
+        tmp_path, monkeypatch, block=_description_fix_block(tmp_path, body=no_closes),
+    )
+
+    assert len(fix_prompts) >= 2
+    assert "was NOT applied" in fix_prompts[1]
+    # Named as the conditions themselves. `P4`/`P9` are the validator's own
+    # vocabulary and mean nothing to the role reading this prompt -- which
+    # is the same reason the block instruction never prints a code either.
+    assert "last non-blank line must be `Closes #<N>`" in fix_prompts[1]
+    assert "P4" not in fix_prompts[1] and "P9" not in fix_prompts[1]
+
+
+def test_no_resolvable_issue_number_applies_nothing_and_notes_it_next_cycle(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """`repair_pr()` needs an issue number, resolved live from the checked-
+    out `issue/<N>-<slug>` branch. A branch this pipeline never renamed onto
+    that shape (still on its initial branch here) leaves nothing to
+    resolve -- the block is not applied, `repair_pr()` is never called, and
+    the reason still reaches the next fix prompt."""
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    fix_prompts, dev_dispatches = _failing_apply_run(
+        tmp_path, monkeypatch, block=_description_fix_block(tmp_path), issue_branch=False,
+    )
+
+    assert len(fix_prompts) >= 2
+    assert "no issue number resolved" in fix_prompts[1]
+    assert [d.uncommitted_paths for d in dev_dispatches] == [(), ()]
+
+
+def test_a_description_finding_accounted_on_its_own_line_is_not_unaccounted(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """A description finding's location is not a repository path, and
+    `fix_account` drops an account location carrying neither `.` nor `/`.
+    So dev writing exactly the line the prompt asks for -- `- fixed: PR
+    description` -- used to leave that finding permanently `unaccounted`,
+    the silent-omission signal the whole accounting block exists to make
+    visible."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (True, "repaired after 1 attempt(s)"))
+    block = _description_fix_block(tmp_path, lead="- fixed: PR description\n\n")
+    description_finding = (
+        "MUST_FIX:\n"
+        "- [HIGH] PR description\n"
+        "  || contract: the description must not cite a section that does not exist\n"
+        "  || scenario: it cites §9, which the plan does not have\n"
+        "  || fix: name the section that carries the change\n"
+        "\nVERDICT: FAIL\n"
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = description_finding if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    account = _dev_dispatches(dispatches)[0].fix_account
+    assert account["unaccounted"] == []
+    assert account["fixed"] == 1
+    # And the same value is what the run's own log carries.
+    from reasona import cycles_log
+
+    row = next(
+        r for r in cycles_log.read_records(tmp_path)
+        if r.get("role", "").startswith("backend") and r.get("fix_account")
+    )
+    assert row["fix_account"]["unaccounted"] == []
 
 
 def test_the_fix_prompt_names_the_pr_when_one_exists(tmp_path, rust_dev_prompts, monkeypatch):
     """Dev is the only role allowed to write anything, so it is the one that
     has to be told the description is reachable at all -- the reviewer that
     raised the finding was already doing its half (re-reading the live PR
-    each cycle). Nothing said so before this."""
+    each cycle). Nothing said so before this. Dev itself runs no `gh`
+    command; it gets the current title/body and returns a block instead."""
     _init_repo(tmp_path)
     _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/7-x", cwd=tmp_path)
     monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/7")
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("current title", "current body"))
 
     prompts: list[str] = []
 
@@ -497,9 +1102,600 @@ def test_the_fix_prompt_names_the_pr_when_one_exists(tmp_path, rust_dev_prompts,
         profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
         budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
     )
-    fix_prompts = [p for p in prompts if "gh pr edit" in p]
+    fix_prompts = [p for p in prompts if "PR-DESCRIPTION-FIX" in p]
     assert fix_prompts, "the fix dispatch must say how to correct the PR's own description"
-    assert "https://gh/pr/7" in fix_prompts[0]
+    assert "gh pr edit" not in fix_prompts[0]
+    assert "current title" in fix_prompts[0]
+    assert "current body" in fix_prompts[0]
+    # What the orchestrator checks before writing, so a block can satisfy it.
+    assert "## Why we need this" in fix_prompts[0]
+    assert "Closes #7" in fix_prompts[0]
+
+
+def test_the_fix_prompt_carries_the_prs_real_multiline_body(tmp_path, rust_dev_prompts, monkeypatch):
+    """Read at the real command seam, not through a stubbed helper: the
+    metadata read is one `gh pr view --json title,body` call, and the body
+    that reaches dev must be the Markdown GitHub holds. Read through jq's
+    `@tsv` it arrived as a single line with every newline spelled `\\n`, so
+    dev was asked to correct a body it had never seen -- and a body rebuilt
+    from that escaped line fails `validate_pr_meta()`'s heading and
+    `Closes #N` checks, which is a fix that can never land."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/12-x", cwd=tmp_path)
+
+    body = "## Changes\n- a\n\n## Why we need this\nb\n\n## Test\nc\n\n## Plan reference\nnone\n\nCloses #12"
+    real_run = final_phase._run
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "view"]:
+            if "title,body" in cmd:
+                return 0, json.dumps({"title": "feat: x", "body": body}), ""
+            return 0, "https://gh/pr/12\n", ""
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _fake_run)
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        prompts.append(prompt)
+        if role == "compliance":
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    fix_prompt = next(p for p in prompts if "PR-DESCRIPTION-FIX" in p)
+    assert body in fix_prompt
+    assert "\\n" not in fix_prompt.split("Current body:")[1]
+    # Two reads of an unmoved description still compare equal, so the
+    # landed-fix check keeps working off the same single read.
+    assert final_phase.pr_meta_fingerprint(("feat: x", body)) == final_phase.pr_meta_fingerprint(
+        final_phase.pr_meta(tmp_path)
+    )
+
+
+#: The title `_description_fix_block()` returns by default -- the fake
+#: GitHub below keys off it to mangle dev's write and only dev's.
+_DEV_BLOCK_TITLE = "fix: corrected title"
+
+
+def _gh_seam(monkeypatch, *, view_title_body):
+    """Stub `gh pr edit` / `gh pr view` at the command seam both
+    `final_phase` and `gh_pr` actually run them through, passing every other
+    command (all the git ones) to the real runner.
+
+    `view_title_body()` returns `(code, out, err)` for one `gh pr view
+    --json title,body` call. Every recorded edit lands in the returned
+    list, in order."""
+    edits: list[tuple[str, str]] = []
+    real_run = final_phase._run
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append((cmd[cmd.index("--title") + 1], cmd[cmd.index("--body") + 1]))
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            if "title,body" in cmd:
+                return view_title_body()
+            return 0, "https://gh/pr/1\n", ""
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _fake_run)
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    return edits
+
+
+def _audit_over_two_fix_cycles(
+    tmp_path, block, *, statuses=None, pass_from=3, must_fix_text=PR_META_MUST_FIX_TEXT,
+):
+    """`run_final_audit()` with a stub audit that reports `must_fix_text`
+    until `pass_from`, and a stub dev that returns `block` and commits
+    nothing. `statuses` maps a cycle number to a `RoleStatus` for the audit
+    role, for a cycle that has to come back INCONCLUSIVE rather than
+    verdict."""
+    fix_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            status = (statuses or {}).get(cycle)
+            if status is not None:
+                return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=status),
+                                     raw_output_path=Path("/dev/null"))
+            text = PASS_TEXT if cycle >= pass_from else must_fix_text
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        fix_prompts.append(prompt)
+        # A callable `block` answers per cycle, for a dev that composes a
+        # different block the second time -- which is what the retry
+        # addendum asks of it.
+        raw = block(cycle) if callable(block) else block
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=raw)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return passed, reason, fix_prompts
+
+
+def test_a_write_rejected_after_it_landed_is_put_back(tmp_path, rust_dev_prompts, monkeypatch):
+    """`repair_pr()` runs `gh pr edit` BEFORE it validates the result, so a
+    pair it ends up rejecting may already be the PR's description by the
+    time it says so. Once that edit has landed, a post-edit read that
+    differs from what was requested cannot be told apart from an
+    operator's own edit racing it -- `repair_pr()` reports that as `False`,
+    never `None`, since `None` is reserved for a path that never wrote.
+    `_settle_failed_repair()` then finds the live pair belongs to neither
+    the previous baseline nor this call's own confirmed write, so it
+    refuses to restore over it: the phase stops with the differing pair
+    left exactly as GitHub reported it, rather than merging over a
+    description nobody approved."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+    before = ("feat: before", _clean_pr_body(1))
+    held = {"title": before[0], "body": before[1]}
+
+    def _view():
+        return 0, json.dumps(held), ""
+
+    edits = _gh_seam(monkeypatch, view_title_body=_view)
+    real_fake = final_phase._run
+
+    def _mangling_run(cmd, workdir, **kw):
+        result = real_fake(cmd, workdir, **kw)
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            title, body = edits[-1]
+            # GitHub ends up holding dev's pair minus its closing line --
+            # a post-write state `validate_pr_meta()` rejects, which
+            # `repair_pr()` can only discover after the write.
+            held["title"] = title
+            held["body"] = body.replace("Closes #1", "") if title == _DEV_BLOCK_TITLE else body
+        return result
+
+    monkeypatch.setattr(final_phase, "_run", _mangling_run)
+    monkeypatch.setattr(gh_pr._shell, "run", _mangling_run)
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path),
+    )
+
+    assert passed is False
+    assert "could not be left in a known state" in reason
+    # The mangled write is left exactly as GitHub reported it -- unsafe to
+    # restore over, since `repair_pr()` never confirmed the pair was its
+    # own.
+    assert held["title"] == _DEV_BLOCK_TITLE
+    assert "Closes #1" not in held["body"]
+    # Exactly the one write: no restore is attempted over an unattributed
+    # pair.
+    assert len(edits) == 1
+    assert len(fix_prompts) == 1
+
+
+def test_a_write_that_cannot_be_confirmed_stops_the_phase(tmp_path, rust_dev_prompts, monkeypatch):
+    """The other half of the same failure: `gh pr edit` succeeds and every
+    confirming read after it fails. Nothing can say what the PR's
+    description now is, so nothing can restore it either -- the one state
+    no further fix cycle improves. The phase stops with the reason on the
+    unit rather than carrying an unknown description to the merge."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+    views = {"n": 0}
+
+    def _view():
+        views["n"] += 1
+        # The three reads that stand BEFORE the write lands -- the cycle's
+        # own baseline read, `_apply_description_fix()`'s own re-read
+        # immediately before calling `repair_pr()`, and `repair_pr()`'s own
+        # `expected`-baseline precondition read immediately before its
+        # first `gh pr edit` -- without any of which nothing would be
+        # written at all. Every read after the write fails, which is the
+        # case this test is about.
+        if views["n"] <= 3:
+            return 0, json.dumps({"title": "feat: before", "body": _clean_pr_body(1)}), ""
+        return 1, "", "rate limited"
+
+    _gh_seam(monkeypatch, view_title_body=_view)
+
+    passed, reason, _prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path),
+    )
+
+    assert passed is False
+    assert "could not be left in a known state" in reason
+
+
+def test_a_failed_repair_is_not_restored_over_an_unrelated_operator_edit(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """`repair_pr()` returning `False` means it wrote at least once, but not
+    WHAT the PR now carries is necessarily this call's own doing --
+    `_settle_failed_repair()` re-reads it fresh. If that read comes back
+    neither the untouched baseline nor a pair `repair_pr()` recorded as its
+    own (`owned`), it cannot be attributed to this repair (an operator's own
+    edit landed in the gap instead), so nothing is written back over it:
+    the phase stops rather than guessing."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        # This call did write, but an operator's own edit is what the PR
+        # carries by the time the failure is settled -- neither `current`
+        # nor the pair this call was asked to write.
+        meta["pair"] = ("feat: an operator's own edit", "operator's own body")
+        return False, "pr-meta violation persisted after 3 repair attempt(s): [...]"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PR_META_MUST_FIX_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, _dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert passed is False
+    assert "could not be left in a known state" in reason
+    assert "neither its previous one nor one this repair wrote" in reason
+    # Never written back: the operator's edit still stands.
+    assert meta["pair"] == ("feat: an operator's own edit", "operator's own body")
+
+
+def test_a_block_is_refused_when_this_cycle_could_not_read_the_description(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """With no baseline there is nothing to correct against and nothing to
+    restore to. The prompt already tells dev the description could not be
+    read and to say so rather than guess -- but a prompt is an instruction,
+    not a guarantee, and a block that comes back anyway must not be written
+    over a description nobody here has seen."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: None)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+    monkeypatch.setattr(
+        gh_pr, "restore_pr_meta", lambda *a, **k: pytest.fail("restore_pr_meta must not be called"),
+    )
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path),
+    )
+
+    # Refused, not fatal: nothing was written, so the next cycle gets the
+    # reason and the finding stays open -- the phase is not stopped over a
+    # PR this run never touched.
+    assert passed is True, reason
+    assert len(fix_prompts) >= 2
+    assert "no baseline" in fix_prompts[1] or "could not be read this cycle" in fix_prompts[1]
+
+
+def test_a_description_changed_during_the_dispatch_is_never_overwritten(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Dev cannot touch the PR, but a person can, and the pair dev was shown
+    was read before the dispatch. Writing the correction now would drop that
+    edit silently, and a failed write would then have the settle step read
+    the operator's version as its own and "restore" the one it replaced.
+
+    The caller's own re-read (`_apply_description_fix()`'s `live != current`
+    check) only catches an edit that lands BEFORE it runs. An edit landing
+    in the gap between that check and `repair_pr()`'s own `gh pr edit` is
+    invisible to it -- so this interleaves the operator's edit at the ACTUAL
+    mutation seam (`gh_pr._shell.run`, which backs `repair_pr()`'s own
+    `expected`-baseline precondition), not at the caller's stubbed read, and
+    asserts the write never happens: `repair_pr()` is never mocked away here
+    for exactly that reason.
+
+    Refusing the stale write is only half of it: the retry that follows
+    accepts the operator's pair as its baseline, so a dev that resends its
+    first answer unchanged would overwrite the edit on the SECOND cycle
+    instead. The retry prompt therefore carries the live pair and asks for
+    the block to be built again from it -- this test follows that through
+    to the real `gh pr edit` `repair_pr()` finally issues."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    reads = {"n": 0}
+    # The operator changes the TITLE, which no finding asked about: it is
+    # the change that has to survive dev's fix to the body.
+    operator_title = "feat: the title the operator wrote"
+    before = ("feat: before", _clean_pr_body(1))
+    operator = (operator_title, _clean_pr_body(1))
+    corrected_body = _clean_pr_body(1).replace("## Changes\nx", "## Changes\nwhat this PR really does")
+    # One shared "what GitHub actually holds" -- both `final_phase.pr_meta`
+    # (the caller's own reads, stubbed below since it never calls `_run`)
+    # and `gh_pr._shell.run` (the real mutation seam `repair_pr()` itself
+    # uses) read and write through this SAME state, rather than two
+    # independently scripted stubs that could each tell a different story.
+    live = {"pair": before}
+    edits: list[tuple[str, str]] = []
+
+    def _pr_meta(_workdir):
+        # Cycle 1: the cycle's own baseline read, then the caller's own
+        # re-read immediately before calling `repair_pr()` -- BOTH still
+        # see `before`, so this check alone is satisfied and would let an
+        # unconditional write through. The operator's edit becomes visible
+        # to everything else (`gh_pr._shell.run` below) the INSTANT this
+        # second read returns -- strictly after it, never at it.
+        reads["n"] += 1
+        if reads["n"] == 2:
+            live["pair"] = operator
+            return before
+        return before if reads["n"] == 1 else live["pair"]
+
+    def _fake_gh_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            pair = (cmd[cmd.index("--title") + 1], cmd[cmd.index("--body") + 1])
+            edits.append(pair)
+            live["pair"] = pair
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"] and "title,body" in cmd:
+            return 0, json.dumps({"title": live["pair"][0], "body": live["pair"][1]}), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "pr_meta", _pr_meta)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_gh_run)
+    monkeypatch.setattr(
+        gh_pr, "restore_pr_meta", lambda *a, **k: pytest.fail("restore_pr_meta must not be called"),
+    )
+
+    # Cycle 1 answers from the description it was shown; cycle 2 rebuilds
+    # from the one the retry prompt prints, which is the operator's.
+    blocks = {
+        1: _description_fix_block(tmp_path, body=corrected_body, name="dev-raw-1.txt"),
+        2: _description_fix_block(
+            tmp_path, title=operator_title, body=corrected_body, name="dev-raw-2.txt",
+        ),
+    }
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, lambda cycle: blocks[min(cycle, 2)],
+    )
+
+    assert passed is True, reason
+    # Cycle 1's write never happened: `repair_pr()`'s own precondition saw
+    # the operator's pair where `before` was expected and refused before
+    # ever calling `gh pr edit` -- so the FIRST edit recorded is cycle 2's.
+    assert len(edits) == 1
+    assert len(fix_prompts) >= 2
+    assert "stale baseline" in fix_prompts[1]
+    # That prompt carries the live pair and asks for the block to be built
+    # from it again, rather than for the last answer to be resent.
+    assert operator_title in fix_prompts[1]
+    assert "build the block AGAIN" in fix_prompts[1]
+    # And what finally reaches the PR keeps the operator's title while
+    # carrying dev's correction to the body.
+    assert edits[0][0] == operator_title
+    assert "what this PR really does" in edits[0][1]
+    assert live["pair"] == edits[0]
+
+
+def test_a_cycle_that_cannot_print_the_description_keeps_the_retry_and_its_reason(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The retry note tells dev to rebuild its block from the `Current
+    title:`/`Current body:` the prompt prints. A cycle whose PR URL read
+    fails prints neither -- no block instruction, no pair -- and applies no
+    block either, so spending the reason and the retry there would lose
+    both. They wait for the next dispatch that can use them."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    url_reads = {"n": 0}
+
+    def _existing_pr_url(_workdir):
+        url_reads["n"] += 1
+        return None if url_reads["n"] == 2 else "https://gh/pr/1"
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", _existing_pr_url)
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (False, "gh pr edit failed: boom"))
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path), pass_from=4,
+    )
+
+    assert len(fix_prompts) == 3, reason
+    assert "was NOT applied" not in fix_prompts[0]
+    # Cycle 2 had no PR URL: nothing to rebuild from, so no note.
+    assert "PR-DESCRIPTION-FIX" not in fix_prompts[1]
+    assert "was NOT applied" not in fix_prompts[1]
+    # Cycle 3 can print the pair again, and receives the note it was owed.
+    assert "was NOT applied" in fix_prompts[2]
+    assert "gh pr edit failed: boom" in fix_prompts[2]
+    assert "Current title: title" in fix_prompts[2]
+
+
+def test_a_landed_code_fix_does_not_withdraw_a_pending_description_retry(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Cycle 1's block is refused. Cycle 2 cannot print the description (no
+    PR URL) but dev commits a separate CODE fix, so HEAD moves. That code
+    fix says nothing about the block still waiting: cycle 3 -- the first
+    prompt able to carry the reason -- must still get `evaluate()`'s
+    allowance, or recurrence/escalation could end the stage first."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    url_reads = {"n": 0}
+
+    def _existing_pr_url(_workdir):
+        url_reads["n"] += 1
+        return None if url_reads["n"] == 2 else "https://gh/pr/1"
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", _existing_pr_url)
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (False, "gh pr edit failed: boom"))
+
+    allowances: list[bool] = []
+    real_evaluate = final_phase.evaluate
+
+    def _evaluate(*args, **kwargs):
+        allowances.append(kwargs.get("desc_fix_retry", False))
+        return real_evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(final_phase, "evaluate", _evaluate)
+    block = _description_fix_block(tmp_path)
+
+    def _answer(cycle):
+        if cycle == 2:
+            (tmp_path / "a.txt").write_text("a code fix\n")
+            _run_git("git", "add", "-A", cwd=tmp_path)
+            _run_git("git", "commit", "-q", "-m", "code fix", cwd=tmp_path)
+        return block
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(tmp_path, _answer, pass_from=4)
+
+    assert len(fix_prompts) == 3, reason
+    # Cycles 2 and 3 both ran with the reason pending and undelivered.
+    assert allowances[1:3] == [True, True]
+    assert "was NOT applied" not in fix_prompts[1]
+    assert "was NOT applied" in fix_prompts[2]
+
+
+@pytest.mark.parametrize("branch_state", ["unrenamed", "detached"])
+def test_a_branch_with_no_issue_number_settles_the_pending_reason(
+    tmp_path, rust_dev_prompts, monkeypatch, branch_state,
+):
+    """Without an issue number the prompt FORBIDS a block, so it is no place
+    to ask for one "again": the pending reason is told once in words that
+    agree with that prompt, and spent. A detached HEAD, where there is no
+    branch to read at all, takes the same path rather than raising out of
+    the final phase."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    if branch_state == "detached":
+        _run_git("git", "checkout", "-q", "--detach", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("repair_pr must not be called"))
+
+    # Dev returns a block even though the prompt told it not to.
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path),
+    )
+
+    assert passed is True, reason
+    assert len(fix_prompts) == 2
+    assert "Do not end your final message with a `PR-DESCRIPTION-FIX` block" in fix_prompts[1]
+    assert "was NOT applied" in fix_prompts[1]
+    assert "no issue number resolved" in fix_prompts[1]
+    assert "cannot accept a block either" in fix_prompts[1]
+    assert "build the block AGAIN" not in fix_prompts[1]
+
+
+def test_an_inconclusive_cycle_keeps_the_description_retry_and_its_reason(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The retry an unapplied block earns is spent where a fix dispatch
+    receives the reason, not where `evaluate()` is asked. An audit cycle
+    that comes back INCONCLUSIVE dispatches no fix at all, so marking the
+    retry used there would burn it on a cycle that carried the reason
+    nowhere -- and the next MUST_FIX cycle would then hit the generic
+    unchanged-tree fast-fail with the addendum never delivered."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("title", "body"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: (False, "gh pr edit failed: boom"))
+
+    passed, reason, fix_prompts = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path),
+        # MUST_FIX, then an inconclusive cycle that dispatches no fix, then
+        # MUST_FIX again -- the cycle that must still receive the reason.
+        statuses={2: RoleStatus.INCONCLUSIVE}, pass_from=4,
+    )
+
+    assert len(fix_prompts) == 2, reason
+    assert "was NOT applied" not in fix_prompts[0]
+    assert "was NOT applied" in fix_prompts[1]
+    assert "gh pr edit failed: boom" in fix_prompts[1]
+
+
+def test_pr_meta_absorbs_a_transient_read_failure(tmp_path, monkeypatch):
+    """This read decides `_DESC_UNSAFE`, which stops the phase and blocks
+    the unit -- the state named "the one case no retry can improve". A
+    single 502 must not be what decides it, so the read carries the same
+    retry budget its siblings do (`gh_pr._view_meta()`, this module's own
+    `gh auth status` check)."""
+    from reasona import _shell
+
+    attempts = {"n": 0}
+
+    def _once(cmd, workdir, timeout):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            return 1, "", "HTTP 502: Bad Gateway (https://api.example.invalid/graphql)"
+        return 0, json.dumps({"title": "feat: x", "body": "b"}), ""
+
+    monkeypatch.setattr(_shell, "_once", _once)
+    monkeypatch.setattr(_shell.time, "sleep", lambda _seconds: None)
+
+    assert final_phase.pr_meta(tmp_path) == ("feat: x", "b")
+    assert attempts["n"] == 2
+
+
+def test_pr_meta_does_not_retry_a_conclusive_failure(tmp_path, monkeypatch):
+    """The other half of the same budget: a PR that does not exist answers
+    the same way on every attempt, and spending the wall clock on it is
+    what `_shell.is_transient()` exists to prevent."""
+    from reasona import _shell
+
+    attempts = {"n": 0}
+
+    def _once(cmd, workdir, timeout):
+        attempts["n"] += 1
+        return 1, "", "no pull requests found for branch"
+
+    monkeypatch.setattr(_shell, "_once", _once)
+    monkeypatch.setattr(_shell.time, "sleep", lambda _seconds: pytest.fail("no backoff here"))
+
+    assert final_phase.pr_meta(tmp_path) is None
+    assert attempts["n"] == 1
+
+
+@pytest.mark.parametrize("payload", ["null", "[]", '"a string"', "3"])
+def test_pr_meta_reads_json_that_is_not_an_object_as_unreadable(tmp_path, monkeypatch, payload):
+    """A zero exit carrying valid JSON of the wrong shape parses cleanly and
+    then has no `.get()`. That is an unreadable answer like any other --
+    never an AttributeError out of the final phase."""
+    monkeypatch.setattr(final_phase, "_run", lambda cmd, workdir, **kw: (0, payload, ""))
+    assert final_phase.pr_meta(tmp_path) is None
+    assert final_phase.pr_meta_fingerprint(final_phase.pr_meta(tmp_path)) is None
+
 
 
 def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
@@ -3078,6 +4274,69 @@ def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path
     carried = [p for p in prompts if "FAILED tests/test_widget.py" in p]
     assert carried, "the retry after a discard carried no CI output"
     assert "reverted away" in carried[0]
+
+
+def test_a_discarded_code_fix_still_gets_its_retry_when_the_same_dispatch_lands_a_description_fix(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """One dispatch can correct the PR's own description AND make a code
+    commit the CI gate then discards. `meta_moved` used to force
+    `last_fix_landed` `True` regardless of the code commit's fate, so the
+    surviving code finding's `unchanged_since_last_fix` read `False` next
+    cycle and skipped `cycle_gate.evaluate()`'s discard-retry branch
+    entirely -- the finding went straight to recurrence/escalation instead
+    of the one bounded retry a discard earns. `last_meta_landed` now
+    carries the metadata evidence to `evaluate()` separately, so the
+    discard retry still fires for the surviving code finding."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path)
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        # Cycle 1 reports both findings; the description half is fixed by
+        # it, so cycle 2 onward reports only the surviving code finding --
+        # a reviewer does not keep flagging a description it can now read
+        # as correct.
+        text = MIXED_MUST_FIX_TEXT if cycle == 1 else MUST_FIX_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+                               review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                               raw_output_path=block)
+        result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
+        result.ci_discard_tail = "E   assert widget_count == 3\nFAILED tests/test_widget.py"
+        prompts.append(kw.get("addendum") or "")
+        return result
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    # The description half landed (the PR's title/body moved), and the
+    # discard retry still reached a second dispatch carrying the CI output
+    # for the surviving code finding -- neither surface's outcome erased
+    # the other's.
+    assert meta["pair"] == ("fix: corrected title", _clean_pr_body(1).strip())
+    carried = [p for p in prompts if "FAILED tests/test_widget.py" in p]
+    assert carried, "the discard retry never reached a fix prompt"
+    assert passed is False
+    assert "repeat the same discard" in reason
 
 
 def test_a_final_audit_fixs_discard_log_is_recorded(tmp_path, rust_dev_prompts, monkeypatch):

@@ -1173,7 +1173,9 @@ RESUME_NOTICE = (
 def _build_fix_prompt(
     pr_title: str, findings, ci_command: str | None = None, prior_context: dict | None = None,
     recurring_keys: set[str] | None = None, advisory=None, broaden_sweep: bool = False,
-    pr_url: str | None = None, addendum: str = "",
+    pr_url: str | None = None, pr_current_title: str | None = None, pr_current_body: str | None = None,
+    pr_issue_num: int | None = None,
+    addendum: str = "",
 ) -> str:
     """Delegates to `reasona.agent.role_prompt.fix_task` (PR 3) -- every
     `contract`/`scenario`/`fix` field still reaches dev unedited; only the
@@ -1188,12 +1190,16 @@ def _build_fix_prompt(
     own docstring.
 
     `recurring_keys` and `broaden_sweep` pass straight through to
-    `role_prompt.fix_task()` -- see its own docstring for each.
+    `role_prompt.fix_task()` -- see its own docstring for each. So do
+    `pr_current_title`/`pr_current_body`/`pr_issue_num` -- see that
+    function's own docstring for what a `None` on any of them means.
     """
     return role_prompt.fix_task(
         pr_title=pr_title, findings=findings, ci_command=ci_command, prior_context=prior_context,
         recurring_keys=recurring_keys, advisory=advisory, broaden_sweep=broaden_sweep,
-        pr_url=pr_url, addendum=addendum,
+        pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
+        pr_issue_num=pr_issue_num,
+        addendum=addendum,
     )
 
 
@@ -1997,6 +2003,9 @@ def _run_dev_fix(
     phase: str = "main",
     name_scope: str | None = None,
     pr_url: str | None = None,
+    pr_current_title: str | None = None,
+    pr_current_body: str | None = None,
+    pr_issue_num: int | None = None,
     addendum: str = "",
     budget: FixBudget | None = None,
     limits: dict | None = None,
@@ -2075,12 +2084,33 @@ def _run_dev_fix(
     stays intact either way, since the suffix is appended to BOTH forms
     identically.
 
-    `pr_url`, when given, tells dev that a finding may be about the PR's
-    own title/description and how to correct one there -- see
-    `role_prompt.fix_task()`'s own paragraph for the incident that closed.
-    Omitted by the review/scan loops on purpose: they run before any PR
-    exists, so there is no description for a finding to be about and
+    `pr_url`, when given, tells dev that a finding may be about the PR's own
+    title/body and how to correct one -- ending its final message with the
+    `PR-DESCRIPTION-FIX` block `role_prompt.fix_task()` asks for, never with
+    a `gh` command of its own -- see that function's own paragraph for the
+    incident that closed. `pr_current_title`/`pr_current_body`, carried
+    alongside it, are what the caller read `gh pr view` as saying this cycle
+    -- this function only threads them through to the prompt; parsing dev's
+    returned block back out of its raw output, checking it with
+    `gh_pr.validate_pr_meta()` and applying it with `gh_pr.repair_pr()` is
+    the CALLER's job, done once this dispatch returns, not this function's
+    -- `gh_pr` already imports from this module (`ModelUnavailableAbort`,
+    `_head_sha`, `_uncommitted_paths`), so importing it back here would
+    cycle. Omitted by the review/scan loops on purpose: they run before any
+    PR exists, so there is no description for a finding to be about and
     nothing for the instruction to point at.
+
+    `pr_issue_num`, threaded through alongside `pr_url`, is the number the
+    caller resolved LIVE from the branch checked out in `workdir`
+    (`gh_pr.issue_num_from_branch()`) -- the same authority
+    `_apply_description_fix()` re-resolves at write time to validate the
+    `Closes #N` line the caller's own `gh_pr.validate_pr_meta()` requires.
+    `None` when that branch was never renamed onto `issue/<N>-<slug>`, in
+    which case `role_prompt.fix_task()` tells dev not to emit a block at
+    all -- a prompt that instead said "keep whatever number the body
+    carries now" left a block satisfiable by copying an operator's wrong
+    edit, or the body's own stale number, straight into a write this
+    orchestrator's own validation would then refuse.
     """
     model = dev_model if escalated_model is None else ResolvedModel(
         role="dev", model=escalated_model, adapter=dev_model.adapter,
@@ -2103,7 +2133,9 @@ def _run_dev_fix(
         prior_context=prior_location_context(list(findings), prior_must_fix or []),
         recurring_keys=recurring_keys,
         advisory=advisory, broaden_sweep=escalated_model is not None,
-        pr_url=pr_url, addendum=addendum,
+        pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
+        pr_issue_num=pr_issue_num,
+        addendum=addendum,
     )
 
     def _dispatch(prompt: str):

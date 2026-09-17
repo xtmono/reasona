@@ -9425,3 +9425,231 @@ plan document's stem, the same name the ledger uses.
 This is containment against an agent, not against the operator: under `--yolo`, and until the sandbox
 work lands, an agent can still reach the run directory. What it buys today is that the gate's contract
 is no longer stored in the one place a unit's own dispatches are expected to write.
+
+## 3.147 A PR description fix is written by the orchestrator, not by dev
+
+`role_prompt.fix_task()` used to tell dev, when its prompt carried a PR URL, to correct a finding about
+the PR's own title or body with `gh pr edit` -- the one instruction in this pipeline that named `gh`,
+contradicting `role_preamble._DEV_EXTRA`'s ban on every `gh` command for the same dispatch. It also
+depended on dev holding a GitHub credential, which plan 100 (`100-agent-containment`) removes from every
+agent process, `yolo` included.
+
+The write now happens outside the agent. When `pr_url` is given, `fix_task()` carries the PR's current
+title and body and asks dev to end its final message with a `PR-DESCRIPTION-FIX` block naming a corrected
+pair, only for a finding genuinely about the description. `gh_pr.parse_description_fix()` reads that block
+back out of the dispatch's raw output and `run_final_audit()` applies it with `gh_pr.repair_pr()`. This is
+a narrow exception to the fix loop's "trust nothing dev says" rule, not a retreat from it: no claim in the
+block is believed, only its title/body are read, and the next cycle's reviewer re-runs against the
+resulting PR regardless of what the block claimed.
+
+**The metadata is read as JSON, not as `@tsv`.** `pr_meta()` runs `gh pr view --json title,body` and
+decodes it; `pr_meta_fingerprint()` is a pure derivation from that pair, so one `gh` read still serves
+both the prompt and the landed-fix comparison. (The cycle makes further reads of its own -- the re-read
+before a write, and the post-fix comparison -- which is a different question from how many reads those
+two consumers cost.) The earlier read went through `jq`'s `@tsv`, which
+escapes every LF, CR, TAB and backslash inside a field and joins the two on a real tab: right for one
+comparable line, wrong for the body itself, which arrived as a single line with its `## Changes` structure
+spelled `\n`. Dev was then asked to correct a body it had never seen, and a body rebuilt from that escaped
+line fails the very checks below.
+
+**The block is validated before it is written, not only after.** `repair_pr()` edits first and validates
+the result second, so a block missing a heading or its `Closes #N` line would already BE the PR's
+description by the time the violation was reported -- and nothing revalidates PR metadata between the
+final audit and the merge, so it would ride to the trunk while the phase reported "NOT applied".
+`run_final_audit()` therefore runs the same `gh_pr.validate_pr_meta()` on the parsed pair BEFORE handing it
+to `repair_pr()`, and a block that fails is never written at all. `fix_task()`'s prompt states those
+conditions -- the title's `type: subject` shape, the four headings, the closing `Closes #N` line -- so the
+role can satisfy a gate it is judged by, rather than failing it every cycle until the escalation budget is
+gone, and a refusal names the same conditions in the same words (`gh_pr.describe_pr_meta()`) rather than
+the `P<n>` codes, which are the validator's vocabulary and not the role's.
+
+**Nothing is written without a known, still-current baseline.** The pair dev is shown is read before the
+dispatch, and it is what a write that has to be undone is restored to, so `_apply_description_fix()`
+refuses outright when this cycle could not read the PR at all -- the prompt already told dev the
+description was unreadable, but a prompt is an instruction, not a guarantee -- and re-reads the PR
+immediately before calling `repair_pr()`, refusing again when it no longer matches. Dev cannot touch the
+PR, but a person can: without that second read a correction written against a description an operator
+replaced mid-dispatch would drop their edit silently, and a failed write would then have the restore step
+read their version as its own and put back the one they replaced.
+
+That caller-side check alone leaves one gap open: nothing separates its own read from `repair_pr()`'s
+first `gh pr edit` except the handful of Python statements in between, and an edit landing in that window
+is invisible to a check that already returned. So `repair_pr()` takes the baseline as its own `expected`
+parameter and re-reads the PR ITSELF, once more, as the very last thing before that first write -- a
+mismatch there means nothing is written at all, reported back as `None` rather than `False` so
+`_apply_description_fix()` can tell "never touched the PR" apart from "wrote, then had to be judged," and
+route the first case straight to *rejected* without invoking the restore step at all. This does not make
+the write atomic against GitHub itself -- `gh`/the REST and GraphQL APIs it wraps offer no conditional PR
+edit to build one on -- it narrows the check-then-act window to the smallest gap a client-side check can
+occupy, and is honest about not claiming more than that. Both refusals, the caller's and `repair_pr()`'s
+own, leave the live metadata untouched and go into the bounded retry like any other reason.
+
+Refusing the stale write is only half of that: the retry that follows reads the operator's pair as its own
+baseline, so a block resent unchanged would overwrite the edit one cycle later, with every guard
+satisfied. The retry addendum therefore asks for the block to be BUILT AGAIN from the `Current title:`/
+`Current body:` the same prompt prints -- re-applying the finding and keeping everything else as it now
+reads -- rather than for the previous answer to be resent.
+
+**A write that is rejected after it lands is put back.** The pre-write check cannot cover what
+`repair_pr()` itself does once the mutation is invoked: `None` is reserved for a guard that refuses BEFORE
+any `gh pr edit` of this call ever runs -- the `expected`-baseline check above, or a confirmation read that
+fails before the first landed edit. Once that first `gh pr edit` has been invoked, nothing is `None` again,
+landed or not: a nonzero exit does not prove the edit never reached GitHub, so a failed `gh pr edit`, an
+unconfirmed read, or a confirmed pair that still violates all settle to `False` alike -- an uncertain or
+rejected outcome that reaches `_settle_failed_repair()` below, rather than being reported as untouched when
+a write may in fact be sitting on the PR. So the outcome is
+three-state, not two (`_apply_description_fix()`): *applied*, *rejected* -- the PR carries what it carried
+before, either untouched or restored and verified through `gh_pr.restore_pr_meta()`, which checks identity
+rather than format because the pair being put back is one the PR already had -- and *unsafe*, where the
+PR's state cannot be established or cannot be put back. Only the first two continue; *unsafe* stops the
+phase with the unit blocked and the reason on it, because every later step of the phase leads to a merge
+and no further fix cycle improves an unknown description. That last claim is only true if the read behind
+it is allowed to fail transiently, so `pr_meta()` carries `retries=2` like every other read this pipeline
+decides on: a single 502 is exactly the kind of failure another attempt improves, and letting one block a
+unit is the opposite of what the state means.
+
+Restoring is a write like any other, so it earns the same treatment: `restore_pr_meta()` takes the pair it
+is undoing as its own `rejected` parameter -- `_settle_failed_repair()`'s own fresh read of what the PR
+holds right now, taken immediately beforehand -- and re-reads the PR once more before writing `current`
+back. A mismatch there means an operator's edit landed in the gap between that read and this write, so
+nothing is put back and the result is *unsafe* rather than a restore that overwrites an edit it was never
+told about. Before this, the retry loop inside `restore_pr_meta()` re-issued the SAME write on every
+attempt with no such check, so a transient failure on attempt 1 could see an operator's edit land before
+attempt 2 and silently replace it with the old baseline.
+
+That pre-attempt read alone does not cover every retry state it needs to: a `gh pr edit` can fail its own
+exit code, or succeed and still have its confirmation read fail on a transient error, and either way the
+next attempt's `rejected` reappearing is no longer proof that nothing has changed -- an operator can
+restore that exact pair deliberately once an edit may already have landed, which the read alone cannot
+tell apart from "still hasn't been restored" -- the identical ABA hazard `repair_pr()`'s own read guards
+against, one level down. So `restore_pr_meta()` marks itself uncertain the moment it INVOKES an edit,
+before the exit code is even checked, not once one has returned success: after any such invocation, only
+the confirmed target pair still means success; any other live pair on a later attempt, `rejected` included,
+stops the loop as *unsafe* rather than writing the old baseline over what may be a deliberate second
+decision.
+
+`repair_pr()` needs the issue number the PR was opened for, both to validate what dev returns and, since
+this PR, to tell dev what it is BEFORE the dispatch: it is resolved live, the same way `pr_url` itself
+already is (`existing_pr_url(workdir)`, called fresh every cycle rather than threaded down from
+`run_final_stage()`), via `gh_pr.issue_num_from_branch()`, which parses it from the branch currently
+checked out in the unit's worktree -- `rename_branch_for_pr()` already put it on `issue/<N>-<slug>` by the
+time this stage runs. `fix_task()`'s block instruction states the number CONCRETELY (`Closes #7`, not
+`Closes #<N>`) rather than asking dev to "keep whatever number the body currently carries": the body's own
+number can already be wrong -- an operator's edit to it, or a description no cycle has validated -- and a
+dev that faithfully copies it produces a block `_apply_description_fix()`'s own validation, against this
+SAME live number, then refuses every cycle until the escalation budget is gone. When the branch was never
+renamed onto `issue/<N>-<slug>` and the number cannot be resolved, the prompt tells dev not to emit a block
+at all rather than ask for a number nothing here can check.
+
+**An unapplied block earns one bounded retry.** When the pre-write check refuses the pair, no issue number
+resolves, or `repair_pr()` fails and `_settle_failed_repair()` settles the result as *rejected* -- the PR
+confirmed still carrying its previous pair, either because nothing landed or because a landed write was
+restored and the restore itself confirmed -- `HEAD` has not moved and the PR's metadata has not either,
+which is exactly the shape `cycle_gate.evaluate()`'s `unchanged_since_last_fix` fast-fail ends a stage on.
+(An *unsafe* settlement is a different case, covered on its own below: the PR's state could not be
+established or put back, and the phase stops rather than retries.) That verdict is wrong here -- dev wrote
+a correction and the orchestrator is the half that could not land it -- and it fires one cycle BEFORE any
+prompt could carry the reason. `run_final_audit()`
+therefore grants an allowance for as long as the reason is pending and undelivered, and spends it once, on
+the fix dispatch that carries the reason as an addendum (`desc_fix_retry_used`, the bound
+`discard_retry_used` already is for a discarded fix). If that attempt fails the same way, the generic
+fast-fail applies as it always did. The finding itself stays open
+for the reviewer to re-report either way.
+
+Suppressing `unchanged_since_last_fix` alone is not enough: the SAME finding surviving to a second cycle is
+also what `RecurrenceTracker.escalation_decision()`'s `observed_recurrence` looks for, and that path returns
+`fail` on its own -- once every escalation is spent, or immediately when `dev`/`dev_escalation` resolve to
+the same model (`evaluate()`'s "escalation_from == escalation_to" short-circuit) -- from a branch that never
+consults `unchanged_since_last_fix` at all. A retry that only cleared the no-op check still ran into this
+second, independent fail path, ending the stage exactly one cycle before any prompt could carry the reason
+-- the identical bug this whole mechanism exists to close, reached from the other trigger. `evaluate()`
+therefore takes `desc_fix_retry` as its own parameter and checks it BEFORE either exit, immediately after
+the shared stage-budget check: true, it returns `spawn_fix` unconditionally, spending that budget like any
+other fix but bypassing the no-op fast-fail and `observed_recurrence`'s own fail/skip branches -- and with
+them the convergence record and the escalation evidence -- on every cycle it is passed. `run_final_audit()`
+passes it while `last_desc_fix_reason` is pending and `desc_fix_retry_used` unspent, and NOT on
+`last_fix_landed`: a cycle that could not carry the reason may still land a separate code fix, which says
+nothing about the block still waiting. The bypass therefore lasts until the reason is delivered, bounded by
+the stage's fix budget, which it still spends; with both metadata reads retried, a run of such cycles means
+a real GitHub outage.
+
+The bound is spent where the reason is handed to a dispatch, not where `evaluate()` is asked: an audit
+cycle that comes back INCONCLUSIVE dispatches no fix at all, and an entitlement consumed by a cycle that
+carried the reason nowhere is an entitlement lost -- the next MUST_FIX cycle would then meet the generic
+fast-fail with the addendum never delivered. The same holds for a fix dispatch whose prompt cannot use the
+note: `desc_prompt_usable` requires `pr_url`, `pr_issue_num` AND `pr_current_title` all resolved, so when
+that cycle's metadata read fails the note is withheld even though `fix_task()` still prints the block
+instruction -- with the `Current title:`/`Current body:` pair replaced by its own "could not be read"
+line telling dev not to guess -- so the reason and the bound both wait for the next dispatch whose
+metadata read succeeds. Only a failed PR URL read (below) drops the block instruction entirely, since
+there is then no PR to correct at all. `existing_pr_url()` and `pr_meta()` both carry `retries=2`, which
+keeps such cycles to real outages. A prompt that cannot resolve the issue number is the exception: it
+FORBIDS a block, the branch it reads from does not change within the stage, and waiting would hold the
+allowance open for every remaining cycle -- so that prompt receives the reason once, in words that agree
+with the prohibition, and the bound is spent there.
+
+The same "only what this call wrote" rule guards every retry of the two writers, not only their first
+attempt. `repair_pr(expected=...)` re-reads the PR before each `gh pr edit`. Before its first write lands,
+the baseline means write and anything else is a stale baseline. Once one has landed, only the EXACT
+requested pair is attributable to this call: an operator can edit the PR in the window between this call's
+own `gh pr edit` and its confirmation read, so a read that differs from what was just requested -- the
+baseline reappearing, or any other pair -- cannot be told apart from that edit landing in the window, and
+counts as third-party and ambiguous regardless of whether GitHub might instead be reformatting this call's
+own write. That `gh pr edit` just succeeded, so the call cannot end as `None` -- that result is reserved for
+a path that never wrote -- it ends as `False` instead: the differing pair is never counted as its own, but a
+write may in fact be sitting on the PR, so the outcome reaches `_settle_failed_repair()` below rather than
+being read as an untouched rejection.
+`restore_pr_meta(rejected=...)` re-reads before each attempt too: the target already present is a confirmed
+restore, and the rejected pair still present is the one state it may write over -- but only until this
+call has once ATTEMPTED an edit, which was invoked and may have landed regardless of its exit code. A
+`rejected` pair reappearing after that point is the same ABA hazard one level down (an operator putting
+that exact pair back deliberately, indistinguishable from "still hasn't been restored"), so once an edit
+was attempted and may have landed, anything other than the confirmed target -- `rejected` included --
+stops the loop as unsafe rather than writing over it again.
+
+**Settlement uses the same record of ownership.** `repair_pr()` fills the caller's `owned` list with the
+pairs it counted as its own, and `_settle_failed_repair()` restores only when the PR carries one of them;
+any other pair is `_DESC_UNSAFE`. The ordinary failure is exactly such a pair: the block passed
+`validate_pr_meta()` before the write, so a violation that persists means GitHub stored something other than
+what was sent -- a pair only `repair_pr()` saw as its own, which settlement must not read as a stranger's.
+
+**A block is written only when a finding asked for one.** A `PR-DESCRIPTION-FIX` block is dev's answer to a
+finding, not a finding of its own, so `_pr_meta_fix_authorized()` requires a MUST_FIX finding filed under a
+documented location: `PR title`, `PR body` or `PR description` (case-insensitive), or this PR's own URL --
+compared with the live `pr_url`, allowing only a trailing slash and letter case -- with one of those three
+subjects. A finding filed under another PR's URL, or another page of this one (`.../pull/<N>/checks`),
+authorizes nothing. The audit is told that location in its own prompt trailer (`_PR_META_LOCATION_LINE`,
+appended by `run_final_audit()`, so an operator's override of `final_audit.md` receives it too), written as
+plain text: the item parser reads a backticked or emphasized marker as a different path. Inferring the location instead failed in both
+directions over successive cycles: a vocabulary check refused real description findings (`PR summary`), and
+"any location that is not repository content" authorized a missing test file a review asked to be added.
+A marker the audit is given has neither problem. A block no finding asked for is `_DESC_IGNORED`: reported
+on the console and named once in the next fix prompt, and otherwise treated as no block, so it earns neither
+`evaluate()`'s retry allowance nor a "build the block again" note.
+
+Applied BEFORE the post-fix `pr_meta_fingerprint()` read (`run_final_audit()`'s own `meta_moved` check --
+see that function's docstring), so a landed description fix is still counted as landed: `gh pr edit`
+(inside `repair_pr()`) makes no commit, and judging a fix by `HEAD` alone would fail the very fix the
+finding asked for. That post-fix read is its OWN `gh` call, independent of the one `repair_pr()` already
+made to confirm the edit landed, so its own transient failure must not erase evidence `repair_pr()` already
+established: `meta_moved` therefore ORs in a confirmed `_DESC_APPLIED` outcome directly, rather than relying
+solely on comparing this read's fingerprint against the pre-fix one, both of which have to succeed for that
+comparison to mean anything at all.
+
+**A description finding is accounted for like any other.** Its location is not a repository path (`PR
+description`), and `fix_account._paths()` drops an account location carrying neither `.` nor `/` -- so dev
+writing exactly the `- fixed: PR description` line this prompt asks for left the finding permanently
+`unaccounted`, which is the pipeline's own silent-omission signal. `_paths()` now also accepts a location
+this dispatch itself handed out (`summarize()` passes its findings' own locations), which closes that
+without reopening what the path-shape test exists to keep out: `fixed: everything looks good` still names
+no dispatched finding, and is still dropped.
+
+A finding filed under this PR's own URL is the same shape with a sharper trap: rendered back it reads
+`https://github.com/o/r/pull/41 description`, and `_paths()`'s ordinary cut -- at the first `:`, then the
+first space -- lands on the URL's own scheme colon and reduces the fragment to `https`, which names no
+dispatched finding and drops out regardless of what was handed out. So every dispatched location is tried
+as a literal PREFIX of the fragment first, longest match first so a short dispatched location never wins
+over a longer one it is also a prefix of; only a fragment matching none of them falls through to the
+`:`/space cut. A dispatched file path is unaffected -- `reasona/gh_pr.py` still matches its own prefix in
+`reasona/gh_pr.py:1422 repair_pr` the same way -- so this widens what a colon-bearing location can mean
+without changing what an ordinary `path:line` one already did.

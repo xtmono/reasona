@@ -12,15 +12,18 @@ pr_units:
       - reasona/gh_pr.py
       - reasona/final_phase.py
       - reasona/fix_account.py
+      - reasona/cycle_gate.py
       - docs/ARCHITECTURE.md
+      - docs/plans/07-contract-gate.md
       - tests/agent/test_role_prompt.py
       - tests/test_pr_cycle.py
       - tests/test_gh_pr.py
       - tests/test_final_phase.py
       - tests/test_fix_account.py
+      - tests/test_cycle_gate.py
     acceptance:
       - id: AC-1-1
-        cmd: "uv run --extra test pytest -q tests/agent/test_role_prompt.py tests/test_pr_cycle.py tests/test_gh_pr.py tests/test_final_phase.py"
+        cmd: "uv run --extra test pytest -q tests/agent/test_role_prompt.py tests/test_pr_cycle.py tests/test_gh_pr.py tests/test_final_phase.py tests/test_cycle_gate.py"
         expect: exit0
       - id: AC-1-2
         cmd: "uv run --extra test pytest -q"
@@ -217,7 +220,7 @@ is defined by PR 3's own placement Item, which is also the only place that fact 
       description fix still counts as landed. The issue number `repair_pr()` needs is resolved live from the
       checked-out `issue/<N>-<slug>` branch, the way the PR URL is resolved live today. When it cannot be
       resolved, or `repair_pr()` fails, the block is not applied and the reason is added to the next fix
-      cycle's prior context; the finding stays open.
+      cycle's dispatch as an addendum; the finding stays open.
 - [ ] Apply the block at every dispatch site that passes a PR URL to `fix_task()`, found by reference — today
       the final-round fix loop in `final_phase.py`, which reaches `fix_task()` through
       `pr_cycle._build_fix_prompt()`.
@@ -252,7 +255,8 @@ through the fingerprint; a description finding accounted for on its own line lea
 
 Negative: a `dev` result without the block makes no `gh pr edit` call and no `repair_pr()` call; a block
 whose `repair_pr()` fails, and a block on a branch with no issue number, apply nothing and put the reason in
-the next cycle's prior context; a fix prompt without a PR URL carries no title, body or block instruction.
+the next cycle's dispatch as an addendum; a fix prompt without a PR URL carries no title, body or block
+instruction.
 
 **Rollback**: Revert the commit. `dev` runs `gh pr edit` itself again, which works only while agent processes
 hold GitHub credentials, so revert plan 100's first PR first if it has merged.

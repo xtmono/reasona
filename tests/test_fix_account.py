@@ -308,3 +308,135 @@ def test_a_line_naming_neither_populations_bucket_is_unclassified():
 def test_unclassified_bucket_is_all_zero_when_nothing_is_unclassified():
     acct = fix_account.summarize("fixed: src/a.rs\n", [_finding()])
     assert acct["by_disposition"]["unclassified"] == {"fixed": 0, "not_fixed": 0}
+
+
+# --- a finding whose location is not a repository path ------------------------
+#
+# The fix loop dispatches findings about the PR's own title and body
+# (`role_prompt.fix_task()`'s `PR-DESCRIPTION-FIX` block). Their location
+# carries neither `.` nor `/`, so the line the prompt asks dev for was
+# dropped by the path-shape test above and the finding stayed
+# `unaccounted` for good -- the pipeline's own silent-omission signal,
+# raised against a dev that did exactly what it was told.
+
+
+def _description_finding(contract="the summary cites a section that does not exist") -> Finding:
+    """A description finding the way `finding_adapter` parses one: `- [HIGH]
+    PR description` leaves `path` `PR` and `symbol` `description`, and the
+    prompt renders the pair back as `PR description`."""
+    return Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path="PR", line=None,
+        symbol="description", contract=contract, scenario="s", fix="f",
+    )
+
+
+def test_a_dispatched_non_file_location_is_accounted_for():
+    described = _description_finding()
+    acct = fix_account.summarize("- fixed: PR description\n", [described])
+    assert acct["unaccounted"] == []
+    assert acct["fixed"] == 1
+    assert acct["extra_paths"] == []
+
+
+def test_a_non_file_location_is_matched_on_its_first_token():
+    """`PR description` cuts to `PR`, which is the `path` the dispatch
+    handed out; the symbol plays no part, exactly as it does not for a file
+    path. Stated as a test so an edit that widens the match knows what it
+    is widening."""
+    parsed = fix_account.parse("- fixed: PR description\n", {"PR"})
+    assert parsed.lines[0].paths == ["PR"]
+    assert parsed.lines[0].location == "PR description"
+
+
+def test_prose_is_still_not_an_account_when_a_non_file_finding_was_dispatched():
+    """The allowance is exactly the dispatched set, never the absence of a
+    path shape: with a non-file finding in play, a sentence about the work
+    still names no finding and is still dropped."""
+    described = _description_finding()
+    for prose in ("fixed: everything looks good", "not fixed: none remaining"):
+        acct = fix_account.summarize(prose + "\n", [described])
+        assert acct["fixed"] == 0 and acct["not_fixed"] == 0
+        assert acct["unaccounted"] == [described.key()]
+
+
+def test_a_non_file_location_no_finding_dispatched_is_still_dropped():
+    """Without the finding, the same line is prose again -- the set is what
+    admits it, not the spelling."""
+    assert fix_account.parse("- fixed: PR description\n").lines == []
+    acct = fix_account.summarize("- fixed: PR description\n", [_finding()])
+    assert acct["fixed"] == 0
+    assert acct["unaccounted"] == [_finding().key()]
+
+
+def test_a_declined_description_finding_carries_its_reason():
+    """The `not fixed:` half of the same shape: a description finding dev
+    declines is accounted for with its reason, not silently absent."""
+    described = _description_finding()
+    acct = fix_account.summarize(
+        "- not fixed: PR description -- the PR-DESCRIPTION-FIX block was refused\n", [described],
+    )
+    assert acct["unaccounted"] == []
+    assert acct["not_fixed"] == 1
+    assert acct["not_fixed_reasons"] == ["the PR-DESCRIPTION-FIX block was refused"]
+    assert acct["reason_missing"] == 0
+
+
+# --- a PR-metadata finding filed under the PR's own URL ------------------------
+#
+# `final_phase._pr_meta_fix_authorized()` also accepts a finding filed
+# under the PR's own URL rather than the literal `PR` marker. Rendered
+# back it reads `<url> description`, and cutting at the first `:` before
+# checking `dispatched` lands on the URL's own scheme colon (`https`) --
+# a fragment naming no dispatched finding, dropped like any other prose.
+
+_PR_URL = "https://github.com/xtmono/reasona/pull/41"
+
+
+def _url_description_finding() -> Finding:
+    """The URL-filed sibling of `_description_finding()`: `path` is this
+    PR's own URL, not the literal `PR` marker."""
+    return Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path=_PR_URL, line=None,
+        symbol="description", contract="the summary cites a section that does not exist",
+        scenario="s", fix="f",
+    )
+
+
+def test_a_url_filed_description_finding_is_accounted_for():
+    described = _url_description_finding()
+    acct = fix_account.summarize(f"- fixed: {_PR_URL} description\n", [described])
+    assert acct["unaccounted"] == []
+    assert acct["fixed"] == 1
+    assert acct["extra_paths"] == []
+
+
+def test_a_url_filed_location_is_matched_on_the_dispatched_url_not_its_scheme_colon():
+    """Without matching the dispatched URL as a prefix first, this cuts at
+    the URL's own `:` in `https:` and lands on `https` -- pathless and not
+    in `dispatched`, so it drops out and the finding stays unaccounted."""
+    parsed = fix_account.parse(f"- fixed: {_PR_URL} description\n", {_PR_URL})
+    assert parsed.lines[0].paths == [_PR_URL]
+    assert parsed.lines[0].location == f"{_PR_URL} description"
+
+
+def test_a_url_location_no_matching_finding_dispatched_is_still_dropped():
+    """The allowance is exactly the dispatched URL, never any URL-shaped
+    fragment: without a finding dispatched under `_PR_URL`, the line is
+    prose again and drops out, same as a bare `PR description` would
+    without `{"PR"}` in `dispatched`."""
+    assert fix_account.parse(f"- fixed: {_PR_URL} description\n").lines == []
+    acct = fix_account.summarize(f"- fixed: {_PR_URL} description\n", [_finding()])
+    assert acct["fixed"] == 0
+    assert acct["unaccounted"] == [_finding().key()]
+
+
+def test_a_declined_url_filed_description_finding_carries_its_reason():
+    described = _url_description_finding()
+    acct = fix_account.summarize(
+        f"- not fixed: {_PR_URL} description -- the PR-DESCRIPTION-FIX block was refused\n",
+        [described],
+    )
+    assert acct["unaccounted"] == []
+    assert acct["not_fixed"] == 1
+    assert acct["not_fixed_reasons"] == ["the PR-DESCRIPTION-FIX block was refused"]
+    assert acct["reason_missing"] == 0

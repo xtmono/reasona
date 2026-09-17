@@ -98,7 +98,7 @@ from reasona.cycle_gate import (
     RecurrenceTracker,
     evaluate,
 )
-from reasona.finding_adapter import ReviewResult, RoleStatus
+from reasona.finding_adapter import Finding, ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
     RoleRunResult,
@@ -763,28 +763,71 @@ def build_squash_message(
     return msg, "ok"
 
 
-def pr_meta_fingerprint(workdir: Path) -> str | None:
-    """This PR's title+body as one comparable value, or `None`.
+def pr_meta(workdir: Path) -> tuple[str, str] | None:
+    """This PR's current title and body as GitHub itself holds them, or
+    `None`.
+
+    Read as structured JSON and decoded by `json.loads()`, never through
+    `jq`'s `@tsv`. `@tsv` escapes every LF, CR, TAB and backslash inside a
+    field into a two-character sequence and joins the fields on a real tab,
+    which is exactly right for a single comparable line and exactly wrong
+    for the body itself: an ordinary Markdown body comes back as one line
+    with its `## Changes` structure spelled `\\n`, and a dev handed that as
+    "the current body" has no original to correct against. The pair this
+    returns is what `run_final_audit()` puts in the fix prompt; the
+    comparable value comes from `pr_meta_fingerprint()` below, derived from
+    this same pair -- one `gh` read serving both.
+
+    `None` on any failure -- an unreadable answer is "cannot verify", never
+    "definitely unchanged", and the caller treats it the way it treats a
+    `_head_sha()` of `None`.
+
+    `retries=2` for the same reason every other read this pipeline decides
+    on carries it (`gh_pr._view_meta()`, this module's own `gh auth status`
+    check): `_shell.is_transient()` classifies a 5xx, a rate limit, a reset
+    connection and a timeout as worth another attempt, and this read is one
+    `_settle_failed_repair()` turns into `_DESC_UNSAFE` -- a stopped phase.
+    A single 502 deciding that is the opposite of "no retry can improve
+    this", which is the only thing that state is meant to name.
+    """
+    code, out, _ = _run(["gh", "pr", "view", "--json", "title,body"], workdir, timeout=60, retries=2)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        data = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+    # A zero exit can still carry valid JSON of the wrong shape (`null`,
+    # `[]`, a bare string), which parses cleanly and then has no `.get()`.
+    # That is an unreadable answer like any other, never an AttributeError
+    # out of the final phase -- the same guard `merge_state()` already
+    # applies to its own `gh pr view` read.
+    if not isinstance(data, dict):
+        return None
+    title, body = data.get("title"), data.get("body")
+    if not isinstance(title, str) or not isinstance(body, str):
+        return None
+    return title, body
+
+
+def pr_meta_fingerprint(meta: tuple[str, str] | None) -> str | None:
+    """A `pr_meta()` pair as one comparable value, or `None` for `None`.
 
     The surface a description-only fix changes. `run_final_audit()` decides
     whether a fix cycle landed by asking whether anything the audit
     re-reads actually moved; before this, "anything" meant HEAD alone, so a
-    finding about the PR's own description (fixed with `gh pr edit`, which
+    finding about the PR's own description (fixed by `gh_pr.repair_pr()`,
+    applied outside the agent from dev's `PR-DESCRIPTION-FIX` block, which
     makes no commit) read as a fix that changed nothing and tripped
     `cycle_gate.evaluate()`'s `unchanged_since_last_fix` fast-fail -- the
     opposite of what should happen to a correct fix.
 
-    `None` on any failure: unreadable metadata is "cannot verify", never
-    "definitely unchanged", and the caller treats it the same way it treats
-    a `_head_sha()` of `None`.
+    Pure, so the caller compares two reads without making a third: the
+    value is only ever tested for equality against another of its own kind,
+    and `json.dumps()` gives a lossless one for any title/body pair,
+    including one whose own text contains a tab.
     """
-    code, out, _ = _run(
-        ["gh", "pr", "view", "--json", "title,body", "--jq", "[.title, .body] | @tsv"],
-        workdir, timeout=60,
-    )
-    if code != 0 or not out.strip():
-        return None
-    return out
+    return None if meta is None else json.dumps(list(meta), ensure_ascii=False)
 
 
 def _clear_base_copies(repo_root: Path, base: str, porcelain_z: str) -> bool:
@@ -820,11 +863,347 @@ def _clear_base_copies(repo_root: Path, base: str, porcelain_z: str) -> bool:
 
 
 def existing_pr_url(workdir: Path, *, head: str | None = None) -> str | None:
-    """The open PR for `head`, or for the branch checked out in `workdir`."""
+    """The open PR for `head`, or for the branch checked out in `workdir`.
+
+    `retries=2`, like `pr_meta()`: `None` here also switches off the final
+    audit's whole description-fix path for a cycle, and a single 502 should
+    not decide that. A conclusive "no pull requests found" is not transient
+    (`_shell.is_transient()`), so the no-PR path costs one call as before.
+
+    This is the same call `create_pr()` makes at all three of its own sites
+    (the reuse check, the post-create URL read, and the post-error duplicate
+    check), so the extra backoff is not final-audit-only: any caller of this
+    function absorbs one more transient `gh` failure than it did before.
+    """
     code, out, _ = _run(
-        ["gh", "pr", "view", *([head] if head else []), "--json", "url", "--jq", ".url"], workdir, timeout=60
+        ["gh", "pr", "view", *([head] if head else []), "--json", "url", "--jq", ".url"],
+        workdir, timeout=60, retries=2,
     )
     return out.strip() if code == 0 and out.strip() else None
+
+
+#: What became of a `PR-DESCRIPTION-FIX` block this phase tried to apply.
+#: Three states, not two: `repair_pr()` writes BEFORE it validates, so
+#: "not applied" alone cannot say whether the PR was left as it was.
+#: `_DESC_APPLIED` -- the PR now carries dev's pair, confirmed by
+#: `repair_pr()`'s own post-edit read. `_DESC_REJECTED` -- the PR carries
+#: what it carried before, either because nothing was ever written or
+#: because a write was undone and the undo confirmed; the finding stays
+#: open and the reason goes to the next fix prompt. `_DESC_UNSAFE` -- the
+#: PR's state could not be established or could not be put back, which
+#: is the one case no retry can improve and the phase stops on.
+_DESC_APPLIED = "applied"
+_DESC_REJECTED = "rejected"
+_DESC_UNSAFE = "unsafe"
+#: A block no finding this cycle asked for: never written, never retried,
+#: reported to the operator and otherwise treated as no block at all.
+_DESC_IGNORED = "ignored"
+
+
+def _settle_failed_repair(
+    workdir: Path, *, pr_url: str, current: tuple[str, str], owned: list[tuple[str, str]],
+    reason: str,
+) -> tuple[str, str]:
+    """What a `repair_pr()` that returned `False` actually left on the PR.
+
+    `repair_pr()` runs `gh pr edit` first and judges the result second, so
+    its `False` covers two opposite states: a write that never happened
+    (a `gh pr edit` failure or unconfirmed read AFTER an edit already
+    landed, its own docstring) and a write that happened and was then
+    refused -- because the confirmation read failed, or because the pair
+    GitHub ended up holding still violates `validate_pr_meta()`. Reported
+    as one "NOT applied" they are not the same: the second leaves the PR
+    carrying a description this phase rejected, with nothing revalidating
+    PR metadata between here and the merge.
+
+    So the PR itself is asked. Unchanged, this is an ordinary rejection.
+    Changed to a pair in `owned` -- this function is only ever called with
+    `repair_pr()`'s `expected`-guarded `owned` (`_apply_description_fix()`
+    always passes `expected=current`), so that list holds exactly the pair
+    this call was asked to write, confirmed, never an unconfirmed post-edit
+    read that could belong to an operator instead -- it is written back to
+    `current` and verified (`gh_pr.restore_pr_meta()`); only a confirmed
+    restore is a rejection. Changed to anything else, restoring is refused:
+    a pair `repair_pr()` never proved was its own may be an operator's
+    edit, and restoring over it would discard that edit. Either that
+    unattributable state, an unreadable one, or a restore that cannot be
+    confirmed is `_DESC_UNSAFE`, which the caller turns into a stopped phase
+    rather than a merge over a description nobody approved.
+
+    `current` is not optional: a write is only ever attempted against a
+    baseline this cycle read and re-confirmed immediately beforehand
+    (`_apply_description_fix()`), so there is always something to put back
+    by the time this runs. Without that rule a missing baseline alone
+    stopped the phase, over a PR nothing had written to. `owned` is the
+    same ownership record `repair_pr()` itself decides its retries by, so
+    the two steps never disagree about whose pair the PR is carrying.
+
+    `_apply_description_fix()` only reaches this function when `repair_pr()`
+    has INVOKED a mutation and returned `False` -- its own `expected`-baseline
+    precondition, refusing before any `gh pr edit` of its own ever ran,
+    returns `None` instead and is handled by the caller before this point.
+    `False` covers both a write this call can confirm landed and then
+    violates, and one whose own `gh pr edit` returned a nonzero exit with no
+    local proof either way -- `repair_pr()` never claims that failure means
+    the edit never reached GitHub, only that it cannot rule it out. So
+    `after` below is read for the FIRST time here, for either case, and
+    `restore_pr_meta()` is handed it as `rejected`: its own precondition
+    then re-reads the PR immediately before writing and refuses instead of
+    overwriting whatever an operator put there in the meantime, rather than
+    trusting that `after` is still current by the time the restore actually
+    runs.
+    """
+    from reasona import gh_pr
+
+    after = pr_meta(workdir)
+    if after == current:
+        return _DESC_REJECTED, f"{reason} -- the PR still carries its previous title and body"
+    if after is None:
+        return _DESC_UNSAFE, f"{reason}; the PR's own state could not be read back afterwards"
+    if after not in owned:
+        return _DESC_UNSAFE, (
+            f"{reason}; the PR now carries a title/body that is neither its previous one nor "
+            "one this repair wrote, so it could not be attributed to this attempt and was left "
+            "as found rather than risk overwriting an unrelated change"
+        )
+
+    restored, restore_reason = gh_pr.restore_pr_meta(
+        workdir, pr_url=pr_url, title=current[0], body=current[1], rejected=after,
+    )
+    if restored:
+        return _DESC_REJECTED, (
+            f"{reason}; the PR was written before that was known and has been restored to the "
+            "title and body it carried before"
+        )
+    return _DESC_UNSAFE, (
+        f"{reason}; the PR was written before that was known and restoring it failed: "
+        f"{restore_reason}"
+    )
+
+
+#: Where a final-audit finding about the PR's own title or body is filed:
+#: `- [SEVERITY] PR description` (or `PR title`, `PR body`). There is no
+#: repository file for such a finding to name, so the audit is TOLD this
+#: location in its own prompt trailer (`_PR_META_LOCATION_LINE`, appended
+#: by `run_final_audit()` for every profile, overridden or not) rather than
+#: left to spell one -- and `_pr_meta_fix_authorized()` authorizes exactly
+#: what that line documents, nothing inferred.
+_PR_META_PATH = "pr"
+_PR_META_SUBJECTS = frozenset({"title", "body", "description"})
+
+#: The item parser (`finding_adapter._ITEM_RE`) reads a backticked or
+#: emphasized location as a different path, so the line asks for it in
+#: plain text; a marker the gate cannot read would leave a real finding
+#: silently `_DESC_IGNORED`.
+_PR_META_LOCATION_LINE = (
+    "[PR metadata findings]: a finding about this PR's own title or description -- not "
+    "about repository content -- has no file to name. Report it under the location "
+    "PR title, PR body or PR description, written as plain text with no backticks, "
+    "emphasis or line number, for example:\n"
+    "- [HIGH] PR description"
+)
+
+
+def _same_pr_url(location: str, pr_url: str) -> bool:
+    """Whether `location` is `pr_url` itself, allowing only a trailing
+    slash and letter case -- GitHub's owner and repository names are
+    case-insensitive. Another PR's URL, or another page of this one
+    (`.../pull/<N>/checks`), is not."""
+    def _norm(url: str) -> str:
+        return url.strip().rstrip("/").casefold()
+
+    return bool(pr_url) and _norm(location) == _norm(pr_url)
+
+
+def _pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
+    """Whether `findings` (this cycle's own MUST_FIX list) contains one filed
+    under the PR-metadata location `_PR_META_LOCATION_LINE` documents.
+
+    A `PR-DESCRIPTION-FIX` block is dev's ANSWER to a finding, never a
+    finding of its own -- structurally valid is not the same as
+    authorized. Without this gate a block dev returns for any reason
+    (a stale habit from an earlier cycle, a misread instruction) writes
+    to the PR on a cycle whose audit never asked for a description
+    correction at all.
+
+    The location is a documented marker, not something inferred. Reading
+    what a reviewer might have meant failed both ways: a vocabulary check
+    refused real description findings (`PR summary`), and "any location
+    that is not repository content" authorized a missing test file a
+    review asked to be added. So the audit is told how to file such a
+    finding, and exactly that is accepted: path `PR` -- or this PR's own
+    URL, `pr_url`, compared by `_same_pr_url()` -- with a `title`, `body` or
+    `description` symbol, case-insensitively. A finding about some OTHER
+    PR's description, filed under that PR's URL, authorizes nothing here.
+    """
+    for f in findings:
+        path = f.path.strip()
+        if path.casefold() != _PR_META_PATH and not _same_pr_url(path, pr_url):
+            continue
+        if (f.symbol or "").casefold() in _PR_META_SUBJECTS:
+            return True
+    return False
+
+
+def _apply_description_fix(
+    workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
+    findings: list[Finding],
+) -> tuple[str, str] | None:
+    """Write the PR description correction `raw_output` carries, if it
+    carries one: one of `_DESC_APPLIED`/`_DESC_REJECTED`/`_DESC_UNSAFE`/
+    `_DESC_IGNORED` with the reason for it, or `None` when dev returned no
+    `PR-DESCRIPTION-FIX` block at all -- the ordinary case, since most fix
+    cycles correct code.
+
+    `current` is the PR's title and body as this cycle read them before the
+    dispatch, which is what a write that has to be undone is restored to.
+
+    Dev holds no GitHub credential and runs no `gh` command
+    (`role_preamble._DEV_EXTRA`), so the correction travels back as data in
+    its own final message and is applied here, outside the agent. Seven
+    checks stand before the write, each refusing while the PR is still
+    untouched:
+
+    - `findings` (this cycle's own MUST_FIX list) authorizing a
+      description write at all -- `_pr_meta_fix_authorized()` -- since a
+      block is dev's answer to a finding, not a finding of its own, and a
+      structurally valid pair is not evidence anything this cycle found
+      was about the description. An unauthorized block is `_DESC_IGNORED`,
+      not a rejection: a rejection earns `evaluate()`'s retry allowance and
+      a "build the block again" note, which is exactly what a block nobody
+      asked for must not get;
+    - the issue number, resolved live from the branch checked out in
+      `workdir` -- `rename_branch_for_pr()` has already put it on
+      `issue/<N>-<slug>` by the time this stage runs, and the number is
+      what `Closes #N` has to agree with;
+    - `validate_pr_meta()` on the pair itself;
+    - a baseline at all: `current` is `None` when this cycle could not read
+      the PR, and a write with nothing to compare or restore to is one
+      nothing can undo;
+    - the baseline still being current, re-read here. Dev cannot touch the
+      PR, but a person can, and `current` was read before the dispatch;
+    - the block actually differing from that baseline -- a block dev built
+      from the `Current title:`/`Current body:` shown to it and returned
+      unchanged, or a corrected pair that happens to already match, is not
+      a landed fix even though `repair_pr()` would confirm the write: the
+      caller counts `_DESC_APPLIED` as evidence that `last_meta_landed`
+      should be `True` for a cycle where nothing actually moved, which
+      would spend the stage's fix budget on a no-op every time;
+    - the SAME baseline, checked once more by `repair_pr()` itself
+      (`expected=current`) immediately before its own first `gh pr edit` --
+      the one check above cannot cover the gap between itself and the
+      write, since no `gh` call of this function's own separates them from
+      it. `repair_pr()` returning `None` here means that last check is what
+      refused, so the PR was never touched and the outcome is `_DESC_
+      REJECTED` directly, without `_settle_failed_repair()`'s restore dance.
+
+    What no pre-write check can cover is the PR's state AFTER a write
+    `repair_pr()` then refuses -- `_settle_failed_repair()` is that half.
+
+    `gh_pr` imports this module, so its import stays inside this call.
+    """
+    from reasona import gh_pr
+
+    desc_fix = gh_pr.parse_description_fix(raw_output)
+    if desc_fix is None:
+        return None
+
+    if not _pr_meta_fix_authorized(findings, pr_url=pr_url):
+        return _DESC_IGNORED, (
+            "no finding this cycle was filed under `PR title`, `PR body` or `PR description`, "
+            "the location a finding about the PR's own title or body is reported under"
+        )
+
+    title, body = desc_fix
+    issue_num = _live_issue_num(workdir)
+    if issue_num is None:
+        return _DESC_REJECTED, "no issue number resolved from this unit's checked-out branch"
+
+    violations = gh_pr.validate_pr_meta(title=title, body=body, issue_num=issue_num)
+    if violations:
+        # Named as the conditions themselves, not as `P4, P9`: this reason
+        # is read by the same role the block instruction is written for,
+        # and `describe_pr_meta()` is where both get their wording.
+        return _DESC_REJECTED, (
+            "the corrected title/body does not satisfy the PR-format checks this orchestrator "
+            f"applies before writing -- {gh_pr.describe_pr_meta(violations)}"
+        )
+
+    # No baseline, no write. `current` is `None` when this cycle's own
+    # metadata read failed, which is also the cycle whose prompt told dev
+    # the description could not be read -- but a prompt is an instruction,
+    # not a guarantee, and a block that comes back anyway would be written
+    # over a description nobody here has seen and could not put back
+    # afterwards.
+    if current is None:
+        return _DESC_REJECTED, (
+            "the PR's own title and body could not be read this cycle, so there was no "
+            "baseline to correct against or to restore"
+        )
+
+    # And no write against a baseline that has moved. Dev cannot touch the
+    # PR, but a person can, and the pair dev was shown was read before the
+    # dispatch: writing now would silently drop an edit made in between,
+    # and a failed write would then have `_settle_failed_repair()` read that
+    # edit as its own and "restore" the version it replaced.
+    live = pr_meta(workdir)
+    if live != current:
+        return _DESC_REJECTED, (
+            "the PR's title or body changed while the fix was running, so the correction was "
+            "composed against a description the PR no longer carries"
+            if live is not None else
+            "the PR's title and body could not be re-read immediately before writing, so the "
+            "correction could not be confirmed to apply to the description dev was shown"
+        )
+
+    if (title, body) == current:
+        return _DESC_REJECTED, (
+            "the corrected title and body match what the PR already carries, so there was "
+            "nothing to change"
+        )
+
+    owned: list[tuple[str, str]] = []
+    applied, reason = gh_pr.repair_pr(
+        workdir, pr_url=pr_url, title=title, body=body, issue_num=issue_num, expected=current,
+        owned=owned,
+    )
+    if applied:
+        return _DESC_APPLIED, reason
+    if applied is None:
+        # `repair_pr()`'s own precondition check refused before ever
+        # calling `gh pr edit` -- the PR was never touched by this cycle,
+        # so there is nothing for `_settle_failed_repair()` to undo. Routing
+        # this through it anyway would misread the operator's own edit
+        # (which is WHY the precondition failed) as evidence that OUR write
+        # landed, and "restore" `current` right over it.
+        return _DESC_REJECTED, reason
+    return _settle_failed_repair(
+        workdir, pr_url=pr_url, current=current, owned=owned, reason=reason,
+    )
+
+
+def _live_issue_num(workdir: Path) -> int | None:
+    """The issue number this PR's `Closes #N` has to carry, read live from
+    the branch checked out in `workdir`, or `None` when there is no branch
+    (detached HEAD, a failed `git` call) or it is not on `issue/<N>-<slug>`.
+
+    `gh_pr.issue_num_from_branch()` takes a `str`; both the prompt's number
+    and the write-time check come through here, so the no-branch case is
+    handled in one place for both."""
+    from reasona import gh_pr
+
+    branch = _current_branch(workdir)
+    return gh_pr.issue_num_from_branch(branch) if branch else None
+
+
+def _current_branch(workdir: Path) -> str | None:
+    """The branch checked out in `workdir`, read live -- a plain `git`
+    call, not `gh`, so it answers even when `gh` itself is unavailable.
+    `None` on any failure (detached HEAD included, where the porcelain
+    prints `HEAD` and no branch actually applies)."""
+    code, out, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
+    branch = out.strip()
+    return branch if code == 0 and branch and branch != "HEAD" else None
 
 
 #: How many times `create_pr()` tries `gh pr create`, and the wait between
@@ -1416,6 +1795,11 @@ def run_final_audit(
     # completeness), so unlike review/recheck this does not also need the
     # full section text `pr_cycle._pr_unit_context_block()` appends there.
     prompt += f"\n\n---\n[Current PR unit]: {pr_title}\n[Worktree]: {workdir}\n"
+    # Where a finding about the PR's own title/body is filed -- the one
+    # location `_pr_meta_fix_authorized()` accepts. In the trailer, not in
+    # `final_audit.md`: an operator's override of that file never receives
+    # an edit to the packaged copy, and this line has to reach every profile.
+    prompt += f"{_PR_META_LOCATION_LINE}\n"
 
     # Tracked locally, alongside `audit_session_id` -- never `session_store`
     # (see this function's own docstring on why), so the comparison below
@@ -1447,12 +1831,42 @@ def run_final_audit(
     # to report) and only flips to False right after a fix dispatch that
     # produced no new commit -- read by the NEXT cycle's `evaluate()` call.
     last_fix_landed = True
+    # Whether the previous cycle's fix corrected the PR's own title or
+    # description -- tracked apart from `last_fix_landed` (see the loop's
+    # own comment next to `meta_moved` below for the incident this
+    # separation closes). Starts `False`: nothing has been dispatched yet.
+    last_meta_landed = False
     # What the previous fix left modified without committing, and whether the
     # one named retry `evaluate()` grants for that is spent -- see its
     # `last_fix_uncommitted`. Same shape as the discard pair above, and
     # mutually exclusive with it per cycle.
     last_fix_uncommitted: tuple[str, ...] = ()
     uncommitted_retry_used = False
+    # Set right after a cycle whose `PR-DESCRIPTION-FIX` block was NOT
+    # applied (it failed the pre-write validation, no issue number could be
+    # resolved, or `gh_pr.repair_pr()` itself failed) and cleared by the
+    # next fix dispatch that carries it: the notice is delivered to the
+    # next fix prompt there is, which is not necessarily the next CYCLE --
+    # an `inconclusive_retry` cycle dispatches no fix and passes it on
+    # untouched.
+    last_desc_fix_reason: str | None = None
+    # ... and the bound on the retry that delivery needs. An unapplied
+    # block leaves HEAD and the PR's metadata exactly where they were, so
+    # `evaluate()`'s generic `unchanged_since_last_fix` fast-fail would end
+    # the stage one cycle later with "another fix would repeat the same
+    # no-op" -- before any prompt could carry the reason, and against a
+    # dispatch that did NOT no-op: dev wrote a correction and this loop is
+    # the half that could not land it. So it earns one informed retry --
+    # granted while the reason is pending, spent on the dispatch that
+    # carries it -- bounded exactly as a discard is by
+    # `discard_retry_used`: told what went wrong once, and if the next
+    # attempt fails the same way the generic fast-fail applies as it
+    # always did.
+    desc_fix_retry_used = False
+    # Why the previous cycle's block was `_DESC_IGNORED`, for one line in
+    # the next fix prompt. Only a notice: it asks for nothing to be rebuilt
+    # and earns no retry allowance.
+    last_desc_fix_ignored: str | None = None
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -1558,6 +1972,34 @@ def run_final_audit(
             continue
         guard_inconclusive = 0  # a clean cycle -- the guard-trip streak is over
 
+        # `desc_fix_retry` is a fact the CALLER supplies, and this caller
+        # holds one HEAD does not carry: the previous dispatch returned a
+        # description correction this loop could not apply, so "the tree
+        # did not move" is true and "another dispatch would repeat the same
+        # no-op" is not. Passed to `evaluate()` as its own priority
+        # allowance (see that function's own docstring) rather than folded
+        # into `unchanged_since_last_fix` here -- suppressing only THAT flag
+        # used to let a repeated finding still fall through to
+        # `observed_recurrence`'s exhausted-escalation fail one line later,
+        # which is the same wrong verdict from a different signal.
+        #
+        # The bound is NOT spent here -- `evaluate()` may answer
+        # `inconclusive_retry`, which dispatches no fix at all, and an
+        # entitlement consumed by a cycle that carried the reason nowhere is
+        # an entitlement lost. It is spent where the reason is actually
+        # handed to a dispatch, below.
+        #
+        # Nor does it depend on `last_fix_landed`. A cycle that could not
+        # carry the reason (no PR URL, no metadata) may still have landed a
+        # separate CODE fix, which says nothing about the description block
+        # still waiting -- and with the allowance withdrawn on that account,
+        # recurrence or a same-model escalation could end the stage before
+        # the first prompt able to use the reason went out. `last_fix_landed`
+        # stays what it is for: the ordinary no-op accounting. So this stays
+        # True for as long as a reason is pending and undelivered, bounded
+        # by the stage's own fix budget, which `evaluate()` still spends.
+        desc_fix_retry = last_desc_fix_reason is not None and not desc_fix_retry_used
+
         decision = evaluate(
             result.review_result, budget, "final", recurrence,
             inconclusive_attempts=final_inconclusive, escalation_model=models["dev_escalation"].model,
@@ -1566,6 +2008,8 @@ def run_final_audit(
             convergence_window=dev_limits["final_convergence_window"],
             limits=dev_limits,
             unchanged_since_last_fix=not last_fix_landed,
+            meta_landed=last_meta_landed,
+            desc_fix_retry=desc_fix_retry,
             last_fix_discarded=last_fix_discarded,
             round_num=round_num, cycle=cycle,
             discard_retry_used=discard_retry_used,
@@ -1631,12 +2075,44 @@ def run_final_audit(
         pre_fix_head = _head_sha(workdir)
         # Both surfaces this audit re-reads, captured together: a finding
         # can be about the diff OR about the PR's own description, and a
-        # fix that corrects the second leaves the first untouched.
-        pre_fix_meta = pr_meta_fingerprint(workdir)
+        # fix that corrects the second leaves the first untouched. ONE `gh`
+        # read serves both: the decoded pair goes into the fix prompt below,
+        # the fingerprint derived from it into the landed-fix comparison.
+        pre_fix_pair = pr_meta(workdir)
+        pre_fix_meta = pr_meta_fingerprint(pre_fix_pair)
         console.report(
             stage_name,
             f"final audit cycle {cycle}: {len(result.review_result.must_fix)} MUST_FIX found, dispatching fix",
         )
+        # This stage runs after the PR exists, so a finding here CAN be
+        # about its description -- see `role_prompt.fix_task()`'s own
+        # paragraph. Resolved live rather than threaded down from
+        # `run_final_stage()`: this function is called directly by its own
+        # tests and by `run_final_phase()`, neither of which carries a URL,
+        # and `gh pr view` is the same source `create_pr()` already trusts
+        # for "does this PR exist". The current title/body are `pr_meta()`'s
+        # own decoded pair from the read above -- `None` for either when
+        # that read failed, which `role_prompt.fix_task()` turns into "do
+        # not guess" rather than a stale or empty pair. Resolved before the
+        # retry addendum below, which may only be spent on a prompt that
+        # prints both.
+        pr_url = existing_pr_url(workdir)
+        pr_current_title, pr_current_body = (
+            pre_fix_pair if pr_url and pre_fix_pair is not None else (None, None)
+        )
+        # The number `Closes #<N>` must carry -- resolved the same live way
+        # `_apply_description_fix()` resolves it again at write time
+        # (`_live_issue_num()`), rather than trusting whatever
+        # number the current body happens to hold. Telling dev to "keep the
+        # number currently present" left the prompt satisfiable by a block
+        # `_apply_description_fix()`'s own validation then rejects, e.g.
+        # after an operator edits `Closes #N` to the wrong issue: dev copies
+        # exactly what the instruction asked for and still fails the write.
+        # `None` when this branch was never renamed onto `issue/<N>-<slug>`
+        # -- `role_prompt.fix_task()` then tells dev not to emit a block at
+        # all rather than one this orchestrator can never write.
+        pr_issue_num = _live_issue_num(workdir) if pr_url else None
+
         # The two cases where a fix dispatch gets more than the findings: the
         # previous attempt was discarded, or it did the work and never
         # committed it -- and `evaluate()` granted a retry on the condition
@@ -1654,6 +2130,70 @@ def run_final_audit(
         if last_fix_uncommitted and not uncommitted_retry_used and not retry_addendum:
             retry_addendum = _uncommitted_notice(last_fix_uncommitted)
             uncommitted_retry_used = True
+        # Only where this prompt carries the block instruction AND the live
+        # pair the note tells dev to rebuild from -- the same condition
+        # `role_prompt.fix_task()` prints `Current title:` under: a PR URL, a
+        # resolved issue number (without one the prompt FORBIDS a block),
+        # and a readable pair. A cycle whose PR URL or metadata read failed
+        # leaves both the reason and `desc_fix_retry_used` untouched for the
+        # next dispatch that can use them; the stage budget still bounds how
+        # many such cycles run.
+        desc_prompt_usable = (
+            pr_url is not None and pr_issue_num is not None and pr_current_title is not None
+        )
+        if last_desc_fix_reason and pr_url and pr_issue_num is None:
+            # A prompt that forbids the block is not a delivery point that
+            # will ever come right: the issue number is read from the
+            # checked-out branch, which this stage does not rename. Keeping
+            # the reason pending would hold `evaluate()`'s allowance open
+            # for every remaining cycle. So it is settled here -- told once,
+            # in words that agree with the prompt above it, and spent.
+            note = (
+                "The PR-DESCRIPTION-FIX block you returned last time was NOT applied to the "
+                f"PR: {last_desc_fix_reason}. This cycle cannot accept a block either (see "
+                "above): do not return one, and account for a finding about the description "
+                "on its own `not fixed:` line."
+            )
+            retry_addendum = f"{retry_addendum}\n\n{note}" if retry_addendum else note
+            last_desc_fix_reason = None
+            desc_fix_retry_used = True
+        if last_desc_fix_ignored:
+            note = (
+                "The PR-DESCRIPTION-FIX block you returned last time was not used: "
+                f"{last_desc_fix_ignored}. Return one only for a finding about this PR's own "
+                "title or body."
+            )
+            retry_addendum = f"{retry_addendum}\n\n{note}" if retry_addendum else note
+            last_desc_fix_ignored = None
+        if last_desc_fix_reason and desc_prompt_usable:
+            # Never "send the same block again": the PR may have moved since
+            # it was built. One of the reasons this note carries is that a
+            # person edited the description mid-dispatch, and the block dev
+            # composed against the older text would overwrite that edit --
+            # this time accepted, because the cycle below re-reads the live
+            # pair as its own baseline and dev's stale answer now matches
+            # nothing it was checked against. So the ask is to rebuild from
+            # what the PR carries NOW, which this prompt prints above.
+            note = (
+                "The PR-DESCRIPTION-FIX block you returned last time was NOT applied to the "
+                f"PR: {last_desc_fix_reason}. The finding it answered is still open -- if it "
+                "still applies, build the block AGAIN from the `Current title:`/`Current "
+                "body:` shown above rather than resending your last answer. That pair is what "
+                "the PR carries now and may already differ from the one you were shown last "
+                "time: re-apply only the correction the finding asks for and keep everything "
+                "else in it exactly as it now reads, so that a change someone else made in "
+                "the meantime survives your fix. If the reason above names something in the "
+                "block itself -- a title or body condition -- correct that as well; the other "
+                "reasons are about this orchestrator's own state and name nothing in your "
+                "answer to fix."
+            )
+            retry_addendum = f"{retry_addendum}\n\n{note}" if retry_addendum else note
+            # Both spent here and only here: the reason is cleared because a
+            # prompt now carries it, and the retry that delivery needed is
+            # marked used because a dispatch is what received it. A cycle
+            # that never reached this point spent neither.
+            last_desc_fix_reason = None
+            desc_fix_retry_used = True
 
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
@@ -1667,14 +2207,8 @@ def run_final_audit(
             advisory=result.review_result.advisory,
             label_suffix=f"final-r{round_num}",
             phase="final", name_scope=f"r{round_num}",
-            # This stage runs after the PR exists, so a finding here CAN be
-            # about its description -- see `role_prompt.fix_task()`'s own
-            # paragraph. Resolved live rather than threaded down from
-            # `run_final_stage()`: this function is called directly by its
-            # own tests and by `run_final_phase()`, neither of which carries
-            # a URL, and `gh pr view` is the same source `create_pr()`
-            # already trusts for "does this PR exist".
-            pr_url=existing_pr_url(workdir),
+            pr_url=pr_url, pr_current_title=pr_current_title, pr_current_body=pr_current_body,
+            pr_issue_num=pr_issue_num,
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
         )
@@ -1692,14 +2226,84 @@ def run_final_audit(
                 ci_discard_log=dispatch.ci_discard_log, ci_fail_log=dispatch.ci_fail_log,
             )
 
-        # A description-only fix (`gh pr edit`, no commit) moves the PR's
-        # metadata and nothing else, so it counts as landed on that
-        # evidence alone -- judging it by HEAD would fail the very fix the
-        # finding asked for. Checked first, and only when the fingerprint
-        # was actually readable both times: `None` means "cannot verify",
-        # the same way `_head_sha()`'s `None` does.
-        post_fix_meta = pr_meta_fingerprint(workdir)
-        meta_moved = (
+        # Dev cannot write its own PR's description (no GitHub credential,
+        # no `gh` command) -- a correction rides back as a `PR-DESCRIPTION-
+        # FIX` block in this dispatch's raw output instead, applied here,
+        # OUTSIDE the agent, before the post-fix fingerprint read below so a
+        # landed description fix is what that read observes. `gh_pr`
+        # imports this module, so the import stays local to this call --
+        # see `_run_dev_fix()`'s own docstring on the `pr_url` param.
+        # Independent landed evidence for a confirmed `_DESC_APPLIED`
+        # outcome below: `repair_pr()` already re-read the PR itself and
+        # confirmed the edit landed, which must not be undone by a SEPARATE
+        # post-fix `pr_meta()` read (further down) that happens to fail --
+        # an unrelated transient `gh` failure there must not turn a
+        # confirmed fix into a reported no-op.
+        desc_applied = False
+        if pr_url:
+            try:
+                raw_text = fix.raw_output_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                raw_text = ""
+            outcome = _apply_description_fix(
+                workdir, raw_text, pr_url=pr_url, current=pre_fix_pair,
+                findings=result.review_result.must_fix,
+            )
+            if outcome is not None and outcome[0] == _DESC_IGNORED:
+                console.report(
+                    stage_name,
+                    f"final audit cycle {cycle}: PR-description block ignored -- {outcome[1]}",
+                )
+                last_desc_fix_ignored = outcome[1]
+                outcome = None
+            if outcome is not None:
+                state, apply_reason = outcome
+                desc_applied = state == _DESC_APPLIED
+                # Reported whatever the outcome: an unresolved issue number, a
+                # refused pair and a failed write are one event to an operator
+                # watching the run -- dev returned a correction the PR did not
+                # receive -- and only the last of the three used to say so.
+                console.report(
+                    stage_name,
+                    f"final audit cycle {cycle}: PR-description fix "
+                    + ("applied" if state == _DESC_APPLIED else f"NOT applied -- {apply_reason}"),
+                )
+                if state == _DESC_UNSAFE:
+                    # No retry improves this one: what the PR's description
+                    # now says is unknown, or known and wrong, and every
+                    # later step of this phase leads to a merge. Stopping
+                    # here leaves the unit blocked with the reason on it,
+                    # which is a person's decision to make.
+                    reason = (
+                        "final audit: the PR's own description could not be left in a known "
+                        f"state -- {apply_reason}"
+                    )
+                    cycles_log.record_decision(
+                        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name,
+                        stage_name=stage_name, stage="final", cycle=cycle,
+                        action="abort", reason=reason,
+                    )
+                    return False, reason, dispatches
+                if state == _DESC_REJECTED:
+                    last_desc_fix_reason = apply_reason
+
+        # A description-only fix (`gh pr edit` inside `repair_pr()`, applied
+        # above, no commit) moves the PR's metadata and nothing else, so it
+        # counts as landed on that evidence alone -- judging it by HEAD would
+        # fail the very fix the finding asked for. Checked first, and only
+        # when the fingerprint was actually readable both times: `None` means
+        # "cannot verify", the same way `_head_sha()`'s `None` does.
+        #
+        # `desc_applied` ORs in independently: `repair_pr()` already
+        # confirmed the edit landed via its OWN post-edit read, so a
+        # SEPARATE failure of the read directly below (this is a second,
+        # distinct `pr_meta()` call, its own transient `gh` failure
+        # possible independently of the first) must not erase that
+        # evidence -- without this, `post_fix_meta` reads `None`,
+        # `meta_moved` is falsely `False`, and a confirmed fix is reported
+        # as the very no-op it corrected.
+        post_fix_meta = pr_meta_fingerprint(pr_meta(workdir))
+        meta_moved = desc_applied or (
             pre_fix_meta is not None and post_fix_meta is not None
             and post_fix_meta != pre_fix_meta
         )
@@ -1718,21 +2322,27 @@ def run_final_audit(
         # already finished by the time this phase runs, so a PR-branch push
         # here would only wake `bugbot`/`compliance` on a state nothing
         # consumes. The PR branch gets one push, right before the merge.
-        if meta_moved:
-            last_fix_landed = True  # a description fix, whatever HEAD did
+        #
+        # `last_fix_landed` is the WORKTREE signal alone, never folded
+        # with `meta_moved`: a single dispatch can land a description fix
+        # AND make a code commit the CI gate then discards, and folding
+        # the two made `unchanged_since_last_fix` false for the surviving
+        # code finding, which skipped its own discard/uncommitted retry
+        # priority in `cycle_gate.evaluate()` -- see that function's own
+        # `meta_landed` docstring. `last_meta_landed` carries the metadata
+        # half to the next cycle's `evaluate()` call separately.
         last_fix_discarded = fix.ci_discarded
         last_fix_discard_tail = fix.ci_discard_tail
         last_fix_uncommitted = fix.uncommitted_paths
         if post_fix_head is not None:
-            last_fix_landed = post_fix_head != pre_fix_head or meta_moved
+            last_fix_landed = post_fix_head != pre_fix_head
             if post_fix_head != pre_fix_head:
                 push_backup(
                     workdir, plan_name=plan_name, stage_name=stage_name,
                     label=f"final_audit fix cycle {cycle}",
                 )
-        # After `meta_moved` is folded in: a PR-description fix leaves HEAD
-        # where it was and still landed, so only the loop can say this.
-        if post_fix_head is not None and not last_fix_landed:
+        last_meta_landed = meta_moved
+        if post_fix_head is not None and not last_fix_landed and not last_meta_landed:
             _report_unmoved_head(stage_name, cycle, fix)
 
 

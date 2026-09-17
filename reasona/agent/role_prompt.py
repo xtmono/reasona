@@ -26,6 +26,20 @@ from pathlib import Path
 
 from reasona import role_preamble
 from reasona.finding_adapter import DispositionBasis
+from reasona.squash import CC_TYPES
+
+#: The conventional-commit types a PR title may open with, rendered for the
+#: `PR-DESCRIPTION-FIX` block instruction. `squash.CC_TYPES` is the one
+#: definition (`gh_pr._TITLE_CC_RE` builds its own pattern from the same
+#: set), and `reasona.squash` imports no `reasona` module of its own, so a
+#: leaf prompt module can read it without a cycle -- which a copy of the
+#: twelve spellings here could not have stayed in step with.
+_CC_TYPE_LIST = ", ".join(f"`{t}`" for t in sorted(CC_TYPES))
+
+#: `gh_pr._TITLE_WIDTH_LIMIT`, which `validate_pr_meta()`'s own P10 tests
+#: with `>`, so exactly this many columns passes. Repeated rather than
+#: imported for the cycle reason given at its use below.
+_PR_TITLE_COLUMNS = 100
 
 
 def _ci_line(ci_command: str | None) -> str:
@@ -235,6 +249,9 @@ def fix_task(
     addendum: str = "",
     broaden_sweep: bool = False,
     pr_url: str | None = None,
+    pr_current_title: str | None = None,
+    pr_current_body: str | None = None,
+    pr_issue_num: int | None = None,
 ) -> str:
     """The fix-cycle task body, WITHOUT the invariant preamble -- same split
     as `dev_task()`, for the same reason (`pr_cycle._build_role_description`
@@ -244,13 +261,22 @@ def fix_task(
     instructions from another model.
 
     **Why every finding is named explicitly, not just counted.** This loop
-    trusts nothing dev says about what it did -- there is no RESULT block
-    parsed here, unlike the plan half's `dev_fix.md` -- the next cycle's
-    reviewer/scanner simply re-runs against the resulting diff and reports
-    what still holds. That "never trust the builder" design is correct for
-    JUDGING the fix, but it left the ASSIGNMENT itself silently satisfiable
-    by partial work: earlier wording presented the list and trusted dev to
-    treat it as one job. Observed live (docs/plans/01-4-review-ship-hardening.md
+    trusts nothing dev says about what it did -- no RESULT block is parsed
+    for the CODE fix itself, unlike the plan half's `dev_fix.md` -- the next
+    cycle's reviewer/scanner simply re-runs against the resulting diff and
+    reports what still holds. The one exception is the narrow
+    `PR-DESCRIPTION-FIX` block below (see its own paragraph): the caller
+    parses it, checks the pair with `gh_pr.validate_pr_meta()` BEFORE
+    writing anything, and applies it through `gh_pr.repair_pr()`, which
+    re-validates what actually landed on the PR. No claim IN the block is
+    believed, only its title/body are read, and both sides of the write are
+    checked by this repository's own PR-format rules -- which is why the
+    block instruction below states those rules rather than asking for "a
+    corrected description" and refusing the answer. That "never trust the
+    builder" design is correct for JUDGING the fix, but it left the
+    ASSIGNMENT itself silently satisfiable by partial work: earlier wording
+    presented the list and trusted dev to treat it as one job. Observed
+    live (docs/plans/01-4-review-ship-hardening.md
     PR 2): given one HIGH/CRITICAL finding plus two MEDIUM ones in the same
     cycle, dev fixed the single most severe item and never so much as
     mentioned the other two -- not declined, not deferred, just silently
@@ -332,6 +358,31 @@ def fix_task(
     untouched, same as on a narrow-scope cycle. Without that line, "search
     the whole repo" reads as open-ended license the moment the scope is no
     longer the unit's own files.
+
+    `pr_current_title`/`pr_current_body`, when `pr_url` is also given, are
+    the PR's own title and body as `gh` currently has them -- carried into
+    the prompt so dev has something to correct AGAINST rather than
+    reconstructing the whole description from scratch. `None` for either
+    means the caller could not read them this cycle (a transient `gh`
+    failure); the instruction below then tells dev not to guess. This
+    function never runs `gh` itself and never will -- see the incident
+    below for why the correction moved out of dev's hands entirely.
+
+    `pr_issue_num`, when `pr_url` is also given, is the issue number this
+    PR's `Closes #N` line has to carry, resolved live from the branch this
+    orchestrator checked out (`gh_pr.issue_num_from_branch()`) -- the same
+    number `_apply_description_fix()` re-resolves the same way at write
+    time to validate whatever block dev returns. Printed CONCRETELY
+    (`Closes #<pr_issue_num>`) rather than asked for as "the number the
+    body currently carries": the body's own number can be wrong -- an
+    operator's edit, or a description this cycle never validated -- and a
+    dev faithfully copying it produces a block the write-time check then
+    refuses every cycle until the escalation budget is gone. `None` means
+    this cycle could not resolve it (the branch was never renamed onto
+    `issue/<N>-<slug>`), and the instruction below then tells dev not to
+    emit a `PR-DESCRIPTION-FIX` block at all -- one this orchestrator could
+    never validate is worse than none, since it reads as an attempt that
+    silently never lands.
     """
     sweep_scope = (
         "every file in this repository"
@@ -348,6 +399,92 @@ def fix_task(
             " The ADVISORY items further down get the same per-item account, minus the reason "
             "on a `not fixed:` line."
         )
+    # Real incident (target-repo PR #1454): three findings were
+    # about the PR's own DESCRIPTION -- it cited a document section that
+    # does not exist, credited an acceptance check to the wrong file, and
+    # left a commit undescribed. None of that lives in the repository, so
+    # every fix cycle edited files, changed nothing any of the three
+    # named, and the audit re-reported all three until the escalation
+    # budget ran out and the unit stopped the world.
+    #
+    # The reviewer that raised them was already doing its half: it read
+    # the live PR each cycle and correctly saw nothing had changed. The
+    # half that was missing is this one -- dev is the only role allowed
+    # to write anything, and nothing in its assignment said the
+    # description was reachable at all, let alone how. It is still not
+    # allowed to write it directly: dev holds no GitHub credential and
+    # runs no `gh` command (`role_preamble._DEV_EXTRA`'s ban on every one),
+    # so the correction travels back in dev's own final message instead,
+    # for the caller to apply outside the agent.
+    if pr_url and pr_issue_num is None:
+        # The issue number could not be resolved live this cycle (the
+        # branch was never renamed onto `issue/<N>-<slug>`), so
+        # `_apply_description_fix()` has nothing to validate a `Closes #N`
+        # line against -- any block dev returns is refused, no matter how
+        # faithfully it copies what the body currently shows. Telling dev
+        # not to emit one at all is more honest than asking for a number
+        # this orchestrator cannot check.
+        pr_description_lines = [
+            "A finding may be about this PR's own title or description rather than about "
+            "repository content, but this cycle could not resolve the issue number this PR's "
+            "`Closes #<N>` line has to carry, so any corrected body could never be validated "
+            "against it. Do not end your final message with a `PR-DESCRIPTION-FIX` block this "
+            "cycle -- if a finding is genuinely about the description, say so on its own `not "
+            "fixed:` line instead of returning a correction nothing here can check.",
+        ]
+    elif pr_url:
+        current_lines = (
+            [f"Current title: {pr_current_title}", "Current body:", pr_current_body or "(empty)"]
+            if pr_current_title is not None
+            else [
+                "Its current title/body could not be read this cycle -- if a finding is "
+                "genuinely about the description, say so on its own `not fixed:` line "
+                "rather than guessing at a correction with nothing to check it against.",
+            ]
+        )
+        pr_description_lines = [
+            "A finding may be about this PR's own title or description rather than about "
+            "repository content -- an inaccurate summary, a reference to something that does "
+            "not exist, a change the description never mentions. Those are not files: editing "
+            "the worktree cannot fix them, and a cycle that tries changes nothing the finding "
+            "named. Nothing you write in the worktree reaches the PR -- correct one only by "
+            "ending your final message with a corrected title and body in exactly this block:",
+            "",
+            "=== PR-DESCRIPTION-FIX ===",
+            "TITLE: <corrected title, one line>",
+            "BODY:",
+            "<corrected body>",
+            "=== END PR-DESCRIPTION-FIX ===",
+            "",
+            *current_lines,
+            "",
+            "The block is checked against this repository's PR-format rules BEFORE anything "
+            "is written to the PR, and a block that fails them is discarded whole -- the "
+            "finding stays open and you are told why on the next cycle. Return the WHOLE "
+            "title and the WHOLE body, edited only where the finding asked, so that:",
+            "",
+            f"- the title stays one line of the form `<type>: <subject>` ({_CC_TYPE_LIST}), "
+            "carries no `#<number>` prefix, does not end in a period, and is no wider than "
+            f"{_PR_TITLE_COLUMNS} display columns;",
+            # The four headings are `gh_pr._BODY_CHANGES_RE`/`_BODY_WHY_RE`/
+            # `_BODY_TEST_RE`/`_BODY_PLAN_REF_RE`, and the width above is
+            # `gh_pr._TITLE_WIDTH_LIMIT`. Neither can be imported here --
+            # `gh_pr` imports `pr_cycle`, which imports this module, so the
+            # import would cycle and this module is deliberately a leaf.
+            # Named so an edit to either finds both.
+            "- the body keeps its `## Changes`, `## Why we need this`, `## Test` and "
+            "`## Plan reference` headings, spelled exactly that way, each on its own line;",
+            f"- the body's LAST non-blank line is exactly `Closes #{pr_issue_num}` -- this PR's "
+            "own issue number, not whatever number the current body above happens to show.",
+            "",
+            "Emit the block only for a finding that is genuinely about the title or body, "
+            "and account for it on its own `fixed:`/`not fixed:` line like any other finding "
+            "-- same as every other finding below. Leave the description alone for findings "
+            "that are genuinely about code or documents in the repository -- correcting it is "
+            "never a substitute for the fix those ask for.",
+        ]
+    else:
+        pr_description_lines = []
     lines = [
         f"Fix ALL of the following MUST_FIX findings from review on {pr_title} in "
         "this same pass -- every one, not just the most severe. Do not invent new issues unrelated "
@@ -365,29 +502,7 @@ def fix_task(
             "else you notice along the way -- unrelated bugs, style, refactors -- stays "
             "untouched, exactly as it would on a narrow-scope cycle.",
         ] if broaden_sweep else []),
-        # Real incident (target-repo PR #1454): three findings were
-        # about the PR's own DESCRIPTION -- it cited a document section that
-        # does not exist, credited an acceptance check to the wrong file, and
-        # left a commit undescribed. None of that lives in the repository, so
-        # every fix cycle edited files, changed nothing any of the three
-        # named, and the audit re-reported all three until the escalation
-        # budget ran out and the unit stopped the world.
-        #
-        # The reviewer that raised them was already doing its half: it read
-        # the live PR each cycle and correctly saw nothing had changed. The
-        # half that was missing is this one -- dev is the only role allowed
-        # to write anything, and nothing in its assignment said the
-        # description was reachable at all, let alone how.
-        *([
-            "A finding may be about this PR's own title or description rather than about "
-            "repository content -- an inaccurate summary, a reference to something that does "
-            "not exist, a change the description never mentions. Those are not files: editing "
-            "the worktree cannot fix them, and a cycle that tries changes nothing the finding "
-            f"named. Correct those on the PR itself ({pr_url}) with `gh pr edit`, and account "
-            "for them on their own `fixed:`/`not fixed:` line like any other finding. Leave the "
-            "description alone for findings that are genuinely about code or documents in the "
-            "repository -- rewriting it is never a substitute for the fix those ask for.",
-        ] if pr_url else []),
+        *pr_description_lines,
         "",
         *_render_findings(findings, prior_context, recurring_keys),
         "",

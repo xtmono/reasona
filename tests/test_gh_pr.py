@@ -612,6 +612,55 @@ def test_rename_branch_for_pr_builds_the_issue_slug(tmp_path, monkeypatch):
     assert calls == [["git", "branch", "-m", branch]]
 
 
+def test_issue_num_from_branch_reverses_branch_name():
+    assert gh_pr.issue_num_from_branch(gh_pr.branch_name(42, "Add Subtract()!")) == 42
+
+
+def test_issue_num_from_branch_accepts_the_bare_number_form():
+    """`branch_name()` always appends a slug, but the CI allow-list
+    `branch_name()`'s own docstring names (`^issue/[0-9]+(-[a-z0-9-]+)?$`)
+    makes the slug optional -- a branch renamed by hand without one still
+    resolves."""
+    assert gh_pr.issue_num_from_branch("issue/7") == 7
+
+
+def test_issue_num_from_branch_rejects_a_branch_this_pipeline_never_renamed():
+    assert gh_pr.issue_num_from_branch("main") is None
+    assert gh_pr.issue_num_from_branch("feature/issue-42-not-it") is None
+
+
+# --- parse_description_fix reads dev's `PR-DESCRIPTION-FIX` block back out
+# of its raw output -- `role_prompt.fix_task()`'s own block instruction.
+
+def test_parse_description_fix_reads_title_and_multiline_body():
+    text = (
+        "some prose dev wrote first\n\n"
+        "=== PR-DESCRIPTION-FIX ===\n"
+        "TITLE: fix: correct the title\n"
+        "BODY:\n"
+        "line one\n"
+        "line two\n"
+        "=== END PR-DESCRIPTION-FIX ===\n"
+        "trailing prose\n"
+    )
+    assert gh_pr.parse_description_fix(text) == ("fix: correct the title", "line one\nline two")
+
+
+def test_parse_description_fix_returns_none_without_a_block():
+    assert gh_pr.parse_description_fix("fixed: src/a.rs\nnot fixed: src/b.rs -- out of scope\n") is None
+
+
+def test_parse_description_fix_takes_the_last_block_when_several_appear():
+    text = (
+        "=== PR-DESCRIPTION-FIX ===\nTITLE: first draft\nBODY:\nfirst body\n"
+        "=== END PR-DESCRIPTION-FIX ===\n\n"
+        "on reflection:\n\n"
+        "=== PR-DESCRIPTION-FIX ===\nTITLE: final draft\nBODY:\nfinal body\n"
+        "=== END PR-DESCRIPTION-FIX ===\n"
+    )
+    assert gh_pr.parse_description_fix(text) == ("final draft", "final body")
+
+
 # --- repair_pr / repair_issue re-validate the actual `gh ... view` state,
 # not the local title/body strings they were called with -- see
 # `gh_pr._view_meta()`'s own docstring for why. `_view_json()` stubs that
@@ -647,12 +696,68 @@ def test_repair_pr_gives_up_after_max_attempts(tmp_path, monkeypatch):
     assert not ok and "2 repair attempt(s)" in reason
 
 
-def test_repair_pr_reports_a_gh_edit_failure_immediately(tmp_path, monkeypatch):
+def test_repair_pr_reports_false_on_a_gh_edit_failure_immediately(tmp_path, monkeypatch):
+    """A nonzero `gh pr edit` does not prove nothing landed -- the client
+    can time out or lose the response after GitHub already applied the
+    edit -- so even the very first failed call must report `False`, not
+    `None`: `None` is reserved for a refusal before `gh pr edit` was ever
+    invoked, and `final_phase._settle_failed_repair()` needs `False` here
+    to read the PR back rather than assume nothing landed."""
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (1, "", "not authenticated"))
     ok, reason = gh_pr.repair_pr(
         tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
     )
-    assert not ok and "not authenticated" in reason
+    assert ok is False
+    assert "not authenticated" in reason
+
+
+def test_repair_pr_reports_false_on_a_guarded_gh_edit_failure(tmp_path, monkeypatch):
+    """The same nonzero-exit uncertainty under `expected=`: a guarded first
+    attempt that fails must also report `False`, never `None`, since
+    `gh pr edit` was already invoked and its outcome is uncertain, not
+    provably a no-op."""
+    before = ("feat: before", _valid_body())
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 1, "", "HTTP 502: Bad Gateway"
+        return 0, _view_json(*before), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=before,
+    )
+    assert ok is False
+    assert "HTTP 502" in reason
+    assert len(edits) == 1
+
+
+def test_repair_pr_reports_false_when_a_later_edit_fails_after_an_earlier_one_landed(
+    tmp_path, monkeypatch,
+):
+    """The other reading of the same `gh pr edit` failure: attempt 1 landed
+    (still violates format, so the loop retries) and attempt 2's edit call
+    itself fails. This call DID write once, so `ok` must be `False`, not
+    `None` -- there is something on the PR that may need undoing."""
+    calls = {"n": 0}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            calls["n"] += 1
+            return (0, "", "") if calls["n"] == 1 else (1, "", "rate limited")
+        # Confirms attempt 1's edit landed but still violates format.
+        return 0, _view_json("not-conventional", ""), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="not-conventional", body="", issue_num=1,
+    )
+    assert ok is False
+    assert "rate limited" in reason
+    assert calls["n"] == 2
 
 
 def test_repair_pr_reports_a_gh_view_failure_after_a_clean_edit(tmp_path, monkeypatch):
@@ -693,6 +798,68 @@ def test_repair_pr_spends_the_remaining_budget_after_a_transient_view_failure(tm
     assert ok and "2 attempt" in reason
 
 
+def test_view_meta_reads_json_that_is_not_an_object_as_unconfirmed(tmp_path, monkeypatch):
+    """A zero exit carrying valid JSON of the wrong shape (`null`, `[]`)
+    parses cleanly and then has no `.get()`. Every caller here treats an
+    unreadable confirmation as "could not confirm", so this must reach them
+    as a reason, never as an AttributeError out of a repair loop."""
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: (0, "null", ""))
+    title, body, reason = gh_pr._view_meta(tmp_path, kind="pr", ref="https://gh/pr/1")
+    assert (title, body) == ("", "")
+    assert "no object" in reason
+
+
+def test_restore_pr_meta_confirms_the_exact_pair_it_wrote(tmp_path, monkeypatch):
+    """The restore path after a rejected write: identity is what matters,
+    not format -- the pair being put back is one the PR already had, which
+    may be exactly what a finding was raised about."""
+    held = {"title": "feat: before", "body": "a body no validator would accept"}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            held["title"] = cmd[cmd.index("--title") + 1]
+            held["body"] = cmd[cmd.index("--body") + 1]
+            return 0, "", ""
+        return 0, _view_json(held["title"], held["body"]), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="a body no validator would accept",
+    )
+    assert ok and "1 attempt" in reason
+
+
+def test_restore_pr_meta_gives_up_when_the_pair_never_comes_back(tmp_path, monkeypatch):
+    """Bounded like every other `gh ... edit` loop here: a PR that keeps
+    reading differently is reported to the caller, which has its own
+    fail-closed answer for it."""
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return 0, _view_json("something else", "and another body"), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="b",
+    )
+    assert not ok and "does not read as it did" in reason
+    assert len(edits) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+
+
+def test_describe_pr_meta_says_the_condition_not_the_code():
+    """A refused `PR-DESCRIPTION-FIX` block's reason is read by the same
+    role the block instruction is written for, and `P4` means nothing to
+    it."""
+    said = gh_pr.describe_pr_meta(gh_pr.validate_pr_meta(
+        title="feat: x", body=_valid_body().replace("Closes #1", ""), issue_num=1,
+    ))
+    assert "Closes #<N>" in said
+    assert "P4" not in said and "P9" not in said
+
+
 def test_repair_pr_consumes_every_attempt_when_the_view_keeps_failing(tmp_path, monkeypatch):
     """Only after the budget is exhausted is an unconfirmable repair
     reported as blocked, and the reason carries the last read's failure."""
@@ -710,6 +877,388 @@ def test_repair_pr_consumes_every_attempt_when_the_view_keeps_failing(tmp_path, 
     )
     assert not ok and "rate limited" in reason
     assert len(views) == gh_pr.MAX_PR_REPAIR_ATTEMPTS
+
+
+def test_repair_pr_refuses_a_stale_expected_baseline_without_writing(tmp_path, monkeypatch):
+    """`expected`, when given, is checked once before the first `gh pr
+    edit` this call would otherwise make. A PR that no longer reads as
+    `expected` means somebody changed it since the caller's own check --
+    nothing here should be written at all, and the caller (`final_phase.
+    _apply_description_fix()`) needs `None`, not `False`, to tell "never
+    wrote" apart from "wrote and failed"."""
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        if cmd[:3] == ["gh", "pr", "view"]:
+            # An operator's edit, not the baseline this correction assumed.
+            return 0, _view_json("feat: someone else's title", "someone else's body"), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=("feat: before", _valid_body()),
+    )
+    assert ok is None
+    assert "stale baseline" in reason
+    assert edits == []
+
+
+def test_repair_pr_proceeds_when_the_expected_baseline_still_holds(tmp_path, monkeypatch):
+    held = {"pair": ("feat: before", _valid_body())}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            held["pair"] = (cmd[cmd.index("--title") + 1], cmd[cmd.index("--body") + 1])
+            return 0, "", ""
+        return 0, _view_json(*held["pair"]), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=("feat: before", _valid_body()),
+    )
+    assert ok is True and "1 attempt" in reason
+
+
+def test_repair_pr_reports_the_expected_check_read_failing_without_writing(tmp_path, monkeypatch):
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return 1, "", "rate limited"
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=("feat: before", _valid_body()),
+    )
+    assert ok is None
+    assert "rate limited" in reason
+    assert edits == []
+
+
+def test_restore_pr_meta_refuses_when_the_rejected_pair_is_no_longer_live(tmp_path, monkeypatch):
+    """`rejected` is what this restore is undoing. If the PR no longer
+    carries it -- an operator's own edit landed first -- writing `title`/
+    `body` back now would overwrite that edit instead of the write being
+    undone, so nothing is written and the caller reads this as unsafe."""
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return 0, _view_json("feat: operator's own edit", "operator's own body"), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="a body no validator would accept",
+        rejected=("feat: the bad pair repair_pr wrote", "bad body"),
+    )
+    assert not ok
+    assert "no longer carries the write being undone" in reason
+    assert edits == []
+
+
+def test_restore_pr_meta_proceeds_when_the_rejected_pair_is_still_live(tmp_path, monkeypatch):
+    held = {"title": "feat: the bad pair repair_pr wrote", "body": "bad body"}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            held["title"] = cmd[cmd.index("--title") + 1]
+            held["body"] = cmd[cmd.index("--body") + 1]
+            return 0, "", ""
+        return 0, _view_json(held["title"], held["body"]), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="a body no validator would accept",
+        rejected=("feat: the bad pair repair_pr wrote", "bad body"),
+    )
+    assert ok and "1 attempt" in reason
+    assert (held["title"], held["body"]) == ("feat: before", "a body no validator would accept")
+
+
+def _scripted_views(*answers):
+    """A `gh pr view` stub that answers from `answers` in order, one per
+    call, repeating the last. Each answer is `(title, body)` or `None` for a
+    failed read."""
+    queue = list(answers)
+
+    def _next():
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if answer is None:
+            return 1, "", "rate limited"
+        return 0, _view_json(*answer), ""
+
+    return _next
+
+
+def test_repair_pr_stops_when_an_operator_edits_between_attempts(tmp_path, monkeypatch):
+    """Attempt 1 writes, its confirmation read fails, and an operator edits
+    the PR before attempt 2. Re-running the same `gh pr edit` would
+    overwrite that edit, so the loop re-reads first and stops -- reporting
+    `False`, since attempt 1's own write may be what the PR now carries;
+    the never-written `None` is reserved for a refusal before this call's
+    first edit ever landed."""
+    before = ("feat: before", _valid_body())
+    operator = ("feat: the operator's own title", _valid_body())
+    edits = []
+    view = _scripted_views(
+        before,     # guard before attempt 1: still the baseline
+        None,       # attempt 1's confirmation read fails
+        operator,   # guard before attempt 2: somebody else's pair
+    )
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return view()
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=before,
+    )
+    assert ok is False
+    assert "did not write" in reason
+    assert len(edits) == 1
+
+
+def test_repair_pr_stops_when_an_operator_restores_the_exact_expected_baseline(tmp_path, monkeypatch):
+    """The narrower case the operator's pair happening to differ from
+    `expected` does not cover: attempt 1 writes, its confirmation read
+    fails, and an operator restores the PR to the EXACT `expected` pair
+    before attempt 2 -- not some other edit, the original baseline itself.
+    `live == expected` was previously read as "nothing has landed yet" on
+    every attempt, so attempt 2 wrote straight over the operator's
+    restoration. Once this call has written, `expected` reappearing is as
+    third-party as any other pair it did not itself produce, so the outcome
+    is `False`, never the never-written `None`."""
+    before = ("feat: before", _valid_body())
+    edits = []
+    view = _scripted_views(
+        before,   # guard before attempt 1: still the baseline
+        None,     # attempt 1's confirmation read fails
+        before,   # guard before attempt 2: an operator restored the baseline
+    )
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return view()
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=before,
+    )
+    assert ok is False
+    assert "did not write" in reason
+    # Exactly one edit: the second attempt must never fire.
+    assert len(edits) == 1
+
+
+def test_repair_pr_accepts_its_own_landed_write_after_a_failed_confirmation(tmp_path, monkeypatch):
+    """The other reading of the same re-read: the pair on the PR is the one
+    this call asked for, so the write landed and nothing is written again."""
+    before = ("feat: before", _valid_body())
+    edits = []
+    view = _scripted_views(before, None, ("feat: x", _valid_body()))
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return view()
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=before,
+    )
+    assert ok is True
+    assert len(edits) == 1
+
+
+def test_repair_pr_treats_a_differing_post_edit_read_as_an_operators_race_not_its_own(
+    tmp_path, monkeypatch,
+):
+    """An operator can edit the PR in the window between this call's own
+    `gh pr edit` and its confirmation read -- the same race
+    `test_repair_pr_stops_when_an_operator_edits_between_attempts` covers
+    for the window BETWEEN attempts, one step earlier. A pair the
+    confirmation read shows that differs from the exact pair just
+    requested cannot be told apart from that operator edit landing in the
+    window: crediting it as this call's own (an earlier version of this
+    contract did, on the theory that GitHub can reformat what it stores)
+    let `owned` carry a pair this call never actually wrote, which
+    `final_phase._settle_failed_repair()` would then treat as safe to
+    restore over -- overwriting the operator's edit a second time. Only
+    the exact requested pair is attributable in the guarded (`expected`)
+    path; anything else stops the call cold: no second write, nothing
+    counted as owned beyond what was actually asked for. `gh pr edit` just
+    succeeded, so the outcome is `False`, never `None` -- that result is
+    reserved for a path that never wrote, and a write may in fact be
+    sitting on the PR right now."""
+    before = ("feat: before", _valid_body())
+    operator = ("feat: an operator's own edit", _valid_body())
+    edits = []
+    view = _scripted_views(before, operator)
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return view()
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    owned: list[tuple[str, str]] = []
+    ok, reason = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+        expected=before, owned=owned,
+    )
+    assert ok is False
+    assert "an operator edit may have landed" in reason
+    # Exactly one write -- the ambiguous read stops the loop instead of
+    # writing again, and `owned` never grows past the exact requested pair
+    # for `_settle_failed_repair()` to (correctly) refuse restoring over.
+    assert len(edits) == 1
+    assert owned == [("feat: x", _valid_body())]
+
+
+def test_repair_pr_without_expected_keeps_its_unguarded_loop(tmp_path, monkeypatch):
+    """`run_gh_pr()` and `ship_plan` repair a pair they built themselves and
+    pass no baseline; their loop reads nothing before writing."""
+    calls = []
+
+    def _fake_run(cmd, workdir, **kw):
+        calls.append(cmd[:3])
+        if cmd[:3] == ["gh", "pr", "view"]:
+            return 0, _view_json("feat: x", _valid_body()), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, _ = gh_pr.repair_pr(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: x", body=_valid_body(), issue_num=1,
+    )
+    assert ok is True
+    assert calls == [["gh", "pr", "edit"], ["gh", "pr", "view"]]
+
+
+def test_restore_pr_meta_stops_when_an_operator_edits_after_a_failed_restore(tmp_path, monkeypatch):
+    """The first restore edit fails and an operator edits the PR before the
+    second. A nonzero `gh pr edit` does not prove that edit never reached
+    GitHub, so this call's state is ambiguous from that attempt on: any
+    live pair other than the confirmed target -- the operator's own edit
+    included -- stops the loop rather than authorize a second write."""
+    rejected = ("feat: the bad pair repair_pr wrote", "bad body")
+    operator = ("feat: the operator's own title", "operator's own body")
+    edits = []
+    view = _scripted_views(rejected, operator)
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 1, "", "HTTP 502: Bad Gateway"
+        return view()
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="b", rejected=rejected,
+    )
+    assert not ok
+    assert "cannot be told apart from an operator putting the prior pair back" in reason
+    assert len(edits) == 1
+
+
+def test_restore_pr_meta_stops_after_an_ambiguous_edit_even_if_rejected_reappears(tmp_path, monkeypatch):
+    """The same failed first edit, with nobody else touching the PR: the
+    `rejected` pair is still what it carries, but a nonzero `gh pr edit`
+    does not prove attempt 1 never landed -- an operator could have
+    deliberately restored `rejected` right after it did. That is no longer
+    authorization to write again; only a confirmed `title`/`body` target is
+    success, so the loop stops without a second edit."""
+    rejected = ("feat: the bad pair repair_pr wrote", "bad body")
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 1, "", "HTTP 502: Bad Gateway"
+        return 0, _view_json(*rejected), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="b", rejected=rejected,
+    )
+    assert not ok
+    assert "cannot be told apart from an operator putting the prior pair back" in reason
+    assert len(edits) == 1
+
+
+def test_restore_pr_meta_stops_when_the_rejected_pair_reappears_after_a_landed_write(tmp_path, monkeypatch):
+    """The ABA hazard this function's own docstring names, exercised
+    directly: attempt 1's `gh pr edit` succeeds, but its OWN confirmation
+    read fails on a transient error, so `wrote` carries `True` into
+    attempt 2 without ever confirming what that write actually landed. If
+    attempt 2's guard read then shows the exact `rejected` pair again,
+    that is no longer "still hasn't been restored" -- it can only be an
+    operator putting that exact pair back deliberately after this call's
+    own write landed, which is a decision to leave alone, not a stale
+    state safe to overwrite a second time. Checking `rejected` alone,
+    without `wrote`, would have written straight over that restoration --
+    the original overwrite defect this guard exists to close."""
+    rejected = ("feat: the bad pair repair_pr wrote", "bad body")
+    edits = []
+    views = {"n": 0}
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        views["n"] += 1
+        if views["n"] == 1:
+            return 0, _view_json(*rejected), ""  # guard before attempt 1: still `rejected`
+        if views["n"] == 2:
+            return 1, "", "rate limited"          # attempt 1's own confirmation read fails
+        return 0, _view_json(*rejected), ""       # guard before attempt 2: `rejected` again
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, reason = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="b", rejected=rejected,
+    )
+    assert not ok
+    assert "cannot be told apart from an operator putting the prior pair back" in reason
+    # Exactly one edit -- the second attempt must never fire, since attempt
+    # 1's own write may already be what an operator's restoration covers.
+    assert len(edits) == 1
+
+
+def test_restore_pr_meta_writes_nothing_when_the_target_is_already_back(tmp_path, monkeypatch):
+    edits = []
+
+    def _fake_run(cmd, workdir, **kw):
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            edits.append(cmd)
+            return 0, "", ""
+        return 0, _view_json("feat: before", "b"), ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    ok, _ = gh_pr.restore_pr_meta(
+        tmp_path, pr_url="https://gh/pr/1", title="feat: before", body="b",
+        rejected=("feat: the bad pair", "bad body"),
+    )
+    assert ok
+    assert edits == []
 
 
 def test_run_gh_pr_passes_through_a_transient_view_failure_during_repair(tmp_path, monkeypatch):

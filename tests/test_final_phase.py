@@ -834,6 +834,679 @@ def test_the_audit_is_told_where_to_file_a_pr_metadata_finding(tmp_path, rust_de
     assert final_phase._pr_meta_fix_authorized(example, pr_url="")
 
 
+# --- the PR's own title/body in the audit's prompt trailer ------------------
+
+def test_pr_meta_trailer_renders_the_pair_and_the_auditable_sentence():
+    assert final_phase._pr_meta_trailer(None, None) == ""
+    assert final_phase._pr_meta_trailer("https://gh/pr/1", None) == "[PR title/body]: could not be read\n"
+    rendered = final_phase._pr_meta_trailer("https://gh/pr/1", ("t", "b"))
+    assert "[PR title]: t" in rendered
+    assert "[PR body]:\nb" in rendered
+    assert final_phase._PR_META_AUDITABLE_LINE in rendered
+
+
+def test_the_audit_prompt_trailer_carries_the_prs_title_and_body(tmp_path, rust_dev_prompts, monkeypatch):
+    """`run_final_audit()` reads the PR's current title and body once per
+    cycle and appends them to the trailer beside `[Current PR unit]`/
+    `[Worktree]`, together with the sentence sanctioning a finding about
+    the pair itself -- the one thing `final_audit.md` never carries on its
+    own (it scopes the audit to the worktree's diff and names no PR
+    metadata)."""
+    _init_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("fix: the title", "the body text"))
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    prompt = audit_prompts[0]
+    assert "[Current PR unit]: t" in prompt
+    assert "[Worktree]:" in prompt
+    assert "[PR title]: fix: the title" in prompt
+    assert "[PR body]:\nthe body text" in prompt
+    assert final_phase._PR_META_AUDITABLE_LINE in prompt
+    assert prompt.index("[Current PR unit]") < prompt.index("[PR title]")
+
+
+def test_an_operator_override_of_final_audit_md_still_receives_the_trailer(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The pair and its auditable sentence are appended by `run_final_audit()`
+    itself, never baked into `final_audit.md` -- so an operator's own
+    project-layer override of that file receives them exactly like the
+    packaged copy would."""
+    (rust_dev_prompts / "final_audit.md").write_text("Operator's own custom audit instructions.\n")
+    _init_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("t", "b"))
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    prompt = audit_prompts[0]
+    assert "Operator's own custom audit instructions." in prompt
+    assert "[PR title]: t" in prompt
+    assert final_phase._PR_META_AUDITABLE_LINE in prompt
+
+
+def test_a_finding_raised_from_the_trailer_alone_reaches_the_fix_loop(tmp_path, rust_dev_prompts, monkeypatch):
+    """The audit needs no `gh` call of its own: told the pair in its own
+    prompt trailer, a finding about it (`PR_META_MUST_FIX_TEXT`) reaches
+    dev's fix dispatch as an ordinary MUST_FIX -- the trailer alone, not a
+    live read by the audit agent, is what makes this possible."""
+    _init_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: ("wrong title", "body mentions nothing real"))
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("gh_pr.repair_pr must not run here"))
+
+    fix_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        fix_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=_dev_raw(tmp_path, "- fixed: PR description\n"))
+
+    passed, reason, _dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert len(fix_prompts) == 1
+    assert "PR description" in fix_prompts[0]
+
+
+_THREE_CODE_FINDINGS_TEXT = (
+    "MUST_FIX:\n"
+    "- [HIGH] src/a.py:1 f\n  || contract: c\n  || scenario: s\n  || fix: x\n"
+    "- [HIGH] src/b.py:1 f\n  || contract: c\n  || scenario: s\n  || fix: x\n"
+    "- [HIGH] src/c.py:1 f\n  || contract: c\n  || scenario: s\n  || fix: x\n"
+    "\nVERDICT: FAIL\n"
+)
+
+
+def test_the_metadata_read_happens_once_per_cycle_not_per_finding(tmp_path, rust_dev_prompts, monkeypatch):
+    """`_THREE_CODE_FINDINGS_TEXT` reports THREE findings in the same
+    cycle, none of them about the PR's own description -- so
+    `_apply_description_fix()` parses no block and makes no `pr_meta()`
+    call of its own, isolating the two reads a fix cycle costs
+    (the trailer read before dispatch, the post-fix comparison read) from
+    finding count. A per-finding read would scale with 3; this checks it
+    does not."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    events: list[str] = []
+
+    def _pr_meta(_w):
+        events.append("meta")
+        return ("t", "b")
+
+    def _existing_pr_url(_w):
+        events.append("url")
+        return "https://gh/pr/1"
+
+    monkeypatch.setattr(final_phase, "pr_meta", _pr_meta)
+    monkeypatch.setattr(final_phase, "existing_pr_url", _existing_pr_url)
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("no description block is returned"))
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        events.append(f"{role}-c{cycle}")
+        if role == "compliance":
+            text = _THREE_CODE_FINDINGS_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        fixed = "- fixed: src/a.py\n- fixed: src/b.py\n- fixed: src/c.py\n"
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=_dev_raw(tmp_path, fixed))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    # One URL read and one metadata read before each audit dispatch, plus
+    # cycle 1's post-fix verification read -- never one per finding.
+    assert events == [
+        "url", "meta", "compliance-c1", "backend-c1", "meta",
+        "url", "meta", "compliance-c2",
+    ]
+
+
+def test_a_resumed_cycle_carries_the_pair_read_that_cycle(tmp_path, rust_dev_prompts, monkeypatch):
+    """A resumed session remembers the title and body cycle 1 was shown,
+    which is the description BEFORE any fix. The confirmation cycle gets
+    the short follow-up, and with it the pair read at its own start."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("fix: old title", "old body text")}
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: meta["pair"])
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(final_phase, "_warm_audit_session", lambda **kw: "audit-session")
+    audit_calls: list[tuple[str, bool]] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, new_session=False,
+            label=None, port=None, files=None, **_):
+        if role == "compliance":
+            audit_calls.append((prompt, new_session))
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        meta["pair"] = ("fix: new title", "new body text")
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=_dev_raw(tmp_path, "- fixed: src/a.py\n"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert "[PR title]: fix: old title" in audit_calls[0][0]
+    resumed_prompt, resumed_new_session = audit_calls[1]
+    assert resumed_new_session is False
+    assert resumed_prompt.startswith("Follow-up audit (cycle 2)")
+    assert "[Current PR unit]" not in resumed_prompt
+    assert "[PR title]: fix: new title" in resumed_prompt
+    assert "[PR body]:\nnew body text" in resumed_prompt
+    assert final_phase._PR_META_AUDITABLE_LINE in resumed_prompt
+    assert "old title" not in resumed_prompt
+
+
+@pytest.mark.parametrize(
+    "cycle2_url, cycle2_meta, read_notice",
+    [
+        (None, ("fix: new title", "new body text"), False),
+        ("https://gh/pr/1", None, True),
+    ],
+    ids=["readable-then-no-url", "readable-then-failed-read"],
+)
+def test_a_resumed_cycle_without_a_pair_revokes_the_earlier_one(
+    tmp_path, rust_dev_prompts, monkeypatch, cycle2_url, cycle2_meta, read_notice,
+):
+    """Cycle 1 was shown a pair and the sanction to judge it; the resumed
+    session keeps both. A cycle 2 that has no pair of its own must say the
+    kept one is stale -- without printing a pair or a sanction."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    state = {"url": "https://gh/pr/1", "meta": ("fix: old title", "old body text")}
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: state["url"])
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: state["meta"] if state["url"] else pytest.fail("no URL"))
+    monkeypatch.setattr(final_phase, "_warm_audit_session", lambda **kw: "audit-session")
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            audit_prompts.append(prompt)
+            text = MUST_FIX_TEXT if cycle == 1 else PASS_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text("fixed\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        # Changed after the post-fix read, so only cycle 2's own read sees it.
+        state["pending"] = (cycle2_url, cycle2_meta)
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=_dev_raw(tmp_path, "- fixed: src/a.py\n"))
+
+    real_head_sha = final_phase._head_sha
+
+    def _head_sha(workdir):
+        # The post-fix HEAD read follows the post-fix metadata read; switch
+        # the stubs there so cycle 2's pre-dispatch read is the first to see it.
+        if "pending" in state:
+            state["url"], state["meta"] = state.pop("pending")
+        return real_head_sha(workdir)
+
+    monkeypatch.setattr(final_phase, "_head_sha", _head_sha)
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert final_phase._PR_META_AUDITABLE_LINE in audit_prompts[0]
+    assert final_phase._PR_META_STALE_LINE not in audit_prompts[0]
+
+    resumed = audit_prompts[1]
+    assert resumed.startswith("Follow-up audit (cycle 2)")
+    assert final_phase._PR_META_STALE_LINE in resumed
+    assert "[PR title]" not in resumed
+    assert "[PR body]" not in resumed
+    assert final_phase._PR_META_AUDITABLE_LINE not in resumed
+    assert ("could not be read" in resumed) is read_notice
+
+
+def _audit_losing_the_pair_after_a_description_finding(tmp_path, monkeypatch, *, lost, answers):
+    """Cycle 1 reads a pair and reports `PR description`; dev commits a
+    code change and returns no block. From cycle 2 the pair is `lost`
+    (`"no-url"` or `"failed-read"`) until `answers` says otherwise.
+    `answers(cycle)` returns `(audit_text, pair_available_after_dev)`."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    state = {"url": "https://gh/pr/1", "meta": ("fix: old title", "old body text")}
+    unavailable = (None, None) if lost == "no-url" else ("https://gh/pr/1", None)
+    available = ("https://gh/pr/1", ("fix: new title", "new body text"))
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: state["url"])
+    # The post-fix verification read runs whatever the URL; with none, `gh`
+    # finds no PR either.
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: state["meta"] if state["url"] else None)
+    monkeypatch.setattr(final_phase, "_warm_audit_session", lambda **kw: "audit-session")
+    monkeypatch.setattr(gh_pr, "repair_pr", lambda *a, **k: pytest.fail("no block is returned"))
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        text, available_after = answers(cycle)
+        if role == "compliance":
+            audit_prompts.append(prompt)
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        (Path(workdir) / "a.txt").write_text(f"fixed {cycle}\n")
+        _run_git("git", "add", "-A", cwd=workdir)
+        _run_git("git", "commit", "-q", "-m", "fix", cwd=workdir)
+        state["pending"] = available if available_after else unavailable
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=_dev_raw(tmp_path, "- fixed: PR description\n"))
+
+    real_head_sha = final_phase._head_sha
+
+    def _head_sha(workdir):
+        # After the post-fix metadata read, so the next cycle's pre-dispatch
+        # read is the first to see the switch.
+        if "pending" in state:
+            state["url"], state["meta"] = state.pop("pending")
+        return real_head_sha(workdir)
+
+    monkeypatch.setattr(final_phase, "_head_sha", _head_sha)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return passed, reason, dispatches, audit_prompts
+
+
+def test_a_landed_description_fix_survives_a_transient_read_failure(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """Cycle 1's real `PR-DESCRIPTION-FIX` block lands
+    (`last_meta_landed=True`). Cycle 2's `pr_meta()` read fails
+    transiently and the audit re-reports the same finding anyway -- a
+    re-report settles nothing when the write already landed, so the
+    cycle is held INCONCLUSIVE rather than fed to the ordinary fix budget
+    and recurrence rules. Once the read recovers, the audit sees the
+    already-landed correction and the unit passes."""
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+
+    meta = {"pair": ("old title", "old body")}
+    reads = {"n": 0}
+
+    def _pr_meta(workdir):
+        reads["n"] += 1
+        return None if reads["n"] == 4 else meta["pair"]
+
+    monkeypatch.setattr(final_phase, "pr_meta", _pr_meta)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+
+    def _repair_pr(workdir, *, pr_url, title, body, issue_num, **kw):
+        meta["pair"] = (title, body)
+        return True, "repaired after 1 attempt(s)"
+
+    monkeypatch.setattr(gh_pr, "repair_pr", _repair_pr)
+    block = _description_fix_block(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "compliance":
+            text = PASS_TEXT if cycle >= 3 else PR_META_MUST_FIX_TEXT
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=block)
+
+    passed, reason, dispatches = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    audits = [d for d in dispatches if d.is_final_audit]
+    assert audits[0].review_result.gate() == "FIX_REQUIRED"
+    assert audits[1].review_result.gate() == "INCONCLUSIVE"
+    assert len(_dev_dispatches(dispatches)) == 1
+
+
+@pytest.mark.parametrize("lost", ["no-url", "failed-read"])
+def test_a_pass_that_drops_an_unconfirmable_description_finding_never_passes(
+    tmp_path, rust_dev_prompts, monkeypatch, lost,
+):
+    """With no current pair, a PASS cannot have confirmed the previous
+    `PR description` finding. The follow-up asks for it to be reported
+    again, but a report no longer settles anything on its own -- the
+    orchestrator holds the cycle INCONCLUSIVE from its own record when
+    the audit drops it anyway, the finding stays listed, and the stage
+    ends on the bounded retry."""
+    def _answers(cycle):
+        return (PR_META_MUST_FIX_TEXT if cycle == 1 else PASS_TEXT), False
+
+    passed, reason, dispatches, audit_prompts = _audit_losing_the_pair_after_a_description_finding(
+        tmp_path, monkeypatch, lost=lost, answers=_answers,
+    )
+    assert passed is False
+    assert "inconclusive retry budget exhausted" in reason
+    audits = [d for d in dispatches if d.is_final_audit]
+    assert audits[0].review_result.gate() == "FIX_REQUIRED"
+    assert all(d.review_result.gate() == "INCONCLUSIVE" for d in audits[1:])
+    assert "could not be confirmed fixed" in audits[1].error_detail
+    assert len(_dev_dispatches(dispatches)) == 1
+    for follow_up in audit_prompts[1:]:
+        assert final_phase._PR_META_STALE_LINE in follow_up
+        assert "the orchestrator decides from its own record" in follow_up
+        assert "\n- PR description\n" in follow_up
+        assert "[PR title]" not in follow_up
+        assert final_phase._PR_META_AUDITABLE_LINE not in follow_up
+    assert ("could not be read" in audit_prompts[1]) is (lost == "failed-read")
+
+
+@pytest.mark.parametrize("lost", ["no-url", "failed-read"])
+def test_a_re_reported_unconfirmable_description_finding_reaches_the_fix_loop(
+    tmp_path, rust_dev_prompts, monkeypatch, lost,
+):
+    """No fix has ever landed here (`last_meta_landed` stays `False`), so
+    a re-report is read the ordinary way: an ordinary FIX_REQUIRED,
+    handled by the fix budget, not held INCONCLUSIVE. Once the pair is
+    readable again, a PASS ends it."""
+    def _answers(cycle):
+        return (PR_META_MUST_FIX_TEXT if cycle <= 2 else PASS_TEXT), cycle >= 2
+
+    passed, reason, dispatches, audit_prompts = _audit_losing_the_pair_after_a_description_finding(
+        tmp_path, monkeypatch, lost=lost, answers=_answers,
+    )
+    audits = [d for d in dispatches if d.is_final_audit]
+    assert audits[1].review_result.gate() == "FIX_REQUIRED"
+    assert len(_dev_dispatches(dispatches)) >= 2
+    assert final_phase._PR_META_STALE_LINE in audit_prompts[1]
+    if len(audit_prompts) > 2:
+        assert final_phase._PR_META_STALE_LINE not in audit_prompts[2]
+        assert "[PR title]: fix: new title" in audit_prompts[2]
+
+
+_NEW_CODE_FINDING_TEXT = _one_finding("- [HIGH] src/new.py:1 broken")
+
+
+@pytest.mark.parametrize("lost", ["no-url", "failed-read"])
+def test_a_held_cycle_keeps_the_new_finding_it_reported(tmp_path, rust_dev_prompts, monkeypatch, lost):
+    """Cycle 2 cannot read the pair, drops `PR description`, and reports a
+    new code regression. The hold must not discard that regression: it
+    stays on cycle 2's result and is listed beside the description finding
+    on every later follow-up, and the unit never passes on it."""
+    def _answers(cycle):
+        if cycle == 1:
+            return PR_META_MUST_FIX_TEXT, False
+        return (_NEW_CODE_FINDING_TEXT if cycle == 2 else PASS_TEXT), False
+
+    passed, reason, dispatches, audit_prompts = _audit_losing_the_pair_after_a_description_finding(
+        tmp_path, monkeypatch, lost=lost, answers=_answers,
+    )
+    assert passed is False
+    audits = [d for d in dispatches if d.is_final_audit]
+    assert audits[1].review_result.gate() == "INCONCLUSIVE"
+    assert [f.path for f in audits[1].review_result.must_fix] == ["src/new.py"]
+    assert len(audit_prompts) >= 3
+    for follow_up in audit_prompts[2:]:
+        assert "\n- src/new.py:1 broken\n" in follow_up
+        assert "\n- PR description\n" in follow_up
+        assert "2 MUST_FIX" in follow_up
+
+
+def test_pending_meta_findings_ignores_what_this_cycle_reported():
+    """`_pending_meta_findings()` takes no report from this cycle at all --
+    every PR-metadata finding in `prev_must` stays pending regardless of
+    subject or spelling, and a non-metadata (repository-path) finding is
+    never one of them."""
+    prev = parse_text_contract(PR_META_MUST_FIX_TEXT).must_fix
+    url_prev = parse_text_contract(_one_finding(f"- [HIGH] {_OWN_PR_URL} title")).must_fix
+    code = parse_text_contract(MUST_FIX_TEXT).must_fix
+
+    assert final_phase._pending_meta_findings(prev, pr_url=_OWN_PR_URL) == prev
+    assert final_phase._pending_meta_findings(prev + code, pr_url=_OWN_PR_URL) == prev
+    assert final_phase._pending_meta_findings(url_prev, pr_url=_OWN_PR_URL) == url_prev
+    assert final_phase._pending_meta_findings(url_prev, pr_url="") == []
+    assert final_phase._pending_meta_findings(code, pr_url=_OWN_PR_URL) == []
+    assert final_phase._pending_meta_findings([], pr_url=_OWN_PR_URL) == []
+
+
+def test_a_description_finding_re_reported_under_another_spelling_is_not_held():
+    prev = parse_text_contract(PR_META_MUST_FIX_TEXT).must_fix
+    body = parse_text_contract(_one_finding("- [HIGH] PR body")).must_fix
+    url = parse_text_contract(_one_finding(f"- [HIGH] {_OWN_PR_URL} title")).must_fix
+    code = parse_text_contract(MUST_FIX_TEXT).must_fix
+    assert final_phase._unconfirmed_meta_findings(prev, body, pr_url=_OWN_PR_URL) == []
+    assert final_phase._unconfirmed_meta_findings(prev, url, pr_url=_OWN_PR_URL) == prev
+    url_body = parse_text_contract(_one_finding(f"- [HIGH] {_OWN_PR_URL} description")).must_fix
+    assert final_phase._unconfirmed_meta_findings(prev, url_body, pr_url=_OWN_PR_URL) == []
+    assert final_phase._unconfirmed_meta_findings(prev, code, pr_url=_OWN_PR_URL) == prev
+    assert final_phase._unconfirmed_meta_findings(prev, [], pr_url=_OWN_PR_URL) == prev
+
+
+def _findings(*lines: str) -> list:
+    text = "MUST_FIX:\n" + "".join(
+        f"{line}\n  || contract: {contract}\n  || scenario: s\n  || fix: x\n" for line, contract in lines
+    ) + "\nVERDICT: FAIL\n"
+    return parse_text_contract(text).must_fix
+
+
+def test_one_re_reported_metadata_finding_does_not_confirm_another():
+    """A `PR title` and a separate `PR body` finding: re-reporting only the
+    title leaves the body pending, and the other way round."""
+    prev = _findings(("- [HIGH] PR title", "title wrong"), ("- [HIGH] PR body", "body wrong"))
+    title_only = _findings(("- [HIGH] PR title", "title wrong"))
+    body_only = _findings(("- [HIGH] PR description", "body still wrong"))
+    both = _findings(("- [HIGH] PR body", "x"), ("- [HIGH] PR title", "y"))
+
+    assert [f.symbol for f in final_phase._unconfirmed_meta_findings(prev, title_only, pr_url="")] == ["body"]
+    assert [f.symbol for f in final_phase._unconfirmed_meta_findings(prev, body_only, pr_url="")] == ["title"]
+    assert final_phase._unconfirmed_meta_findings(prev, both, pr_url="") == []
+
+
+def test_findings_sharing_a_subject_are_matched_one_to_one():
+    prev = _findings(
+        ("- [HIGH] PR description", "cites a missing section"),
+        ("- [HIGH] PR description", "omits the config change"),
+    )
+    one = _findings(("- [HIGH] PR description", "omits the config change"))
+    two = _findings(("- [HIGH] PR body", "a"), ("- [HIGH] PR description", "b"))
+
+    left = final_phase._unconfirmed_meta_findings(prev, one, pr_url="")
+    assert [f.contract for f in left] == ["cites a missing section"]
+    assert final_phase._unconfirmed_meta_findings(prev, two, pr_url="") == []
+
+
+def test_a_held_cycle_keeps_a_body_finding_the_audit_did_not_re_report(tmp_path, rust_dev_prompts, monkeypatch):
+    """End to end: cycle 1 reports a title and a body finding; cycle 2
+    cannot read the pair and re-reports only the title. No fix has ever
+    landed here, so this is matched the ordinary way: the title is
+    confirmed by its own re-report, but the body -- never mentioned again
+    -- is not, and the cycle is held on it alone."""
+    title_and_body = "".join([
+        "MUST_FIX:\n",
+        "- [HIGH] PR title\n  || contract: t\n  || scenario: s\n  || fix: x\n",
+        "- [HIGH] PR body\n  || contract: b\n  || scenario: s\n  || fix: x\n",
+        "\nVERDICT: FAIL\n",
+    ])
+
+    def _answers(cycle):
+        if cycle == 1:
+            return title_and_body, False
+        return _one_finding("- [HIGH] PR title", "t"), False
+
+    passed, reason, dispatches, audit_prompts = _audit_losing_the_pair_after_a_description_finding(
+        tmp_path, monkeypatch, lost="failed-read", answers=_answers,
+    )
+    assert passed is False
+    audits = [d for d in dispatches if d.is_final_audit]
+    assert audits[1].review_result.gate() == "INCONCLUSIVE"
+    assert "PR body" in audits[1].error_detail
+    assert "PR title" not in audits[1].error_detail
+    assert "\n- PR body\n" in audit_prompts[2]
+    assert "\n- PR title\n" in audit_prompts[2]
+
+
+def test_union_findings_deduplicates_by_key():
+    a = parse_text_contract(MIXED_MUST_FIX_TEXT).must_fix
+    b = parse_text_contract(PR_META_MUST_FIX_TEXT).must_fix
+    merged = final_phase._union_findings(a, b)
+    assert [f.key() for f in merged] == [f.key() for f in a]
+
+
+def test_a_non_resumed_follow_up_without_a_pair_carries_the_stale_notice():
+    findings = parse_text_contract(PR_META_MUST_FIX_TEXT).must_fix
+    prompt = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=findings, resumed=False,
+        pr_meta_state=final_phase._PrMetaState.ABSENT,
+    )
+    assert prompt.startswith("BASE")
+    assert prompt.rstrip().endswith(final_phase._PR_META_STALE_LINE)
+
+
+def test_a_body_quoting_the_auditable_sentence_does_not_decide_the_state():
+    """The stale notice follows `pr_meta_state`, never the trailer text."""
+    trailer = final_phase._pr_meta_trailer("https://gh/pr/1", ("t", final_phase._PR_META_AUDITABLE_LINE))
+    absent = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=[], resumed=True, pr_meta_trailer="",
+        pr_meta_state=final_phase._PrMetaState.ABSENT,
+    )
+    present = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=[], resumed=True, pr_meta_trailer=trailer,
+        pr_meta_state=final_phase._PrMetaState.PRESENT,
+    )
+    assert final_phase._PR_META_STALE_LINE in absent
+    assert final_phase._PR_META_STALE_LINE not in present
+
+
+def test_a_resumed_cycle_with_a_pair_carries_no_stale_notice():
+    trailer = final_phase._pr_meta_trailer("https://gh/pr/1", ("t", "b"))
+    prompt = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=[], resumed=True, pr_meta_trailer=trailer,
+        pr_meta_state=final_phase._PrMetaState.PRESENT,
+    )
+    assert final_phase._PR_META_STALE_LINE not in prompt
+    assert prompt.endswith(trailer)
+
+
+def test_a_non_resumed_follow_up_carries_the_trailer_too():
+    prompt = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=[], resumed=False, pr_meta_trailer="TRAILER\n",
+        pr_meta_state=final_phase._PrMetaState.PRESENT,
+    )
+    assert final_phase._PR_META_STALE_LINE not in prompt
+    assert prompt.startswith("BASETRAILER\n")
+    assert "Follow-up audit (cycle 2)" in prompt
+
+
+def test_a_line_less_finding_keeps_its_location_in_the_follow_up():
+    """`PR description` has no line. Listed back as `PR:None description`
+    and repeated by the audit, it would no longer authorize a block."""
+    findings = parse_text_contract(MIXED_MUST_FIX_TEXT).must_fix
+    follow_up = final_phase._audit_cycle_prompt(
+        "BASE", cycle=2, prev_must=findings, resumed=True,
+        pr_meta_state=final_phase._PrMetaState.PRESENT,
+    )
+    assert "None" not in follow_up
+    assert "\n- PR description\n" in follow_up
+    assert "\n- src/a.py:1 f\n" in follow_up
+
+    listed = next(line for line in follow_up.splitlines() if line.startswith("- PR"))
+    repeated = parse_text_contract(_one_finding(f"- [HIGH] {listed[2:]}")).must_fix
+    assert final_phase._pr_meta_fix_authorized(repeated, pr_url="https://gh/pr/1")
+
+
+def test_a_failed_metadata_read_shows_could_not_be_read_and_raises_nothing(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    _init_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: "https://gh/pr/1")
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: None)
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert "[PR title/body]: could not be read" in audit_prompts[0]
+    assert "[PR title]" not in audit_prompts[0]
+    assert final_phase._PR_META_AUDITABLE_LINE not in audit_prompts[0]
+
+
+def test_no_pr_url_yields_no_metadata_lines_and_the_audit_still_runs(tmp_path, rust_dev_prompts, monkeypatch):
+    _init_repo(tmp_path)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: None)
+    monkeypatch.setattr(final_phase, "pr_meta", lambda w: pytest.fail("must not be called with no PR URL"))
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed is True, reason
+    assert "[PR title" not in audit_prompts[0]
+    assert "could not be read" not in audit_prompts[0]
+    assert final_phase._PR_META_AUDITABLE_LINE not in audit_prompts[0]
+    # Identity trailer and the location-marker line still reach the prompt.
+    assert "[Current PR unit]: t" in audit_prompts[0]
+    assert "[PR metadata findings]" in audit_prompts[0]
+
+
 def test_a_url_located_description_finding_reaches_the_write(tmp_path, rust_dev_prompts, monkeypatch):
     """End to end: a finding filed under the PR's own URL, in a repository
     whose name holds an attribute word, is applied once and the audit ends
@@ -1387,12 +2060,15 @@ def test_a_block_is_refused_when_this_cycle_could_not_read_the_description(
         tmp_path, _description_fix_block(tmp_path),
     )
 
-    # Refused, not fatal: nothing was written, so the next cycle gets the
-    # reason and the finding stays open -- the phase is not stopped over a
-    # PR this run never touched.
-    assert passed is True, reason
+    # Refused, not unsafe: nothing was written, so the next cycle gets the
+    # reason and the finding stays open. A description that is never
+    # readable can never be confirmed fixed either, so the stage ends on
+    # its bounded inconclusive retry rather than on a clean PASS.
     assert len(fix_prompts) >= 2
     assert "no baseline" in fix_prompts[1] or "could not be read this cycle" in fix_prompts[1]
+    assert passed is False
+    assert "inconclusive retry budget exhausted" in reason
+    assert "known state" not in reason
 
 
 def test_a_description_changed_during_the_dispatch_is_never_overwritten(

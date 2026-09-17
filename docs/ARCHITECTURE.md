@@ -2469,17 +2469,18 @@ validation, DUP-WORKER/SCHEDULER-OVERSTEP/CONDUCTOR-COLLAPSE spawn guards) are s
 a synchronous single-process driver with no LLM scheduler and no subagent lifecycle -- see §3.14.9's
 own "what was deliberately not ported" reasoning, which applies identically here.
 
-**R-1 / R-2 (A-1's remainder).** `final_phase.run_final_audit()` was the one role dispatch carrying
-NO PR-unit/worktree identity at all (review/recheck/bugbot/compliance all got
-`pr_cycle._pr_unit_context_block()` in §3.14.9's A-1 fix). Fixed with a minimal trailer
-(`[Current PR unit]:`/`[Worktree]:`) -- `final_audit.md` never references the plan's `## PR <N>:`
-section (it audits the diff, not plan completeness), so unlike review/recheck it does not also need
-the full section text. Separately, `final_audit.md`'s own prompt text claimed "Findings here are
-ADVISORY only -- a final audit never blocks merge on its own" -- false: `run_final_audit()` spends
-the shared fix budget's `"final"` stage on a MUST_FIX and returns `blocked` for the whole unit if
-that bounded fix loop does not resolve it (`run_final_stage()`'s `if not passed: return None,
-"blocked", ...`). A model told its own findings are harmless could soften a real MUST_FIX to
-ADVISORY. Corrected the prompt text to state the true consequence.
+**R-1 / R-2 (A-1's remainder).** `final_phase.run_final_audit()` was the one role dispatch carrying NO
+PR-unit/worktree identity at all (review/recheck/bugbot/compliance all got
+`pr_cycle._pr_unit_context_block()` in §3.14.9's A-1 fix). Fixed with a minimal trailer (`[Current PR
+unit]:`/`[Worktree]:`) -- `final_audit.md` never references the plan's `## PR <N>:` section (it audits
+the diff, not plan completeness), so unlike review/recheck it does not also need the full section text.
+(That trailer has since grown: §3.147 adds `_PR_META_LOCATION_LINE`, §3.148 the PR's `[PR title]`/`[PR
+body]` and `_PR_META_AUDITABLE_LINE`.) Separately, `final_audit.md`'s own prompt text claimed "Findings
+here are ADVISORY only -- a final audit never blocks merge on its own" -- false: `run_final_audit()`
+spends the shared fix budget's `"final"` stage on a MUST_FIX and returns `blocked` for the whole unit
+if that bounded fix loop does not resolve it (`run_final_stage()`'s `if not passed: return None,
+"blocked", ...`). A model told its own findings are harmless could soften a real MUST_FIX to ADVISORY.
+Corrected the prompt text to state the true consequence.
 
 **B-7.** A profile shipping no `final_audit.md` silently PASSED (`return True, "... skipped", []`)
 -- a different consequence from review/compliance's identical condition (`_missing_prompt_reason()`
@@ -9444,10 +9445,11 @@ resulting PR regardless of what the block claimed.
 
 **The metadata is read as JSON, not as `@tsv`.** `pr_meta()` runs `gh pr view --json title,body` and
 decodes it; `pr_meta_fingerprint()` is a pure derivation from that pair, so one `gh` read still serves
-both the prompt and the landed-fix comparison. (The cycle makes further reads of its own -- the re-read
-before a write, and the post-fix comparison -- which is a different question from how many reads those
-two consumers cost.) The earlier read went through `jq`'s `@tsv`, which
-escapes every LF, CR, TAB and backslash inside a field and joins the two on a real tab: right for one
+the audit's own prompt trailer, the fix prompt, and the landed-fix comparison (§3.148 adds the first of
+those three). (The cycle makes further reads of its own -- the re-read before a write, and the post-fix
+comparison -- which is a different question from how many reads those three consumers cost.) The earlier
+read went through `jq`'s `@tsv`, which escapes every LF, CR, TAB and backslash inside a field and joins
+the two on a real tab: right for one
 comparable line, wrong for the body itself, which arrived as a single line with its `## Changes` structure
 spelled `\n`. Dev was then asked to correct a body it had never seen, and a body rebuilt from that escaped
 line fails the very checks below.
@@ -9653,3 +9655,98 @@ over a longer one it is also a prefix of; only a fragment matching none of them 
 `:`/space cut. A dispatched file path is unaffected -- `reasona/gh_pr.py` still matches its own prefix in
 `reasona/gh_pr.py:1422 repair_pr` the same way -- so this widens what a colon-bearing location can mean
 without changing what an ordinary `path:line` one already did.
+
+## 3.148 The final audit is given the PR's own title and body, and told they are auditable
+
+§3.147 moved the WRITE side of a description fix off `dev` and onto the orchestrator. The READ side had
+the matching gap: `final_audit.md` scopes the audit to the worktree's diff and names no PR metadata, and
+`run_final_audit()`'s own trailer carried only `[Current PR unit]`/`[Worktree]` (§3.14.10's R-1/R-2). A
+finding about the PR's own description could therefore only have come from a `gh` call the audit agent
+made itself, under its bypass flags -- exactly the credential plan 100 (`100-agent-containment`) removes
+from every agent process, `yolo` included.
+
+**The pair is read once per cycle, before the dispatch, and appended to the same trailer.**
+`existing_pr_url()`/`pr_meta()` now run at the top of `run_final_audit()`'s own loop -- the same two `gh`
+calls the description-fix path already made, moved earlier rather than duplicated -- and
+`_pr_meta_trailer()` renders the result into `[PR title]`/`[PR body]` lines appended after
+`[Current PR unit]`/`[Worktree]`/`_PR_META_LOCATION_LINE`. The rest of that cycle -- `pre_fix_pair` for
+the fix prompt and its fingerprint, `pr_url` for the description-fix eligibility check -- reuses that
+read rather than asking `gh` again, so every cycle makes one pre-dispatch `existing_pr_url()` call and,
+when a PR is resolvable, one pre-dispatch `pr_meta()` call. A cycle that dispatches a fix still makes the
+separate post-fix `pr_meta()` read that verifies what the fix moved (and `_apply_description_fix()`
+re-reads before a write). Taking the pre-fix pair before the audit rather than after it widens one
+window: a person's edit to the description while the audit runs also counts as moved metadata for that
+cycle's fix. A cycle that
+passes clean on its first read is no longer one where the audit went without the pair entirely, which is
+what happened before this PR: `pre_fix_pair`/`pr_url` used to be resolved only inside the branch that runs
+after a MUST_FIX is found, so a clean PASS never reached them and the audit that cycle judged the diff
+with no idea what the PR itself currently said.
+
+**Having the pair is not the same as being told it may be judged.** `final_audit.md` still names no PR
+metadata, so a model handed the pair with no further instruction has no reason to treat it as part of its
+own scope rather than incidental context. `_PR_META_AUDITABLE_LINE`, appended right after the pair, states
+plainly that an inaccurate summary, a reference to something that does not exist, or a change the
+description never mentions is a finding like any other, reported under the same `PR title`/`PR body`/
+`PR description` location `_PR_META_LOCATION_LINE` already documents. Withheld in the two cases with
+nothing to license: no PR resolvable yet (`pr_url` is `None`) prints neither the pair nor the sentence, and
+a PR that exists but whose `pr_meta()` read failed prints `[PR title/body]: could not be read` instead of
+the pair -- a transient `gh` failure is worth surfacing, but there is still no pair for the sentence to
+sanction judging.
+
+**The sanction lives in the trailer `run_final_audit()` builds, not in `final_audit.md` itself.**
+`prompt_profile.resolve_prompt()` resolves that file from the project `.reasona/prompts/<profile>/` layer
+first, then the global layer, then the packaged copy -- of which there are two, `python-dev` and
+`rust-dev`, kept in step by hand. An edit to either packaged file never reaches an operator's own project-
+layer override. The trailer is appended by `run_final_audit()` itself, after `resolve_prompt()` returns
+whichever layer won, so every profile gets both the pair and the sanction regardless of whether its own
+`final_audit.md` was ever touched.
+
+**Every cycle receives the pair it read, a resumed one included.** On a resumed session (cycle 2+, no
+model switch), `_audit_cycle_prompt()` still omits the static whole-PR prompt -- the session holds it from
+cycle 1 -- but appends that cycle's `_pr_meta_trailer()` output (the `[PR title]`/`[PR body]` lines with
+`_PR_META_AUDITABLE_LINE`, or the "could not be read" line) after the short follow-up. The pair the
+session remembers is cycle 1's, which is the description BEFORE any fix; a confirmation cycle right after
+a description fix has to see the corrected pair to judge whether the previous MUST_FIX is resolved, and
+without it the audit either runs `gh` itself -- impossible once plan 100 removes the credential -- or
+re-reports the same finding until the `"final"` budget is gone. A non-resumed cycle -- fresh session, or
+cycle 1 -- receives the base prompt and the trailer together, as before.
+
+**A follow-up cycle with no pair of its own raises nothing new about the description, and a re-report no
+longer settles anything by itself.** When `existing_pr_url()` returns `None` or `pr_meta()` fails, every
+follow-up -- resumed or not -- carries `_PR_META_STALE_LINE` (chosen by an explicit `_PrMetaState`, not by
+inspecting the trailer text). No new finding may rest on the pair a resumed session still holds from an
+earlier cycle, which may predate a description fix. A previous MUST_FIX filed under `PR title`/`PR body`/
+`PR description` still cannot be confirmed fixed without the current text, so the line still asks for it to
+be reported again where the audit believes it is open -- a write still failing for a known reason needs
+that MUST_FIX to carry its retry. But repeating it no longer confirms or reopens anything by itself:
+`run_final_audit()` decides that from its own record. If the previous cycle's fix never landed a metadata
+correction, a re-report is read the ordinary way, matched one to one against `prev_must`
+(`_unconfirmed_meta_findings()`, unchanged from before this section): an identical finding
+(`Finding.key()`) pairs first, then the rest pair by subject, where `PR` and this PR's URL are one location
+and `body` and `description` one subject; only a finding silently dropped -- a PASS with no pair to have
+earned it -- holds the cycle. But if the previous fix DID land one (`last_meta_landed`, the same signal
+`evaluate()`'s own `meta_landed` reads), nothing this cycle read could confirm or reopen it, so a re-report
+counts for no more than a drop would: every pending PR-metadata finding in `prev_must` holds the cycle
+regardless of what the audit reported that cycle (`_pending_meta_findings()`). Either way, the cycle's own
+findings stay on its result -- a new regression the same audit reported is listed on every later follow-up
+instead of vanishing with the verdict -- and `prev_must` becomes the union of the whole previous list and
+this cycle's findings (deduplicated by `Finding.key()`), so nothing pending is lost across cycles. The held
+cycle's pending PR-metadata findings are withheld from `recurrence.record_cycle()` for that cycle, though --
+not the cycle's findings as a whole, only the metadata ones a hold without a pair could not confirm --
+since a hold that confirmed nothing must not count as the same finding surviving towards
+`observed_recurrence`; a new finding reported the same cycle is still recorded normally, and `cycles_log`
+still logs this cycle's full result either way. `evaluate()`'s bounded inconclusive retry and then its
+abort decide the unit for a held cycle, so a pending metadata finding whose fix already landed never
+reaches the ordinary fix budget or recurrence rules on a re-report alone -- only a cycle that reads a
+current pair can pass, fail, or fix it from there. The reason is the audit's own invariant: a confirmation
+cycle passes only once every previous MUST_FIX is confirmed, and a finding that silently leaves the list
+lets the gate pass a description nobody checked. The line prints no pair and no sanction, so the no-URL and
+failed-read cases still license no new judgment; cycle 1 has no previous finding and gets no such line.
+Tests cover both transitions -- a readable pair followed by no URL, and by a failed read -- with a
+previous `PR description` MUST_FIX: a PASS that drops it never passes the unit, a re-report reaches the
+fix loop when no fix has landed yet, a re-report after a landed fix holds the cycle instead even though the
+audit repeats it, and a new code finding reported in that same cycle stays listed beside it either way.
+
+The follow-up also lists the previous MUST_FIX in the shape the audit reported them: a line-less location
+such as `PR description` gets no `:<line>`, since `PR:None description` repeated back by the audit would no
+longer be the location `_pr_meta_fix_authorized()` accepts.

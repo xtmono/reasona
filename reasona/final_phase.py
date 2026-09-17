@@ -83,7 +83,8 @@ import json
 import re
 import shutil
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from enum import Enum
 from pathlib import Path
 
 from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, ledger, run_artifacts, squash
@@ -774,9 +775,12 @@ def pr_meta(workdir: Path) -> tuple[str, str] | None:
     for the body itself: an ordinary Markdown body comes back as one line
     with its `## Changes` structure spelled `\\n`, and a dev handed that as
     "the current body" has no original to correct against. The pair this
-    returns is what `run_final_audit()` puts in the fix prompt; the
-    comparable value comes from `pr_meta_fingerprint()` below, derived from
-    this same pair -- one `gh` read serving both.
+    returns is what `run_final_audit()` puts in the audit's own prompt
+    trailer AND in the fix prompt; the comparable value comes from
+    `pr_meta_fingerprint()` below, derived from this same pair -- one
+    pre-dispatch read per cycle serving all three. A cycle that dispatches
+    a fix reads again afterwards, separately, to verify what the fix
+    moved.
 
     `None` on any failure -- an unreadable answer is "cannot verify", never
     "definitely unchanged", and the caller treats it the way it treats a
@@ -1002,6 +1006,144 @@ _PR_META_LOCATION_LINE = (
     "emphasis or line number, for example:\n"
     "- [HIGH] PR description"
 )
+
+#: What makes the pair below fair game, not just background -- without this
+#: sentence the audit has the title/body and no license to judge them:
+#: `final_audit.md` scopes the audit to the worktree's diff and names no PR
+#: metadata, so a finding about the pair itself needs its own sanction, in
+#: the trailer beside the pair rather than in a packaged prompt file.
+_PR_META_AUDITABLE_LINE = (
+    "The title and body above are themselves in scope for this audit: an inaccurate summary, "
+    "a reference to something that does not exist, or a change they never mention is a finding "
+    "like any other -- report it under the PR title/body/description location named above."
+)
+
+
+class _PrMetaState(Enum):
+    """Whether this cycle's audit prompt carries a current title/body pair."""
+
+    PRESENT = "present"
+    ABSENT = "absent"
+
+
+#: What a follow-up cycle with no pair of its own is told instead. A
+#: resumed session still holds an earlier cycle's pair and
+#: `_PR_META_AUDITABLE_LINE`, which may predate a description fix, so no
+#: NEW finding may rest on it. A previous description finding cannot be
+#: confirmed fixed without the current text either, so this still asks
+#: for it to be repeated as still open when the audit believes it is --
+#: dev's own write may still be failing for a known reason, and that
+#: retry needs a MUST_FIX to attach to. But repeating it is no longer
+#: what SETTLES it: `run_final_audit()` decides on its own record
+#: (`prev_must`, and whether the previous fix actually landed a
+#: correction) whether a pending PR-metadata finding is confirmed,
+#: reopened or held INCONCLUSIVE -- a re-report here is not the same as
+#: the audit having verified anything, since it read no current pair.
+_PR_META_STALE_LINE = (
+    "[Earlier PR metadata]: this cycle has no current title or body for this PR. Any title or "
+    "body shown in an earlier cycle of this conversation may be out of date: raise no new "
+    "finding about the PR's title or description from it. If the previous MUST_FIX list above "
+    "includes a finding filed under PR title, PR body or PR description and you believe it is "
+    "still open, report it again under the same location -- but repeating it does not confirm "
+    "or settle anything: the orchestrator decides from its own record whether that finding is "
+    "confirmed, reopened, or held pending, regardless of what you report here."
+)
+
+
+def _pending_meta_findings(prev_must: list[Finding], *, pr_url: str) -> list[Finding]:
+    """Every PR-metadata MUST_FIX still in `prev_must` -- used only when
+    the previous cycle's fix demonstrably landed a metadata correction
+    (`last_meta_landed`, checked by the caller): nothing this cycle's
+    audit says can confirm OR reopen a finding about content it never
+    read, so a re-report counts for no more than a dropped finding would.
+    What this cycle's audit reported plays no part here at all.
+    """
+    return [f for f in prev_must if _pr_meta_fix_authorized([f], pr_url=pr_url)]
+
+
+def _unconfirmed_meta_findings(
+    prev_must: list[Finding], must_fix: list[Finding], *, pr_url: str,
+) -> list[Finding]:
+    """The previous cycle's PR-metadata MUST_FIX this cycle's audit did not
+    report again -- each one a finding nobody could confirm fixed, because
+    this cycle had no current title/body to confirm it against. Used when
+    the previous cycle's fix did NOT land a metadata correction (no
+    `last_meta_landed`): with no landed fix to (dis)confirm, a re-report
+    still means "this finding is still open" the ordinary way, so it is
+    left to the normal fix budget and recurrence rules; only a finding the
+    audit silently dropped is held, since a PASS reached with no current
+    pair to check it against is not a verdict anybody could have reached.
+
+    Matched one to one: each re-reported metadata finding accounts for at
+    most one previous finding, so a re-reported `PR title` never clears a
+    separate `PR body`, and one of two `PR description` findings stays
+    pending when only one comes back. An identical finding
+    (`Finding.key()`) is paired first; the rest pair by subject, where
+    `PR` and this PR's own URL are one location and `body` and
+    `description` one subject -- a spelling change is not a new finding.
+    """
+    def _is_meta(f: Finding) -> bool:
+        return _pr_meta_fix_authorized([f], pr_url=pr_url)
+
+    def _subject(f: Finding) -> str:
+        symbol = (f.symbol or "").casefold()
+        return "title" if symbol == "title" else "body"
+
+    pending = [f for f in prev_must if _is_meta(f)]
+    reported = [f for f in must_fix if _is_meta(f)]
+
+    unmatched: list[Finding] = []
+    for f in pending:
+        match = next((r for r in reported if r.key() == f.key()), None)
+        if match is None:
+            unmatched.append(f)
+            continue
+        reported.remove(match)
+
+    still_open: list[Finding] = []
+    for f in unmatched:
+        match = next((r for r in reported if _subject(r) == _subject(f)), None)
+        if match is None:
+            still_open.append(f)
+            continue
+        reported.remove(match)
+    return still_open
+
+
+def _union_findings(*groups: list[Finding]) -> list[Finding]:
+    """Every finding in `groups`, first occurrence of each `Finding.key()`."""
+    seen: set[str] = set()
+    merged: list[Finding] = []
+    for group in groups:
+        for f in group:
+            if f.key() in seen:
+                continue
+            seen.add(f.key())
+            merged.append(f)
+    return merged
+
+
+def _pr_meta_trailer(pr_url: str | None, meta: tuple[str, str] | None) -> str:
+    """The `[PR title]`/`[PR body]` lines this cycle's audit prompt carries.
+
+    `""` when no PR is resolvable yet (`pr_url` is `None`): there is
+    nothing to print and nothing to audit, so the trailer carries neither
+    the pair nor the sentence sanctioning a finding about it -- printing
+    "could not be read" here would read as a transient failure worth
+    retrying, which a plain absence of PR is not.
+
+    A resolvable PR whose `pr_meta()` read still failed gets the "could
+    not be read" line instead, so a genuine (likely transient) `gh`
+    failure is visible in the prompt rather than silently dropped -- and
+    the audit is given no pair to judge, so the auditable sentence is
+    withheld there too.
+    """
+    if pr_url is None:
+        return ""
+    if meta is None:
+        return "[PR title/body]: could not be read\n"
+    title, body = meta
+    return f"[PR title]: {title}\n[PR body]:\n{body}\n{_PR_META_AUDITABLE_LINE}\n"
 
 
 def _same_pr_url(location: str, pr_url: str) -> bool:
@@ -1579,7 +1721,10 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, ro
     return outcome.session_id if outcome.ok else ""
 
 
-def _audit_cycle_prompt(prompt: str, *, cycle: int, prev_must: list, resumed: bool) -> str:
+def _audit_cycle_prompt(
+    prompt: str, *, cycle: int, prev_must: list, resumed: bool, pr_meta_trailer: str = "",
+    pr_meta_state: _PrMetaState,
+) -> str:
     """The whole-PR audit on cycle 1; a confirmation pass after that.
 
     A fresh whole-PR audit every cycle is what exhausted the budget:
@@ -1594,11 +1739,25 @@ def _audit_cycle_prompt(prompt: str, *, cycle: int, prev_must: list, resumed: bo
     such memory, so the audit prompt has to come along -- appended to, and
     contradicted by, the narrowing instruction. That contradiction is the
     price of having no session, not something to inflict on one that does.
+
+    `pr_meta_trailer` (`_pr_meta_trailer()`, read this cycle) goes into
+    EVERY form, the resumed one included: the session remembers the PR's
+    title and body as cycle 1 read them, and a cycle confirming a
+    description fix needs the corrected pair to judge it against. A
+    follow-up whose `pr_meta_state` is `ABSENT` -- no PR URL, or a failed
+    read -- gets `_PR_META_STALE_LINE` as well, resumed or not: no new
+    finding may rest on an earlier pair, and a previous description
+    finding is reported again rather than dropped unconfirmed.
+
+    A listed location keeps the shape the audit reported it in -- no
+    `:<line>` for a line-less one -- since the audit may repeat it, and
+    `PR:None description` is not the `PR description` location
+    `_pr_meta_fix_authorized()` accepts.
     """
     if cycle == 1:
-        return prompt
+        return f"{prompt}{pr_meta_trailer}"
 
-    listed = "\n".join(f"- {f.path}:{f.line} {f.symbol}" for f in prev_must) or "(none)"
+    listed = "\n".join(f"- {_listed_location(f)}" for f in prev_must) or "(none)"
     follow_up = (
         f"Follow-up audit (cycle {cycle}) of the PR you audited above. The previous cycle "
         f"reported {len(prev_must)} MUST_FIX and a fix has since been committed. Verify only:\n"
@@ -1607,9 +1766,16 @@ def _audit_cycle_prompt(prompt: str, *, cycle: int, prev_must: list, resumed: bo
         "Do not hunt the rest of the PR again.\n"
         f"Previous MUST_FIX:\n{listed}\n"
     )
+    stale = f"{_PR_META_STALE_LINE}\n" if pr_meta_state is _PrMetaState.ABSENT else ""
     if resumed:
-        return follow_up
-    return f"{prompt}\n\n---\n{follow_up}"
+        return f"{follow_up}{pr_meta_trailer}{stale}"
+    return f"{prompt}{pr_meta_trailer}\n\n---\n{follow_up}{stale}"
+
+
+def _listed_location(f: Finding) -> str:
+    line = f":{f.line}" if f.line is not None else ""
+    symbol = f" {f.symbol}" if f.symbol else ""
+    return f"{f.path}{line}{symbol}"
 
 
 class FinalPhaseStopped(Exception):
@@ -1774,6 +1940,57 @@ def run_final_audit(
     session identity either way (`run_role()`'s own docstring: `final_phase.
     py`'s callers never pass `plan_name`/`stage_name`), so refreshing
     `dev`/`dev_escalation` per cycle needs no equivalent care.
+
+    **The PR's own title and body ride along in the prompt trailer, read
+    fresh every cycle.** `existing_pr_url()`/`pr_meta()` -- the same `gh`
+    calls the description-fix path below already made, just moved to the
+    top of the loop, before the dispatch rather than after -- are what
+    `_pr_meta_trailer()` renders into `[PR title]`/`[PR body]` lines
+    alongside `[Current PR unit]`/`[Worktree]`, together with a sentence
+    sanctioning a finding about the pair itself: `final_audit.md` scopes
+    the audit to the worktree's diff and names no PR metadata, so without
+    that sentence the audit would have the pair and no license to judge
+    it. A failed read prints "could not be read" instead of the pair, so
+    the audit has no reason to run `gh` itself; no PR resolvable yet
+    prints neither the pair nor the sentence. Every cycle gets the pair
+    it read, a resumed one included (`_audit_cycle_prompt()`): a cycle
+    confirming a description fix has to see the corrected text. A
+    follow-up cycle with no pair of its own (no PR URL, or a failed read),
+    resumed or not, is also told any earlier pair and its sanction are
+    stale (`_PR_META_STALE_LINE`), so no new finding ever rests on a pair
+    other than the one this cycle read.
+
+    A previous PR-metadata MUST_FIX is never dropped unconfirmed, but a
+    re-report of it no longer settles anything by itself either. On a
+    cycle with no current pair, `_PR_META_STALE_LINE` still asks for such
+    a finding to be reported again where the audit believes it is open --
+    a write that is still failing for a known reason needs that MUST_FIX
+    to carry its retry -- but whether it counts as confirmed, reopened, or
+    pending is this loop's own decision, not the audit's. If the previous
+    cycle's fix never landed a metadata correction, a re-report is read
+    the ordinary way, matched one to one against `prev_must`
+    (`_unconfirmed_meta_findings()`): only a finding silently dropped (a
+    PASS with no pair to have earned it) is held. But if the previous
+    fix DID land one (`last_meta_landed`), nothing this cycle read could
+    confirm OR reopen it, so a re-report counts for no more than a drop
+    would: every pending PR-metadata finding is held regardless of what
+    the audit reported this cycle (`_pending_meta_findings()`). Either
+    way, a held cycle confirms nothing, so `prev_must` carries the whole
+    previous list plus anything new this audit reported, and the stage
+    retries within `evaluate()`'s inconclusive bound and aborts rather
+    than passing a description nobody checked. The held cycle's pending
+    metadata findings are kept out of `recurrence.record_cycle()` too, so
+    a hold that confirmed nothing is never counted as the same finding
+    surviving.
+
+    One pre-dispatch `pr_meta()` read per cycle is reused below as
+    `pre_fix_pair` and its fingerprint, and the URL as `pr_url`, rather
+    than read again. A cycle that dispatches a fix still makes its own
+    post-fix `pr_meta()` read to verify what moved (and
+    `_apply_description_fix()` re-reads before a write). Because the
+    pre-fix pair is now taken before the audit rather than after it, a
+    person's edit to the description while the audit runs also counts as
+    moved metadata for that cycle's fix.
     """
     convergence = convergence if convergence is not None else ConvergenceTracker()
     log_workdir = repo_workdir if repo_workdir is not None else workdir
@@ -1799,6 +2016,9 @@ def run_final_audit(
     # location `_pr_meta_fix_authorized()` accepts. In the trailer, not in
     # `final_audit.md`: an operator's override of that file never receives
     # an edit to the packaged copy, and this line has to reach every profile.
+    # The pair itself -- and the sentence sanctioning a finding about it --
+    # is appended fresh at the top of every cycle below, from the same `gh`
+    # read `pre_fix_pair` reuses, rather than baked into this one-time base.
     prompt += f"{_PR_META_LOCATION_LINE}\n"
 
     # Tracked locally, alongside `audit_session_id` -- never `session_store`
@@ -1815,6 +2035,9 @@ def run_final_audit(
     dispatches: list[RoleRunResult] = []
     cycle = 0
     prev_must: list = []
+    # The PR URL the latest cycle resolved, for matching a previous
+    # finding filed under that URL on a cycle that resolved none.
+    last_pr_url = ""
     guard_inconclusive = 0
     final_inconclusive = 0
     # What the CI gate reverted away after the previous fix dispatch, when
@@ -1911,9 +2134,18 @@ def run_final_audit(
                 model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num,
             )
             is_new_session_this_cycle = True
+
+        # Read once per cycle, BEFORE the dispatch, so the audit itself
+        # carries the pair rather than having to go read it. `pre_fix_pair`/
+        # `pr_url` below reuse these values instead of reading them again;
+        # the post-fix verification read is separate.
+        cycle_pr_url = existing_pr_url(workdir)
+        cycle_pr_meta = pr_meta(workdir) if cycle_pr_url is not None else None
         cycle_prompt = _audit_cycle_prompt(
             prompt, cycle=cycle, prev_must=prev_must,
             resumed=bool(audit_session_id) and not is_new_session_this_cycle,
+            pr_meta_trailer=_pr_meta_trailer(cycle_pr_url, cycle_pr_meta),
+            pr_meta_state=_PrMetaState.ABSENT if cycle_pr_meta is None else _PrMetaState.PRESENT,
         )
         console.report(stage_name, f"final audit: dispatching cycle {cycle}")
         guard_before = worktree_guard.capture(workdir)
@@ -1933,6 +2165,41 @@ def run_final_audit(
                 result.error_detail = guard_result.detail
                 result.guard_tripped = True
         result.is_final_audit = True
+        # Fail closed on a description finding this cycle could not check:
+        # with no current pair, a PASS that drops a previous PR-metadata
+        # MUST_FIX is a verdict nobody could have reached, so the cycle is
+        # INCONCLUSIVE -- `evaluate()`'s bounded retry, then abort. A held
+        # cycle confirms nothing, so `prev_must` keeps the whole previous
+        # list and adds this cycle's own findings, which also stay on its
+        # result: a new regression reported alongside must not vanish.
+        #
+        # A RE-report is read two different ways depending on whether the
+        # PREVIOUS cycle's fix landed a metadata correction
+        # (`last_meta_landed`). If it did not, nothing has changed and a
+        # re-report still means "this finding is genuinely still open" --
+        # left to the ordinary fix budget and recurrence rules, the same
+        # as any other MUST_FIX, so a write that keeps failing for a known
+        # reason (`desc_fix_retry` below) keeps its normal retry. If it
+        # DID land, though, this cycle has nothing to confirm OR reopen it
+        # against, so a re-report means no more than a drop would --
+        # `_pending_meta_findings()` holds the cycle on any pending
+        # metadata finding regardless of what this cycle's audit reported.
+        unconfirmed: list[Finding] = []
+        if cycle_pr_meta is None and not result.guard_tripped:
+            unconfirmed = (
+                _pending_meta_findings(prev_must, pr_url=last_pr_url) if last_meta_landed else
+                _unconfirmed_meta_findings(prev_must, result.review_result.must_fix, pr_url=last_pr_url)
+            )
+        if unconfirmed:
+            result.review_result = replace(result.review_result, role_status=RoleStatus.INCONCLUSIVE)
+            result.error_detail = (
+                "the PR's title and body could not be read this cycle, so the previous "
+                f"finding(s) about them ({', '.join(_listed_location(f) for f in unconfirmed)}) "
+                "could not be confirmed fixed"
+            )
+            console.report(stage_name, f"final audit cycle {cycle}: INCONCLUSIVE -- {result.error_detail}")
+        if cycle_pr_url is not None:
+            last_pr_url = cycle_pr_url
         dispatches.append(result)
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -1946,9 +2213,20 @@ def run_final_audit(
         # Every cycle -- see `RecurrenceTracker.record_cycle`. The audit is a
         # single role, so it has no cross-reviewer convergence signal, and it
         # runs no recheck routing, so no `scope_exceeded` either: its only
-        # available trigger is `observed_recurrence`.
-        recurrence.record_cycle(result.review_result.must_fix)
-        if not result.guard_tripped:
+        # available trigger is `observed_recurrence`. A held cycle's pending
+        # PR-metadata findings are withheld here, whether re-reported or
+        # not -- they confirmed nothing, so they must not count as a
+        # finding surviving a cycle towards `observed_recurrence`.
+        recorded_must_fix = result.review_result.must_fix
+        if unconfirmed:
+            recorded_must_fix = [
+                f for f in recorded_must_fix
+                if not _pr_meta_fix_authorized([f], pr_url=last_pr_url)
+            ]
+        recurrence.record_cycle(recorded_must_fix)
+        if unconfirmed:
+            prev_must = _union_findings(result.review_result.must_fix, prev_must)
+        elif not result.guard_tripped:
             prev_must = list(result.review_result.must_fix)
 
         if result.guard_tripped:
@@ -2075,10 +2353,13 @@ def run_final_audit(
         pre_fix_head = _head_sha(workdir)
         # Both surfaces this audit re-reads, captured together: a finding
         # can be about the diff OR about the PR's own description, and a
-        # fix that corrects the second leaves the first untouched. ONE `gh`
-        # read serves both: the decoded pair goes into the fix prompt below,
-        # the fingerprint derived from it into the landed-fix comparison.
-        pre_fix_pair = pr_meta(workdir)
+        # fix that corrects the second leaves the first untouched. Reused
+        # from the top of this cycle's own loop iteration rather than a
+        # second `gh` call -- the decoded pair goes into the fix prompt
+        # below, the fingerprint derived from it into the landed-fix
+        # comparison, and it is the SAME pair the audit dispatch above was
+        # just given in its own prompt trailer.
+        pre_fix_pair = cycle_pr_meta
         pre_fix_meta = pr_meta_fingerprint(pre_fix_pair)
         console.report(
             stage_name,
@@ -2086,17 +2367,17 @@ def run_final_audit(
         )
         # This stage runs after the PR exists, so a finding here CAN be
         # about its description -- see `role_prompt.fix_task()`'s own
-        # paragraph. Resolved live rather than threaded down from
-        # `run_final_stage()`: this function is called directly by its own
-        # tests and by `run_final_phase()`, neither of which carries a URL,
-        # and `gh pr view` is the same source `create_pr()` already trusts
-        # for "does this PR exist". The current title/body are `pr_meta()`'s
-        # own decoded pair from the read above -- `None` for either when
-        # that read failed, which `role_prompt.fix_task()` turns into "do
-        # not guess" rather than a stale or empty pair. Resolved before the
-        # retry addendum below, which may only be spent on a prompt that
-        # prints both.
-        pr_url = existing_pr_url(workdir)
+        # paragraph. Reused from the top of this cycle's loop iteration,
+        # same reasoning as `pre_fix_pair` above -- this function is called
+        # directly by its own tests and by `run_final_phase()`, neither of
+        # which carries a URL, and `gh pr view` is the same source
+        # `create_pr()` already trusts for "does this PR exist". The
+        # current title/body are `pr_meta()`'s own decoded pair from that
+        # read -- `None` for either when it failed, which
+        # `role_prompt.fix_task()` turns into "do not guess" rather than a
+        # stale or empty pair. Resolved before the retry addendum below,
+        # which may only be spent on a prompt that prints both.
+        pr_url = cycle_pr_url
         pr_current_title, pr_current_body = (
             pre_fix_pair if pr_url and pre_fix_pair is not None else (None, None)
         )

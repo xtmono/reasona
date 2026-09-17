@@ -137,6 +137,20 @@ def _redact_event(event: dict) -> dict:
             # `content`/`input`: nothing in it is CLI-level diagnostic text.
             kept = dict(kept)
             kept.pop("tool_use_result", None)
+        if "wire_tool_inputs" in kept:
+            # The CLI attaches this as a TOP-LEVEL sibling of `message` on
+            # an `assistant` event for a tool call -- a second, unredacted
+            # copy of the same tool-call arguments `message.content[].
+            # input` already carries (and here already stripped above),
+            # keyed by tool-use id rather than nested in a content block.
+            # Observed live: a dev role's `Edit` on this project's OWN
+            # `tests/test_gh_pr.py`, writing a mock fixture whose string
+            # literal was `"rate limited"`, carried that literal straight
+            # into the scan through this field even though the dispatch
+            # itself finished with a clean `RESULT: PASS`. Dropped
+            # outright, same as `tool_use_result`.
+            kept = dict(kept)
+            kept.pop("wire_tool_inputs", None)
         return kept
     if event_type == "result" and not event.get("is_error"):
         # The terminal event echoes the final answer a SECOND time, so

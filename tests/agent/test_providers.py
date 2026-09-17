@@ -312,6 +312,35 @@ def test_claude_diagnostic_text_drops_an_edit_tool_use_results_original_file():
     assert "tests/plan/test_orchestrate.py" not in out  # the whole field is dropped
 
 
+def test_claude_diagnostic_text_drops_wire_tool_inputs():
+    # The false positive this closes, observed live: the CLI attaches
+    # `wire_tool_inputs` as a top-level sibling of `message` on an
+    # `assistant` event, carrying an Edit tool call's full `old_string`/
+    # `new_string` -- a second, unredacted copy of the same tool-call
+    # arguments `message.content[].input` already carries (and here
+    # already stripped). A dev role's `Edit` on this project's OWN
+    # `tests/test_gh_pr.py`, writing a mock fixture whose string literal
+    # was `"rate limited"`, carried that literal straight into the scan
+    # through this field, even though the dispatch itself finished with a
+    # clean `RESULT: PASS`.
+    raw = json.dumps({
+        "type": "assistant",
+        "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Edit", "input": {}},
+        ]},
+        "wire_tool_inputs": {
+            "t1": {
+                "file_path": "tests/test_gh_pr.py",
+                "old_string": "x = 1",
+                "new_string": 'mock.return_value = "rate limited"',
+            },
+        },
+    })
+    out = registry.get("claude").diagnostic_text(raw)
+    assert "rate limited" not in out
+    assert "tests/test_gh_pr.py" not in out  # the whole field is dropped
+
+
 def test_claude_diagnostic_text_keeps_a_failed_results_own_reason():
     raw = json.dumps({
         "type": "result", "subtype": "error_during_execution",

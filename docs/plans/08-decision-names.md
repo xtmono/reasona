@@ -243,8 +243,8 @@ one place that decides what happens to those entries.
       whose prose merely QUOTES the tag is classified as escalated -- this plan's own
       `[key: legacy-signature-keys]` entry is, because it names the tag twice while deciding what happens
       to a legacy name. Left as it is, the missing-signature report below fires on entries that escalated
-      nothing. A continuation tag counts only where it OPENS its own line inside the entry: optional
-      indent, an optional `-` bullet marker, then the tag. That is the shape
+      nothing. A continuation tag counts only where it OPENS its own line inside the entry: indentation
+      required, an optional `-` bullet marker, then the tag. That is the shape
       `open_decisions._DECIDED_LINE` already uses for `decided:` on the run-plan side, so it is reused
       rather than re-invented, and `report._ESCALATED` keeps its reason-capturing group with only the
       anchor added. The fence above is where the placement is DEFINED for the dev that writes the entry;

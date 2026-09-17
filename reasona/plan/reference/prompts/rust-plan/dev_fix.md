@@ -37,9 +37,9 @@ Standing rules while revising:
   policy, two incompatible schema shapes) — report it as `CONFLICT: X ⊥ Y`. Split-vs-merge is NOT such a
   conflict: the deliverable count in the PLAN-FORMAT block decides it, so apply the rule instead of
   escalating. Any such item is NOT a fix-again item: move it to `## Open decisions (human)` as
-  `[decision / options / default-if-unresolved]` tagged `escalated: <reason>` **plus the edit-invariant
-  `[key: <key>]`** shown next to the finding above (the SAME key the orchestrator's escalation-drop
-  string-matches — never re-derive one from prose), apply
+  `[decision / options / default-if-unresolved]` tagged `escalated: <reason>` **plus two tags**: `[key: ...]`,
+  your own name for the question (shape per the PLAN-FORMAT block above), and `[sig: ...]`, the signature
+  shown beside the finding above copied VERBATIM — never re-derive one from prose. Apply
   whichever option **best preserves scope and keeps plan-format clean** (a plan has no build tree; else
   leave the current text), and STOP changing the plan on it.
   **Escalate ONLY genuine judgment/conflict — NEVER escalate a real format/completeness/reconcile defect
@@ -69,8 +69,8 @@ End with:
 RESULT: PASS|FAIL
 CHANGES: <one line: what you changed / which findings you resolved>
 CONFLICT: <mutually-exclusive finding pairs you escalated as `X ⊥ Y`, or "none">
-ESCALATED: <the edit-invariant `[key: ...]` values you moved to Open decisions this cycle (matching their
-  Open-decisions tags), or "none">
+ESCALATED: <one `[sig: <signature>]` tag per entry you moved to Open decisions this cycle, tag included
+  (`[sig: PR-3|retry-budget-cap] [sig: plan-level|x]`), or "none">
 SCOPE: <mechanical|substantive — only when this cycle's BLOCKING came from the final review; otherwise "n/a">
 NON_BLOCKING_CLOSED: <one line naming which NON_BLOCKING items above you closed this pass, or "none">
 === END ===

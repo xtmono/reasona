@@ -1,4 +1,12 @@
+from pathlib import Path
+
+import pytest
+
 from reasona.plan.check_plan import check
+
+#: The plan whose own `[key: legacy-signature-keys]` entry quotes `escalated:`
+#: in prose -- the case that exposed the unanchored match.
+_DECISION_NAMES_PLAN = Path(__file__).resolve().parents[2] / "docs" / "plans" / "08-decision-names.md"
 
 
 def _plan(pr_units_yaml: str, sections: str, open_decisions: str = "") -> str:
@@ -304,15 +312,73 @@ def test_a_well_formed_entry_is_counted_and_carries_its_key(tmp_path):
     assert r["open_decisions"]["undecided"] != []
 
 
-def test_an_escalated_entrys_key_is_collected_apart_from_the_others(tmp_path):
+#: Both continuation-tag forms the anchored grammar accepts: bare indent, and
+#: indent plus a `- ` bullet marker.
+_TAG_PREFIXES = ["  ", "  - "]
+
+
+@pytest.mark.parametrize("prefix", _TAG_PREFIXES)
+def test_an_escalated_entrys_signature_is_collected_apart_from_the_others(tmp_path, prefix):
     od = (
         "\n## Open decisions (human)\n\n"
-        "- [key: plan-level|foo-bar] A stuck finding.\n"
-        "  - escalated: recurred 2 cycles\n"
+        "- [key: stuck-finding] A stuck finding.\n"
+        f"{prefix}escalated: recurred 2 cycles\n"
+        f"{prefix}[sig: plan-level|foo-bar]\n"
         "- [key: plan-level|plain] An ordinary question.\n"
     )
     text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
     p = tmp_path / "plan.md"
     p.write_text(text, encoding="utf-8")
     r = check(str(p))
-    assert r["open_decisions"]["escalated_keys"] == ["[key: plan-level|foo-bar]"]
+    assert r["open_decisions"]["keys"] == ["[key: stuck-finding]", "[key: plan-level|plain]"]
+    assert r["open_decisions"]["escalated_keys"] == ["plan-level|foo-bar"]
+
+
+@pytest.mark.parametrize("prefix", _TAG_PREFIXES)
+def test_an_escalated_entry_missing_its_signature_is_an_advisory_not_a_violation(tmp_path, prefix):
+    """The defect warns; it never blocks -- a missing `[sig: ...]` costs the
+    entry its escalation drop, but the plan-format gate still PASSes and the
+    run continues (`[key: legacy-signature-keys]`)."""
+    od = f"\n## Open decisions (human)\n\n- [key: stuck-finding] A stuck finding.\n{prefix}escalated: recurred 2 cycles\n"
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert r["open_decisions"]["escalated_keys"] == []
+    assert any("no `[sig: ...]` tag" in a for a in r["advisories"])
+
+
+def test_an_entry_that_only_quotes_escalated_in_prose_is_not_an_escalation(tmp_path):
+    """This plan's own `[key: legacy-signature-keys]` entry names the tag
+    twice while deciding what happens to a legacy name -- that must not be
+    read as an escalation by either reader (`report.py`'s own test asserts
+    the same against `_open_decision_entries()`)."""
+    plan_text = _DECISION_NAMES_PLAN.read_text(encoding="utf-8")
+    section = plan_text[plan_text.index("## Open decisions (human)"):]
+    assert "`escalated:` entry" in section  # the entry still quotes the tag
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), "\n" + section)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert "[key: legacy-signature-keys]" in r["open_decisions"]["keys"]
+    assert r["open_decisions"]["escalated_keys"] == []
+    assert not any("[sig: ...]" in a for a in r["advisories"])
+
+
+def test_decided_keeps_matching_wherever_it_appears(tmp_path):
+    """`decided:` stays UNANCHORED -- only `escalated:`/`[sig: ...]` moved to
+    a line of their own. An inline decision on the first bullet line and one
+    inside continuation prose both still count."""
+    od = (
+        "\n## Open decisions (human)\n\n"
+        "- [key: inline-decided] Which cap? decided: 10\n"
+        "- [key: prose-decided] Which retry policy?\n"
+        "  - Context: the operator decided: exponential, in prose\n"
+    )
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["open_decisions"]["decided"] == 2
+    assert r["open_decisions"]["undecided"] == []

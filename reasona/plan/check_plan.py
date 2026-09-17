@@ -65,22 +65,38 @@ _BLAST_RADIUS_CRATE_THRESHOLD = 3
 
 # `## Open decisions (human)` -- a NON-PR section (the `## PR <n>:` 1:1
 # check never sees it). Its entries are the substrate of the
-# escalation-drop, which string-matches an `escalated: ... [key: <key>]`
-# tag, so every entry must carry a machine-parseable `[key: ...]`.
+# escalation-drop. Two tags split the two roles a single `[key: ...]` used
+# to carry: `[key: <slug>]` is the entry's NAME (a short kebab-case slug),
+# and -- on an `escalated: <reason>` entry only -- `[sig: <signature>]` is
+# the orchestrator's own matcher, copied verbatim onto its own continuation
+# line. `escalated:`/`[sig: ...]` are ANCHORED to a line of their own
+# (indentation required, an optional `-` bullet marker, then the tag) so an
+# entry that merely QUOTES either word in its prose is not classified as an
+# escalation -- the same shape `open_decisions._DECIDED_LINE` already uses
+# for `decided:`.
 _OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
 _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
-_ESCALATED = re.compile(r"escalated:", re.I)
+_SIG_TAG = re.compile(r"^\s+(?:-\s+)?\[sig:\s*([^\]]+)\]", re.M)
+_ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
 _DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
 _OD_TABLE_ROW = re.compile(r"^\|.*\|\s*$")
 
 
 def _open_decisions(lines: list[str]) -> dict:
-    """Parse the Open-decisions section: entry count, key tags, escalated keys.
+    """Parse the Open-decisions section: entry count, key tags, escalated
+    signatures.
 
     An entry is a column-0 `- ` bullet; it owns the blank/indented lines
     that follow. A column-0 line that is NOT a bullet ends the entry and
     belongs to no entry.
+
+    `escalated_keys` holds the bare `[sig: ...]` VALUE of every entry that
+    is both anchored-`escalated:` and carries one -- the orchestrator's
+    matcher, never the entry's `[key: ...]` name. An anchored-`escalated:`
+    entry with no `[sig: ...]` contributes nothing here; it is reported
+    through `advisories` instead (never `violations` -- the run continues,
+    `dev` is the audience, see `orchestrate._advisory_findings()`).
     """
     start = None
     for i, ln in enumerate(lines):
@@ -89,7 +105,7 @@ def _open_decisions(lines: list[str]) -> dict:
             break
     if start is None:
         return {"present": False, "entries": 0, "keys": [], "escalated_keys": [],
-                 "decided": 0, "undecided": [], "violations": []}
+                 "decided": 0, "undecided": [], "violations": [], "advisories": []}
 
     end = len(lines)
     for j in range(start, len(lines)):
@@ -117,6 +133,7 @@ def _open_decisions(lines: list[str]) -> dict:
     table_rows = sum(1 for ln in lines[start:end] if _OD_TABLE_ROW.match(ln))
 
     v: list[str] = []
+    adv: list[str] = []
     keys: list[str] = []
     escalated_keys: list[str] = []
     decided = 0
@@ -136,19 +153,27 @@ def _open_decisions(lines: list[str]) -> dict:
         if not m:
             v.append(
                 f"Open decisions: entry {blk[0].strip()[:48]!r} carries no "
-                "`[key: ...]` tag -- the escalation-drop string-matches that tag"
+                "`[key: ...]` tag -- its name, cited from PR prose and by an "
+                "escalated entry's own `[sig: ...]`"
             )
         else:
             keys.append(m.group(0))
         if m and _ESCALATED.search(text):
-            escalated_keys.append(m.group(0))
+            sig_m = _SIG_TAG.search(text)
+            if sig_m:
+                escalated_keys.append(sig_m.group(1).strip())
+            else:
+                adv.append(
+                    f"Open decisions: escalated entry {blk[0].strip()[:48]!r} carries no "
+                    "`[sig: ...]` tag -- its escalation drop is lost until one is added"
+                )
         if _DECIDED.search(text):
             decided += 1
         else:
             undecided.append(text)
     return {"present": True, "entries": len(blocks),
              "keys": keys, "escalated_keys": escalated_keys,
-             "decided": decided, "undecided": undecided, "violations": v}
+             "decided": decided, "undecided": undecided, "violations": v, "advisories": adv}
 
 
 def _headings(path: str) -> list[tuple[str, str]]:
@@ -359,7 +384,7 @@ def check(path: str) -> dict:
     od = _open_decisions(lines)
     v.extend(od.pop("violations"))
 
-    adv: list[str] = []
+    adv: list[str] = list(od.pop("advisories", []))
     files_of = {u["pr_index"]: set(u.get("pr_files") or []) for u in units}
     reach = _reachable(graph)
     for a, b in itertools.combinations(sorted(idx_set), 2):

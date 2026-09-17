@@ -65,10 +65,10 @@ def test_dev_fix_prompt_from_final_review_asks_for_a_scope_classification(tmp_pa
     assert "FINAL REVIEW" in p
 
 
-def test_a_finding_with_a_key_renders_the_key_tag_so_the_dev_can_escalate_it(tmp_path):
+def test_a_finding_with_a_key_renders_the_sig_tag_so_the_dev_can_escalate_it(tmp_path):
     findings = [Finding(ref=None, desc="a recurring nit", key="plan-level|recurring-nit", tag="ESCALATE")]
     p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
-    assert "[key: plan-level|recurring-nit]" in p
+    assert "[sig: plan-level|recurring-nit]" in p
     assert "ESCALATE:" in p
 
 
@@ -125,15 +125,37 @@ def test_a_first_review_carries_no_re_read_note(tmp_path):
     assert "Re-read it in full now" not in p
 
 
-def test_the_prompts_agree_on_what_an_escalated_entrys_key_looks_like(tmp_path):
-    """The 57-dev report: dev_fix told the dev to copy the orchestrator's
-    key (`PR-3|...`) while the plan format told every reviewer
-    `[key: <slug>]`, and cycles 1-5 went to rewriting keys back and forth."""
+def test_the_prompts_agree_on_the_post_split_key_and_signature_contract(tmp_path):
+    """The 57-dev report's original defect (dev_fix told the dev to copy the
+    orchestrator's key while the plan format told every reviewer `[key:
+    <slug>]`) is what the pre-split guard here used to pin. 08-decision-names
+    PR 1 resolves it by splitting the one tag into two: this is the
+    post-split agreement the guard is actually for -- the fence is the ONE
+    place both tags are defined, `dev_fix.md` carries only the action `dev`
+    takes with them (never restating the fence's definition), and
+    `review.md` names the `[sig: ...]` value, not the `[key: ...]` spelling,
+    as the half that must never be rewritten."""
     block = plan_format_block()
-    assert "[key: <slug>]" not in block
+    assert "[key: <key>]" in block  # the fence defines the NAME
+    assert "[sig: ...]" in block  # ... and the SIGNATURE, on the same entry
+    assert "OPEN their own" in block  # ... on a continuation line of its own
+    assert "REPORTED, never blocking" in block  # ... and a missing one only warns
     assert "never a format defect" in block
+
+    dev_fix = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", "dev_fix.md")
+        .read_text(encoding="utf-8")
+    )
+    assert "[key:" in dev_fix and "[sig:" in dev_fix  # the action names both tags
+    escalated_field = next(ln for ln in dev_fix.splitlines() if ln.startswith("ESCALATED:"))
+    assert "[sig: <signature>]" in escalated_field  # the RESULT field's shape is pinned
+    assert "kebab-case slug" not in dev_fix  # action only, no hand-copied definition
+
     review = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
-    assert "Never flag how a key is" in review
+    assert "may be re-spelled freely" in review
+    assert "`[sig: ...]` VALUE" in review
+    assert "breaks the match the orchestrator makes on it" in review
 
 
 def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
@@ -312,6 +334,8 @@ _FENCED_RULES = [
     # Born inside the fence, so no hand-copy exists yet: the marker is the
     # phrase a copy would have to carry to restate the footprint duty.
     ("CROSS-PR PREMISES", "what the deletion leaves unused", "leaves unused"),
+    # dev_fix.md once restated the name's shape beside the action it asks for.
+    ("Open decisions (human)", "a short kebab-case slug naming the question", "kebab-case slug"),
 ]
 
 _ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md", "reformat.md"]

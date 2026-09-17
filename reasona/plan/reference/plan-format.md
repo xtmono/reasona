@@ -82,7 +82,8 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
    `reasona/plan/check_plan.py`, so its shape is load-bearing rather than cosmetic. Each rule earns
    its place: a section written as a **table** reports **zero** entries, because the rows are invisible to
    the parser and every decision in them goes uncounted — `check_plan.py` rejects column-0 table rows for
-   exactly that reason. `[key: …]` exists because the escalation-drop string-matches that tag. `decided:`
+   exactly that reason. `[key: …]` names the entry; an escalated entry also carries `[sig: …]`, the value
+   the escalation-drop string-matches (the ROLE-INVARIANTS block below pins the exact shape). `decided:`
    exists because a silently-unmarked default is not a decision, and `run-plan` refuses to start while any
    entry lacks it. A **"resolved" subsection** is banned because a decided entry keeping its place is what
    makes the section a complete ledger — open and closed alike — whereas a sibling list re-creates the
@@ -122,13 +123,19 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   authoring pass, a default-value flip; for those, pin every field/row explicitly in Items.
 - Adding/removing/reordering a PR updates BOTH the manifest entry AND its prose section.
 - `## Open decisions (human)` is the LAST `##` section. Every entry is a column-0 `-` bullet carrying
-  `[key: <key>]`: for an escalated finding, the key the orchestrator shows beside that finding, copied
-  verbatim (`PR-3|retry-budget-cap`, `|` and all); otherwise a short kebab-case slug. How a key is spelled
-  is never a format defect — only a missing one is. Continuation lines are indented two spaces and belong to the entry above; a column-0 line
-  that is NOT a bullet ENDS the entry. A markdown table row is NOT an entry and goes uncounted — indent a
-  table two spaces to make it one entry's continuation. Resolve an entry by adding `decided: <choice>` to it
-  IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the decision, even when the
-  choice equals the printed default.
+  `[key: <key>]` — a short kebab-case slug naming the question, the same shape whether the entry is
+  human-authored or escalated. On an `escalated: <reason>` entry, `[sig: ...]` carries the orchestrator's
+  key VERBATIM (`PR-3|retry-budget-cap`, `|` and all) — the matcher the orchestrator's escalation-drop
+  compares, never the name a human reads. `escalated: <reason>` and `[sig: ...]` each OPEN their own
+  continuation line (indentation required, an optional `-` bullet marker, then the tag) — an entry that only
+  QUOTES one of those words inside its prose is not an escalation. A missing `[sig: ...]` on an escalated
+  entry is REPORTED, never blocking. How `[key: <key>]` is spelled is never a format defect — only a
+  missing one is; rewriting the `[sig: ...]` VALUE, unlike the name beside it, breaks the match the
+  orchestrator makes on it. Continuation lines are indented two spaces and belong to the entry above; a
+  column-0 line that is NOT a bullet ENDS the entry. A markdown table row is NOT an entry and goes
+  uncounted — indent a table two spaces to make it one entry's continuation. Resolve an entry by adding
+  `decided: <choice>` to it IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the
+  decision, even when the choice equals the printed default.
 - SINGLE AUTHORITY — every fact the plan states has exactly ONE location that defines it; everywhere
   else refers to that location. Test: if this fact changes, how many places must I edit? >1 is a defect.
   * A count or scope claim in prose is a COPY of the table it summarises ("these three below", "the table below is exhaustive",

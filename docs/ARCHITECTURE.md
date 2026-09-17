@@ -10127,3 +10127,89 @@ rewrite's acceptance.
 equivalents -- PR 3's own caveat on the by-hand restore (whether it also orders a new review depends on
 where the edit was, so read the PR first) stays attached to that manual entry only, since
 `--reject-plan-change` makes the review unconditional instead.
+
+## 3.151 An escalated Open-decisions entry gets a readable name -- `[key: ...]` the slug, `[sig: ...]` the matcher
+
+Before this change `## Open decisions (human)`'s `[key: ...]` tag carried two unrelated things at once on
+an escalated entry: the NAME a human reads and cites from PR prose, and the exact token-signature string
+`finding_key.make_key()` produces (`PR-14|bump를-b용-causal_part도-causal_part를-id를-items-layer-payload별-
+pr-regression`, sorted tokens capped at ten, unreadable as a question). `check_plan._open_decisions()`,
+`orchestrate._plan_escalated_keys()` and `orchestrate._record_escalations()` all matched on that one
+string, so a human-readable name and a machine matcher were one field. Measured on
+`target-repo` plan 59 (make-plan CONVERGED and shipped): 15 of 35 Open-decisions entries carried
+a signature as their name; the `PR-14` entry decided whether three layers share one `schema_id`, and
+nothing in the key above said so.
+
+The two roles now live on two tags, both on the column-0 `- [key: <key>]` entry `check_plan.py` already
+parses. `[key: <slug>]` is `dev`'s own short kebab-case slug for the question -- the same shape a
+human-authored entry already used (`schema-id-reset`) -- whether or not the entry is escalated. `[sig:
+<signature>]`, present only on an `escalated: <reason>` entry, carries `finding_key.make_key()`'s token
+signature VERBATIM: rendered beside the finding by `roles.Finding.line()` (`[sig: ...]`, no longer `[key:
+...]`) and copied by `dev` into the entry unchanged -- the "never re-derive one from prose" rule PR 1
+already had, now attached to the signature instead of the name. A slug is `dev`-written rather than
+orchestrator-derived because only `dev` holds the finding's prose; a derived slug would have to come
+from the same token set the signature already collapses, reintroducing the defect above.
+
+**Placement.** `[sig: ...]` sits on an INDENTED CONTINUATION line, never on the entry's first bullet
+line, because `open_decisions.entry_summary()` and `report._open_decision_entries()` both build their
+operator-facing label from the entry's first line only -- a signature written there would put the
+unreadable string straight back in front of the human on the Open Decisions Gate and in the
+converged-run report, which is the defect this change removes. `check_plan._open_decisions()` itself
+joins the whole entry before searching it, so the placement costs that reader nothing.
+
+**Anchoring.** `escalated: <reason>` and `[sig: ...]` are each required to OPEN their own continuation
+line (indentation required, an optional `-` bullet marker, then the tag) in the two consumers that read them --
+`check_plan._ESCALATED`/`_SIG_TAG` and `report._ESCALATED` -- reusing the shape
+`open_decisions._DECIDED_LINE` already uses for `decided:` rather than inventing a second one. An entry
+that merely QUOTES the word `escalated:` inside its prose (this plan's own `[key: legacy-signature-keys]`
+entry does, twice, while deciding what happens to a legacy name) is therefore not classified as escalated
+by either reader -- left unanchored, the missing-signature advisory below would have fired on an entry
+that escalated nothing. `decided:` itself keeps its unanchored match in all three of its readers
+(`check_plan`, `report`, `open_decisions`): anchoring it here would move run-plan's Open Decisions Gate
+and `check_plan`'s `decided` count apart from each other unless all three changed together, a different
+deliverable from this one.
+
+**Which consumer reads which tag.** `open_decisions` (run-plan's Open Decisions Gate), `plan_doc` (the
+shipped PR body's undecided-key list) and `report` all read `[key: ...]` as the entry's NAME, unchanged by
+this PR since that is what it already was for a non-escalated entry and now is uniformly. Only the
+MATCHER's readers change: `check_plan._open_decisions()` parses `[sig: ...]` beside `[key: ...]` and
+reports both (a valid `[key: ...]` is still required for either); `orchestrate._plan_escalated_keys()`
+reads the plan file's own `[sig: ...]` values, already extracted to bare signatures by `check_plan`,
+into the durable half of `_effective_escalated_keys()`; `orchestrate._record_escalations()` parses the
+run-state half out of the dev's `ESCALATED:` RESULT field the same way, scanning for `[sig: ...]` instead
+of `[key: ...]`. `_effective_escalated_keys()`, `finding_key.covered_by_escalated()` and
+`review_all()`'s drop are unchanged beyond that: all three still compare signatures, which is what they
+always compared -- only where a signature now lives changed.
+
+**A missing `[sig: ...]` warns, it never blocks.** An anchored-`escalated:` entry with no `[sig: ...]`
+goes into `check_plan.check()`'s `advisories` list, delivered to `dev` as an `ADVISORY` finding
+(`orchestrate._advisory_findings()`) and rendered as an `advisory:` line in the converged-run report --
+`dev` is the right audience, since `dev` is the one that writes the entry. The reviewer never sees this
+report (`roles.review_prompt()` passes it none); it learns both tags from the injected
+`roles.plan_format_block()` fence instead, the ONE place they are defined -- `dev_fix.md` says only what
+`dev` DOES with them (write `[key: ...]`, copy `[sig: ...]` verbatim), never restating the fence's
+definition (the hand-copy `tests/plan/test_roles.py::test_no_role_prompt_restates_a_fenced_rule` forbids
+elsewhere), and `review.md`'s Open-decisions check now names the `[sig: ...]` VALUE, not the entry's
+`[key: ...]` spelling, as the one thing that must never be rewritten. The entry contributes no key to
+`_plan_escalated_keys()` until a signature is added; the run continues, and the finding behind it is
+simply raised again next cycle and re-escalated under both tags -- recoverable inside the run, unlike a
+block that would stop a plan mid-flight until a human edited its document. There is no fallback to the
+`[key: ...]` value for a missing signature: a legacy name is a signature the current tokenizer no longer
+produces (`8ebf62a` changed what `signature()` outputs), so reading it back would match nothing while
+looking as though the drop still worked -- `[key: legacy-signature-keys]` is the decision that rejected
+the fallback on exactly this ground.
+
+**Why the signature lives in the document at all, rather than only in `state.escalated_keys`.**
+`_plan_escalated_keys()` reads the plan file fresh every cycle specifically so that a lost or corrupt
+`state.json` cannot resurrect an already-escalated finding -- SKILL.md's "State & recovery" durability
+guarantee (`[key: signature-home]`). A mapping held only in run state would take that guarantee with it:
+an entry whose signature cannot be recovered from the document itself re-escalates a decision the human
+has already made.
+
+**A side effect: decision-scope keying now reaches an escalated entry too.** `open_decisions.
+decision_keys_cited()`'s citation pattern accepts a lowercase kebab-case slug only, never uppercase
+`PR-`, `|`, or Hangul, so a signature-named entry never matched it -- decision-scope keying reached only
+human-authored entries, none of the escalated ones a reviewer actually re-raises. Once an escalated
+entry's `[key: ...]` is a slug like every other entry's, a citation of it gets the `decision` scope and
+its subset match (`finding_key.covered_by_escalated()`), rather than a `plan-level` token signature a
+rewording moves.

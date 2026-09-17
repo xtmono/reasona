@@ -454,7 +454,7 @@ def test_an_escalated_key_is_dropped_on_the_next_review_cycle(tmp_path, monkeypa
 RESULT: PASS
 CHANGES: escalated the recurring nit
 CONFLICT: none
-ESCALATED: [key: {key}]
+ESCALATED: [sig: {key}]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS
@@ -472,8 +472,9 @@ def test_escalation_drop_reads_the_plan_files_own_open_decisions_keys_even_witho
     text = VALID_PLAN + f"""
 ## Open decisions (human)
 
-- [key: {key}] A stuck finding.
+- [key: recurring-format-nit] A stuck finding.
   - escalated: recurred 2 cycles
+  - [sig: {key}]
 """
     plan.write_text(text, encoding="utf-8")
     paths = orchestrate.paths_for(str(plan), tmp_path)
@@ -483,11 +484,127 @@ def test_escalation_drop_reads_the_plan_files_own_open_decisions_keys_even_witho
     assert key in orchestrate._effective_escalated_keys(paths, st)
 
 
+def test_plan_escalated_keys_reads_the_sig_tag_not_the_key_tag(tmp_path):
+    plan = tmp_path / "plan.md"
+    text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: plan-level|foo-bar]
+"""
+    plan.write_text(text, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    assert orchestrate._plan_escalated_keys(paths) == {"plan-level|foo-bar"}
+
+
+def test_a_plan_entrys_signature_alone_drops_the_finding(tmp_path, monkeypatch):
+    """End to end with EMPTY run state: the durable half by itself -- an
+    `escalated:` entry carrying both tags -- keeps `review_all()` from
+    raising the finding its `[sig: ...]` names."""
+    plan = tmp_path / "plan.md"
+    desc = "a recurring format nit that never actually gets fixed"
+    key = finding_key.make_key(str(plan), None, desc)["key"]
+    plan.write_text(VALID_PLAN + f"""
+## Open decisions (human)
+
+- [key: recurring-format-nit] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: {key}]
+""", encoding="utf-8")
+    _no_lint(monkeypatch)
+    dev_fixes = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail(desc)
+        if role == "plan_reviewer":
+            return REVIEW_PASS
+        if label == "dev":
+            dev_fixes.append(cycle)
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert dev_fixes == []
+
+
+def test_an_entrys_slug_never_drops_a_finding_its_signature_does_not_name(tmp_path):
+    """Renaming the entry does not widen the drop: a finding keyed on the
+    entry's own slug (`decision|stuck-finding`) is still raised when the
+    entry's `[sig: ...]` is a different signature."""
+    plan = tmp_path / "plan.md"
+    text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: plan-level|some-other-signature]
+"""
+    plan.write_text(text, encoding="utf-8")
+    line = next(i for i, ln in enumerate(text.splitlines(), 1) if "[key: stuck-finding]" in ln)
+    key = finding_key.make_key(str(plan), f"{plan}:{line}", "`[stuck-finding]` keeps recurring")["key"]
+    assert key == "decision|stuck-finding"
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    st = orchestrate.state_mod.State(plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=8)
+    assert not finding_key.covered_by_escalated(key, orchestrate._effective_escalated_keys(paths, st))
+
+
+def test_plan_escalated_keys_contributes_nothing_when_the_signature_is_missing(tmp_path):
+    plan = tmp_path / "plan.md"
+    text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+"""
+    plan.write_text(text, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    assert orchestrate._plan_escalated_keys(paths) == set()
+
+
+def test_record_escalations_reads_the_sig_tag():
+    st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
+    orchestrate._record_escalations(st, "[sig: plan-level|foo-bar]")
+    assert st.escalated_keys == ["plan-level|foo-bar"]
+
+
+def test_record_escalations_ignores_a_bare_key_tag():
+    """The dev's `ESCALATED:` field now reports the signature under
+    `[sig: ...]`, never `[key: ...]` -- a value still reported under the old
+    tag contributes nothing rather than silently poisoning state with a
+    human-readable slug that matches no finding."""
+    st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
+    orchestrate._record_escalations(st, "[key: plan-level|foo-bar]")
+    assert st.escalated_keys == []
+
+
+def test_a_citation_of_an_escalated_entrys_slug_gets_decision_scope(tmp_path):
+    """Once an escalated entry's `[key: ...]` is a kebab-case slug rather
+    than a raw signature, `decision_keys_cited()`'s slug-only pattern
+    matches a citation of it, so a re-raise gets the reword-proof
+    `decision` scope instead of a `plan-level` key a rewording would move."""
+    plan = tmp_path / "plan.md"
+    text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: plan-level|some-signature]
+"""
+    plan.write_text(text, encoding="utf-8")
+    line = next(i for i, ln in enumerate(text.splitlines(), 1) if "[key: stuck-finding]" in ln)
+    key = finding_key.make_key(str(plan), f"{plan}:{line}", "`[stuck-finding]` keeps recurring")
+    assert key["scope"] == "decision"
+    assert key["key"] == "decision|stuck-finding"
+
+
 def test_a_plain_open_decision_without_an_escalated_tag_is_not_an_escalation_drop_key(tmp_path):
-    """N-1: SKILL.md scopes escalation drop to `escalated: ... [key: ...]`
-    entries only -- a plain human decision that happens to carry its own
-    `[key: ...]` (e.g. a repo-scoped path with no line number) must not be
-    treated as already-escalated."""
+    """N-1: SKILL.md scopes escalation drop to `escalated: ... [sig: ...]`
+    entries only -- a plain human decision whose `[key: ...]` happens to
+    spell a finding's key (e.g. a repo-scoped path with no line number) must
+    not be treated as already-escalated."""
     plan = tmp_path / "plan.md"
     desc = "a plain human decision, never escalated"
     key = finding_key.make_key(str(plan), None, desc)["key"]
@@ -3321,7 +3438,7 @@ def test_a_reworded_escalated_decision_finding_is_dropped(tmp_path, monkeypatch)
 RESULT: PASS
 CHANGES: recorded the operator choice as an escalation
 CONFLICT: none
-ESCALATED: [key: decision|sandbox-cli-gate]
+ESCALATED: [sig: decision|sandbox-cli-gate]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS
@@ -3352,7 +3469,7 @@ def test_a_finding_about_another_decision_is_not_dropped(tmp_path, monkeypatch):
 RESULT: PASS
 CHANGES: recorded one operator choice as an escalation
 CONFLICT: none
-ESCALATED: [key: decision|sandbox-cli-gate]
+ESCALATED: [sig: decision|sandbox-cli-gate]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS

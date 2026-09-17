@@ -81,8 +81,12 @@ class Finding:
         tag = f"{self.tag}: " if self.tag else ""
         ref = f"{self.ref} — " if self.ref else ""
         fix = f" — {self.fix}" if self.fix else ""
-        key = f"  [key: {self.key}]" if self.key else ""
-        return f"- {prefix}{tag}{ref}{self.desc}{fix}{key}"
+        # `[sig: ...]`, not `[key: ...]` -- this is the orchestrator's own
+        # matcher, and `dev` copies it verbatim into an escalated entry's
+        # `[sig: ...]` tag. Rendering it under the NAME's tag would invite
+        # exactly the mis-copy the two-tag split exists to prevent.
+        sig = f"  [sig: {self.key}]" if self.key else ""
+        return f"- {prefix}{tag}{ref}{self.desc}{fix}{sig}"
 
 
 @dataclass

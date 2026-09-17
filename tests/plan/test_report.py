@@ -1,6 +1,13 @@
 import argparse
+from pathlib import Path
+
+import pytest
 
 from reasona.plan import orchestrate, report
+
+#: The plan whose own `[key: legacy-signature-keys]` entry quotes `escalated:`
+#: in prose -- the case that exposed the unanchored match.
+_DECISION_NAMES_PLAN = Path(__file__).resolve().parents[2] / "docs" / "plans" / "08-decision-names.md"
 
 VALID_PLAN = """---
 plan: sample
@@ -234,6 +241,54 @@ def test_open_decisions_are_ranked_escalated_first():
     assert len(entries) == 2
     ranked_escalated_first = sorted(entries, key=lambda e: not e["escalated"])
     assert ranked_escalated_first[0]["escalated"] is True
+
+
+@pytest.mark.parametrize("prefix", ["  ", "  - "])
+def test_a_signature_on_a_continuation_line_never_reaches_the_entrys_label(prefix):
+    """The placement (`[sig: ...]` on an INDENTED continuation line, never
+    the entry's first bullet line) is what keeps the converged-run report's
+    own entry label readable -- asserted, not merely assumed. Both anchored
+    forms, bare indent and indent plus `- `, classify and keep the reason."""
+    plan_text = VALID_PLAN + f"""
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+{prefix}escalated: recurred 2 cycles
+{prefix}[sig: plan-level|foo-bar]
+"""
+    entries = report._open_decision_entries(plan_text)
+    assert len(entries) == 1
+    assert entries[0]["escalated"] is True
+    assert entries[0]["escalation_reason"] == "recurred 2 cycles"
+    assert entries[0]["text"] == "A stuck finding."
+    assert "[sig:" not in entries[0]["text"]
+    assert "plan-level|foo-bar" not in entries[0]["text"]
+
+
+def test_an_entry_that_only_quotes_escalated_in_prose_is_not_an_escalation():
+    """The SECOND reader of the `escalated:` tag agrees with `check_plan`'s:
+    this plan's own `[key: legacy-signature-keys]` entry names the tag
+    twice while deciding what happens to a legacy name, and must not be
+    classified as an escalation on that account."""
+    plan_text = _DECISION_NAMES_PLAN.read_text(encoding="utf-8")
+    entries = report._open_decision_entries(plan_text)
+    legacy = next(e for e in entries if e["key"] == "legacy-signature-keys")
+    assert "`escalated:` entry" in legacy["body"]  # the entry still quotes the tag
+    assert legacy["escalated"] is False
+
+
+def test_decided_keeps_matching_wherever_it_appears():
+    """`decided:` stays UNANCHORED in this reader too: an inline decision on
+    the first bullet line and one inside continuation prose both count."""
+    plan_text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: inline-decided] Which cap? decided: 10
+- [key: prose-decided] Which retry policy?
+  - Context: the operator decided: exponential, in prose
+"""
+    entries = report._open_decision_entries(plan_text)
+    assert [e["decided"] for e in entries] == ["10", "exponential, in prose"]
 
 
 def test_open_decision_entries_capture_options_default_and_decided():

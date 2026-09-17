@@ -26,7 +26,7 @@ Escalation policy (SKILL.md table), and where each is detected here:
 |                                 | the treadmill detector.                                |
 
 Escalation drop (SKILL.md policy A) reads the UNION of two sources -- the
-plan file's own `## Open decisions (human)` `[key: ...]` tags (the durable
+plan file's own `## Open decisions (human)` `[sig: ...]` tags (the durable
 truth per SKILL.md "State & recovery": "the plan file itself... its
 `## Open decisions (human)` section also carries the escalated keys") AND
 `state.escalated_keys` (this run's own record, populated from the dev's
@@ -1159,7 +1159,7 @@ def review_all(
             raw.extend(_parse_finding(line, i) for line in r.blocking)
 
     # Escalation drop (A) -- matched against the plan file's own
-    # `[key: ...]` tags UNIONED with this run's self-reported keys
+    # `[sig: ...]` tags UNIONED with this run's self-reported keys
     # (`finding_key.covered_by_escalated()`, which also covers a decision
     # finding re-raised for a subset of an escalated entry's keys); a
     # re-raised escalated key is dropped BEFORE it ever reaches the
@@ -1281,28 +1281,24 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
 # ---------------------------------------------------------------------------
 
 
-_KEY_TAG = re.compile(r"\[key:\s*([^\]]+)\]")
+_SIG_TAG = re.compile(r"\[sig:\s*([^\]]+)\]")
 
 
 def _plan_escalated_keys(paths: RunPaths) -> set[str]:
-    """The plan file's OWN `## Open decisions (human)` `[key: ...]` tags --
+    """The plan file's OWN `## Open decisions (human)` `[sig: ...]` tags --
     the durable half of escalation drop (SKILL.md "State & recovery" ①).
     Read fresh every cycle rather than trusted from `state.json` alone, so
     a lost/corrupt state file does not resurrect an already-escalated
     finding, and a dev that writes the Open-decisions entry but forgets the
     `ESCALATED:` RESULT field (state.escalated_keys's only other source)
-    does not either."""
-    # N-1: scoped to `escalated: ... [key: ...]` entries only -- an
-    # Open-decisions entry without the `escalated:` tag is a plain human
-    # decision, not an escalation-drop candidate, even though it carries
-    # its own `[key: ...]` for other purposes.
+    does not either.
+
+    `[sig: ...]` is the orchestrator's own matcher, never `[key: ...]` (the
+    entry's human-readable name) -- `check_plan._open_decisions()` already
+    does the extraction, scoped to `escalated: ... [sig: ...]` entries only,
+    so `escalated_keys` here is already the bare signature set."""
     rep = check_plan.check(str(paths.plan_file))
-    keys: set[str] = set()
-    for raw in (rep.get("open_decisions") or {}).get("escalated_keys", []):
-        m = _KEY_TAG.search(raw)
-        if m:
-            keys.add(m.group(1).strip())
-    return keys
+    return set((rep.get("open_decisions") or {}).get("escalated_keys", []))
 
 
 def _effective_escalated_keys(paths: RunPaths, st: state_mod.State) -> set[str]:
@@ -1350,7 +1346,13 @@ def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
 
 
 def _record_escalations(st: state_mod.State, escalated_field: str) -> None:
-    for m in _KEY_TAG.finditer(escalated_field or ""):
+    """The run-state half of `_effective_escalated_keys()`: parses the
+    signature out of the dev's `ESCALATED:` RESULT field. `[sig: ...]`, not
+    `[key: ...]` -- the dev copies the orchestrator's rendered signature
+    (`roles.Finding.line()`) verbatim under its own tag, so a value still
+    reported as `[key: ...]` is a stale habit this must not silently accept
+    as a signature."""
+    for m in _SIG_TAG.finditer(escalated_field or ""):
         key = m.group(1).strip()
         if key not in st.escalated_keys:
             st.escalated_keys.append(key)

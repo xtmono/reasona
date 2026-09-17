@@ -678,9 +678,10 @@ review a finished plan again).
 
 A decision you reach while a run is interrupted goes into your own file:
 add `decided: <choice>` to the entry, or -- for an entry only the run's copy
-has, one it escalated -- add `- [key: <its key>] decided: <choice>` to your
-file's `## Open decisions (human)`, then re-run. The resume carries the
-decision into the revision. Any other edit to your file stops the resume
+has, one it escalated -- add `- [key: <its slug>] decided: <choice>` to your
+file's `## Open decisions (human)`, copying the entry's `[key: ...]` NAME
+(never its `[sig: ...]` matcher, which only the orchestrator reads), then
+re-run. The resume carries the decision into the revision. Any other edit to your file stops the resume
 instead of being overwritten on convergence: undo it, or `--restart`. On a
 target that is not a git repository, or a git repository where the run
 worktree itself failed to create and the run fell back to running in

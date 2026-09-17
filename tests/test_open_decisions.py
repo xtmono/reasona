@@ -85,11 +85,40 @@ def test_a_markdown_table_is_invisible_to_this_parser_same_as_reasona_plans():
     assert undecided_entries(PLAN_TABLE_FORM) == []
 
 
+def test_decided_keeps_matching_wherever_it_appears():
+    """`decided:` stays UNANCHORED: 08-decision-names PR 1 anchored only
+    `escalated:`/`[sig: ...]`. An inline decision on the first bullet line
+    and one inside continuation prose both still pass the gate."""
+    plan = PLAN_NO_SECTION + """
+## Open decisions (human)
+
+- [key: inline-decided] Which cap? decided: 10
+- [key: prose-decided] Which retry policy?
+  - Context: the operator decided: exponential, in prose
+"""
+    assert undecided_entries(plan) == []
+
+
 def test_entry_summary_strips_the_key_tag_and_bullet_marker():
     undecided = undecided_entries(PLAN_ONE_UNDECIDED)
     summary = entry_summary(undecided[0])
     assert summary.startswith("Does the category axis")
     assert "[key:" not in summary
+
+
+def test_entry_summary_never_includes_a_continuation_line_signature():
+    """08-decision-names PR 1: `[sig: ...]` sits on an indented continuation
+    line specifically so it never reaches this label -- asserted here
+    rather than merely assumed from the placement rule."""
+    entry = (
+        "- [key: stuck-finding] A stuck finding.\n"
+        "  - escalated: recurred 2 cycles\n"
+        "  - [sig: plan-level|foo-bar]\n"
+    )
+    summary = entry_summary(entry)
+    assert summary == "A stuck finding."
+    assert "[sig:" not in summary
+    assert "plan-level|foo-bar" not in summary
 
 
 # --- a resumed make-plan takes the operator's decisions, and only those ------

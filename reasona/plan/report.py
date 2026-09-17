@@ -25,7 +25,13 @@ from reasona.plan.orchestrate import RunPaths, RunResult
 _OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
 _KEY_TAG = re.compile(r"\[key:\s*([^\]]+)\]")
-_ESCALATED = re.compile(r"escalated:\s*(.*)", re.I)
+# Anchored to a line of its own (indentation required, an optional `-`
+# bullet marker, then the tag) -- the same shape `check_plan._ESCALATED` and
+# `open_decisions._DECIDED_LINE` use, so an entry that merely QUOTES
+# `escalated:` in its prose (this plan's own `[key: legacy-signature-keys]`
+# entry does) is not classified as an escalation by this SECOND reader
+# either.
+_ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
 _DECIDED = re.compile(r"\bdecided:\s*(.*)$", re.I | re.M)
 _OPTIONS_LINE = re.compile(r"^\s*-\s*Options?:\s*(.*)$", re.I)
 _DEFAULT_LINE = re.compile(r"^\s*-\s*Default(?:\s+if\s+unresolved)?:\s*(.*)$", re.I)

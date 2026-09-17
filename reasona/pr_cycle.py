@@ -2722,6 +2722,23 @@ def run_pr_cycle(
     # A checkpoint written under a contract the plan has since rewritten
     # keeps what it spent but not where it stood: the review it would resume
     # past judged the old section, so review starts again, FULL.
+    #
+    # Re-read live BEFORE that comparison, not just inside the loop below:
+    # the stored `manifest_fingerprint` was itself written from a live
+    # `_current_unit_manifest()` read (a PRIOR cycle's own checkpoint, see
+    # `_snapshot()` below), so comparing it against the caller's one-time
+    # `files`/`pr_section` snapshot instead reports a contract change that
+    # never happened from the worktree's own point of view whenever a fix
+    # commit widened this unit's manifest entry before this run started.
+    # Observed live: docs/plans/07-contract-gate.md's own PR 1 restarted
+    # review FULL on every resumed run after its first poc-scope fix
+    # widened `files:`, even though nothing had changed since the
+    # checkpoint that fix commit itself produced.
+    files, pr_section = _current_unit_manifest(
+        workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+        stage_name=stage_name, base_branch=base_branch,
+        fallback_files=files, fallback_section=pr_section,
+    )
     contract_changed = _manifest_changed(progress, files=files, section=pr_section)
     if contract_changed:
         console.report(pr_title, "plan contract changed since the last checkpoint -- review restarts FULL")

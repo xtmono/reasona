@@ -3365,6 +3365,69 @@ def test_a_checkpoint_under_the_same_contract_resumes_into_scan(tmp_path, rust_d
     assert _review_dispatches(tmp_path, _scan_checkpoint(current)) == 0
 
 
+def test_a_prior_cycles_own_manifest_widening_does_not_reopen_review(tmp_path, rust_dev_prompts):
+    """docs/plans/07-contract-gate.md's own incident: the checkpoint this
+    resumes past was fingerprinted from a LIVE worktree re-read
+    (`_current_unit_manifest()`, called every cycle -- see its docstring)
+    AFTER a fix commit widened this unit's own `files:` entry. The `files`/
+    `pr_section` this run is CALLED with are the caller's one-time snapshot
+    from before that fix commit landed -- unchanged since, on this
+    resumed run, nothing widened anything again. Comparing the checkpoint
+    against that stale snapshot instead of a fresh re-read reports a
+    contract change that never happened from the worktree's own point of
+    view and restarts review FULL over nothing."""
+    _git_repo(tmp_path, mark_base=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    plan_file = tmp_path / "docs" / "plans" / "sample.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(
+        "---\n"
+        "plan: sample\n"
+        "pr_units:\n"
+        '  - index: "1"\n'
+        '    title: "x"\n'
+        "    files: [src/a.rs]\n"
+        "---\n\n"
+        "## PR 1: x\n\n"
+        "- [ ] x\n"
+    )
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs and the plan", cwd=tmp_path)
+
+    # The fix commit a PRIOR cycle already made: widens the plan's own
+    # `files:` entry AND actually creates the file it declares, so
+    # `_current_unit_manifest()`'s own touched-file guard trusts it.
+    (tmp_path / "src" / "b.rs").write_text("new\n")
+    plan_file.write_text(
+        plan_file.read_text().replace("files: [src/a.rs]", "files: [src/a.rs, src/b.rs]")
+    )
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "fix: declare src/b.rs", cwd=tmp_path)
+
+    # The unit's own body text never changed, only its `files:` entry --
+    # a PRIOR cycle's own live re-read would have carried this same section.
+    section = "- [ ] x"
+    widened = _manifest_fingerprint(["src/a.rs", "src/b.rs"], section)
+    from reasona import ledger
+    ledger.save_progress(tmp_path, "plan", "pr-1", _scan_checkpoint(widened))
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED,
+        rundir=tmp_path / "run", profile="rust-dev", run_role_fn=_fn,
+        plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"], pr_index="1", pr_section=section, plan_path=str(plan_file),
+        base_branch="base",
+    )
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    # Resumed straight into scan -- no review dispatch at all this run.
+    assert not any(r.role == "reviewer" for r in result.role_results)
+
+
 def test_reasonas_own_state_is_not_work_left_uncommitted(tmp_path, no_global_gitignore):
     """What `gh_pr` refuses a PR over and the named retry names. Neither may
     count reasona's own `.reasona/` writes -- a unit's acceptance file lands

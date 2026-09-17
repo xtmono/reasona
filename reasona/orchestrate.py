@@ -71,6 +71,7 @@ from reasona.pr_cycle import (
     CycleResult,
     ModelUnavailableAbort,
     RoleRunResult,
+    _current_unit_manifest,
     _head_sha,
     _manifest_changed,
     run_pr_cycle,
@@ -1338,9 +1339,31 @@ def _process_unit(
         # is always `None` under `--no-ship`. Same call, same reason, as the
         # NEEDS_REVIEW retry further down this function.
         ledger.clear_progress(workdir, plan_name, up.stage_name)
-    elif known_pr_url and _manifest_changed(unit_progress, files=up.unit.files, section=up.unit.section):
-        console.report(up.stage_name, f"plan contract changed since {known_pr_url} was opened -- reviewing again")
-        known_pr_url = None
+    elif known_pr_url:
+        # `up.unit.files`/`up.unit.section` are this RUN's startup snapshot
+        # (`plan_text`, read once before any dispatch); the checkpoint this
+        # compares against was fingerprinted from a LIVE worktree read
+        # (`_current_unit_manifest()`, called every cycle inside
+        # `run_pr_cycle()`'s own loop -- see its docstring). A fix commit
+        # that widens this unit's own manifest entry updates the worktree
+        # but not this run's startup snapshot, so comparing the checkpoint
+        # against `up.unit` directly reports a contract change that never
+        # happened from the worktree's own point of view and re-reviews a
+        # PR that already passed against this exact manifest (observed
+        # live during docs/plans/07-contract-gate.md's own PR 1: every
+        # re-run after a poc-scope fix widened its `files:` inside the
+        # worktree restarted review FULL, even though nothing had changed
+        # since the checkpoint that fix commit itself produced). Re-reading
+        # here first keeps this check on the same manifest the checkpoint
+        # was actually written against.
+        live_files, live_section = _current_unit_manifest(
+            workdir=unit_workdir, log_workdir=workdir, plan_path=plan_path, pr_index=up.unit.index,
+            stage_name=up.stage_name, base_branch=base,
+            fallback_files=up.unit.files, fallback_section=up.unit.section,
+        )
+        if _manifest_changed(unit_progress, files=live_files, section=live_section):
+            console.report(up.stage_name, f"plan contract changed since {known_pr_url} was opened -- reviewing again")
+            known_pr_url = None
 
     # RESUME SYNC. A fresh unit meets the current `base` for free, at the
     # moment its worktree is cut; a resumed one never does, and every hour

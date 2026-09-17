@@ -676,6 +676,71 @@ def test_a_pr_opened_under_the_same_contract_still_resumes_at_merge(tmp_path):
     assert "pr-1" not in _resume_open_pr(tmp_path, lambda repo: _checkpoint_under(repo, "pr-1"))
 
 
+WIDENED_MIXED_PLAN = MIXED_PLAN.replace(
+    "    files: [crates/core/src/lib.rs]\n  - index: 2",
+    "    files: [crates/core/src/lib.rs, crates/core/src/extra.rs]\n  - index: 2",
+)
+
+
+def test_a_resumed_prs_own_worktree_widening_is_not_read_as_a_changed_contract(tmp_path):
+    """docs/plans/07-contract-gate.md's own incident: a dev fix widens THIS
+    unit's `files:` inside its worktree (compliance's sanctioned poc-scope
+    remedy), and the checkpoint that follows fingerprints that WIDENED
+    manifest -- `_current_unit_manifest()`'s docstring explains why
+    `run_pr_cycle()`'s own loop re-reads it live for exactly this reason.
+    A LATER run's `plan_text` (read at process start, before this fix
+    commit) still carries the narrower entry, so comparing the checkpoint
+    against `up.unit` -- the startup snapshot -- reports a contract change
+    that never actually happened from the worktree's own point of view,
+    and re-reviews a PR that already passed against this exact manifest.
+
+    The plan file here is local-only (never committed) -- `_repo_with_bare_
+    origin()` gives `run_plan()`'s own unrelated `_stale_plan_reason()` gate
+    a real `origin` to fetch, and an uncommitted plan file is its own
+    tolerated "not yet on base" case, so that gate stays out of this test's
+    way entirely."""
+    from reasona import ledger
+
+    _origin, repo = _repo_with_bare_origin(tmp_path)
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+    )
+    plan_path = repo / "docs" / "plans" / "testplan.md"
+    plan_path.parent.mkdir(parents=True, exist_ok=True)
+    # The worktree (here, `_fake_ensure_worktree` hands back `repo` itself)
+    # already carries the WIDENED text -- the fix commit already landed.
+    plan_path.write_text(WIDENED_MIXED_PLAN)
+    # The file the widening declares must be part of THIS unit's own diff
+    # against `base` for `_current_unit_manifest()`'s touched-file guard to
+    # trust it (untracked is enough -- `ci_gate.changed_files()` counts it).
+    (repo / "crates" / "core" / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "crates" / "core" / "src" / "extra.rs").write_text("// new\n")
+
+    up = next(u for u in resolve_plan_units(WIDENED_MIXED_PLAN, repo) if u.stage_name == "pr-1")
+    fingerprint = pr_cycle._manifest_fingerprint(up.unit.files, up.unit.section)
+
+    ledger.mark_pr_created(repo, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    ledger.save_progress(
+        repo, "testplan", "pr-1", {"phase": "scan", "manifest_fingerprint": fingerprint},
+    )
+
+    cycle_fn, ship_fn = _recorder()
+    # `plan_text` is the NARROWER pre-fix text -- what a fresh process
+    # re-reads from the TOP-LEVEL repo before it has caught up to the
+    # worktree's own fix commit.
+    result = _run(
+        tmp_path, cycle_fn, ship_fn, plan=MIXED_PLAN, workdir_override=repo, ship=True,
+        plan_path=str(plan_path),
+        final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+    )
+    assert result.passed
+    assert "pr-1" not in [c["stage_name"] for c in cycle_fn.calls]
+
+
 ACCEPTANCE_PLAN = MIXED_PLAN.replace(
     "    files: [crates/core/src/lib.rs]\n  - index: 2",
     "    files: [crates/core/src/lib.rs]\n"

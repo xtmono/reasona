@@ -87,7 +87,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, ledger, run_artifacts, squash
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, ledger, plan_contract, run_artifacts, squash
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -708,6 +708,33 @@ def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, st
     if code == 1:
         return False, f"branch is behind {base} -- re-run sync"
     return False, f"could not compare against {base}: {err.strip()[:160]}"
+
+
+def sync_head_to_remote(workdir: Path) -> tuple[bool, str]:
+    """Fast-forward this worktree's own branch to whatever `origin` now
+    holds for it.
+
+    Used only on a squash-merge rejected by `is_head_mismatch_failure()`:
+    the PR's real head moved past what the round's own push gate last
+    verified, so re-entering the round loop on the STALE local HEAD would
+    reverify gates against content the PR no longer carries, then hit the
+    same push gate again with nothing new to push. `--ff-only`: this
+    worktree's HEAD was already pushed by that same push gate, so it is
+    always an ancestor of the new remote head, never diverged from it --
+    a merge failure here means that assumption broke, not a real conflict
+    to resolve.
+    """
+    code, branch, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
+    branch = branch.strip()
+    if code != 0 or not branch or branch == "HEAD":
+        return False, "could not resolve this worktree's branch name"
+    code, _, err = _run(["git", "fetch", "origin", branch], workdir, timeout=120, retries=2)
+    if code != 0:
+        return False, f"git fetch origin {branch} failed: {err.strip()[:160]}"
+    code, _, err = _run(["git", "merge", "--ff-only", f"origin/{branch}"], workdir, timeout=60)
+    if code != 0:
+        return False, f"git merge --ff-only origin/{branch} failed: {err.strip()[:160]}"
+    return True, f"{branch} fast-forwarded to origin/{branch}"
 
 
 def build_squash_message(
@@ -1432,11 +1459,24 @@ def create_pr(
     return None, f"gh pr create failed: {err.strip()[:200]}"
 
 
-def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
+def squash_merge(workdir: Path, msg: SquashMessage, *, match_head_commit: str | None = None) -> tuple[bool, str]:
     """`gh pr merge --squash` with the built title and body.
 
     GitHub appends ` (#<pr>)` to a squash title itself, which is why
     `squash.build` never adds one.
+
+    `match_head_commit`, when given, is passed as `gh pr merge`'s own
+    `--match-head-commit` -- the head sha every gate this round ran
+    actually verified (docs/plans/07-contract-gate.md PR 3's contract
+    check among them). Without it, this call merges whatever GitHub
+    currently holds as the PR's head, which a push landing between that
+    verification and this call would silently swap out from under it --
+    the contract check would then have verified a head that was never the
+    one merged. A mismatch reports `Head branch was modified. Review and
+    try the merge again.` and exits non-zero; `is_head_mismatch_failure()`
+    recognizes that text so the caller re-enters the round loop and
+    reverifies every gate against the new head, instead of treating it as
+    an ordinary merge failure.
 
     **The exit code answers "did the command finish", not "did the PR
     merge", and the two can disagree.** Measured on target-repo
@@ -1465,6 +1505,8 @@ def squash_merge(workdir: Path, msg: SquashMessage) -> tuple[bool, str]:
     cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title]
     if msg.body:
         cmd += ["--body", msg.body]
+    if match_head_commit:
+        cmd += ["--match-head-commit", match_head_commit]
     code, out, err = _run(cmd, workdir, timeout=180)
     if code != 0 and not _pr_is_merged(workdir):
         return False, f"gh pr merge failed: {(err or out).strip()[:200]}"
@@ -1639,6 +1681,22 @@ def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[s
 def is_merge_race_failure(reason: str) -> bool:
     lowered = reason.lower()
     return any(marker in lowered for marker in MERGE_RACE_MARKERS)
+
+
+#: `gh pr merge --match-head-commit`'s own text -- confirmed against
+#: GitHub's real merge-endpoint behavior -- when the PR's actual head does
+#: not match the sha this round verified: a push landed between that
+#: verification (the plan-contract check among them, docs/plans/
+#: 07-contract-gate.md PR 3) and this merge attempt. Distinct from
+#: `MERGE_RACE_MARKERS`: those ask whether an ordinary refusal might clear
+#: on retry; this one means the head has already moved to a commit no gate
+#: in this round has seen, so the round must re-verify everything from the
+#: top against the new head, not just retry the same merge.
+HEAD_MISMATCH_MARKER = "head branch was modified"
+
+
+def is_head_mismatch_failure(reason: str) -> bool:
+    return HEAD_MISMATCH_MARKER in reason.lower()
 
 
 def unmergeable_reason(workdir: Path, *, pr_url: str, pr_num: int, base: str, refusal: str) -> str | None:
@@ -3010,6 +3068,39 @@ def run_final_phase(
 
 # --- composition ------------------------------------------------------------
 
+class _PlanBlob(Enum):
+    """What `_read_plan_blob()` found at one revision."""
+
+    PRESENT = "present"
+    ABSENT = "absent"
+    UNREADABLE = "unreadable"
+
+
+def _read_plan_blob(workdir: Path, rev: str, path: str) -> tuple[_PlanBlob, str]:
+    """`(state, text)` for `path` at `rev`: the document text when
+    `PRESENT`, `""` when `ABSENT`, the failure when `UNREADABLE`.
+
+    `git ls-tree` tells a path missing at `rev` (exit 0, no output) apart
+    from a revision or repository it cannot read (non-zero), which `git
+    cat-file -e` reports with the same exit code.
+    """
+    code, out, err = _run(["git", "ls-tree", "--full-tree", rev, "--", path], workdir, timeout=15)
+    if code != 0:
+        return _PlanBlob.UNREADABLE, f"git ls-tree {rev} {path} failed: {(err or out).strip()[:200]}"
+    if not out.strip():
+        return _PlanBlob.ABSENT, ""
+    code, text, err = _run(["git", "show", f"{rev}:{path}"], workdir, timeout=30)
+    if code != 0:
+        return _PlanBlob.UNREADABLE, f"git show {rev}:{path} failed: {(err or text).strip()[:200]}"
+    return _PlanBlob.PRESENT, text
+
+
+def _side_state(rev: str, state: _PlanBlob, text: str) -> str:
+    """One side of an unreadable plan read, for its entry's identity: the
+    revision, what reading it found, and the failure when there was one."""
+    return f"{rev} {state.value}: {text}" if state is _PlanBlob.UNREADABLE else f"{rev} {state.value}"
+
+
 def run_final_stage(
     *,
     workdir: str | Path,
@@ -3028,6 +3119,7 @@ def run_final_stage(
     base: str = "origin/main",
     merge: bool = False,
     plan_name: str | None = None,
+    plan_path: str | None = None,
     gh_review_max_wait_seconds: int | None = None,
     run_role_fn=run_role,
     resolve_models_fn=None,
@@ -3077,10 +3169,72 @@ def run_final_stage(
     recorded back to the same ledger entry so the NEXT call (e.g. a plain
     re-run after a `--no-merge` run already opened the PR) has it
     available too.
+
+    `plan_path`, when given, is the plan document's path relative to the
+    repository root (`orchestrate._process_unit()` resolves it against the
+    top-level repo, valid identically in this unit's own worktree since
+    both are cut from the same tracked tree) -- what `_plan_contract_diff()`
+    below reads via `git show <rev>:<path>` to run
+    `docs/plans/07-contract-gate.md` PR 3's plan-contract check. `None`
+    (every pre-existing caller, and any caller with no real plan file) skips
+    that check entirely -- nothing to compare.
     """
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
+
+    def _plan_contract_diff(
+        head_sha: str | None = None,
+    ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]] | None:
+        """This unit's plan-contract delta between the merge base and its
+        own `HEAD`, both read from git objects in this worktree -- never
+        the working tree, so an uncommitted edit neither triggers nor
+        escapes the check (`docs/plans/07-contract-gate.md` PR 3's own
+        Design note). `None` when there is no
+        plan path to check at all. Only a confirmed absence on BOTH sides
+        skips the check; a failed read is a blocking change, never a skip.
+        `head_sha`, when given, is the head to read instead of `HEAD`.
+        """
+        if not plan_path:
+            return None
+        head_rev = head_sha or _head_sha(workdir) or "HEAD"
+        code, out, err = _run(["git", "merge-base", "HEAD", base], workdir, timeout=30)
+        if code != 0:
+            reason = f"git merge-base HEAD {base} failed: {(err or out).strip()[:200]}"
+            console.report(stage_name, f"plan contract: {reason} -- holding")
+            return [plan_contract.unreadable_change(
+                reason, f"{base} unreadable: {reason}", f"{head_rev} {_PlanBlob.UNREADABLE.value}",
+            )], []
+        base_rev = out.strip()
+
+        (base_state, base_text), (head_state, head_text) = (
+            _read_plan_blob(workdir, base_rev, plan_path), _read_plan_blob(workdir, head_rev, plan_path),
+        )
+        unreadable = [text for state, text in ((base_state, base_text), (head_state, head_text))
+                      if state is _PlanBlob.UNREADABLE]
+        if unreadable:
+            reason = "; ".join(unreadable)
+            console.report(stage_name, f"plan contract: {reason} -- holding")
+            return [plan_contract.unreadable_change(
+                reason, _side_state(base_rev, base_state, base_text), _side_state(head_rev, head_state, head_text),
+            )], []
+        if base_state is _PlanBlob.ABSENT and head_state is _PlanBlob.ABSENT:
+            # The ordinary shape of a plan still local to the operator's
+            # checkout -- `orchestrate.plan_upstream_warning()` already
+            # warns about this and does not block; nothing to compare here.
+            console.report(stage_name, f"plan contract: {plan_path} absent at both the merge base and HEAD -- skipping")
+            return [], []
+        if _PlanBlob.ABSENT in (base_state, head_state):
+            # Present on exactly one side -- the unit added or removed the
+            # plan document on its own branch, the largest contract change
+            # there is. Not enumerated as its own row in
+            # `docs/plans/07-contract-gate.md` PR 3's table because a
+            # `diff_contract()` row assumes both sides parse.
+            return [plan_contract.whole_document_change(
+                base_text if base_state is _PlanBlob.PRESENT else None,
+                head_text if head_state is _PlanBlob.PRESENT else None,
+            )], []
+        return plan_contract.diff_contract(base_text, head_text, unit.index)
 
     def _blocked(reason: str, **kw) -> TailResult:
         result = TailResult(stage_name=stage_name, status=BLOCKED, reason=reason, **kw)
@@ -3269,9 +3423,21 @@ def run_final_stage(
                             role_results=dispatches, ship_decision=decision)
 
         if not merge:
+            # docs/plans/07-contract-gate.md PR 3's check still runs here -- the push gate below is a
+            # precondition for the PR COMMENT, not for the check itself,
+            # which reads git objects already committed in this worktree.
+            # No comment is posted (the head is still local-only -- a
+            # comment would name a sha the PR does not carry) and nothing
+            # is held, since the run is already stopping at the open PR
+            # that `no_merge` rests on; an operator inspecting before
+            # merging by hand is exactly who both lists are for.
+            no_merge_blocking, no_merge_reported = _plan_contract_diff() or ([], [])
+            reason = f"{gh_pr_result.reason}; merge not requested (pass merge=True to squash-merge)"
+            if no_merge_blocking or no_merge_reported:
+                reason += "\n" + plan_contract.render_reason(unit.index, no_merge_blocking, no_merge_reported)
             return TailResult(
                 stage_name=stage_name, status=PR_OPEN,
-                reason=f"{gh_pr_result.reason}; merge not requested (pass merge=True to squash-merge)",
+                reason=reason,
                 pr_url=url, squash_message=msg, final_audit=audit, role_results=dispatches,
                 ship_decision=decision,
             )
@@ -3353,6 +3519,64 @@ def run_final_stage(
                     role_results=dispatches, ship_decision=decision,
                 )
 
+        # docs/plans/07-contract-gate.md PR 3: hold the merge when this unit rewrote the plan document's
+        # own contract. Runs HERE -- after the push gate and the post-push
+        # gh-review watch above, before the stop/readiness checks below --
+        # deliberately: every earlier step in this phase only MIRRORS its
+        # commits with `push_backup()`, so a final-audit or gh-review fix
+        # that edited the plan is local-only until the push gate above sent
+        # it to the PR. Held any earlier, the PR on GitHub would not yet
+        # carry the change the hold's comment asks a human to read, and
+        # merging that PR -- the accept path -- would drop exactly the
+        # edit it was meant to accept. See docs/ARCHITECTURE.md.
+        # `local_sha` is the head the push gate above verified against
+        # `origin` (and, after a push, the one the post-push watch left in
+        # place) -- the check reads it, and the comment's marker names it.
+        contract_blocking, contract_reported = _plan_contract_diff(local_sha) or ([], [])
+        contract_summary = ""
+        if contract_blocking or contract_reported:
+            comment_body = plan_contract.render_reason(unit.index, contract_blocking, contract_reported)
+            if local_sha is None and contract_blocking:
+                # No verified head, no marker -- and an unmarked comment
+                # would be posted again on every re-run at this head. With
+                # only `reported` changes the merge proceeds regardless
+                # (docs/plans/07-contract-gate.md PR 3), so this only holds
+                # when there is something to hold.
+                return _blocked(
+                    f"{comment_body}\nplan contract: the head sha could not be read -- no PR comment "
+                    "posted (docs/plans/07-contract-gate.md PR 3)",
+                    pr_url=url, squash_message=msg, final_audit=audit,
+                    role_results=dispatches, ship_decision=decision,
+                )
+            if local_sha is not None:
+                # Marked with the head sha, so a re-run at the same head finds
+                # its own marker and posts no second comment.
+                marker = f"<!-- reasona:plan-contract:{local_sha} -->"
+                owner_repo = gh_review_mod.owner_repo_from_pr_url(url)
+                if owner_repo is not None:
+                    gh_review_mod.post_comment(
+                        workdir, owner_repo=owner_repo, pr_num=gh_pr_result.pr_num,
+                        body=f"{marker}\n\n{comment_body}", marker=marker,
+                    )
+            else:
+                # Only a `reported` delta reaches here with no verified head
+                # -- the merge proceeds regardless, but with no sha there is
+                # no marker, so no comment is posted at all; say so, or an
+                # operator reading the run summary would assume one exists.
+                console.report(
+                    stage_name,
+                    "plan contract: the head sha could not be read -- no PR comment posted for the "
+                    "reported-only delta",
+                )
+            if contract_blocking:
+                return _blocked(
+                    comment_body, pr_url=url, squash_message=msg, final_audit=audit,
+                    role_results=dispatches, ship_decision=decision,
+                )
+            # Listed, not counted: the run summary prints `tail.reason`
+            # under the unit's own line (`orchestrate.PlanRunResult.render()`).
+            contract_summary = "\n" + plan_contract.render_reason(unit.index, [], contract_reported)
+
         # The LAST stop point in a unit, and the only one that guards an
         # irreversible step. Every other check in this file sits on a
         # failure path -- a unit clean at every gate runs from its final
@@ -3407,8 +3631,41 @@ def run_final_stage(
         # merge*: "Capture `changed_files` FIRST").
         changed_files = capture_changed_files(workdir, base=base)
 
-        merged, merge_reason = squash_merge(workdir, msg)
+        merged, merge_reason = squash_merge(workdir, msg, match_head_commit=local_sha)
         if not merged:
+            if is_head_mismatch_failure(merge_reason):
+                if outer_round < outer_rounds_cap:
+                    synced, sync_reason = sync_head_to_remote(workdir)
+                    if not synced:
+                        return _blocked(
+                            f"{merge_reason} -- and could not reverify against the new head: {sync_reason}",
+                            pr_url=url, squash_message=msg,
+                            final_audit=audit, role_results=dispatches, ship_decision=decision,
+                        )
+                    # The new remote head came from somewhere other than this
+                    # round's own push gate above (that gate already ran this
+                    # round and reported no mismatch) -- `run_gh_review()` at
+                    # the top of this function saw only the OLD head, and
+                    # `continue` below re-enters at `run_final_phase()`,
+                    # which never calls it again. Reviewing here closes that
+                    # gap the same way the post-push watch above closes it
+                    # for a push this round made itself: the new head does
+                    # not reach `run_final_phase()`/`squash_merge()` again
+                    # with its CI/bot findings unread.
+                    resync_review = gh_review_mod.run_gh_review(
+                        workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num,
+                        pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
+                        max_wait_seconds=gh_review_max_wait_seconds, base=base,
+                        resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
+                        initial_head_sha=_head_sha(workdir), declared_files=list(unit.files),
+                    )
+                    dispatches = dispatches + resync_review.dispatches
+                    if not resync_review.passed:
+                        return _blocked(resync_review.reason, pr_url=url, squash_message=msg,
+                                        final_audit=audit, role_results=dispatches, ship_decision=decision)
+                    continue  # fast-forwarded to the new remote head, reviewed -- reverify from the top
+                return _blocked(merge_reason, pr_url=url, squash_message=msg,
+                                final_audit=audit, role_results=dispatches, ship_decision=decision)
             if is_merge_race_failure(merge_reason):
                 stuck = unmergeable_reason(
                     workdir, pr_url=url, pr_num=gh_pr_result.pr_num, base=base, refusal=merge_reason,
@@ -3420,6 +3677,7 @@ def run_final_stage(
             return _blocked(merge_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
 
+        merge_reason += contract_summary
         cycles_log.record_ship(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
             passed=True, gates={"final_stage": True}, reason=merge_reason,

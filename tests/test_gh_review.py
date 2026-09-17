@@ -3140,3 +3140,94 @@ def test_an_unreadable_answer_keeps_todays_retry(monkeypatch):
     assert gh_review.review_pending(Path("."), pr_num=4) is None
     _gh_answer(monkeypatch, 0, "{}")
     assert gh_review.review_pending(Path("."), pr_num=4) is None
+
+
+# --- post_comment: the comment helper PR 3 (`plan_contract`) reuses ----------
+
+
+def test_post_comment_without_a_marker_posts_blind(monkeypatch):
+    """`_post_reply()`'s own contract -- no marker, no listing call, always
+    posts."""
+    calls = []
+    monkeypatch.setattr(gh_review._shell, "run", lambda cmd, workdir, **k: calls.append(cmd) or (0, "", ""))
+
+    gh_review.post_comment(Path("."), owner_repo=("o", "r"), pr_num=9, body="hello")
+
+    assert len(calls) == 1
+    assert calls[0][:3] == ["gh", "api", "-X"]
+    assert "body=hello" in calls[0]
+
+
+def test_post_comment_with_a_marker_already_present_posts_nothing(monkeypatch):
+    calls = []
+
+    def _run(cmd, workdir, **k):
+        calls.append(cmd)
+        if "-X" in cmd:
+            raise AssertionError("must not post a second time")
+        return 0, "existing comment\n<!-- marker-x -->\nmore text", ""
+
+    monkeypatch.setattr(gh_review._shell, "run", _run)
+
+    gh_review.post_comment(
+        Path("."), owner_repo=("o", "r"), pr_num=9, body="<!-- marker-x -->\nbody", marker="<!-- marker-x -->",
+    )
+
+    assert len(calls) == 1  # only the listing call -- the post never ran
+
+
+def test_post_comment_with_a_marker_absent_posts_once(monkeypatch):
+    calls = []
+
+    def _run(cmd, workdir, **k):
+        calls.append(cmd)
+        if "-X" in cmd:
+            return 0, "", ""
+        return 0, "no marker here", ""
+
+    monkeypatch.setattr(gh_review._shell, "run", _run)
+
+    gh_review.post_comment(
+        Path("."), owner_repo=("o", "r"), pr_num=9, body="<!-- marker-y -->\nbody", marker="<!-- marker-y -->",
+    )
+
+    assert len(calls) == 2  # list, then post
+    assert "-X" in calls[1]
+
+
+def test_post_comment_with_a_marker_skips_the_post_when_listing_fails(monkeypatch):
+    """A transient `gh api` failure while listing existing comments must not
+    fall through to posting blind -- that would add a second once-per-head
+    comment on the very next re-run, once the listing succeeds and still
+    finds no marker for a comment that was, in fact, already posted."""
+    calls = []
+
+    def _run(cmd, workdir, **k):
+        calls.append(cmd)
+        if "-X" in cmd:
+            raise AssertionError("must not post when the listing failed")
+        return 1, "", "gh: rate limited"
+
+    monkeypatch.setattr(gh_review._shell, "run", _run)
+
+    gh_review.post_comment(
+        Path("."), owner_repo=("o", "r"), pr_num=9, body="<!-- marker-z -->\nbody", marker="<!-- marker-z -->",
+    )
+
+    assert len(calls) == 1  # only the listing call -- the post never ran
+
+
+def test_post_reply_still_posts_blind_through_post_comment(monkeypatch):
+    """`_post_reply()` calls `post_comment()` with no marker, so its own
+    fix replies -- keyed by review anchor and short sha -- gain no marker
+    line and are never suppressed by a prior comment."""
+    calls = []
+    monkeypatch.setattr(gh_review._shell, "run", lambda cmd, workdir, **k: calls.append(cmd) or (0, "", ""))
+
+    gh_review._post_reply(
+        Path("."), owner_repo=("o", "r"), pr_num=9, label="Compliance Review",
+        anchor="issuecomment-1", short_sha="abc123",
+    )
+
+    assert len(calls) == 1
+    assert "fixed in abc123" in calls[0][-1]

@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -499,6 +500,80 @@ def test_ship_runs_the_tail_for_every_passing_unit(tmp_path):
     result = _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn)
     assert seen == ["pr-1", "pr-2", "pr-3"]
     assert result.passed
+
+
+def test_the_tail_receives_the_plan_path_relative_to_the_repo(tmp_path):
+    """PR 3's plan-contract check runs inside `final_stage_fn` and needs a
+    repository-relative path (valid identically in the unit's own
+    worktree) to `git show <rev>:<path>` -- `_process_unit()` resolves it
+    here, the same way `dispatch_unit_cycle0()` already does for the
+    cycle-0 prompt."""
+    repo = _repo(tmp_path)
+    # `_stale_plan_reason()` (docs/plans/07-contract-gate.md PR 3) fetches
+    # `origin` and fails closed when it cannot -- give `repo` a real remote
+    # so that fetch succeeds, and write `x.md` only AFTER the initial
+    # commit so `origin/main` genuinely lacks it (the tolerated
+    # not-yet-on-base case `test_stale_plan_reason_is_none_when_the_plan_is_not_yet_on_base`
+    # already covers), rather than a bare directory where every fetch
+    # fails and the plan-contract check would now refuse the whole run.
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True)
+    (repo / "README.md").write_text("x\n")  # something trackable to seed the initial commit
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(repo), str(origin)], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+
+    (repo / "docs" / "plans").mkdir(parents=True)
+    plan_file = repo / "docs" / "plans" / "x.md"
+    plan_file.write_text("plan text")
+
+    cycle_fn, ship_fn = _recorder()
+    seen = []
+
+    def tail_fn(**kw):
+        seen.append(kw["plan_path"])
+        return _tail_ok(kw["stage_name"])
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=repo, ship=True,
+         final_stage_fn=tail_fn, plan_path=str(plan_file))
+    assert seen == ["docs/plans/x.md"] * 3
+
+
+def test_the_run_summary_lists_both_plan_contract_tiers_under_the_unit(tmp_path):
+    """Under `no_merge` the final stage folds both plan-contract lists into
+    its `PR_OPEN` reason; the run summary prints them under the unit's own
+    line."""
+    from reasona.final_phase import PR_OPEN, TailResult
+
+    lists = (
+        "merge not requested\nPR 1 rewrote the plan contract (1 blocking, 1 reported):\n"
+        "blocking:\n  - PR 1 Items: entry changed\nreported:\n  - PR 1: `files:` changed"
+    )
+    cycle_fn, ship_fn = _recorder()
+
+    def tail_fn(**kw):
+        return TailResult(stage_name=kw["stage_name"], status=PR_OPEN, reason=lists)
+
+    result = _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn)
+    rendered = result.render()
+    assert "pr-1 (rust): merge not requested" in rendered
+    assert "blocking:\n  - PR 1 Items: entry changed" in rendered
+    assert "reported:\n  - PR 1: `files:` changed" in rendered
+
+
+def test_the_tail_receives_no_plan_path_when_none_is_given(tmp_path):
+    cycle_fn, ship_fn = _recorder()
+    seen = []
+
+    def tail_fn(**kw):
+        seen.append(kw["plan_path"])
+        return _tail_ok(kw["stage_name"])
+
+    _run(tmp_path, cycle_fn, ship_fn, ship=True, final_stage_fn=tail_fn)
+    assert seen == [None] * 3
 
 
 # --- item 5: mechanical/substantive sync-conflict resync ---------------------
@@ -1769,6 +1844,108 @@ def test_plan_upstream_warning_is_none_when_the_plan_lives_outside_the_workdir(t
     outside_plan.parent.mkdir(parents=True)
     outside_plan.write_text("x\n")
     assert orchestrate.plan_upstream_warning(repo, outside_plan) is None
+
+
+def _repo_with_bare_origin(tmp_path):
+    """A `work` checkout cloned from a REAL bare `origin` -- unlike
+    `plan_upstream_warning()`'s own tests, which get away with a plain
+    local branch literally named `origin/main`, `_stale_plan_reason()`
+    fetches, so it needs an actual remote for `git fetch` to reach."""
+    seed, origin, work = (tmp_path / n for n in ("seed", "origin.git", "work"))
+    seed.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=seed, check=True)
+    (seed / "docs").mkdir()
+    (seed / "docs" / "p.md").write_text("plan v1\n")
+    subprocess.run(["git", "add", "-A"], cwd=seed, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], cwd=seed, check=True,
+    )
+    subprocess.run(["git", "clone", "-q", "--bare", str(seed), str(origin)], cwd=tmp_path, check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], cwd=tmp_path, check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.email", "t@t"], check=True)
+    subprocess.run(["git", "-C", str(work), "config", "user.name", "t"], check=True)
+    return origin, work
+
+
+def _push_from_a_third_clone(tmp_path, origin, name, text):
+    """A commit `work` can only learn about via its own fetch -- the same
+    third-clone shape `test_up_to_date_fetches_base_before_comparing`
+    (`tests/test_final_phase.py`) uses to prove a check actually fetches
+    rather than trusting a local ref that happened to be fresh."""
+    other = tmp_path / name
+    subprocess.run(["git", "clone", "-q", str(origin), str(other)], cwd=tmp_path, check=True)
+    (other / "docs" / "p.md").write_text(text)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "accept plan edit"],
+        cwd=other, check=True,
+    )
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=other, check=True)
+
+
+def test_stale_plan_reason_is_none_when_the_local_copy_matches_base(tmp_path):
+    _origin, work = _repo_with_bare_origin(tmp_path)
+    text = (work / "docs" / "p.md").read_text()
+    assert orchestrate._stale_plan_reason(work, str(work / "docs" / "p.md"), text, base="origin/main") is None
+
+
+def test_stale_plan_reason_is_none_without_a_plan_path(tmp_path):
+    _origin, work = _repo_with_bare_origin(tmp_path)
+    assert orchestrate._stale_plan_reason(work, None, "anything", base="origin/main") is None
+
+
+def test_stale_plan_reason_is_none_when_the_plan_is_not_yet_on_base(tmp_path):
+    """The ordinary shape of a plan still local to the operator's own
+    checkout -- `plan_upstream_warning()`'s own tolerated case, not a
+    reason to refuse."""
+    _origin, work = _repo_with_bare_origin(tmp_path)
+    draft = work / "docs" / "draft.md"
+    draft.write_text("not pushed anywhere\n")
+    assert orchestrate._stale_plan_reason(work, str(draft), "not pushed anywhere\n", base="origin/main") is None
+
+
+def test_stale_plan_reason_flags_a_contract_change_accepted_on_a_held_prs_merge(tmp_path):
+    """The bug this closes: after a human accepts a held plan-contract edit
+    by merging its PR, a rerun that never pulls the top-level checkout
+    would otherwise resolve a dependent from the SUPERSEDED contract
+    (docs/plans/07-contract-gate.md PR 3, HIGH)."""
+    origin, work = _repo_with_bare_origin(tmp_path)
+    _push_from_a_third_clone(tmp_path, origin, "other", "plan v2 -- accepted contract edit\n")
+
+    stale_local_text = "plan v1\n"  # work's own checkout, never pulled
+    reason = orchestrate._stale_plan_reason(work, str(work / "docs" / "p.md"), stale_local_text, base="origin/main")
+    assert reason is not None
+    assert "docs/p.md" in reason and "origin/main" in reason
+
+
+def test_stale_plan_reason_fails_closed_on_a_fetch_failure_despite_a_stale_cached_absence(tmp_path):
+    """A cached absence is not proof of a CURRENT remote absence -- a held
+    PR could have added the plan and been merged since this checkout's
+    last fetch, which is exactly what would explain the fetch itself now
+    failing. Regression for the bug where a stale cache that had never
+    heard of the plan let a fetch failure fall through to the non-blocking
+    `None` instead of failing closed (docs/plans/07-contract-gate.md PR 3,
+    HIGH)."""
+    _origin, work = _repo_with_bare_origin(tmp_path)
+    # `work`'s cached `origin/main` has never heard of this path -- neither
+    # locally nor on the remote it last fetched -- exactly the shape the
+    # old cached-absence check let a fetch failure slip past on.
+    shutil.rmtree(_origin)
+
+    with pytest.raises(PlanError, match="docs/never-fetched.md"):
+        orchestrate._stale_plan_reason(
+            work, str(work / "docs" / "never-fetched.md"), "text\n", base="origin/main",
+        )
+
+
+def test_run_plan_refuses_a_stale_local_plan(tmp_path):
+    origin, work = _repo_with_bare_origin(tmp_path)
+    _push_from_a_third_clone(tmp_path, origin, "other", "plan v2\n")
+
+    with pytest.raises(PlanError, match="docs/p.md"):
+        run_plan(
+            workdir=work, plan_name="p", plan_text="plan v1\n",
+            resolved=_RESOLVED, plan_path=str(work / "docs" / "p.md"),
+        )
 
 
 def test_a_merged_github_pr_marks_the_unit_shipped_without_dispatching(tmp_path, monkeypatch):

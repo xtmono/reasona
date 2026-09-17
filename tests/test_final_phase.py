@@ -27,6 +27,7 @@ from reasona.final_phase import (
     is_up_to_date,
     run_final_stage,
     should_run_final_audit,
+    sync_head_to_remote,
     sync_main,
 )
 from reasona.model_config import ResolvedModel
@@ -2767,11 +2768,16 @@ def test_a_resumed_follow_up_does_not_resend_the_whole_pr_audit(tmp_path, rust_d
 def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),
           pr=("https://gh/pr/1", "PR created"), merged=(True, "squash-merged"),
           gh_pr_passed=True, gh_pr_reason="ok", gh_review_passed=True, gh_review_reason="ok",
-          gh_pr_title=None, gh_pr_body_lines=None, merge_state="CLEAN"):
+          gh_pr_title=None, gh_pr_body_lines=None, merge_state="CLEAN", head_sync=(True, "ok")):
     monkeypatch.setattr(final_phase, "gh_available", lambda w: gh)
     monkeypatch.setattr(final_phase, "sync_main", lambda w, *, base: sync)
     monkeypatch.setattr(final_phase, "is_up_to_date", lambda w, *, base: up)
-    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: merged)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: merged)
+    # A head-mismatch retry (`is_head_mismatch_failure()`) fast-forwards this
+    # worktree to the new remote head before re-entering the round loop --
+    # these fixtures have no remote, so it is stubbed to "already synced";
+    # its own real-git behavior has its own tests below.
+    monkeypatch.setattr(final_phase, "sync_head_to_remote", lambda w: head_sync)
     # The pre-merge readiness read (`gh pr view --json mergeStateStatus`)
     # `run_final_stage()` now makes before every `squash_merge()` call --
     # stubbed here, the way `remote_head` below already is, so a read
@@ -3122,7 +3128,7 @@ def test_a_non_conflict_sync_failure_blocks(tmp_path, monkeypatch):
 def test_merge_is_opt_in_and_stops_at_the_open_pr(tmp_path, monkeypatch):
     """A squash-merge rewrites a real default branch; the caller has to ask."""
     _stub(monkeypatch)
-    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: pytest.fail("must not merge"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
     r = _tail(tmp_path)
     assert r.status == PR_OPEN
     assert r.pr_url == "https://gh/pr/1"
@@ -3151,7 +3157,7 @@ def test_a_stop_that_lands_during_the_final_phase_holds_the_merge(tmp_path, monk
     monkeypatch.setattr(
         final_phase, "merge_state", lambda w, n: pytest.fail("must not wait on merge readiness"),
     )
-    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: pytest.fail("must not merge"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
 
     r = _tail(tmp_path, merge=True, plan_name="plan")
 
@@ -3180,7 +3186,7 @@ def test_merge_readiness_is_asked_before_the_merge_on_every_path(tmp_path, monke
         final_phase, "merge_state", lambda w, n: (calls.append("merge_state"), "CLEAN")[1],
     )
     monkeypatch.setattr(
-        final_phase, "squash_merge", lambda w, m: (calls.append("squash_merge"), (True, "squash-merged"))[1],
+        final_phase, "squash_merge", lambda w, m, **_kw: (calls.append("squash_merge"), (True, "squash-merged"))[1],
     )
     r = _tail(tmp_path, merge=True)
     assert r.status == MERGED
@@ -3297,7 +3303,7 @@ def test_a_merge_race_that_clears_on_retry_succeeds(tmp_path, monkeypatch):
         calls["phase"] += 1
         return real_run_final_phase(**kw)
 
-    def flaky_merge(w, m):
+    def flaky_merge(w, m, **_kw):
         calls["merge"] += 1
         return (False, "gh pr merge failed: not mergeable") if calls["merge"] == 1 else (True, "squash-merged")
 
@@ -3308,6 +3314,146 @@ def test_a_merge_race_that_clears_on_retry_succeeds(tmp_path, monkeypatch):
     assert r.status == MERGED
     assert calls["phase"] == 2
     assert calls["merge"] == 2
+
+
+def test_a_head_mismatch_on_merge_reverifies_every_gate_then_merges(tmp_path, monkeypatch):
+    """A push landing between the plan-contract check and this call moves
+    the PR's head out from under `--match-head-commit`; the round must
+    re-enter from the top (`run_final_phase` called again, not just the
+    merge retried) rather than merging code no gate in this round has
+    seen (docs/plans/07-contract-gate.md PR 3)."""
+    _stub(monkeypatch, merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."))
+    calls = {"phase": 0, "merge": 0}
+
+    real_run_final_phase = final_phase.run_final_phase
+
+    def counting_phase(**kw):
+        calls["phase"] += 1
+        return real_run_final_phase(**kw)
+
+    def flaky_merge(w, m, **_kw):
+        calls["merge"] += 1
+        if calls["merge"] == 1:
+            return False, "gh pr merge failed: Head branch was modified. Review and try the merge again."
+        return True, "squash-merged"
+
+    monkeypatch.setattr(final_phase, "run_final_phase", counting_phase)
+    monkeypatch.setattr(final_phase, "squash_merge", flaky_merge)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert calls["phase"] == 2
+    assert calls["merge"] == 2
+
+
+def test_a_head_mismatch_on_merge_re_runs_gh_review_before_reverifying(tmp_path, monkeypatch):
+    """The new remote head a head-mismatch retry fast-forwards to came from
+    somewhere other than this round's own push gate -- `run_gh_review()`
+    at the top of this function saw only the OLD head, and re-entering at
+    `run_final_phase()` never calls it again. Counting calls proves the
+    resync path reviews the new head itself, rather than letting it merge
+    with its CI/bot findings unread (docs/plans/07-contract-gate.md PR 3)."""
+    _stub(monkeypatch, merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."))
+    calls = {"review": 0, "merge": 0}
+
+    def counting_review(**kw):
+        calls["review"] += 1
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    def flaky_merge(w, m, **_kw):
+        calls["merge"] += 1
+        if calls["merge"] == 1:
+            return False, "gh pr merge failed: Head branch was modified. Review and try the merge again."
+        return True, "squash-merged"
+
+    monkeypatch.setattr(gh_review, "run_gh_review", counting_review)
+    monkeypatch.setattr(final_phase, "squash_merge", flaky_merge)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == MERGED
+    assert calls["review"] == 2  # initial review on A, resync review on the new head B
+    assert calls["merge"] == 2
+
+
+def test_a_head_mismatch_blocked_by_the_resync_review_does_not_merge(tmp_path, monkeypatch):
+    """The resync review is a real gate, not a formality -- a MUST_FIX on
+    the new head blocks the same way the post-push watch already does,
+    instead of falling through to `squash_merge()` on content the resync
+    review just rejected."""
+    _stub(
+        monkeypatch,
+        merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."),
+    )
+    reviews = {"n": 0}
+
+    def failing_resync_review(**kw):
+        reviews["n"] += 1
+        # The initial review (before the loop) passes, same as every other
+        # merging fixture above -- only the RESYNC review, on the new head
+        # the head-mismatch retry fast-forwards to, finds a MUST_FIX.
+        passed = reviews["n"] == 1
+        return gh_review.GhReviewResult(passed=passed, reason="ok" if passed else "MUST_FIX on the new head")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", failing_resync_review)
+    merges = {"n": 0}
+
+    def counting_merge(w, m, **_kw):
+        merges["n"] += 1
+        return False, "gh pr merge failed: Head branch was modified. Review and try the merge again."
+
+    monkeypatch.setattr(final_phase, "squash_merge", counting_merge)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == BLOCKED and "MUST_FIX on the new head" in r.reason
+    assert merges["n"] == 1  # the first, mismatched attempt only -- never retried
+
+
+def test_a_head_mismatch_that_never_clears_exhausts_the_round_cap(tmp_path, monkeypatch):
+    from reasona.cycle_gate import MAX_FINAL_PHASE_ROUNDS
+
+    _stub(monkeypatch, merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."))
+    calls = {"phase": 0}
+    real_run_final_phase = final_phase.run_final_phase
+
+    def counting_phase(**kw):
+        calls["phase"] += 1
+        return real_run_final_phase(**kw)
+
+    monkeypatch.setattr(final_phase, "run_final_phase", counting_phase)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == BLOCKED and "head branch was modified" in r.reason.lower()
+    assert calls["phase"] == MAX_FINAL_PHASE_ROUNDS
+
+
+def test_a_head_mismatch_blocks_immediately_when_it_cannot_reverify(tmp_path, monkeypatch):
+    """Re-entering the round loop on a head-mismatch reruns every gate
+    against this worktree's OWN HEAD -- reverifying the new remote head, as
+    the retry claims, requires first fast-forwarding to it
+    (`sync_head_to_remote()`). When that fast-forward itself fails, looping
+    would only rerun every gate against the same stale HEAD and hit the
+    same push-gate mismatch again next round, burning the round cap on a
+    retry that can never actually reverify anything -- so this blocks on
+    the first round instead (docs/plans/07-contract-gate.md PR 3)."""
+    _stub(
+        monkeypatch,
+        merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."),
+        head_sync=(False, "git fetch origin issue/1-x failed: could not resolve host"),
+    )
+    calls = {"phase": 0}
+    real_run_final_phase = final_phase.run_final_phase
+
+    def counting_phase(**kw):
+        calls["phase"] += 1
+        return real_run_final_phase(**kw)
+
+    monkeypatch.setattr(final_phase, "run_final_phase", counting_phase)
+
+    r = _tail(tmp_path, merge=True)
+    assert r.status == BLOCKED
+    assert "head branch was modified" in r.reason.lower()
+    assert "could not reverify" in r.reason.lower()
+    assert calls["phase"] == 1
 
 
 def test_a_race_that_never_clears_exhausts_the_round_cap(tmp_path, monkeypatch):
@@ -3343,7 +3489,7 @@ def test_a_race_refusal_on_a_required_check_never_reported_blocks_at_once(tmp_pa
         calls["phase"] += 1
         return real_run_final_phase(**kw)
 
-    def refused(w, m):
+    def refused(w, m, **_kw):
         calls["merge"] += 1
         return False, "gh pr merge failed: not mergeable"
 
@@ -3363,7 +3509,7 @@ def test_a_race_refusal_with_every_required_check_recorded_still_retries(tmp_pat
     monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: [])
     calls = {"merge": 0}
 
-    def flaky_merge(w, m):
+    def flaky_merge(w, m, **_kw):
         calls["merge"] += 1
         return (False, "gh pr merge failed: not mergeable") if calls["merge"] == 1 else (True, "squash-merged")
 
@@ -3537,7 +3683,7 @@ def _last_round_with_a_pushed_head(monkeypatch, *, watch_fixes: bool) -> list:
 
     monkeypatch.setattr(gh_review, "run_gh_review", _watch)
     merges: list = []
-    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m: (merges.append(m), (True, "squash-merged"))[1])
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (merges.append(m), (True, "squash-merged"))[1])
     return merges
 
 
@@ -4589,6 +4735,34 @@ def test_sync_reports_a_missing_remote_rather_than_pretending(tmp_path):
     assert ok is False and "fetch" in reason
 
 
+def test_sync_head_to_remote_fast_forwards_to_a_head_pushed_elsewhere(tmp_path):
+    """The bug this closes: a squash-merge rejected because the PR's real
+    head moved past this worktree's own HEAD used to re-enter the round
+    loop without ever updating that HEAD, so every gate re-ran against the
+    same stale content and the push gate hit the identical mismatch again
+    next round (docs/plans/07-contract-gate.md PR 3, MEDIUM). Pushed from a
+    THIRD clone so `work` can only see it via this call's own fetch."""
+    origin, work = _repo_with_origin(tmp_path)
+    other = tmp_path / "other"
+    _git(["clone", "-q", str(origin), str(other)], tmp_path)
+    _git(["-C", str(other), "config", "user.email", "t@t"], tmp_path)
+    _git(["-C", str(other), "config", "user.name", "t"], tmp_path)
+    (other / "a.txt").write_text("from other\n")
+    _git(["-C", str(other), "commit", "-qam", "moved ahead"], tmp_path)
+    _git(["-C", str(other), "push", "-q", "origin", "main"], tmp_path)
+    remote_sha = _rev_parse_head(other)
+
+    ok, reason = sync_head_to_remote(work)
+    assert ok is True
+    assert _rev_parse_head(work) == remote_sha
+
+
+def test_sync_head_to_remote_reports_a_missing_remote_rather_than_pretending(tmp_path):
+    repo = _repo(tmp_path)
+    ok, reason = sync_head_to_remote(repo)
+    assert ok is False and "fetch" in reason
+
+
 def test_squash_falls_back_to_the_deterministic_title():
     """A derived title the guard rejects must not end the unit -- the
     constructed one is always valid, so one deterministic retry closes it."""
@@ -5205,6 +5379,51 @@ def test_the_branch_is_retired_without_gh_touching_the_local_checkout(monkeypatc
     assert ["git", "push", "origin", "--delete", "issue/12-a-unit"] in calls
 
 
+def test_squash_merge_pins_the_verified_head_when_given(monkeypatch):
+    """`match_head_commit` must reach `gh pr merge` as `--match-head-commit`
+    -- otherwise a head pushed after the plan-contract check read
+    `local_sha` merges unverified (docs/plans/07-contract-gate.md PR 3)."""
+    calls: list[list[str]] = []
+
+    def _run(cmd, workdir, timeout=None, **_):
+        calls.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    merged, _ = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), match_head_commit="deadbeef",
+    )
+    assert merged is True
+    merge_call = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
+    assert "--match-head-commit" in merge_call
+    assert merge_call[merge_call.index("--match-head-commit") + 1] == "deadbeef"
+
+
+def test_squash_merge_omits_match_head_commit_when_not_given(monkeypatch):
+    """No sha, no flag -- `run_final_stage()`'s own `local_sha is None`
+    case must not send `gh` a literal `None`."""
+    calls: list[list[str]] = []
+
+    def _run(cmd, workdir, timeout=None, **_):
+        calls.append(cmd)
+        return 0, "", ""
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    merge_call = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
+    assert "--match-head-commit" not in merge_call
+
+
+def test_is_head_mismatch_failure_recognizes_ghs_own_text():
+    """The exact refusal `--match-head-commit` produces when the PR's head
+    has moved since the sha it was pinned to -- confirmed against GitHub's
+    real merge-endpoint behavior for an `expectedHeadOid` mismatch."""
+    assert final_phase.is_head_mismatch_failure(
+        "gh pr merge failed: Head branch was modified. Review and try the merge again."
+    )
+    assert not final_phase.is_head_mismatch_failure("gh pr merge failed: not mergeable")
+
+
 # --- merge readiness ---------------------------------------------------------
 
 def test_merge_state_reads_mergeStateStatus(monkeypatch):
@@ -5585,3 +5804,336 @@ def test_an_approved_pr_falls_through_to_the_required_check_logic(monkeypatch):
     reason = _unmergeable(monkeypatch, pending=None, missing=["changes"])
     assert reason is not None
     assert "changes" in reason and "never reported" in reason
+
+
+# --- PR 3: the plan-contract check --------------------------------------------
+
+_BASE_PLAN = """\
+---
+pr_units:
+  - index: "1"
+    title: "add subtract()"
+---
+
+# Sample plan
+
+## PR 1: add subtract()
+
+**Items**:
+
+- [ ] Add subtract().
+"""
+
+
+def _plan_repo(tmp_path: Path, *, base_text: str | None, head_text: str | None) -> None:
+    """A real git history for the plan-contract check to read: `base_text`
+    committed first (tagged `base-ref`, what `base=` below points at), then
+    `head_text` committed on top as `HEAD`. `None` on either side commits
+    nothing there -- the "absent" cases `_plan_contract_diff()` handles."""
+    _init_repo(tmp_path)
+    if base_text is not None:
+        (tmp_path / "plan.md").write_text(base_text)
+        _run_git("git", "add", "-A", cwd=tmp_path)
+        _run_git("git", "commit", "-q", "-m", "plan", cwd=tmp_path)
+    _run_git("git", "branch", "base-ref", cwd=tmp_path)
+    if head_text is not None and head_text != base_text:
+        (tmp_path / "plan.md").write_text(head_text)
+        _run_git("git", "add", "-A", cwd=tmp_path)
+        _run_git("git", "commit", "-q", "-m", "edit plan", cwd=tmp_path)
+    elif head_text is not None and base_text is None:
+        (tmp_path / "plan.md").write_text(head_text)
+        _run_git("git", "add", "-A", cwd=tmp_path)
+        _run_git("git", "commit", "-q", "-m", "add plan", cwd=tmp_path)
+
+
+def test_plan_contract_blocking_change_holds_the_merge(tmp_path, monkeypatch):
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    assert "blocking:" in r.reason
+    assert "Two ways out" in r.reason
+    assert len(posted) == 1  # the hold still posts its one comment
+
+
+def test_plan_contract_reported_only_change_merges_and_is_noted(tmp_path, monkeypatch):
+    head = _BASE_PLAN.replace(
+        "- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n",
+    )
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == MERGED
+    assert "reported:\n  - PR 1 Items: entry added" in r.reason
+    assert len(posted) == 1
+
+
+def test_plan_contract_no_change_merges_with_no_comment(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == MERGED
+    assert "plan contract" not in r.reason
+    assert posted == []
+
+
+def test_plan_contract_absent_at_both_sides_skips_and_still_merges(tmp_path, monkeypatch, capsys):
+    _plan_repo(tmp_path, base_text=None, head_text=None)
+    _stub(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == MERGED
+    assert "absent at both the merge base and HEAD" in capsys.readouterr().err
+
+
+def test_plan_contract_added_on_this_branch_blocks_with_the_whole_document(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=None, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    assert "added on this unit's own branch" in r.reason
+
+
+def test_plan_contract_comment_carries_a_head_sha_marker(tmp_path, monkeypatch):
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert len(posted) == 1
+    call = posted[0]
+    head_sha = final_phase._head_sha(tmp_path)
+    assert call["marker"] == f"<!-- reasona:plan-contract:{head_sha} -->"
+    assert call["marker"] in call["body"]
+    assert call["owner_repo"] == ("o", "r")
+
+
+def test_plan_contract_under_no_merge_lists_but_never_blocks_or_comments(tmp_path, monkeypatch):
+    """Under `no_merge` the phase returns at its open PR before the push
+    gate -- the check still runs (both lists reach the `PR_OPEN` reason)
+    but posts no comment (the head is still local-only) and holds nothing
+    (the run is already stopping at the open PR `no_merge` rests on)."""
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.\n- [ ] Add a docstring.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref")  # merge=False, the default
+
+    assert r.status == PR_OPEN
+    assert "blocking:\n  - PR 1 Items: entry changed" in r.reason
+    assert "reported:\n  - PR 1 Items: entry added" in r.reason
+
+
+def test_plan_contract_with_no_plan_path_is_a_no_op(tmp_path, monkeypatch):
+    """Every pre-existing caller passes no `plan_path` -- the check must
+    stay fully inert for them, not merely absent-and-skipped (no git call
+    at all)."""
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN.replace("subtract", "add"))
+    _stub(monkeypatch)
+    r = _tail(tmp_path, merge=True, base="base-ref")  # no plan_path
+    assert r.status == MERGED
+    assert "plan contract" not in r.reason
+
+
+def _lagging_origin(tmp_path: Path, monkeypatch, events: list):
+    """A real bare `origin` that starts empty, so `remote_head()` lags the
+    local head until the push gate sends it -- every push, comparison and
+    comment is appended to `events` in the order it happened."""
+    bare = _add_origin(tmp_path)
+
+    def _origin_sha():
+        out = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "refs/heads/main"], cwd=str(bare),
+            capture_output=True, text=True,
+        ).stdout.strip()
+        return out or "0" * 40
+
+    monkeypatch.setattr(final_phase, "remote_head", lambda w: (_origin_sha(), "main"))
+    real_run = final_phase._run
+
+    def _run(cmd, workdir, **kw):
+        if cmd[:3] == ["git", "push", "origin"]:
+            events.append(("push", None))
+        if cmd[:2] == ["git", "merge-base"]:
+            events.append(("compare", final_phase._head_sha(workdir)))
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    monkeypatch.setattr(
+        gh_review, "post_comment",
+        lambda w, **kw: events.append(("comment", (kw["marker"], _origin_sha()))),
+    )
+
+
+def _commit_plan(workdir: Path, text: str, message: str) -> None:
+    (workdir / "plan.md").write_text(text)
+    _run_git("git", "add", "-A", cwd=workdir)
+    _run_git("git", "commit", "-q", "-m", message, cwd=workdir)
+
+
+def test_plan_contract_reads_a_final_audit_plan_edit_only_after_it_is_pushed(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    events: list = []
+    _lagging_origin(tmp_path, monkeypatch, events)
+    rounds = {"n": 0}
+
+    def _phase(**kw):
+        rounds["n"] += 1
+        if rounds["n"] == 1:
+            _commit_plan(tmp_path, _BASE_PLAN.replace("Add subtract().", "Add subtract(), audited."), "audit fix")
+        return _ship_fn()(tmp_path, "pr-1", cycle_verdict="PASS"), "passed", [], "ok"
+
+    monkeypatch.setattr(final_phase, "run_final_phase", _phase)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    kinds = [k for k, _ in events]
+    assert kinds == ["push", "compare", "comment"]
+    marker, remote_sha = events[2][1]
+    assert marker == f"<!-- reasona:plan-contract:{remote_sha} -->"
+    assert remote_sha == final_phase._head_sha(tmp_path)
+
+
+def test_plan_contract_never_reads_a_head_the_post_push_watch_replaced(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    events: list = []
+    _lagging_origin(tmp_path, monkeypatch, events)
+    reviews = {"n": 0}
+
+    def _review(**kw):
+        reviews["n"] += 1
+        if reviews["n"] == 2:  # the first post-push watch commits a fix and pushes it itself
+            _commit_plan(tmp_path, _BASE_PLAN.replace("Add subtract().", "Add subtract(), reviewed."), "gh fix")
+        return gh_review.GhReviewResult(passed=True, reason="ok")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _review)
+    phases = {"n": 0}
+
+    def _phase(**kw):
+        phases["n"] += 1
+        if phases["n"] == 1:
+            _commit_plan(tmp_path, _BASE_PLAN.replace("Add subtract().", "Add subtract(), audited."), "audit fix")
+        return _ship_fn()(tmp_path, "pr-1", cycle_verdict="PASS"), "passed", [], "ok"
+
+    monkeypatch.setattr(final_phase, "run_final_phase", _phase)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    assert phases["n"] == 2  # the watch's fix re-entered the round
+    compares = [sha for kind, sha in events if kind == "compare"]
+    assert compares == [final_phase._head_sha(tmp_path)]
+    assert [k for k, _ in events] == ["push", "push", "compare", "comment"]
+
+
+def test_plan_contract_comment_is_posted_once_per_head_across_runs(tmp_path, monkeypatch):
+    from reasona import _shell
+
+    head = _BASE_PLAN.replace("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    comments: list[str] = []
+    real = _shell.run
+
+    def _fake(cmd, workdir, **kw):
+        if cmd[:2] != ["gh", "api"]:
+            return real(cmd, workdir, **kw)
+        if "-X" in cmd:
+            comments.append(cmd[-1].removeprefix("body="))
+            return 0, "", ""
+        return 0, "\n".join(comments), ""
+
+    monkeypatch.setattr(gh_review._shell, "run", _fake)
+
+    first = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+    second = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert first.status == MERGED and second.status == MERGED
+    assert len(comments) == 1
+
+
+def test_plan_contract_an_unreadable_merge_base_holds_the_merge(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="no-such-ref")
+
+    assert r.status == BLOCKED
+    assert "could not be read" in r.reason
+
+
+def test_plan_contract_an_unreadable_object_holds_the_merge(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    real_run = final_phase._run
+
+    def _run(cmd, workdir, **kw):
+        if cmd[:2] == ["git", "show"]:
+            return 128, "", "fatal: bad object"
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    assert "bad object" in r.reason
+
+
+def test_plan_contract_without_a_verified_head_holds_and_posts_nothing(tmp_path, monkeypatch):
+    """The comment's marker must name the held head; with no head sha to
+    name, an unmarked comment would repeat on every re-run, so a unit with a
+    BLOCKING change and no verified head is held and nothing is posted."""
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == BLOCKED
+    assert "head sha could not be read" in r.reason
+
+
+def test_plan_contract_reported_only_without_a_verified_head_still_merges(tmp_path, monkeypatch):
+    """With only `reported` changes the merge proceeds even when no head
+    sha was verified -- the missing marker only means no comment can be
+    deduplicated later, never a reason to hold a merge nothing blocks."""
+    head = _BASE_PLAN.replace("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")
+
+    assert r.status == MERGED
+    assert "reported:\n  - PR 1 Items: entry added" in r.reason

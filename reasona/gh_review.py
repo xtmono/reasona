@@ -744,6 +744,42 @@ def _parse_deferred_bullets(text: str) -> list[str]:
     return [m.group(1).strip() for m in _DEFERRED_LINE_RE.finditer(text) if m.group(1).strip()]
 
 
+def post_comment(
+    workdir: Path, *, owner_repo: tuple[str, str], pr_num: int, body: str, marker: str | None = None,
+) -> None:
+    """Post `body` as an issue comment on the PR -- the `gh api .../comments`
+    call every comment-posting caller in this pipeline goes through.
+
+    The marker-and-dedupe behaviour is a PARAMETER, not part of this
+    function's own contract: given `marker`, the PR's existing comments are
+    listed first and nothing is posted when `marker` already appears in one
+    of them (a caller embeds the marker in `body` itself, so a later
+    listing finds it) OR when that listing itself fails -- a transient `gh
+    api` failure must not fall through to posting blind, which would add a
+    second once-per-head comment on the very next re-run once the listing
+    succeeds. Given `None` (`_post_reply()`'s own calls), this posts blind
+    and best-effort exactly as it always has -- a fix reply is keyed by
+    review anchor and short sha and is meant to post once per fix, not once
+    per head, so it carries no marker and is never suppressed.
+
+    Best-effort either way -- a failed post does not undo whatever the
+    caller already did (a fix already pushed, a hold already recorded), and
+    is not worth blocking the unit over.
+    """
+    owner, repo = owner_repo
+    if marker is not None:
+        code, out, _ = _shell.run(
+            ["gh", "api", f"repos/{owner}/{repo}/issues/{pr_num}/comments", "--paginate", "-q", ".[].body"],
+            workdir, timeout=30,
+        )
+        if code != 0 or marker in out:
+            return
+    _shell.run(
+        ["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/issues/{pr_num}/comments", "-f", f"body={body}"],
+        workdir, timeout=30,
+    )
+
+
 def _post_reply(
     workdir: Path, *, owner_repo: tuple[str, str], pr_num: int, label: str,
     anchor: str, short_sha: str, bullets: list[str] | None = None,
@@ -752,12 +788,7 @@ def _post_reply(
     body = f"Re: [{label}](https://github.com/{owner}/{repo}/pull/{pr_num}#{anchor}) -- fixed in {short_sha}"
     if bullets:
         body += ":\n\n" + "\n".join(f"- {b}" for b in bullets)
-    # Best-effort -- a failed reply does not undo the fix that was already
-    # pushed, and is not worth blocking the unit over.
-    _shell.run(
-        ["gh", "api", "-X", "POST", f"repos/{owner}/{repo}/issues/{pr_num}/comments", "-f", f"body={body}"],
-        workdir, timeout=30,
-    )
+    post_comment(workdir, owner_repo=owner_repo, pr_num=pr_num, body=body)
 
 
 def _awaiting_verdict_for_push(

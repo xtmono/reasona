@@ -200,6 +200,74 @@ def plan_upstream_warning(workdir: str | Path, plan_path: str | Path, *, base: s
     )
 
 
+def _stale_plan_reason(workdir: Path, plan_path: str | None, plan_text: str, *, base: str) -> str | None:
+    """Why `plan_text` cannot be trusted to resolve units still pending --
+    `None` when it can. Raises `PlanError` instead of returning a reason
+    when a fetch or read failure leaves that question genuinely unanswered
+    against a base already known to carry the plan -- see below.
+
+    A unit's own plan-contract edit only lands on `base` once a human
+    accepts it by merging that unit's held PR (docs/plans/
+    07-contract-gate.md PR 3); `run_plan()`'s caller reads `plan_text` from
+    the top-level checkout's working file, and nothing between that read
+    and this call re-pulls it. Rerunning right after such a merge --
+    exactly the automatic-resume workflow `run_plan()`'s own docstring
+    promises -- would otherwise resolve a later unit's Items, `depends_on:`
+    or acceptance from the contract a human never actually approved, while
+    `_shipped_on_github()` (this function's own caller, further down)
+    treats the upstream unit as already done.
+
+    Fetches `base`'s remote first, then compares `plan_text` against
+    `git show <base>:<rel>`. Returns `None`, not a false alarm, when
+    `plan_path` is absent or outside `workdir`, the plan is not yet visible
+    on `base` at all (`plan_upstream_warning()`'s own tolerated case -- a
+    plan still local to the operator), or the two sides read the same:
+    there is nothing to refuse on without a confirmed difference to point
+    at.
+
+    A fetch failure is unsafe to shrug off regardless of what this
+    checkout's stale cache says about `base` -- a cached absence is not
+    proof of a CURRENT remote absence either, since the very merge this
+    call exists to catch (a held PR adding the plan, merged since the last
+    fetch) is exactly what would explain the failure appearing now. So a
+    fetch failure always raises; the non-blocking `None` path below is only
+    reached once a fresh fetch has actually confirmed the plan absent on
+    `base`.
+    """
+    rel = _repo_relative(plan_path, workdir)
+    if rel is None:
+        return None
+    remote = base.split("/", 1)[0] if "/" in base else "origin"
+    code, _out, _err = _shell.run(["git", "fetch", remote], workdir, timeout=180, retries=2)
+    if code != 0:
+        raise PlanError(
+            f"could not fetch {remote} to verify plan file {rel} against {base} -- freshness "
+            f"cannot be established, so a unit's PR merged since cannot be ruled out even if "
+            f"this checkout's stale cache does not yet carry that file (docs/plans/"
+            f"07-contract-gate.md PR 3). Retry once {remote} is reachable."
+        )
+
+    code, _out, _err = _shell.run(["git", "cat-file", "-e", f"{base}:{rel}"], workdir, timeout=15)
+    if code != 0:
+        return None
+    code, out, _err = _shell.run(["git", "show", f"{base}:{rel}"], workdir, timeout=30)
+    if code != 0:
+        raise PlanError(
+            f"plan file {rel} is present on {base} but could not be read to compare against "
+            f"this checkout -- refusing to resolve a dependent from a contract that might be "
+            f"superseded (docs/plans/07-contract-gate.md PR 3). Retry, or pull {base} into this "
+            f"checkout."
+        )
+    if out == plan_text:
+        return None
+    return (
+        f"plan file {rel} on {base} no longer matches this checkout -- a unit's PR already "
+        f"merged there may have changed Items, `depends_on:` or acceptance a dependent would "
+        f"otherwise be scheduled from under the superseded contract (docs/plans/"
+        f"07-contract-gate.md PR 3). Pull {base} into this checkout and re-run."
+    )
+
+
 def resolve_plan_units(plan_text: str, workdir: str | Path) -> list[UnitPlan]:
     """Parse a plan and resolve every unit's profile, up front.
 
@@ -717,6 +785,17 @@ def _blocking_dependency(unit: UnitPlan, outcomes: dict[str, UnitOutcome], known
     return None
 
 
+def _repo_relative(plan_path: str | None, workdir: Path) -> str | None:
+    """`plan_path` relative to the repository checkout `workdir`, or `None`
+    when there is no path or it lies outside `workdir`."""
+    if not plan_path:
+        return None
+    try:
+        return str(Path(plan_path).resolve().relative_to(Path(workdir).resolve()))
+    except ValueError:
+        return None
+
+
 def dispatch_unit_cycle0(
     *,
     workdir: Path,
@@ -806,13 +885,7 @@ def dispatch_unit_cycle0(
     )
 
     plan_file_display = str(Path(plan_path).resolve()) if plan_path else plan_name
-    if plan_path:
-        try:
-            plan_path_relative = str(Path(plan_path).resolve().relative_to(Path(workdir).resolve()))
-        except ValueError:
-            plan_path_relative = plan_file_display
-    else:
-        plan_path_relative = plan_file_display
+    plan_path_relative = _repo_relative(plan_path, workdir) or plan_file_display
 
     # The UNWRAPPED task body -- `run_role()`'s own `_build_role_description()`
     # applies the invariant preamble once, on every dispatch it makes;
@@ -1341,6 +1414,16 @@ def _process_unit(
             # evaluated up front here.
             console.report(up.stage_name, "entering ship stage (sync/audit/gate/gh-pr/gh-review)...")
             final_stage_budget = cycle.budget or FixBudget()
+            # Repository-relative, valid identically in `unit_workdir` (this
+            # unit's own worktree) -- `git show <rev>:<path>` there is what
+            # PR 3's plan-contract check reads (`final_stage_fn`'s own
+            # `plan_path` docstring). `None` when `plan_path` was never
+            # given, or does not resolve under `workdir` at all.
+            plan_path_relative = _repo_relative(plan_path, workdir)
+            if plan_path and plan_path_relative is None:
+                console.report(
+                    up.stage_name, f"plan contract: {plan_path} is outside {workdir} -- check skipped",
+                )
             try:
                 tail = final_stage_fn(
                     workdir=unit_workdir, repo_workdir=workdir, stage_name=up.stage_name,
@@ -1351,7 +1434,7 @@ def _process_unit(
                     budget=final_stage_budget,
                     recurrence=cycle.recurrence or RecurrenceTracker(),
                     base=base, merge=merge,
-                    plan_name=plan_name,
+                    plan_name=plan_name, plan_path=plan_path_relative,
                     gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                     resolve_models_fn=resolve_models_fn,
                 )
@@ -1954,6 +2037,9 @@ def run_plan(
     """
     workdir = Path(workdir)
     log_base = Path(rundir) if rundir is not None else ledger.run_dir(workdir, plan_name)
+    stale_reason = _stale_plan_reason(workdir, plan_path, plan_text, base=base)
+    if stale_reason:
+        raise PlanError(stale_reason)
     units = order_units(resolve_plan_units(plan_text, workdir))
     result = PlanRunResult()
     if not units:

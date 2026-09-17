@@ -9750,3 +9750,219 @@ audit repeats it, and a new code finding reported in that same cycle stays liste
 The follow-up also lists the previous MUST_FIX in the shape the audit reported them: a line-less location
 such as `PR description` gets no `:<line>`, since `PR:None description` repeated back by the audit would no
 longer be the location `_pr_meta_fix_authorized()` accepts.
+
+## 3.149 A unit's merge is held when it rewrote the plan contract
+
+A unit's own worktree carries the plan document too (§3.146 settled the acceptance criteria's own case of
+this, by moving them out of the worktree entirely; this section is the rest of the document). A fix
+commit -- final-audit's or gh-review's -- can edit any part of it: another unit's `## PR <N>:` section, the
+`## Open decisions (human)` entries, the background prose, this unit's own manifest fields. Nothing before
+this section stopped that edit from reaching the trunk on the squash merge. `reasona/plan_contract.py`'s
+`diff_contract(base_text, head_text, unit_index)` is the check: it compares the plan document as committed
+at the unit's merge base against its own `HEAD`, and splits every difference into `blocking` and `reported`
+lists, per the tier table in `docs/plans/07-contract-gate.md` PR 3's own Item -- reproduced nowhere else but
+in this module's row-by-row functions, so there is exactly one place to update either.
+
+**Every entry carries an identity, not just a description.** `ContractChange.identity` is
+`(category, location, base_digest, head_digest)` -- the table row, where in the document it changed, and a
+content digest of the location's value on each side, with `_TOMBSTONE` (a sentinel no sha256 hexdigest can
+equal) standing in for an absent side. A description alone cannot tell two edits of the same location
+apart -- "this unit's Items: an entry's text changed" reads the same however many times that Item is
+rewritten -- so PR 4 (`--accept-plan-change`) binds an operator's acceptance to the identity SET a delta
+produced, not to its prose. Items are aligned positionally (`difflib.SequenceMatcher` on
+whitespace-normalized bullets with the checkbox state dropped) because they carry no stable id, unlike
+acceptance criteria. Each row normalizes its own value before `_digest()` hashes it exactly: prose is
+whitespace-collapsed, a structured value is its canonical JSON with nothing inside it collapsed again, so
+`a  b` and `a b` in a criterion's command are two identities. A whole document -- one added on the unit's
+branch, or the last-guard entry below -- is identified by its frontmatter exactly as written and its body
+whitespace-collapsed with Item checkbox state dropped (`_document_value()`), so whitespace inside a
+frontmatter value still counts. A side that does not parse is digested from its exact text -- no
+normalization can be trusted to leave a scalar alone there -- so two different broken heads never share an
+identity; `_TOMBSTONE` stands only for an absent location or document.
+
+**Only an Item's checkbox state is ignored.** A `- [ ]`/`- [x]` bullet under a unit's `**Items**:` label is
+compared with its state dropped, in this unit's rows and in another unit's row 9 alike. A checkbox anywhere
+else -- the Background, the intro, a unit's Rollback prose -- is ordinary text, and ticking it is a change
+in that region's own tier.
+
+**Row 15 is emitted, not assumed.** Every region of the document is compared by some row: acceptance
+criteria as their raw manifest mappings (a key `AcceptanceCriterion` does not model still changes the
+criterion), this unit's manifest keys no row names as their own blocking `unattributed` entries, and a
+reordering of `pr_units`, `## PR` headings, this unit's `files:` or its criteria as one more -- `files:`
+membership is row 1's, its order is not. Order is compared over occurrences, so a repeated entry keeps its
+own position and a reorder among duplicates still blocks beside a reported addition. The body is
+partitioned by the rows in full; the frontmatter is compared as parsed values, so its text is checked on
+its own (`_frontmatter_text_changes()`), from PyYAML's scanner and composed node tree rather than a line
+scan. A comment is the non-blank text between two scanner tokens, so a `#` inside a quoted or block
+scalar is a value, never a comment. A comment trailing a token on that token's own line is anchored to the
+YAML path of the node it follows (the last to end before it, the innermost on a tie), so appending an item
+after `- a.py  # keep` leaves it where it was; a comment on a line of its own is anchored to the first node
+after it. A comment anchored elsewhere than before is a change. Nodes pair by path -- mapping keys by
+constructed value, sequence items by their `index`/`id` read as the owning row reads it
+(`str(value).strip()`, so `02`/`2` and `"1"`/`1` name one item), this unit's `depends_on`/`files` items by
+their stripped string, other items by value plus occurrence -- so an insert before an item never shifts
+its path. Whether a paired node is unchanged is judged as its owning row judges it: row 7 reads this
+unit's scalar fields as stripped strings and rows 1/7 read its lists as stripped strings, row 5/6 reads
+`acceptance` as `entry.get("acceptance") or []`, everything else is compared as typed constructed values.
+This owner reading is computed from `_construct()` on WHATEVER shape the node has, before comparing node
+types at all -- `files: null` (a ScalarNode) and `files: []` (a SequenceNode) both read as `[]` to
+`_strs()`, so `_respellings()` computes `_semantic_key()` first and only then asks whether the two sides
+share a node type; the earlier order returned out of the comparison on the type mismatch before the
+owning row's reading was ever taken, which is exactly how `files: null` next to `files: []` (or
+`acceptance: null` next to `acceptance: []`) went unseen. A paired node unchanged in that sense whose
+spelling (a quote style, `01` for `1`, this unit's `index: "1"` for `index: 1`) or SHAPE (`null` for `[]`)
+differs is a respelling, and so is a mapping whose shared keys changed order; a node whose value changed
+belongs to a row above, and only its unchanged descendants are looked at -- a genuine type change with a
+different owner-normalized value (`files: null` next to `files: [a.py]`) is left to that row alone, since
+recursing into a mismatched shape's children has nothing to pair against. Sequence order is not recorded
+here, since every sequence's order already belongs to a row.
+
+**A mapping key present once on each side is the ordinary case; a count that differs is its own check.**
+Every row that reads a manifest key does so through the constructed dict (`_construct()`, and every raw
+`entry`/`base.manifest` a row reads), which -- like `yaml.safe_load()` -- silently keeps only the LAST
+occurrence of a repeated key. A duplicate whose kept value is unchanged, or an addition/removal that
+collapses to that row's own missing-key default (`profile: null` next to an absent `profile`, `acceptance:
+null` next to an absent `acceptance` -- row 5/6 reads `entry.get("acceptance") or []`), is therefore
+invisible however carefully that row is written. `_duplicate_or_absent_residuals()` groups a mapping's raw
+`(key, value)` pairs by the key's own value -- every occurrence, not collapsed -- and for each key whose
+occurrence count differs between base and head (added, removed, or duplicated) compares what the owning
+row would read from the LAST occurrence on each side (`_absent_semantic()` standing in for a side with
+none): if that reading is unchanged despite the raw occurrences differing, the row above cannot see it, so
+this is one more blocking `unattributed` entry. A key whose duplicate genuinely carries a different value
+is left alone here -- the owning row already reports THAT, and this check does not repeat it. Reached at
+every mapping level the walk visits, not only this unit's own fields, so another unit's duplicated key
+(row 9's `_unit_blob()` reads the same collapsed dict) is caught the same way.
+
+**A `files:`/`depends_on:` item `_strs()` drops is the sequence counterpart.** Row 1 and row 7 build their
+comparison list through `_strs()`, which strips each item and then filters out any that go empty --
+`_strs(["a.py", "", "c.py"])` is `["a.py", "c.py"]`. Such an item's own presence, absence or respelling
+never changes what `_strs()` returns, so it is invisible to those rows regardless of what else changed in
+the same list. `_dropped_item_residuals()` collects every scalar item that test drops, on each side, and
+compares them as an unordered set: if that set differs -- an empty or whitespace-only item added, removed
+or reworded -- while `_strs()`'s own output is unaffected, this is one more blocking `unattributed` entry,
+added whether or not a real item was also added in the same `files:`/`depends_on:` list. Scoped to `_LIST`
+only (this unit's own `files:`/`depends_on:`): another unit's dropped item is already inside row 9's whole-
+entry blob, which serializes the raw list unfiltered, so no second entry is needed there.
+
+Any comment difference, respelling, key reorder or occurrence residual -- mapping-key or sequence-item -- is
+one blocking `unattributed` entry. These row-15 entries are added whatever else the delta holds -- a moved
+comment, a respelling, a key reorder, a duplicate/absent key or a dropped list item that arrives with a
+reported `files:` addition, or with another value change in the same frontmatter, still holds the unit. As
+a last guard, a document that still differs with only Item checkbox state dropped while no row produced
+anything gets one more.
+
+**Fail-closed on a document that does not parse.** `_parse_side()` returns a reason, not a `_ParsedPlan`,
+when `plan_compile._parse_manifest()` returns `None` on either side, `parse_manifest_units()` reports any
+defect (a manifest index with no matching `## PR <N>:` heading among them), a manifest index repeats, or a
+heading has no matching manifest entry (checked here independently, since `parse_manifest_units()` only
+checks the other direction). Also when `parse_manifest_units()` itself raises: that function reads a
+unit's `files:`/`depends_on:` as `(raw.get(field) or [])`, unguarded, so a non-list, non-string, non-`None`
+value there (`files: 5`) is a `TypeError` -- plan text an agent can edit, not a shape `plan_compile` itself
+validates. `_parse_side()` calls it inside `try/except (TypeError, AttributeError, ValueError)` and turns
+the exception into the same `(None, reason)` this whole check already returns for every other manifest
+defect, `plan_compile` itself untouched.
+`diff_contract()` then returns ONE blocking entry naming the parse failure and compares nothing else --
+never a skip, never an exception out of `run_final_stage()`. Uncaught, that exception would have
+propagated past `final_phase._plan_contract_diff()` into `orchestrate._process_unit()`, whose own
+`except ModelUnavailableAbort` does not catch it -- the unit would end with no blocking list at all rather
+than held. An unparseable BASE is held deliberately, not as a side effect: nothing can be attributed to the
+unit when the baseline itself does not parse.
+`## PR <index>: <title>` heading LINES are walked independently of `plan_compile._sections_by_index()`
+too (`_parse_side()`'s own `heading_pairs`) -- that helper starts each section at `m.end()` and keeps one
+value per index, discarding every heading's title and the earlier of a repeated index, so neither a
+retitled heading nor a duplicated index would be visible through it. The same walk bounds every unit's
+section at the next `## ` heading of ANY kind: `_sections_by_index()` ends a section only at the next PR
+heading, which would hand the last unit the whole `## Open decisions (human)` section and count an entry
+edit twice, once blocking and once as that unit's reported body. The text before the first `##` is row
+11's in full -- the H1 is searched only there, so prose above it is compared and a `# ` line in a later
+code block is never taken for it. Under `## Open decisions (human)`, `open_decisions._entries()` collects
+the entries (row 10), a repeated key kept as `<key>#2`; whatever else that section holds is compared as
+row 12. Manifest structure and Open decisions entries still come from
+`plan_compile.parse_manifest_units()` and `open_decisions._entries()` as they are (private helpers both, the same cross-module practice `orchestrate` and `gh_review` already use
+on `pr_cycle._manifest_changed`/`_head_sha`) -- `plan_contract.py` is in neither module's `files:`.
+
+**Placement inside `run_final_stage()` is load-bearing, not incidental.** The check runs after the
+pre-merge push gate (the `remote_head()` comparison and the `git push origin HEAD` it guards) and after the
+post-push `gh_review.run_gh_review()` watch -- which re-enters the whole round rather than falling through
+when it commits a fix of its own, so the check never reads a head that watch has since replaced -- and
+before the `ledger.stop_requested()` check and `await_merge_readiness()`. Every earlier step in the phase
+only MIRRORS its commits with `push_backup()`; the push gate is the first point where a final-audit or
+gh-review fix that edited the plan is anything but local-only. Held any earlier, the PR on GitHub would not
+yet carry the change the hold's comment asks a human to read, and the accept path -- merging that PR --
+would drop exactly the edit it was meant to accept. After the gate, the held `HEAD` is the PR's own remote
+head, so the comment's marker (`<!-- reasona:plan-contract:<head sha> -->`) names a sha the PR actually
+carries. The document is read via `git merge-base HEAD <base>`, `git ls-tree` and `git show
+<rev>:<path>` inside the unit's own worktree -- git objects, never the working tree, so an uncommitted edit neither triggers nor
+escapes the check -- and `orchestrate._process_unit()` resolves `plan_path` once, relative to the
+repository root, the same way `dispatch_unit_cycle0()` already resolves it for the cycle-0 prompt (valid
+identically in the top-level checkout and any unit's own worktree, since both are cut from the same
+tracked tree).
+
+**The squash merge itself is pinned to the verified head, not just the comment.** Naming `local_sha` in
+the comment's marker is not enough on its own: the gap between this check reading `local_sha` and
+`squash_merge()`'s later `gh pr merge` call still spans `await_merge_readiness()`'s own wait, during
+which another actor could push a further commit -- including one that rewrites the very contract this
+check just cleared -- and an unpinned `gh pr merge` would squash whatever GitHub's PR head happens to
+hold by then, never re-reading it. `squash_merge()` is called with `match_head_commit=local_sha`, which
+`gh pr merge` sends on as `--match-head-commit`; GitHub refuses the merge with
+`Head branch was modified. Review and try the merge again.` if the PR's actual head no longer
+matches. `is_head_mismatch_failure()` recognizes that text and re-enters the round loop (bounded by
+`outer_rounds_cap`, the same cap every other re-entry here uses) rather than treating it as an
+ordinary merge failure -- so the round reverifies every gate, this check included, against whatever
+the new head actually is, instead of merging code no gate in this round has seen.
+
+**Present, absent and unreadable are three states.** `_read_plan_blob()` tells a path missing at a
+revision (`git ls-tree` succeeds with no output) apart from a read that failed; a failed `git merge-base`,
+`git ls-tree` or `git show` is one blocking `unreadable` entry, never a skip, so a git failure cannot turn
+the gate off. Its identity names each side's revision and what reading it found, so the same failure at a
+different merge base or `HEAD` is a different identity. The check reads, and the comment's marker names,
+the head the push gate verified against `origin` (`local_sha`). With no such sha there is no marker to
+name, and an unmarked comment would repeat on every re-run, so no comment is posted; the unit is held with
+that reason only when the blocking list is non-empty, and a reported-only delta still merges.
+
+**Two absence cases, handled separately.** Absent at BOTH the merge base and `HEAD` is the ordinary shape
+of a plan still local to the operator's checkout (`orchestrate.plan_upstream_warning()` already warns about
+this and does not block) -- nothing to compare, the check is skipped with a console line, and the unit
+still merges. Absent at the merge base but present at `HEAD` means the unit added the plan document on its
+own branch, the largest contract change there is: `plan_contract.whole_document_change()` returns the whole
+document as one blocking entry, with the same reason, comment and ways out as any other blocking list. (The
+reverse -- present at the base, absent at `HEAD` -- is not one of PR 3's own enumerated cases; this
+implementation treats a removed plan document the same way, blocking, for the same fail-closed reason,
+rather than merging a unit whose branch deleted the plan entirely.)
+
+**The push gate is a precondition for the COMMENT, not for the check.** Under `--no-merge`,
+`run_final_stage()` returns at its open PR BEFORE the push gate ever runs (`if not merge: return
+TailResult(status=PR_OPEN, ...)`) -- so the check runs there too, at that earlier point, reading whatever
+is committed in the worktree regardless of whether it has been pushed. Both lists are folded into the
+`PR_OPEN` reason (and so into `orchestrate.PlanRunResult.render()`'s line for the unit, via
+`UnitOutcome.reason = tail.reason`) for an operator inspecting before merging by hand -- exactly who the
+lists are for -- but no PR comment is posted (the head is still local-only; a comment would name a sha the
+PR does not carry) and nothing is held, since the run is already stopping at the open PR that `no_merge`
+(`[key: gate-switch]`) rests on regardless of what the check found. A `reported`-only change past the push
+gate merges normally, and its entries are listed, one per line, in the squash-merge `TailResult.reason`, so
+`PlanRunResult.render()` prints them under the unit's own line -- `orchestrate.py` needed no change beyond
+threading `plan_path` through, since `UnitOutcome.reason` already carries `tail.reason` verbatim for every
+status this check can produce. A `plan_path` outside the repository is reported on the console and skips
+the check.
+
+**The comment helper is `gh_review.post_comment()`, `_post_reply()`'s own `gh api .../comments` call
+extracted** with the marker-and-dedupe behaviour added as a PARAMETER rather than built into the function:
+given a marker, it lists the PR's existing comments first (`gh api .../comments --paginate -q .[].body`)
+and posts nothing when the marker string already appears in one of them, or when that listing itself fails
+-- posting blind after a failed listing would add a second once-per-head comment on the next re-run whose
+listing succeeds; given `None`, it posts blind and
+best-effort exactly as `_post_reply()` always has. `_post_reply()` itself now calls `post_comment()` with no
+marker, so gh-review's own fix replies -- keyed by review anchor and short sha, meant to post once per fix
+rather than once per head -- gained no marker line and are not suppressed by this check's own comment (or
+by each other). This check passes a marker naming the head sha it just read, so a re-run that lands on the
+same head posts no second comment; the dedupe state lives on the PR itself, not in the ledger, so this PR
+adds no ledger field.
+
+**Why `ship-plan`'s own merge path does not run this check.** `run_final_stage()` is `run-plan`'s ship tail
+for a PR UNIT -- code that implements what a `## PR <N>:` section describes. `ship-plan` ships the plan
+DOCUMENT itself (authored through `make-plan`), and builds its own equivalent merge tail directly from
+`final_phase.py`'s lower-level helpers (`sync_main()`, `is_up_to_date()`, `squash_merge()`, ...) rather than
+calling `run_final_stage()` -- see that module's own docstring, "Why this is not `gh_pr.run_gh_pr()` called
+with a different unit." There is no `unit_index` to diff a plan document's own contract against when the
+document being shipped IS the artifact, not a unit that implements one described elsewhere; the two merge
+paths diverged for exactly that reason before this check existed, and this check does not reach across it.

@@ -469,6 +469,40 @@ Two caps keep an older flag name instead of gaining a second one:
 have it. Every flag means *pin*, not *default* — omit it to track the
 config.
 
+### Holding a merge that rewrote the plan
+
+A unit's own worktree carries the plan document too, and a fix commit can
+edit any part of it — another unit's section, an Open decisions entry, the
+plan's own background. The squash merge would carry that edit to the trunk
+unread. Before merging, reasona compares the plan document as committed at
+the merge base against the unit's own `HEAD` and splits every difference
+into two tiers: a change that **blocks** the merge, and one that is only
+**reported** while the merge proceeds. Which change falls on which side is
+the tier table in PR 3 of
+[`docs/plans/07-contract-gate.md`](docs/plans/07-contract-gate.md); a plan
+document that does not parse, or cannot be read, blocks. With either list
+non-empty, reasona posts one PR
+comment listing both — posted once per head, so a re-run at the same head
+adds nothing a second time; the head sha could not be verified, or listing
+the PR's existing comments failed, skips the comment instead (a
+reported-only delta still merges either way; a blocking one is still held).
+There is no switch to turn this off; `--no-merge`
+already stops every unit at an open PR for review by hand, and the check
+still runs there too (both lists reach the run summary, no comment is
+posted, and nothing is held).
+
+A blocked unit has two ways out:
+
+- **accept** — merge the PR on GitHub. The held head is the PR's own head,
+  so the merge carries the change that was read; a re-run finds the unit
+  already merged and continues with its dependents — pulling the base
+  branch into the top-level checkout first, since a dependent is otherwise
+  scheduled from the plan version the accepted merge just replaced.
+- **reject** — in the unit's worktree, restore the plan document from the
+  base, commit, and re-run. The restore clears the hold; whether it also
+  orders a new review depends on where the edit was (Background,
+  `_manifest_fingerprint()`), so read the PR before letting it merge.
+
 ## Run options
 
 The same section, the same env prefix, the same five layers — for the

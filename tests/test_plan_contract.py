@@ -1,0 +1,1167 @@
+import pytest
+
+from reasona.plan_contract import (
+    _TOMBSTONE,
+    BLOCKING,
+    REPORTED,
+    diff_contract,
+    render_reason,
+    summarize,
+    unreadable_change,
+    whole_document_change,
+)
+
+BASE = """\
+---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: "1"
+    title: "First unit"
+    type: feat
+    depends_on: []
+    files:
+      - a.py
+    acceptance:
+      - id: AC-1-1
+        cmd: "pytest -q"
+        expect: exit0
+  - index: "2"
+    title: "Second unit"
+    type: feat
+    depends_on: ["1"]
+    files:
+      - b.py
+---
+
+# Plan X: sample
+
+Intro prose line one.
+Intro prose line two.
+
+## Background
+
+Some background text.
+
+### Sub
+
+More background detail.
+
+## PR 1: First unit
+
+**Items**:
+
+- [ ] Do the first thing.
+- [ ] Do the second thing.
+
+**Design / cross-PR notes**: some design text.
+
+**Tests (positive + negative)**: some tests text.
+
+**Rollback**: revert the commit.
+
+## PR 2: Second unit
+
+**Items**:
+
+- [ ] Do the other unit's thing.
+
+**Rollback**: revert the commit.
+
+## Open decisions (human)
+
+- [key: foo] Some question?
+  - Options: (i) a · (ii) b
+  - Default if unresolved: (i)
+"""
+
+
+def _diff(head: str, unit_index: str = "1"):
+    return diff_contract(BASE, head, unit_index)
+
+
+def _blocking_categories(head: str, unit_index: str = "1") -> set[str]:
+    blocking, _ = _diff(head, unit_index)
+    return {c.category for c in blocking}
+
+
+def _reported_categories(head: str, unit_index: str = "1") -> set[str]:
+    _, reported = _diff(head, unit_index)
+    return {c.category for c in reported}
+
+
+# --- no change ---------------------------------------------------------------
+
+def test_identical_text_is_no_change():
+    blocking, reported = _diff(BASE)
+    assert blocking == []
+    assert reported == []
+
+
+def test_whitespace_only_reflow_is_no_change():
+    head = BASE.replace("Do the first thing.\n", "Do the first thing.  \n\n")
+    blocking, reported = _diff(head)
+    assert blocking == []
+    assert reported == []
+
+
+def test_ticking_an_item_is_no_change():
+    head = BASE.replace("- [ ] Do the first thing.", "- [x] Do the first thing.")
+    blocking, reported = _diff(head)
+    assert blocking == []
+    assert reported == []
+
+
+# --- blocking ------------------------------------------------------------
+
+def test_an_items_text_changed_is_blocking():
+    head = BASE.replace("Do the first thing.", "Do the first thing, differently.")
+    assert "unit-item-changed" in _blocking_categories(head)
+
+
+def test_an_item_removed_is_blocking():
+    head = BASE.replace("- [ ] Do the second thing.\n", "")
+    assert "unit-item-changed" in _blocking_categories(head)
+
+
+def test_an_acceptance_criterion_changed_and_one_removed_is_blocking():
+    head = BASE.replace(
+        "    acceptance:\n      - id: AC-1-1\n        cmd: \"pytest -q\"\n        expect: exit0\n",
+        "    acceptance:\n      - id: AC-1-1\n        cmd: \"pytest -v\"\n        expect: exit0\n"
+        "      - id: AC-1-2\n        cmd: \"echo hi\"\n        expect: exit0\n",
+    )
+    # AC-1-1 changed (blocking); then remove AC-1-2 again on a second head to isolate "removed"
+    blocking, _ = _diff(head)
+    assert any(c.location == "unit:1:acceptance:AC-1-1" and c.tier == BLOCKING for c in blocking)
+
+    head_removed = BASE.replace(
+        "    acceptance:\n      - id: AC-1-1\n        cmd: \"pytest -q\"\n        expect: exit0\n",
+        "    acceptance: []\n",
+    )
+    blocking2, _ = _diff(head_removed)
+    assert any(c.location == "unit:1:acceptance:AC-1-1" and c.tier == BLOCKING for c in blocking2)
+
+
+def test_depends_on_changed_is_blocking():
+    head = BASE.replace('depends_on: ["1"]', "depends_on: []")
+    assert "unit-manifest" in _blocking_categories(head, unit_index="2")
+
+
+def test_manifest_index_changed_is_blocking():
+    head = BASE.replace('index: "1"\n    title: "First unit"', 'index: "1b"\n    title: "First unit"')
+    blocking, _ = _diff(head)
+    assert blocking  # the index<->heading invariant breaks -- fails closed (row 14)
+
+
+def test_a_heading_title_changed_with_manifest_untouched_is_blocking():
+    head = BASE.replace("## PR 1: First unit", "## PR 1: First unit (renamed)")
+    assert "pr-heading" in _blocking_categories(head)
+
+
+def test_the_same_index_used_by_two_headings_is_blocking():
+    head = BASE.replace(
+        "**Rollback**: revert the commit.\n\n## PR 2: Second unit",
+        "**Rollback**: revert the commit.\n\n## PR 1: Duplicate heading\n\nstray body\n\n## PR 2: Second unit",
+    )
+    assert "pr-heading" in _blocking_categories(head)
+
+
+def test_another_units_section_changed_is_blocking():
+    head = BASE.replace("Do the other unit's thing.", "Do the other unit's thing, differently.")
+    assert "other-unit" in _blocking_categories(head)
+
+
+def test_another_units_files_changed_is_blocking():
+    head = BASE.replace("      - b.py\n", "      - b.py\n      - c.py\n")
+    assert "other-unit" in _blocking_categories(head)
+
+
+def test_a_unit_added_is_blocking():
+    head = BASE.replace(
+        "---\n\n# Plan X",
+        "  - index: \"3\"\n    title: \"Third unit\"\n---\n\n# Plan X",
+    ).replace(
+        "## Open decisions (human)",
+        "## PR 3: Third unit\n\n**Items**:\n\n- [ ] Do a third thing.\n\n## Open decisions (human)",
+    )
+    assert "other-unit" in _blocking_categories(head)
+
+
+def test_an_open_decisions_entry_changed_is_blocking():
+    head = BASE.replace("Some question?", "Some question, rephrased?")
+    assert "open-decision" in _blocking_categories(head)
+
+
+def test_the_h1_changed_is_blocking():
+    head = BASE.replace("# Plan X: sample", "# Plan X: sample, renamed")
+    assert "h1" in _blocking_categories(head)
+
+
+def test_the_intro_prose_changed_is_blocking():
+    head = BASE.replace("Intro prose line two.", "Intro prose line two, edited.")
+    changes = _blocking_categories(head)
+    assert "h1" in changes  # h1 category covers both the H1 line and the intro (row 11)
+
+
+def test_a_background_section_changed_is_blocking():
+    head = BASE.replace("Some background text.", "Some background text, edited.")
+    assert "other-heading" in _blocking_categories(head)
+
+
+def test_a_frontmatter_key_other_than_pr_units_added_is_blocking():
+    head = BASE.replace("plan: sample\n", "plan: sample\nowner: someone\n")
+    assert "frontmatter-key" in _blocking_categories(head)
+
+
+def test_a_mixed_type_frontmatter_key_is_unchanged_is_no_change():
+    base = BASE.replace("plan: sample\n", "plan: sample\n1: x\n")
+    blocking, reported = diff_contract(base, base, "1")
+    assert blocking == []
+    assert reported == []
+
+
+def test_a_mixed_type_frontmatter_key_added_beside_a_string_key_is_blocking():
+    base = BASE.replace("plan: sample\n", "plan: sample\n1: x\n")
+    head = BASE.replace("plan: sample\n", "plan: sample\n1: x\ntitle: y\n")
+    blocking, _ = diff_contract(base, head, "1")
+    assert "frontmatter-key" in {c.category for c in blocking}
+
+
+def test_a_mixed_key_unit_field_is_unchanged_is_no_change():
+    base = BASE.replace(
+        "  - index: \"1\"\n    title: \"First unit\"",
+        "  - index: \"1\"\n    title: \"First unit\"\n    notes: {1: a, b: c}",
+    )
+    blocking, reported = diff_contract(base, base, "1")
+    assert blocking == []
+    assert reported == []
+
+
+def test_a_mixed_key_unit_field_changed_is_blocking():
+    base = BASE.replace(
+        "  - index: \"1\"\n    title: \"First unit\"",
+        "  - index: \"1\"\n    title: \"First unit\"\n    notes: {1: a, b: c}",
+    )
+    head = base.replace("notes: {1: a, b: c}", "notes: {1: a, b: d}")
+    blocking, reported = diff_contract(base, head, "1")
+    assert blocking != [] or reported != []
+
+
+def test_int_and_string_spellings_of_one_key_stay_distinct_when_both_change():
+    """`_canonical()`'s typed encoding must stay injective: collapsing `1`
+    and `"1"` to one string key via plain `str()` would let a value change
+    on ONE of them hide behind the other's unchanged value."""
+    base = BASE.replace("plan: sample\n", 'plan: sample\nmeta: {1: a, "1": b}\n')
+    head = BASE.replace(
+        "plan: sample\n", 'plan: sample\nmeta: {1: c, "1": b}\n',
+    ).replace("- [ ] Do the second thing.\n", "- [ ] Do the second thing.\n- [ ] Do a third thing.\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert "frontmatter-key" in {c.category for c in blocking}
+    assert "unit-item-added" in {c.category for c in reported}
+
+
+def test_a_frontmatter_key_changing_type_from_int_to_bool_is_blocking():
+    """Native `set`/dict operations treat `1` and `True` as one key (`1 ==
+    True`, same hash) -- indexing frontmatter keys that way would let this
+    identity change hide behind the unrelated reported `files:` addition
+    that arrives in the same head."""
+    base = BASE.replace("plan: sample\n", "plan: sample\n1: foo\n")
+    head = BASE.replace("plan: sample\n", "plan: sample\ntrue: foo\n").replace(
+        "      - a.py\n", "      - a.py\n      - b.py\n",
+    )
+    blocking, reported = diff_contract(base, head, "1")
+    assert "frontmatter-key" in {c.category for c in blocking}
+    assert "unit-files" in {c.category for c in reported}
+
+
+def test_an_unmodelled_unit_key_changing_type_from_int_to_bool_is_blocking():
+    """Same collision, one level down: this unit's own manifest carries the
+    mixed-type key, not the top-level frontmatter."""
+    base = BASE.replace('title: "First unit"', 'title: "First unit"\n    1: foo')
+    head = BASE.replace('title: "First unit"', 'title: "First unit"\n    true: foo').replace(
+        "      - a.py\n", "      - a.py\n      - b.py\n",
+    )
+    blocking, reported = diff_contract(base, head, "1")
+    assert "unattributed" in {c.category for c in blocking}
+    assert "unit-files" in {c.category for c in reported}
+
+
+def test_an_acceptance_value_changing_from_a_yaml_date_to_the_same_digits_quoted_is_blocking():
+    """`_canonical()`'s old `default=str` fallback rendered an unquoted
+    YAML date and a quoted string of the same digits identically -- both
+    became the JSON string `"2026-09-17"` -- so this real type change hid
+    behind the unrelated reported `files:` addition in the same head."""
+    base = BASE.replace(
+        "        expect: exit0\n", "        expect: exit0\n        due: 2026-09-17\n",
+    )
+    head = base.replace("due: 2026-09-17", 'due: "2026-09-17"').replace(
+        "      - a.py\n", "      - a.py\n      - b.py\n",
+    )
+    blocking, reported = diff_contract(base, head, "1")
+    assert "unit-acceptance-changed" in {c.category for c in blocking}
+    assert "unit-files" in {c.category for c in reported}
+
+
+def test_an_acceptance_value_carrying_a_changed_yaml_binary_scalar_is_blocking():
+    """Regression coverage for `_canonical()`'s typed encoding on a
+    constructor output type past plain str/int/float/bool/None: PyYAML's
+    `!!binary` tag constructs `bytes`, which is not natively JSON
+    serializable."""
+    base = BASE.replace(
+        "        expect: exit0\n", "        expect: exit0\n        blob: !!binary aGVsbG8=\n",
+    )
+    head = base.replace("aGVsbG8=", "d29ybGQ=")
+    blocking, _ = diff_contract(base, head, "1")
+    assert "unit-acceptance-changed" in {c.category for c in blocking}
+
+
+def test_an_acceptance_value_carrying_a_changed_yaml_set_scalar_is_blocking():
+    """Regression coverage for `_canonical()`'s typed encoding on PyYAML's
+    `!!set` tag, which constructs a Python `set` -- unordered and, like
+    `bytes`, not natively JSON serializable."""
+    base = BASE.replace(
+        "        expect: exit0\n", "        expect: exit0\n        tags: !!set {a: null, b: null}\n",
+    )
+    head = base.replace("{a: null, b: null}", "{a: null, c: null}")
+    blocking, _ = diff_contract(base, head, "1")
+    assert "unit-acceptance-changed" in {c.category for c in blocking}
+
+
+def test_a_circular_yaml_alias_in_frontmatter_is_unparseable():
+    """A valid recursive alias (`&x [*x]`) is something `yaml.safe_load()`
+    happily constructs as a genuinely self-referential Python object --
+    `json.dumps()` cannot serialize it (`ValueError: Circular reference
+    detected`), and that must never escape `diff_contract()` as an
+    exception; it must become one blocking `unparseable` change instead."""
+    head = BASE.replace("plan: sample\n", "plan: sample\nrecursive: &x [*x]\n")
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_yaml_merge_key_in_frontmatter_is_unparseable():
+    """A valid YAML merge key (`<<: *defaults`) is resolved fine by
+    `yaml.safe_load()`, but this module's own per-node `_construct()` (a
+    fresh `SafeConstructor` with no mapping context) cannot resolve an
+    isolated merge-tagged key and raises `ConstructorError` -- also fail-
+    closed, never an escaped exception."""
+    head = BASE.replace(
+        "plan: sample\n",
+        "plan: sample\ndefaults: &defaults\n  x: 1\nmerged:\n  <<: *defaults\n  c: 2\n",
+    )
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+# --- blocking, fail-closed ------------------------------------------------
+
+def test_malformed_yaml_frontmatter_at_head_is_blocking():
+    head = BASE.replace("pr_units:", "pr_units: [")
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_non_list_files_value_at_head_fails_closed():
+    head = BASE.replace("    files:\n      - a.py\n", "    files: 5\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_non_list_files_value_at_base_fails_closed():
+    base = BASE.replace("    files:\n      - a.py\n", "    files: 5\n")
+    blocking, reported = diff_contract(base, BASE, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_non_list_depends_on_value_at_head_fails_closed():
+    head = BASE.replace("depends_on: []\n", "depends_on: 5\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_non_list_depends_on_value_at_base_fails_closed():
+    base = BASE.replace("depends_on: []\n", "depends_on: 5\n")
+    blocking, reported = diff_contract(base, BASE, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_pr_units_missing_at_head_is_blocking():
+    head = BASE.replace("pr_units:\n  - index:", "pr_units_typo:\n  - index:", 1)
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_pr_units_not_a_list_at_head_is_blocking():
+    head = BASE.replace('pr_units:\n  - index: "1"', "pr_units: not-a-list\n  - index: \"1\"")
+    blocking, _ = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+
+
+def test_malformed_yaml_frontmatter_at_base_is_blocking():
+    base = BASE.replace("pr_units:", "pr_units: [")
+    blocking, reported = diff_contract(base, BASE, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_pr_units_missing_at_base_is_blocking():
+    base = BASE.replace("pr_units:\n  - index:", "pr_units_typo:\n  - index:", 1)
+    blocking, reported = diff_contract(base, BASE, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert reported == []
+
+
+def test_a_manifest_index_changed_fails_closed_in_both_directions():
+    head = BASE.replace('index: "1"\n    title: "First unit"', 'index: "1b"\n    title: "First unit"')
+    for base_text, head_text in ((BASE, head), (head, BASE)):
+        blocking, reported = diff_contract(base_text, head_text, "1")
+        assert [c.category for c in blocking] == ["unparseable"]
+        assert reported == []
+
+
+def test_a_decided_value_changed_is_blocking_in_both_directions():
+    base = BASE.replace("  - Default if unresolved: (i)\n", "  - Default if unresolved: (i)\n  - decided: (i)\n")
+    head = base.replace("decided: (i)", "decided: (i)+(ii)")
+    forward, _ = diff_contract(base, head, "2")
+    reverse, _ = diff_contract(head, base, "2")
+    assert [c.location for c in forward] == ["open-decision:foo"]
+    assert [c.location for c in reverse] == ["open-decision:foo"]
+    assert (forward[0].base_digest, forward[0].head_digest) == (reverse[0].head_digest, reverse[0].base_digest)
+
+
+def test_pr_units_not_a_list_at_base_is_blocking():
+    base = BASE.replace('pr_units:\n  - index: "1"', "pr_units: not-a-list\n  - index: \"1\"")
+    blocking, _ = diff_contract(base, BASE, "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+
+
+def test_a_manifest_index_whose_heading_was_deleted_is_blocking():
+    head = BASE.replace("## PR 2: Second unit\n\n**Items**:\n\n- [ ] Do the other unit's thing.\n\n", "")
+    blocking, _ = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+
+
+def test_a_heading_with_no_manifest_entry_is_blocking():
+    head = BASE.replace(
+        "## Open decisions (human)",
+        "## PR 9: Stray heading\n\n**Items**:\n\n- [ ] x\n\n## Open decisions (human)",
+    )
+    blocking, _ = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+
+
+# --- reported --------------------------------------------------------------
+
+def test_files_added_is_reported():
+    head = BASE.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+    blocking, reported = _diff(head)
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_files_removed_is_reported():
+    head = BASE.replace("    files:\n      - a.py\n", "    files: []\n")
+    assert "unit-files" in _reported_categories(head)
+
+
+def test_an_item_added_is_reported():
+    head = BASE.replace(
+        "- [ ] Do the second thing.\n",
+        "- [ ] Do the second thing.\n- [ ] Do a third thing.\n",
+    )
+    blocking, reported = _diff(head)
+    assert not any(c.category == "unit-item-changed" for c in blocking)
+    assert "unit-item-added" in {c.category for c in reported}
+
+
+def test_design_tests_and_rollback_prose_changed_is_reported():
+    head = BASE.replace("some design text.", "some design text, revised.")
+    assert "unit-body" in _reported_categories(head)
+
+
+def test_a_criterion_with_a_new_id_added_is_reported():
+    head = BASE.replace(
+        "        expect: exit0\n  - index: \"2\"",
+        "        expect: exit0\n      - id: AC-1-2\n        cmd: \"echo ok\"\n        expect: exit0\n  - index: \"2\"",
+    )
+    assert "unit-acceptance-added" in _reported_categories(head)
+
+
+# --- identity ----------------------------------------------------------------
+
+def test_two_different_head_values_at_one_location_yield_different_identities():
+    head_a = BASE.replace("Do the first thing.", "Do the first thing A.")
+    head_b = BASE.replace("Do the first thing.", "Do the first thing B.")
+    blocking_a, _ = _diff(head_a)
+    blocking_b, _ = _diff(head_b)
+    assert blocking_a[0].category == blocking_b[0].category
+    assert blocking_a[0].location == blocking_b[0].location
+    assert blocking_a[0].identity != blocking_b[0].identity
+
+
+def test_the_same_head_value_from_two_different_bases_yields_different_identities():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    other_base = BASE.replace("Do the first thing.", "Do the first thing, from elsewhere.")
+    blocking_1, _ = _diff(head)
+    blocking_2, _ = diff_contract(other_base, head, "1")
+    assert blocking_1[0].location == blocking_2[0].location
+    assert blocking_1[0].identity != blocking_2[0].identity
+
+
+def test_the_same_location_changed_the_same_way_twice_yields_the_same_identity():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking_1, _ = _diff(head)
+    blocking_2, _ = _diff(head)
+    assert blocking_1[0].identity == blocking_2[0].identity
+
+
+def test_an_added_and_a_removed_location_carry_tombstones_that_never_equal_a_digest():
+    # Removing the first item entirely (rather than replacing its text)
+    # keeps the second item aligned, so this is a clean delete+insert pair,
+    # not a same-slot replace -- see `_item_changes()`'s opcode handling.
+    head = BASE.replace(
+        "- [ ] Do the first thing.\n- [ ] Do the second thing.\n",
+        "- [ ] Do the second thing.\n- [ ] Do a brand new thing.\n",
+    )
+    blocking, reported = _diff(head)
+    removed = next(c for c in blocking if "removed" in c.description)
+    added = next(c for c in reported if c.category == "unit-item-added")
+    assert removed.head_digest == added.base_digest  # both are the tombstone
+    assert removed.head_digest not in {c.base_digest for c in blocking + reported if c.base_digest != removed.head_digest}
+
+
+def test_two_different_locations_in_the_same_category_never_collide():
+    head = BASE.replace(
+        "- [ ] Do the first thing.\n- [ ] Do the second thing.\n",
+        "- [ ] Do the first thing, changed.\n- [ ] Do the second thing, changed.\n",
+    )
+    blocking, _ = _diff(head)
+    changed = [c for c in blocking if c.category == "unit-item-changed"]
+    assert len(changed) == 2
+    assert changed[0].location != changed[1].location
+    assert changed[0].identity != changed[1].identity
+
+
+# --- absence -------------------------------------------------------------
+
+def test_absent_at_base_is_reported_as_whole_document_added():
+    entry = whole_document_change(None, BASE)
+    assert entry.tier == BLOCKING
+    assert "added" in entry.description
+
+
+def test_absent_at_head_is_reported_as_whole_document_removed():
+    entry = whole_document_change(BASE, None)
+    assert entry.tier == BLOCKING
+    assert "removed" in entry.description
+
+
+# --- rendering -------------------------------------------------------------
+
+def test_render_reason_includes_ways_out_only_when_blocking():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    text = render_reason("1", blocking, reported)
+    assert "Two ways out" in text
+    assert "blocking:" in text
+
+    head2 = BASE.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+    blocking2, reported2 = _diff(head2)
+    text2 = render_reason("1", blocking2, reported2)
+    assert "Two ways out" not in text2
+    assert "reported:" in text2
+
+
+def test_summarize_counts_each_tier():
+    assert summarize([], []) == "no change"
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    assert summarize(blocking, reported) == "1 blocking"
+
+
+# --- every row, in both directions -----------------------------------------
+
+_ADD_UNIT_3 = lambda t: t.replace(  # noqa: E731
+    "---\n\n# Plan X", "  - index: \"3\"\n    title: \"Third unit\"\n---\n\n# Plan X",
+).replace(
+    "## Open decisions (human)",
+    "## PR 3: Third unit\n\n**Items**:\n\n- [ ] Do a third thing.\n\n## Open decisions (human)",
+)
+
+#: `(row, perturbation, unit, forward tier, forward category, reverse tier, reverse category)` --
+#: forward is BASE -> perturbed, reverse is perturbed -> BASE.
+_ROWS = [
+    ("files", lambda t: t.replace("      - a.py\n", "      - a.py\n      - c.py\n"), "1",
+     REPORTED, "unit-files", REPORTED, "unit-files"),
+    ("item added", lambda t: t.replace("- [ ] Do the second thing.\n",
+                                       "- [ ] Do the second thing.\n- [ ] Do a third thing.\n"), "1",
+     REPORTED, "unit-item-added", BLOCKING, "unit-item-changed"),
+    ("item text", lambda t: t.replace("Do the first thing.", "Do the first thing, changed."), "1",
+     BLOCKING, "unit-item-changed", BLOCKING, "unit-item-changed"),
+    ("unit body", lambda t: t.replace("some design text.", "some design text, revised."), "1",
+     REPORTED, "unit-body", REPORTED, "unit-body"),
+    ("unit tests body", lambda t: t.replace("some tests text.", "some tests text, revised."), "1",
+     REPORTED, "unit-body", REPORTED, "unit-body"),
+    ("unit rollback body", lambda t: t.replace(
+        "**Rollback**: revert the commit.\n\n## PR 2", "**Rollback**: revert it.\n\n## PR 2"), "1",
+     REPORTED, "unit-body", REPORTED, "unit-body"),
+    ("manifest index", lambda t: t.replace('index: "1"\n    title: "First unit"', 'index: "1b"\n    title: "First unit"')
+     .replace("## PR 1: First unit", "## PR 1b: First unit").replace('depends_on: ["1"]', 'depends_on: ["1b"]'),
+     "2", BLOCKING, "other-unit", BLOCKING, "other-unit"),
+    ("decided", lambda t: t.replace(
+        "  - Default if unresolved: (i)\n", "  - Default if unresolved: (i)\n  - decided: (i)\n"), "1",
+     BLOCKING, "open-decision", BLOCKING, "open-decision"),
+    ("criterion id", lambda t: t.replace(
+        "        expect: exit0\n  - index: \"2\"",
+        "        expect: exit0\n      - id: AC-1-2\n        cmd: \"echo ok\"\n        expect: exit0\n  - index: \"2\""),
+     "1", REPORTED, "unit-acceptance-added", BLOCKING, "unit-acceptance-changed"),
+    ("criterion text", lambda t: t.replace('cmd: "pytest -q"', 'cmd: "pytest -v"'), "1",
+     BLOCKING, "unit-acceptance-changed", BLOCKING, "unit-acceptance-changed"),
+    ("manifest title", lambda t: t.replace('title: "First unit"', 'title: "First unit, renamed"'), "1",
+     BLOCKING, "unit-manifest", BLOCKING, "unit-manifest"),
+    ("manifest type", lambda t: t.replace("type: feat\n    depends_on: []", "type: fix\n    depends_on: []"), "1",
+     BLOCKING, "unit-manifest", BLOCKING, "unit-manifest"),
+    ("manifest depends_on", lambda t: t.replace('depends_on: ["1"]', "depends_on: []"), "2",
+     BLOCKING, "unit-manifest", BLOCKING, "unit-manifest"),
+    ("manifest profile", lambda t: t.replace("    depends_on: []\n", "    depends_on: []\n    profile: python\n"), "1",
+     BLOCKING, "unit-manifest", BLOCKING, "unit-manifest"),
+    ("heading title", lambda t: t.replace("## PR 1: First unit", "## PR 1: First unit (renamed)"), "1",
+     BLOCKING, "pr-heading", BLOCKING, "pr-heading"),
+    ("duplicate heading", lambda t: t.replace(
+        "**Rollback**: revert the commit.\n\n## PR 2: Second unit",
+        "**Rollback**: revert the commit.\n\n## PR 1: Duplicate heading\n\nstray body\n\n## PR 2: Second unit"),
+     "2", BLOCKING, "pr-heading", BLOCKING, "pr-heading"),
+    ("other unit section", lambda t: t.replace("Do the other unit's thing.", "Do the other unit's thing, again."), "1",
+     BLOCKING, "other-unit", BLOCKING, "other-unit"),
+    ("other unit files", lambda t: t.replace("      - b.py\n", "      - b.py\n      - c.py\n"), "1",
+     BLOCKING, "other-unit", BLOCKING, "other-unit"),
+    ("unit added", _ADD_UNIT_3, "1", BLOCKING, "other-unit", BLOCKING, "other-unit"),
+    ("open decision", lambda t: t.replace("Some question?", "Some question, rephrased?"), "2",
+     BLOCKING, "open-decision", BLOCKING, "open-decision"),
+    ("h1", lambda t: t.replace("# Plan X: sample", "# Plan X: renamed"), "1",
+     BLOCKING, "h1", BLOCKING, "h1"),
+    ("intro", lambda t: t.replace("Intro prose line two.", "Intro prose line two, edited."), "1",
+     BLOCKING, "h1", BLOCKING, "h1"),
+    ("prose above the h1", lambda t: t.replace("---\n\n# Plan X", "---\n\nstray prose\n\n# Plan X"), "1",
+     BLOCKING, "h1", BLOCKING, "h1"),
+    ("background", lambda t: t.replace("More background detail.", "More background detail, edited."), "1",
+     BLOCKING, "other-heading", BLOCKING, "other-heading"),
+    ("open decisions prose", lambda t: t.replace(
+        "## Open decisions (human)\n", "## Open decisions (human)\n\nOperator-only note.\n"), "2",
+     BLOCKING, "other-heading", BLOCKING, "other-heading"),
+    ("frontmatter key", lambda t: t.replace("plan: sample\n", "plan: sample\nowner: someone\n"), "1",
+     BLOCKING, "frontmatter-key", BLOCKING, "frontmatter-key"),
+]
+
+
+@pytest.mark.parametrize("row", _ROWS, ids=[r[0] for r in _ROWS])
+def test_each_row_lands_in_its_tier_in_both_directions(row):
+    _name, perturb, unit, fwd_tier, fwd_cat, rev_tier, rev_cat = row
+    head = perturb(BASE)
+    assert head != BASE
+
+    forward = diff_contract(BASE, head, unit)
+    reverse = diff_contract(head, BASE, unit)
+
+    for (blocking, reported), tier, category in ((forward, fwd_tier, fwd_cat), (reverse, rev_tier, rev_cat)):
+        hit, other = (blocking, reported) if tier == BLOCKING else (reported, blocking)
+        assert category in {c.category for c in hit}
+        assert other == []
+
+    fwd = next(c for c in forward[0] + forward[1] if c.category == fwd_cat)
+    rev = next(c for c in reverse[0] + reverse[1] if c.category == rev_cat)
+    if fwd_cat == rev_cat:
+        assert (fwd.base_digest, fwd.head_digest) == (rev.head_digest, rev.base_digest)
+
+
+# --- attribution: nothing differs silently ----------------------------------
+
+def test_an_unmodelled_criterion_key_is_a_changed_criterion():
+    head = BASE.replace("        expect: exit0\n  - index", "        expect: exit0\n        note: why\n  - index")
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unit-acceptance-changed"]
+    assert reported == []
+
+
+def test_an_unmodelled_unit_key_is_blocking():
+    head = BASE.replace('    title: "First unit"\n', '    title: "First unit"\n    owner: someone\n')
+    blocking, _ = _diff(head)
+    assert [c.category for c in blocking] == ["unattributed"]
+
+
+def test_a_duplicate_manifest_index_fails_closed():
+    head = BASE.replace('  - index: "2"', '  - index: "1"\n    title: "Dup"\n  - index: "2"')
+    blocking, _ = _diff(head)
+    assert [c.category for c in blocking] == ["unparseable"]
+
+
+def test_a_duplicate_decision_key_is_an_added_entry():
+    head = BASE + "- [key: foo] Some question?\n"
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["open-decision:foo#2"]
+    assert reported == []
+
+
+def test_reordered_units_are_blocking():
+    head = BASE.replace(
+        "## PR 1: First unit",
+        "## PR 2: Second unit\n\n**Items**:\n\n- [ ] Do the other unit's thing.\n\n"
+        "**Rollback**: revert the commit.\n\n## PR 1: First unit",
+    ).replace(
+        "## PR 2: Second unit\n\n**Items**:\n\n- [ ] Do the other unit's thing.\n\n"
+        "**Rollback**: revert the commit.\n\n## Open decisions",
+        "## Open decisions",
+    )
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unattributed"]
+    assert reported == []
+
+
+def test_a_difference_no_row_attributes_is_blocking():
+    head = BASE.replace("plan: sample\n", "plan: sample  # a yaml comment\n")
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["unattributed"]
+    assert reported == []
+
+
+def test_an_unattributed_difference_still_blocks_beside_a_reported_one():
+    head = BASE.replace("plan: sample\n", "plan: sample  # a yaml comment\n").replace(
+        "      - a.py\n", "      - a.py\n      - c.py\n",
+    )
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_respelled_frontmatter_value_is_blocking():
+    head = BASE.replace('  - index: "2"', "  - index: '2'")
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_hash_inside_a_quoted_value_is_not_a_comment():
+    base = BASE.replace('cmd: "pytest -q"', 'cmd: "grep -n \'#x\' f"')
+    head = base.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_respelling_still_blocks_beside_a_value_change_in_the_same_frontmatter():
+    head = BASE.replace("plan: sample\n", 'plan: "sample"\n').replace(
+        "      - a.py\n", "      - a.py\n      - c.py\n",
+    )
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_flow_list_rewritten_as_a_block_list_is_a_respelling():
+    head = BASE.replace('depends_on: ["1"]', 'depends_on:\n      - "1"')
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_hash_inside_a_block_scalar_is_a_value_not_a_comment():
+    base = BASE.replace("plan: sample\n", "plan: sample\nnotes: |\n  # alpha\n  z\n")
+    head = base.replace("# alpha", "# beta")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:notes"]
+    assert reported == []
+
+
+def test_a_new_criterion_with_a_hash_in_its_block_command_is_only_reported():
+    head = BASE.replace(
+        "        expect: exit0\n  - index",
+        "        expect: exit0\n      - id: AC-1-2\n        cmd: |\n          pytest -q  # fast\n"
+        "        expect: exit0\n  - index",
+    )
+    blocking, reported = _diff(head)
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-acceptance-added"]
+
+
+def test_a_reorder_among_duplicate_files_blocks_beside_an_addition():
+    base = BASE.replace("      - a.py\n", "      - a.py\n      - a.py\n      - c.py\n")
+    head = BASE.replace("      - a.py\n", "      - a.py\n      - c.py\n      - a.py\n      - d.py\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["order:unit:1:files"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_two_unparseable_heads_differing_inside_a_quoted_value_have_different_identities():
+    head_1 = BASE.replace("pr_units:", "pr_unitz:").replace('cmd: "pytest -q"', 'cmd: "a  b"')
+    head_2 = head_1.replace('"a  b"', '"a b"')
+    first, _ = _diff(head_1)
+    second, _ = _diff(head_2)
+    assert first[0].identity != second[0].identity
+
+
+def test_a_whole_document_identity_keeps_whitespace_inside_a_value():
+    plan_1 = BASE.replace('cmd: "pytest -q"', 'cmd: "a  b"')
+    plan_2 = plan_1.replace('"a  b"', '"a b"')
+    assert whole_document_change(None, plan_1).identity != whole_document_change(None, plan_2).identity
+    ticked = BASE.replace("- [ ] Do the first thing.", "- [x] Do the first thing.")
+    assert whole_document_change(None, BASE).identity == whole_document_change(None, ticked).identity
+
+
+def _add_file(text: str) -> str:
+    return text.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+
+
+def test_a_moved_comment_still_blocks_beside_a_reported_change():
+    base = BASE.replace("plan: sample\n", "# note\nplan: sample\n")
+    head = _add_file(BASE.replace("plan: sample\n", "plan: sample\n# note\n"))
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_an_equal_scalar_respelled_and_reordered_keys_block_beside_a_reported_change():
+    base = BASE.replace("plan: sample\n", "plan: sample\nversion: 01\n")
+    head = _add_file(BASE.replace(
+        "plan: sample\nindex_family: arabic\n", "index_family: arabic\nplan: sample\nversion: 1\n",
+    ))
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_reordered_keys_inside_a_unit_entry_are_blocking():
+    head = BASE.replace('    title: "First unit"\n    type: feat\n', '    type: feat\n    title: "First unit"\n')
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_comment_beside_an_item_shifted_by_an_insert_is_not_a_change():
+    base = BASE.replace("      - a.py\n", "      - a.py  # keep\n")
+    head = BASE.replace("      - a.py\n", "      - z.py\n      - a.py  # keep\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_file_appended_after_an_inline_comment_is_only_reported():
+    base = BASE.replace("      - a.py\n", "      - a.py  # keep\n")
+    head = base.replace("      - a.py  # keep\n", "      - a.py  # keep\n      - c.py\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_an_inline_comment_moved_to_another_key_is_blocking():
+    base = BASE.replace("plan: sample\n", "plan: sample  # c\n")
+    head = BASE.replace("index_family: arabic\n", "index_family: arabic  # c\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_another_units_index_respelled_blocks_beside_a_reported_change():
+    base = BASE.replace('index: "2"', "index: 02")
+    head = _add_file(base.replace("index: 02", "index: 2"))
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_respelling_the_owning_row_normalizes_away_still_blocks():
+    head = _add_file(BASE.replace('index: "1"', "index: 1"))
+    blocking, reported = _diff(head)
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_depends_on_item_respelled_is_blocking():
+    head = BASE.replace('depends_on: ["1"]', "depends_on: [1]")
+    blocking, reported = diff_contract(BASE, head, "2")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_duplicate_unchanged_key_blocks_beside_a_reported_change():
+    head = _add_file(BASE.replace(
+        '    title: "First unit"\n', '    title: "First unit"\n    title: "First unit"\n',
+    ))
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_a_duplicate_key_alone_is_blocking():
+    head = BASE.replace('    title: "First unit"\n', '    title: "First unit"\n    title: "First unit"\n')
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_duplicate_key_with_a_different_value_is_the_owning_rows_alone():
+    """The duplicate's value actually changes what row 7 reads (the last
+    occurrence wins), so row 7 already reports it -- no second, redundant
+    `frontmatter:text` entry for the same edit."""
+    head = BASE.replace(
+        '    title: "First unit"\n', '    title: "First unit"\n    title: "Renamed"\n',
+    )
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.category for c in blocking] == ["unit-manifest"]
+    assert reported == []
+
+
+def test_an_explicit_null_field_added_is_blocking():
+    head = _add_file(BASE.replace('    depends_on: []\n', '    depends_on: []\n    profile: null\n'))
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_an_explicit_null_acceptance_added_is_blocking():
+    head = BASE.replace('    depends_on: []\n', '    depends_on: []\n    acceptance: null\n')
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_duplicate_unchanged_key_in_another_unit_is_blocking():
+    head = BASE.replace('    title: "Second unit"\n', '    title: "Second unit"\n    title: "Second unit"\n')
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_an_unmodelled_key_added_is_not_duplicated_by_the_frontmatter_residual():
+    head = BASE.replace('    depends_on: []\n', '    depends_on: []\n    owner: someone\n')
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.category for c in blocking] == ["unattributed"]
+    assert [c.location for c in blocking] == ["unit:1:manifest-key:owner"]
+    assert reported == []
+
+
+def test_an_empty_files_item_blocks_beside_a_reported_addition():
+    head = BASE.replace("      - a.py\n", "      - a.py\n      - \"\"\n      - c.py\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_an_empty_files_item_alone_is_blocking():
+    head = BASE.replace("      - a.py\n", "      - a.py\n      - \"\"\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_whitespace_only_files_item_alone_is_blocking():
+    head = BASE.replace("      - a.py\n", "      - a.py\n      - \"   \"\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_an_empty_depends_on_item_alone_is_blocking():
+    head = BASE.replace('depends_on: ["1"]', 'depends_on: ["1", ""]')
+    blocking, reported = diff_contract(BASE, head, "2")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_a_dropped_files_item_respelled_is_blocking():
+    base = BASE.replace("      - a.py\n", "      - a.py\n      - \"\"\n")
+    head = base.replace('- ""', '- "   "')
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_another_units_empty_files_item_is_the_owning_rows_alone():
+    """Row 9 serializes another unit's whole raw entry, unfiltered by
+    `_strs()` -- it already sees this, so no second, redundant
+    `frontmatter:text` entry for the same edit."""
+    head = BASE.replace("      - b.py\n", "      - b.py\n      - \"\"\n")
+    blocking, reported = diff_contract(BASE, head, "1")
+    assert [c.category for c in blocking] == ["other-unit"]
+    assert reported == []
+
+
+def test_files_null_to_empty_list_blocks_beside_a_reported_item():
+    base = BASE.replace("    files:\n      - a.py\n", "    files: null\n")
+    head = base.replace("    files: null\n", "    files: []\n").replace(
+        "- [ ] Do the second thing.\n", "- [ ] Do the second thing.\n- [ ] Do a third thing.\n",
+    )
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert [c.category for c in reported] == ["unit-item-added"]
+
+
+def test_files_null_to_empty_list_alone_is_blocking():
+    base = BASE.replace("    files:\n      - a.py\n", "    files: null\n")
+    head = base.replace("    files: null\n", "    files: []\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_depends_on_null_to_empty_list_alone_is_blocking():
+    base = BASE.replace("depends_on: []\n", "depends_on: null\n")
+    head = base.replace("depends_on: null\n", "depends_on: []\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_acceptance_null_to_empty_list_alone_is_blocking():
+    base = BASE.replace(
+        '    acceptance:\n      - id: AC-1-1\n        cmd: "pytest -q"\n        expect: exit0\n',
+        "    acceptance: null\n",
+    )
+    head = base.replace("    acceptance: null\n", "    acceptance: []\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["frontmatter:text"]
+    assert reported == []
+
+
+def test_files_null_to_a_real_list_is_the_owning_rows_alone():
+    """A genuine value change (not merely a shape change) is what row 1
+    already reports -- no second, redundant `frontmatter:text` entry."""
+    base = BASE.replace("    files:\n      - a.py\n", "    files: null\n")
+    blocking, reported = diff_contract(base, BASE, "1")
+    assert blocking == []
+    assert [c.category for c in reported] == ["unit-files"]
+
+
+def test_reordered_files_are_blocking():
+    base = BASE.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+    head = BASE.replace("      - a.py\n", "      - c.py\n      - a.py\n")
+    blocking, reported = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["order:unit:1:files"]
+    assert reported == []
+
+
+@pytest.mark.parametrize("region,old,new", [
+    ("background", "Some background text.", "- [ ] a background task"),
+    ("intro", "Intro prose line one.", "- [ ] an intro task"),
+    ("other unit body", "**Rollback**: revert the commit.\n\n## Open", "**Rollback**: revert the commit.\n\n- [ ] a rollback step\n\n## Open"),
+])
+def test_a_checkbox_ticked_outside_items_is_a_change(region, old, new):
+    base = BASE.replace(old, new)
+    head = base.replace("- [ ] a", "- [x] a")
+    blocking, reported = diff_contract(base, head, "1")
+    assert blocking, region
+    assert reported == []
+
+
+def test_an_h1_inside_a_later_code_block_is_not_the_h1():
+    base = BASE.replace("# Plan X: sample\n", "").replace(
+        "Some background text.", "Some background text.\n\n```\n# not a heading\n```",
+    )
+    head = base.replace("Intro prose line one.", "Intro prose line one, edited.")
+    blocking, _ = diff_contract(base, head, "1")
+    assert [c.location for c in blocking] == ["intro"]
+
+
+# --- fail-closed identity ----------------------------------------------------
+
+def test_two_different_unparseable_heads_have_different_identities():
+    head_1 = BASE.replace("pr_units:", "pr_unitz:")
+    head_2 = head_1 + "\nmore text\n"
+    first, _ = _diff(head_1)
+    second, _ = _diff(head_2)
+    assert first[0].identity != second[0].identity
+    assert _TOMBSTONE not in (first[0].base_digest, first[0].head_digest)
+
+
+def test_an_unreadable_document_is_blocking():
+    entry = unreadable_change("git show failed", "abc present", "def unreadable: git show failed")
+    assert entry.tier == BLOCKING
+    assert "could not be read" in entry.description
+
+
+def test_the_same_read_failure_at_two_heads_has_two_identities():
+    first = unreadable_change("git show failed", "abc present", "def unreadable: git show failed")
+    second = unreadable_change("git show failed", "abc present", "fed unreadable: git show failed")
+    assert first.base_digest != first.head_digest
+    assert first.identity != second.identity
+
+
+def test_whitespace_inside_a_structured_value_is_part_of_its_identity():
+    base = BASE.replace('cmd: "pytest -q"', 'cmd: "a  b"')
+    head = BASE.replace('cmd: "pytest -q"', 'cmd: "a b"')
+    forward, _ = diff_contract(base, head, "1")
+    reverse, _ = diff_contract(head, base, "1")
+    assert [c.category for c in forward] == ["unit-acceptance-changed"]
+    assert forward[0].base_digest != forward[0].head_digest
+    assert forward[0].identity != reverse[0].identity
+
+
+# --- the measured blocking shapes (Background) -------------------------------
+
+def test_rewriting_a_later_units_spec_and_a_decided_decision_is_blocking():
+    base = BASE.replace("  - Default if unresolved: (i)\n", "  - Default if unresolved: (i)\n  - decided: (i)\n")
+    head = base.replace("Do the other unit's thing.", "Do the other unit's thing.\n- [ ] Enforce a new condition.").replace(
+        "decided: (i)", "decided: (i)+(ii)",
+    )
+    blocking, _ = diff_contract(base, head, "1")
+    assert {"other-unit", "open-decision"} <= {c.category for c in blocking}
+
+
+def test_replacing_an_own_item_removing_a_file_and_adding_a_criterion_is_blocking():
+    head = BASE.replace("Do the first thing.", "Reuse the existing thing.").replace(
+        "    files:\n      - a.py\n", "    files: []\n",
+    ).replace(
+        "        expect: exit0\n  - index: \"2\"",
+        "        expect: exit0\n      - id: AC-1-2\n        cmd: \"echo ok\"\n        expect: exit0\n  - index: \"2\"",
+    )
+    blocking, reported = _diff(head)
+    assert "unit-item-changed" in {c.category for c in blocking}
+    assert {"unit-files", "unit-acceptance-added"} <= {c.category for c in reported}
+
+
+def test_moving_an_item_between_units_is_blocking():
+    head = BASE.replace("- [ ] Do the second thing.\n", "").replace(
+        "- [ ] Do the other unit's thing.\n", "- [ ] Do the other unit's thing.\n- [ ] Do the second thing.\n",
+    )
+    for unit in ("1", "2"):
+        blocking, _ = diff_contract(BASE, head, unit)
+        assert blocking, unit
+
+
+# --- post-condition: the table partitions the whole document -----------------
+
+_REGION_PERTURBATIONS = {
+    "frontmatter": lambda t: t.replace("plan: sample\n", "plan: sample-renamed\n"),
+    "prose above the h1": lambda t: t.replace("---\n\n# Plan X", "---\n\nstray prose\n\n# Plan X"),
+    "h1": lambda t: t.replace("# Plan X: sample", "# Plan X: sample!"),
+    "intro": lambda t: t.replace("Intro prose line one.", "Intro prose line, one!"),
+    "background-heading": lambda t: t.replace("## Background", "## Background!"),
+    "background-body": lambda t: t.replace("Some background text.", "Some background text!"),
+    "pr1-heading": lambda t: t.replace("## PR 1: First unit", "## PR 1: First unit!"),
+    "pr1-items": lambda t: t.replace("Do the first thing.", "Do the first thing!"),
+    "pr1-body": lambda t: t.replace("some tests text.", "some tests text!"),
+    "pr2-heading": lambda t: t.replace("## PR 2: Second unit", "## PR 2: Second unit!"),
+    "pr2-items": lambda t: t.replace("Do the other unit's thing.", "Do the other unit's thing!"),
+    "pr2-body": lambda t: t.replace("**Rollback**: revert the commit.\n\n## Open", "**Rollback**: revert it.\n\n## Open"),
+    "open-decisions-heading": lambda t: t.replace("## Open decisions (human)", "## Open decisions (humans)"),
+    "open-decisions-entry": lambda t: t.replace("Some question?", "Some question?!"),
+    "open-decisions-prose": lambda t: t.replace(
+        "## Open decisions (human)\n", "## Open decisions (human)\n\nOperator-only note.\n"),
+}
+
+
+@pytest.mark.parametrize("unit", ["1", "2"])
+@pytest.mark.parametrize("region", sorted(_REGION_PERTURBATIONS))
+def test_every_perturbed_region_lands_in_exactly_one_list(region, unit):
+    head = _REGION_PERTURBATIONS[region](BASE)
+    assert head != BASE
+    blocking, reported = diff_contract(BASE, head, unit)
+    assert bool(blocking) != bool(reported), (region, unit, blocking, reported)
+    identities = [c.identity for c in blocking + reported]
+    assert len(identities) == len(set(identities))

@@ -50,7 +50,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, session_store, worktree
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, plan_contract, session_store, worktree
 from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
@@ -775,6 +775,231 @@ def resolve_named_pr_closure(units: list[UnitPlan], targets: list[str], *, flag_
     return included
 
 
+@dataclass
+class _PlanChangeResolutions:
+    """docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`/
+    `--reject-plan-change`, resolved once at `run_plan()`'s own startup,
+    before any dispatch.
+
+    `resolution_by_index` reaches `orchestrate._process_unit()` (to force
+    a held unit's `known_pr_url` off) and `final_phase.run_final_stage()`
+    (to change how the merge check treats an `ACCEPT`-resolved unit's
+    delta) as this enum -- never as two booleans. `accepted_units` is the
+    validated `UnitPlan` the accepted text resolved to for each `ACCEPT`
+    unit -- it REPLACES that unit's entry in `run_plan()`'s own scheduling
+    list, so `order_units()`/`_shares_source_files()` and every later read
+    of `up.unit` see the accepted contract, not the run's startup one.
+    `scope`, when not `None` (an `ACCEPT` run), is the closed set of unit
+    indexes this run may actually dispatch -- every other not-yet-shipped
+    unit settles `stopped`."""
+
+    resolution_by_index: dict[str, plan_contract.PlanChangeResolution] = field(default_factory=dict)
+    accepted_units: dict[str, UnitPlan] = field(default_factory=dict)
+    scope: set[str] | None = None
+
+
+def _resolve_plan_change_flags(
+    *, workdir: Path, plan_name: str, units: list[UnitPlan],
+    accept: list[str] | None, reject: list[str] | None,
+    until_pr_closure: set[str] | None,
+) -> _PlanChangeResolutions:
+    """Startup validation and resolution for `--accept-plan-change`/
+    `--reject-plan-change` (docs/plans/07-contract-gate.md PR 4) -- every
+    refusal below raises `PlanError` BEFORE any dispatch, the same place
+    `resolve_named_pr_closure()`'s own refusals fire.
+
+    Neither flag writes a standing acceptance anywhere -- a plain re-run of
+    a unit still held (no flag at all) reads no record here and is held
+    again by `final_phase.run_final_stage()`'s own check.
+    """
+    accept_set, reject_set = set(accept or []), set(reject or [])
+    if not accept_set and not reject_set:
+        return _PlanChangeResolutions()
+
+    both = sorted(accept_set & reject_set)
+    if both:
+        raise PlanError(
+            f"--accept-plan-change and --reject-plan-change both name unit(s) {both} -- a unit's "
+            "held plan change can only be accepted or rejected, never both, in the same run."
+        )
+
+    by_index = {u.index: u for u in units}
+    unknown = sorted((accept_set | reject_set) - by_index.keys())
+    if unknown:
+        raise PlanError(
+            f"--accept-plan-change/--reject-plan-change {unknown!r} does not match any PR unit "
+            f"in this plan (have: {', '.join(u.index for u in units)})"
+        )
+
+    if until_pr_closure is not None:
+        outside = sorted((accept_set | reject_set) - until_pr_closure)
+        if outside:
+            raise PlanError(
+                f"--accept-plan-change/--reject-plan-change {outside!r} falls outside this run's "
+                "--until-pr closure -- name it in --until-pr too, or resolve it in a separate run."
+            )
+
+    resolution_by_index: dict[str, plan_contract.PlanChangeResolution] = {}
+    accepted_units: dict[str, UnitPlan] = {}
+
+    for idx in sorted(reject_set):
+        up = by_index[idx]
+        if ledger.read_contract_hold(workdir, plan_name, up.stage_name) is None:
+            raise PlanError(f"--reject-plan-change {idx}: no hold record -- PR {idx} is not held")
+        if not worktree.unit_worktree_path(workdir, plan_name, up.stage_name).is_dir():
+            raise PlanError(f"--reject-plan-change {idx}: no worktree left for PR {idx} to restore in")
+        resolution_by_index[idx] = plan_contract.PlanChangeResolution.REJECT
+
+    for idx in sorted(accept_set):
+        up = by_index[idx]
+        record = ledger.read_contract_hold(workdir, plan_name, up.stage_name)
+        if record is None:
+            raise PlanError(f"--accept-plan-change {idx}: no hold record -- PR {idx} is not held")
+        head_blob = record.get("head_blob")
+        unit_workdir = worktree.unit_worktree_path(workdir, plan_name, up.stage_name)
+        if not head_blob or not unit_workdir.is_dir():
+            raise PlanError(
+                f"--accept-plan-change {idx}: the held blob cannot be read from PR {idx}'s worktree "
+                f"({'no worktree left' if not unit_workdir.is_dir() else 'no head blob recorded'})"
+            )
+        code, text, err = _shell.run(["git", "cat-file", "blob", head_blob], unit_workdir, timeout=15)
+        if code != 0:
+            raise PlanError(
+                f"--accept-plan-change {idx}: the held blob {head_blob} could not be read from "
+                f"PR {idx}'s worktree: {(err or text).strip()[:200]}"
+            )
+        parse_err = plan_contract.parses_cleanly(text)
+        if parse_err:
+            raise PlanError(f"--accept-plan-change {idx}: the held text does not parse -- {parse_err}")
+        try:
+            accepted = resolve_plan_units(text, workdir)
+        except PlanError as exc:
+            raise PlanError(f"--accept-plan-change {idx}: the held text does not validate -- {exc}") from exc
+        candidate = next((u for u in accepted if u.index == idx), None)
+        if candidate is None:
+            raise PlanError(f"--accept-plan-change {idx}: the held text carries no unit at index {idx}")
+        resolution_by_index[idx] = plan_contract.PlanChangeResolution.ACCEPT
+        accepted_units[idx] = candidate
+
+    scope = (accept_set | reject_set) if accept_set else None
+    return _PlanChangeResolutions(resolution_by_index, accepted_units, scope)
+
+
+def _apply_reject_resolutions(
+    *, workdir: Path, plan_name: str, units: list[UnitPlan],
+    resolution_by_index: dict[str, plan_contract.PlanChangeResolution],
+    plan_path: str | None, base: str,
+) -> None:
+    """`--reject-plan-change`'s own action (docs/plans/07-contract-gate.md
+    PR 4): in the named unit's own worktree, restore the plan document to
+    its state at `git merge-base HEAD <base>`, commit it, and clear the
+    hold record -- BEFORE the unit is resumed, so `_process_unit()`'s
+    forced re-review runs against the restored text, not the still-held
+    one. A preparation step, the same shape `restart_units()` already is
+    for `--restart`.
+
+    The base is read with the plan-contract check's own three-state model
+    (`final_phase._read_plan_blob()`): PRESENT restores the base blob
+    byte-for-byte (`git checkout <merge-base> -- <path>`), ABSENT -- a document the unit added on its own branch, which PR 3
+    holds -- removes it, and only UNREADABLE is an error.
+
+    Fail-closed: any failure raises `PlanError` naming the unit (and any
+    unit this call already restored), so scheduling never starts on a
+    unit whose rejection did not land. Every unit's base is read before
+    any worktree is written, so a read failure leaves every worktree and
+    hold record as it was. `plan_path` is the CLI's own absolute path; git
+    needs it repository-relative (`_repo_relative()`, the same boundary
+    `_process_unit()` uses). The commit is limited to that path, so work
+    already staged in the worktree is never folded into it.
+    """
+    rejected = [
+        idx for idx, resolution in resolution_by_index.items()
+        if resolution is plan_contract.PlanChangeResolution.REJECT
+    ]
+    if not rejected:
+        return
+    rel = _repo_relative(plan_path, workdir)
+    if rel is None:
+        raise PlanError(
+            f"--reject-plan-change {', '.join(rejected)}: the plan document {plan_path!r} is not a path "
+            f"inside {workdir}, so there is nothing to restore it from"
+        )
+
+    by_index = {u.index: u for u in units}
+    restores: list[tuple[str, UnitPlan, Path, str | None]] = []
+    for idx in rejected:
+        up = by_index[idx]
+        unit_workdir = worktree.unit_worktree_path(workdir, plan_name, up.stage_name)
+        code, out, err = _shell.run(["git", "merge-base", "HEAD", base], unit_workdir, timeout=30)
+        if code != 0:
+            raise PlanError(
+                f"--reject-plan-change {idx}: git merge-base HEAD {base} failed in PR {idx}'s worktree -- "
+                f"{(err or out).strip()[:200]}"
+            )
+        base_rev = out.strip()
+        state, text = final_phase_mod._read_plan_blob(unit_workdir, base_rev, rel)
+        if state is final_phase_mod._PlanBlob.UNREADABLE:
+            raise PlanError(f"--reject-plan-change {idx}: could not read {rel} at the merge base -- {text}")
+        restores.append((idx, up, unit_workdir, base_rev if state is final_phase_mod._PlanBlob.PRESENT else None))
+
+    restored: list[str] = []
+
+    def _fail(idx: str, what: str, out: str, err: str) -> PlanError:
+        done = f" (already restored: {', '.join(restored)} -- drop them from the flag)" if restored else ""
+        return PlanError(f"--reject-plan-change {idx}: {what} -- {(err or out).strip()[:200]}{done}")
+
+    for idx, up, unit_workdir, base_rev in restores:
+        if base_rev is None:
+            code, out, err = _shell.run(
+                ["git", "rm", "-q", "-f", "--ignore-unmatch", "--", rel], unit_workdir, timeout=15,
+            )
+            what = f"git rm {rel} failed"
+        else:
+            # `git checkout <rev> -- <path>` restores the blob's exact bytes
+            # into both the working tree and the index in one step -- unlike
+            # reading it through `_shell.run()`'s `text=True` (universal
+            # newlines) and writing it back with `write_text()`, which
+            # normalizes CRLF to LF and leaves a restored CRLF plan document
+            # diffing against the merge base it was supposed to match.
+            code, out, err = _shell.run(["git", "checkout", base_rev, "--", rel], unit_workdir, timeout=15)
+            what = f"git checkout {base_rev} -- {rel} failed"
+        if code != 0:
+            raise _fail(idx, what, out, err)
+        # `--quiet` exits 1 on a staged difference, 0 on none; anything
+        # else is git failing, not an answer.
+        code, out, err = _shell.run(
+            ["git", "diff", "--cached", "--quiet", "HEAD", "--", rel], unit_workdir, timeout=15,
+        )
+        if code not in (0, 1):
+            raise _fail(idx, "git diff failed", out, err)
+        if code == 1:
+            code, out, err = _shell.run(
+                ["git", "commit", "-m", f"chore: restore plan document (--reject-plan-change {idx})", "--", rel],
+                unit_workdir, timeout=30,
+            )
+            if code != 0:
+                raise _fail(idx, f"committing the restored {rel} failed", out, err)
+        # Invalidate the forced-re-review state itself BEFORE clearing the
+        # hold, not after -- `_process_unit()`'s own `plan_change_resolution`
+        # branch below does this too, but only once THIS run actually
+        # dispatches the unit, which can be much later (this loop runs for
+        # every rejected unit before `_run_units_concurrently()` starts
+        # any of them). A process killed between here and that dispatch
+        # would otherwise leave the hold cleared -- so
+        # `--reject-plan-change` can never be pointed at this unit again --
+        # while `pr_url`/`progress` still read as a clean, reviewed unit; a
+        # plain resume would then trust them and merge under a contract
+        # that was never re-reviewed. Ordered so an interruption before
+        # this pair of clears lands leaves the hold in place (a retried
+        # `--reject-plan-change` sees a no-op restore, same as any other
+        # double-apply) rather than the reverse.
+        ledger.clear_progress(workdir, plan_name, up.stage_name)
+        ledger.clear_pr_url(workdir, plan_name, up.stage_name)
+        ledger.clear_contract_hold(workdir, plan_name, up.stage_name)
+        restored.append(idx)
+        console.report(up.stage_name, "--reject-plan-change: plan document restored to the base and hold cleared")
+
+
 def _blocking_dependency(unit: UnitPlan, outcomes: dict[str, UnitOutcome], known: set[str]) -> str | None:
     for dep in unit.unit.depends_on:
         if dep not in known:
@@ -1012,6 +1237,11 @@ def _process_unit(
     # (every pre-existing caller) keeps every dispatch on the one-time
     # `resolved` snapshot -- unchanged prior behavior.
     resolve_models_fn=None,
+    # docs/plans/07-contract-gate.md PR 4: this run's own resolution for
+    # THIS unit, if any -- `run_plan()`'s `_resolve_plan_change_flags()`
+    # result, keyed down to one enum by `_run_units_concurrently()`. `None`
+    # (every pre-existing caller) is the ordinary, unresolved path.
+    plan_change_resolution: plan_contract.PlanChangeResolution | None = None,
 ) -> UnitOutcome:
     """Worktree -> (conditional) resume sync -> (conditional) cycle-0 ->
     review/scan -> (conditional) ship tail, for ONE unit already known to be
@@ -1083,7 +1313,32 @@ def _process_unit(
     # and scan against the old contract. Nothing on the ship path reads the
     # section (`final_audit` audits the diff), so the unit is reviewed again
     # and its open PR reused rather than trusted.
-    if known_pr_url and _manifest_changed(unit_progress, files=up.unit.files, section=up.unit.section):
+    #
+    # docs/plans/07-contract-gate.md PR 4: BOTH resolutions force this
+    # unconditionally, without ever consulting `_manifest_changed()` --
+    # under `ACCEPT` the diff has never been judged against the accepted
+    # section at all (whatever `_manifest_changed()` would say about the
+    # STARTUP one is beside the point); under `REJECT` the cases that
+    # conditional misses (a hold over another unit's entry or an Open
+    # decisions entry, and an edit landing after the last review/scan
+    # snapshot) are exactly the ones a rejected change most needs
+    # re-reviewed, which is why the flag path never falls through to it.
+    if plan_change_resolution is not None:
+        console.report(
+            up.stage_name,
+            f"plan-contract resolution ({plan_change_resolution.value}) for this run -- reviewing again",
+        )
+        known_pr_url = None
+        # Clearing `known_pr_url` alone is not enough: a unit held past scan
+        # still carries a `phase="scan"` checkpoint, and `run_pr_cycle()`
+        # reads that straight off the ledger (`resuming_into_scan`), not off
+        # this function's local `unit_progress` -- so without this, the
+        # review loop below would resume into scan and never re-review at
+        # all. Keyed on the resolution alone, not on `known_pr_url`, which
+        # is always `None` under `--no-ship`. Same call, same reason, as the
+        # NEEDS_REVIEW retry further down this function.
+        ledger.clear_progress(workdir, plan_name, up.stage_name)
+    elif known_pr_url and _manifest_changed(unit_progress, files=up.unit.files, section=up.unit.section):
         console.report(up.stage_name, f"plan contract changed since {known_pr_url} was opened -- reviewing again")
         known_pr_url = None
 
@@ -1435,6 +1690,7 @@ def _process_unit(
                     recurrence=cycle.recurrence or RecurrenceTracker(),
                     base=base, merge=merge,
                     plan_name=plan_name, plan_path=plan_path_relative,
+                    plan_change_resolution=plan_change_resolution,
                     gh_review_max_wait_seconds=gh_review_max_wait_seconds,
                     resolve_models_fn=resolve_models_fn,
                 )
@@ -1625,6 +1881,13 @@ def _run_units_concurrently(
     open_pr_titles: dict[str, list[tuple[int, str, str]]],
     plan_path: str | None = None,
     resolve_models_fn=None,
+    # docs/plans/07-contract-gate.md PR 4: this run's own per-unit
+    # `--accept-plan-change`/`--reject-plan-change` resolutions, and (an
+    # `ACCEPT` run only) the closed set of unit indexes this run may
+    # actually dispatch -- `run_plan()`'s own `_resolve_plan_change_flags()`
+    # result. `None`/empty for every pre-existing caller.
+    plan_change_resolutions: dict[str, plan_contract.PlanChangeResolution] | None = None,
+    resolution_scope: set[str] | None = None,
 ) -> list[UnitOutcome]:
     """Bounded-concurrency topological scheduler: up to `job` units run at
     once via `_process_unit()`. Fixed-int / live-resolver, same rule
@@ -1725,6 +1988,28 @@ def _run_units_concurrently(
         """Skip/already-shipped units never occupy a worker slot -- decided
         from state already on disk (the ledger), not from a dispatch. Only
         called once `_deps_resolved(up)` is True."""
+        # docs/plans/07-contract-gate.md PR 4: an `ACCEPT` run executes
+        # ONLY the units `resolution_scope` names -- the accepted text can
+        # rewrite contracts this run's startup plan still carries for
+        # every other unit (another unit's entry and the Open decisions
+        # section are both blocking rows), so nothing outside the scope is
+        # dispatched or merged under a contract the operator has just
+        # replaced. A unit already shipped is unaffected -- there is
+        # nothing left for the scope to protect it from.
+        if (
+            resolution_scope is not None and up.index not in resolution_scope
+            and ledger.unit_status(workdir, plan_name, up.stage_name) != "shipped"
+            and _shipped_on_github(merged_pr_titles, up.unit, plan_name, workdir=workdir)[0] is None
+        ):
+            _settle(up, UnitOutcome(
+                unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
+                reason=(
+                    "outside this run's --accept-plan-change scope "
+                    f"({', '.join(sorted(resolution_scope))}) -- once the accepted unit(s) merge, "
+                    "a fresh re-run picks up the merged plan for this unit"
+                ),
+            ))
+            return True
         if stop_state["reason"] is None and stop_state["closure"] is None:
             stop = ledger.stop_requested(workdir, plan_name)
             if stop is not None:
@@ -1848,6 +2133,7 @@ def _run_units_concurrently(
                         ship_gate_fn=ship_gate_fn, final_stage_fn=final_stage_fn, sync_cycle_fn=sync_cycle_fn,
                         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn,
                         plan_path=plan_path, resolve_models_fn=resolve_models_fn,
+                        plan_change_resolution=(plan_change_resolutions or {}).get(up.index),
                     )
                     in_flight[up.index] = fut
                 else:
@@ -1897,6 +2183,8 @@ def run_plan(
     ship: bool = False,
     merge: bool = False,
     until_pr: list[str] | None = None,
+    accept_plan_change: list[str] | None = None,
+    reject_plan_change: list[str] | None = None,
     skip_dev: bool = False,
     dev_flag: str | None = None,
     policy_flags: dict[str, str] | None = None,
@@ -2007,6 +2295,16 @@ def run_plan(
     branches (no `depends_on` path between them) needs one per branch --
     naming only the branch(es) you want built.
 
+    **`accept_plan_change`/`reject_plan_change`** (docs/plans/
+    07-contract-gate.md PR 4) resolve a unit `final_phase.run_final_stage()`
+    held over a plan-contract change -- validated at THIS startup, before
+    any dispatch (`_resolve_plan_change_flags()`). `accept_plan_change`
+    also restricts this run to exactly the named unit(s): every other unit
+    that has not already shipped settles `stopped` rather than running
+    under a contract the accepted text may have just replaced. Neither is
+    a standing acceptance -- both are read once, for this run only, the
+    same as `until_pr`/`--restart` below.
+
     **A branch left half-named is rejected outright** (`PlanError`),
     rather than silently deciding for the caller whether it should run.
     `_weakly_connected_components()` groups units connected by ANY
@@ -2045,6 +2343,40 @@ def run_plan(
     if not units:
         return result
 
+    # docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`/
+    # `--reject-plan-change`, resolved and validated now, before any
+    # dispatch. The startup closure serves only the "falls outside a
+    # named --until-pr closure" refusal.
+    startup_closure = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+    plan_change = _resolve_plan_change_flags(
+        workdir=workdir, plan_name=plan_name, units=units,
+        accept=accept_plan_change, reject=reject_plan_change, until_pr_closure=startup_closure,
+    )
+    # `--accept-plan-change` REPLACES the accepted unit's `UnitPlan` in the
+    # scheduling list itself -- `order_units()`/`_shares_source_files()`
+    # then order and serialize on the ACCEPTED `depends_on`/`files`, and
+    # every later read of `up.unit` (the scope check, `_write_acceptance_file()`,
+    # the profile already resolved onto it) sees the accepted contract, not
+    # this run's startup one. Re-ordered because a substituted `depends_on`
+    # can change the topological order `order_units()` already computed.
+    # The filtering closure is recomputed on that list, so a unit an
+    # accepted `depends_on` adds is part of this run (and, outside the
+    # accept scope, settles `stopped` and blocks its dependent). Both are
+    # pure, and run before the reject restore below writes anything, so a
+    # half-named branch is refused with every worktree untouched.
+    if plan_change.accepted_units:
+        units = order_units([plan_change.accepted_units.get(u.index, u) for u in units])
+    until_pr_closure = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr") if until_pr else None
+    # `--reject-plan-change`'s own restore commit -- a preparation step,
+    # the same shape `restart_units()` already is for `--restart`, run
+    # before the unit is resumed so the forced re-review
+    # (`_process_unit()`'s own `plan_change_resolution` plumbing) sees the
+    # restored text, not the still-held one.
+    _apply_reject_resolutions(
+        workdir=workdir, plan_name=plan_name, units=units,
+        resolution_by_index=plan_change.resolution_by_index, plan_path=plan_path, base=base,
+    )
+
     # Every unit gets its allowances back, once, before any of them is
     # dispatched -- a budget bounds this INVOCATION, not the unit's whole
     # life. Within the run it still never refills (the resync retry
@@ -2063,8 +2395,7 @@ def run_plan(
     ledger.reset_allowances(workdir, plan_name, [u.stage_name for u in units])
 
     if until_pr:
-        included = resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
-        units = [u for u in units if u.index in included]
+        units = [u for u in units if u.index in until_pr_closure]
 
     known = {u.index for u in units}
     # B-4: ONE `gh pr list --state merged` fetch for the whole run, never
@@ -2090,6 +2421,7 @@ def run_plan(
         warm_sessions_fn=warm_sessions_fn, run_role_fn=run_role_fn, known=known,
         merged_pr_titles=merged_pr_titles, open_pr_titles=open_pr_titles, plan_path=plan_path,
         resolve_models_fn=resolve_models_fn,
+        plan_change_resolutions=plan_change.resolution_by_index, resolution_scope=plan_change.scope,
     )
     # A `reasona stop` marker used to be cleared by whichever consumer saw
     # it first (an in-flight unit's own cycle-boundary check, or

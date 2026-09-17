@@ -30,8 +30,10 @@ from reasona.final_phase import (
     sync_head_to_remote,
     sync_main,
 )
+from reasona import ledger
 from reasona.model_config import ResolvedModel
 from reasona.plan_compile import PRUnit
+from reasona.plan_contract import PlanChangeResolution, build_hold_record, diff_contract
 from reasona.pr_cycle import UNCOMMITTED_FIX_LEAD, RoleRunResult
 from reasona.ship_gate import GateOutcome, ShipDecision
 
@@ -5955,6 +5957,407 @@ def test_plan_contract_with_no_plan_path_is_a_no_op(tmp_path, monkeypatch):
     r = _tail(tmp_path, merge=True, base="base-ref")  # no plan_path
     assert r.status == MERGED
     assert "plan contract" not in r.reason
+
+
+# --- PR 4: the ledger hold record, and --accept-plan-change at the merge -----
+
+def test_plan_contract_blocking_change_records_the_hold(tmp_path, monkeypatch):
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: None)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert record is not None
+    assert record["head_blob"]  # a real blob sha was read
+    categories = {e["category"] for e in record["entries"]}
+    assert "unit-item-changed" in categories  # blocking AND reported both recorded
+
+
+def test_plan_contract_hold_is_a_no_op_without_a_plan_name(tmp_path, monkeypatch):
+    """Every pre-existing caller of `run_final_stage()` passes no
+    `plan_name` -- the hold record must not be written for them (there is
+    no unit ledger to write it into)."""
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: None)
+
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref")  # no plan_name
+
+    assert not (tmp_path / ".reasona" / "log" / "dev").exists()
+
+
+def test_a_merge_clears_a_pre_existing_hold_record(tmp_path, monkeypatch):
+    """PR 4's own Item: a merge clears the record. Simulates a unit that
+    was held on an earlier run (whose record is still on disk) and now
+    merges cleanly -- the stale record must not survive the merge."""
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="x", base_blob="x", head_sha="y", head_blob="y", blocking=[], reported=[],
+    ))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
+
+
+def test_plan_contract_accept_resolution_merges_on_identity_match(tmp_path, monkeypatch):
+    """`--accept-plan-change`: the recorded identity set (computed from the
+    SAME delta, over mismatched -- stale -- blobs, so only the identity
+    path can pass this) still equals the fresh one, so the unit merges
+    even though the delta is `blocking`."""
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+
+    blocking, reported = diff_contract(_BASE_PLAN, head, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="stale-base", base_blob="stale-blob", head_sha="stale-head", head_blob="stale-blob-2",
+        blocking=blocking, reported=reported,
+    ))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == MERGED
+    assert "accepted this change via --accept-plan-change 1" in r.reason
+    head_sha = final_phase._head_sha(tmp_path)
+    assert len(posted) == 1  # the acceptance comment, not a hold comment
+    assert posted[0]["marker"] == f"<!-- reasona:plan-contract-accepted:{head_sha} -->"
+    assert "accepted this change via --accept-plan-change 1" in posted[0]["body"]
+    assert "Two ways out" not in posted[0]["body"]
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None  # the merge clears it
+
+
+def test_plan_contract_accept_resolution_holds_again_on_a_changed_delta(tmp_path, monkeypatch):
+    """The held record is for a DIFFERENT edit than what `HEAD` now
+    carries -- neither the blob fast path nor identity equality can pass
+    this, so the unit is held again with the fresh list, and the reason
+    names the stale acceptance."""
+    stale_head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), the old way.")
+    stale_blocking, stale_reported = diff_contract(_BASE_PLAN, stale_head, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=stale_blocking, reported=stale_reported,
+    ))
+
+    fresh_head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), a NEW way entirely.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=fresh_head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    assert "accepted via --accept-plan-change 1" in r.reason
+    assert len(posted) == 1
+
+    fresh_record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert fresh_record is not None
+    fresh_blocking, _fresh_reported = diff_contract(_BASE_PLAN, fresh_head, "1")
+    assert {e["head_digest"] for e in fresh_record["entries"]} == {c.head_digest for c in fresh_blocking}
+
+
+_ACCEPT_PLAN = """\
+---
+pr_units:
+  - index: "1"
+    title: "add subtract()"
+    acceptance:
+      - id: AC-1-1
+        cmd: "true"
+        expect: exit0
+  - index: "2"
+    title: "other"
+---
+
+# Sample plan
+
+## PR 1: add subtract()
+
+**Items**:
+
+- [ ] Add subtract().
+
+## PR 2: other
+
+**Items**:
+
+- [ ] Other thing.
+"""
+_ADDED_ITEM = ("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n")
+_CHANGED_ITEM = ("Add subtract().", "Add subtract(), differently.")
+_ADDED_CRITERION = (
+    '        expect: exit0\n  - index: "2"',
+    '        expect: exit0\n      - id: AC-1-2\n        cmd: "ruff check"\n        expect: exit0\n'
+    '  - index: "2"',
+)
+_OTHER_UNIT_EDIT = ("Other thing.", "Other thing, merged by PR 2.")
+
+
+def _blob_of(text: str, cwd: Path) -> str:
+    return subprocess.run(
+        ["git", "hash-object", "--stdin"], input=text, cwd=str(cwd), check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def _deduping_post_comment(existing: list[str], posted: list[dict]):
+    """`gh_review.post_comment()`'s marker contract over an in-memory PR:
+    nothing is posted when the marker already appears in a comment."""
+    def _post(_workdir, **kw):
+        marker = kw.get("marker")
+        if marker and any(marker in body for body in existing):
+            return
+        existing.append(kw["body"])
+        posted.append(kw)
+
+    return _post
+
+
+def _accept_run(
+    tmp_path, monkeypatch, *, base_text, head_text, record_base, record_head, real_blobs=False, existing=None,
+):
+    """`run_final_stage()` under `ACCEPT`, with the hold recorded for the
+    delta `record_base` -> `record_head` and the repository at
+    `base_text` -> `head_text`. Stale blobs force the identity path unless
+    `real_blobs` asks for the recorded pair's own. `base_text=None` and
+    `head_text=None` reuse a repository the caller already built."""
+    if base_text is not None or head_text is not None:
+        _plan_repo(tmp_path, base_text=base_text, head_text=head_text)
+    blocking, reported = diff_contract(record_base, record_head, "1")
+    blobs = (
+        (_blob_of(record_base, tmp_path), _blob_of(record_head, tmp_path)) if real_blobs
+        else ("stale-base-blob", "stale-head-blob")
+    )
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob=blobs[0], head_sha="h", head_blob=blobs[1],
+        blocking=blocking, reported=reported,
+    ))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted = []
+    merged = []
+    monkeypatch.setattr(gh_review, "post_comment", _deduping_post_comment([] if existing is None else existing, posted))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: merged.append(1) or (True, "squash-merged"))
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+    return r, posted, merged
+
+
+def _assert_held_again(tmp_path, r, posted, merged, *, fresh_base, fresh_head):
+    assert r.status == BLOCKED
+    assert merged == []
+    assert "accepted via --accept-plan-change 1" in r.reason
+    assert len(posted) == 1 and "accepted via --accept-plan-change 1" in posted[0]["body"]
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert record is not None
+    fresh_blocking, fresh_reported = diff_contract(fresh_base, fresh_head, "1")
+    assert [e["location"] for e in record["entries"]] == [
+        c.location for c in fresh_blocking + fresh_reported
+    ]
+
+
+def test_accept_holds_when_an_accepted_added_item_is_withdrawn_to_an_empty_delta(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_ADDED_ITEM)
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=_ACCEPT_PLAN,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=_ACCEPT_PLAN)
+    assert "withdrawn since the acceptance" in r.reason
+    held = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert held["entries"] == []
+
+    # A plain re-run at the same head reads no acceptance back and is held
+    # again, even though its own delta is empty.
+    rerun = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    assert rerun.status == BLOCKED
+    assert "still held" in rerun.reason
+    assert merged == []
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") == held
+
+
+def test_a_later_commit_after_a_withdrawal_hold_is_judged_afresh(tmp_path, monkeypatch):
+    """The recorded hold names one head; a later commit (a by-hand restore)
+    moves it, and the unchanged document then merges and clears the hold."""
+    accepted = _ACCEPT_PLAN.replace(*_ADDED_ITEM)
+    r, _posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=_ACCEPT_PLAN,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    assert r.status == BLOCKED
+    (tmp_path / "other.txt").write_text("restore\n")
+    _run_git("git", "add", "-A", cwd=tmp_path)
+    _run_git("git", "commit", "-q", "-m", "manual restore", cwd=tmp_path)
+
+    rerun = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert rerun.status == MERGED and merged == [1]
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
+
+
+def test_accept_holds_when_an_accepted_new_criterion_is_withdrawn_to_an_empty_delta(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_ADDED_CRITERION)
+    assert accepted != _ACCEPT_PLAN
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=_ACCEPT_PLAN,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=_ACCEPT_PLAN)
+    assert "AC-1-2" in r.reason
+
+
+def test_accept_holds_when_an_accepted_added_item_is_withdrawn_and_the_rest_kept(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM).replace(
+        "- [ ] Add subtract(), differently.\n", "- [ ] Add subtract(), differently.\n- [ ] Add a docstring.\n",
+    )
+    kept = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=kept,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=kept)
+
+
+def test_accept_holds_when_an_accepted_new_criterion_is_withdrawn_and_the_rest_kept(tmp_path, monkeypatch):
+    kept = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    accepted = kept.replace(*_ADDED_CRITERION)
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=kept,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=kept)
+
+
+def test_accept_holds_on_an_item_added_after_the_acceptance(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    later = accepted.replace(
+        "- [ ] Add subtract(), differently.\n", "- [ ] Add subtract(), differently.\n- [ ] Add a docstring.\n",
+    )
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=later,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=later)
+
+
+def test_accept_holds_on_a_criterion_added_after_the_acceptance(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    later = accepted.replace(*_ADDED_CRITERION)
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=later,
+        record_base=_ACCEPT_PLAN, record_head=accepted,
+    )
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=_ACCEPT_PLAN, fresh_head=later)
+
+
+def test_accept_holds_when_the_same_head_value_is_reached_from_a_different_base(tmp_path, monkeypatch):
+    """Only the head half of the recorded blob pair matches, so the fast
+    path does not fire; the base digest differs, so identity does not
+    either."""
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    other_base = _ACCEPT_PLAN.replace("Add subtract().", "Add subtract(), v0.")
+    _plan_repo(tmp_path, base_text=other_base, head_text=accepted)
+    head_sha = final_phase._head_sha(tmp_path)
+    # The original hold's comment for this same head is already on the PR.
+    existing = [f"<!-- reasona:plan-contract:{head_sha} -->\n\noriginal hold"]
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=None, head_text=None,
+        record_base=_ACCEPT_PLAN, record_head=accepted, real_blobs=True, existing=existing,
+    )
+    assert final_phase._head_sha(tmp_path) == head_sha
+    _assert_held_again(tmp_path, r, posted, merged, fresh_base=other_base, fresh_head=accepted)
+    assert "plan-contract-stale-acceptance" in posted[0]["marker"]
+
+    # The same stale acceptance again, at the same base and head, posts
+    # nothing further (the first hold replaced the record, so the stale
+    # one is put back to repeat the situation exactly).
+    blocking, reported = diff_contract(_ACCEPT_PLAN, accepted, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob=_blob_of(_ACCEPT_PLAN, tmp_path), head_sha="h",
+        head_blob=_blob_of(accepted, tmp_path), blocking=blocking, reported=reported,
+    ))
+    again = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+    assert again.status == BLOCKED
+    assert len(posted) == 1 and len(existing) == 2
+
+
+def test_accept_merges_on_the_blob_fast_path(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    r, _posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_ACCEPT_PLAN, head_text=accepted,
+        record_base=_ACCEPT_PLAN, record_head=accepted, real_blobs=True,
+    )
+    assert r.status == MERGED and merged == [1]
+
+
+def test_accept_merges_when_another_units_merge_moved_both_blobs(tmp_path, monkeypatch):
+    """Another unit's plan edit merged and the branch synced: both blobs
+    moved, the delta did not, so the identity sets are equal."""
+    accepted = _ACCEPT_PLAN.replace(*_CHANGED_ITEM)
+    moved_base = _ACCEPT_PLAN.replace(*_OTHER_UNIT_EDIT)
+    moved_head = accepted.replace(*_OTHER_UNIT_EDIT)
+    r, _posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=moved_base, head_text=moved_head,
+        record_base=_ACCEPT_PLAN, record_head=accepted, real_blobs=True,
+    )
+    assert r.status == MERGED and merged == [1]
+    assert "accepted this change via --accept-plan-change 1" in r.reason
+
+
+def test_accept_hold_with_no_verified_head_posts_no_comment(tmp_path, monkeypatch):
+    accepted = _ACCEPT_PLAN.replace(*_ADDED_ITEM)
+    _plan_repo(tmp_path, base_text=_ACCEPT_PLAN, head_text=_ACCEPT_PLAN)
+    blocking, reported = diff_contract(_ACCEPT_PLAN, accepted, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="x", head_sha="h", head_blob="y", blocking=blocking, reported=reported,
+    ))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(final_phase, "remote_head", lambda w: ("stub-origin", "issue/1-x"))
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(final_phase, "_run", _no_push_run())
+    posted = []
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: posted.append(kw))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    assert "no PR comment posted" in r.reason
+    assert posted == []
+
+
+def _no_push_run():
+    real_run = final_phase._run
+
+    def _run(cmd, workdir, **kw):
+        if cmd[:2] == ["git", "push"]:
+            pytest.fail("no local head -- the push gate must not push")
+        return real_run(cmd, workdir, **kw)
+
+    return _run
 
 
 def _lagging_origin(tmp_path: Path, monkeypatch, events: list):

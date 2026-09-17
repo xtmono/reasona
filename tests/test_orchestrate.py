@@ -3619,3 +3619,796 @@ def test_cycle0_passes_no_formatter_when_none_is_configured(tmp_path, monkeypatc
     calls = _cycle0_gate_calls(tmp_path, monkeypatch, '  fast: "true"\n')
 
     assert calls and all(c["format_command"] is None for c in calls)
+
+
+# --- docs/plans/07-contract-gate.md PR 4: --accept-plan-change / --reject-plan-change ---
+
+from reasona import ledger as _ledger_mod  # noqa: E402 -- appended section, module-scope import
+from reasona import worktree as _worktree_mod  # noqa: E402
+from reasona.plan_contract import PlanChangeResolution  # noqa: E402
+
+
+def _hold_record(**overrides):
+    record = {"base_sha": "base-sha", "base_blob": "base-blob", "head_sha": "head-sha", "head_blob": "head-blob",
+              "entries": []}
+    record.update(overrides)
+    return record
+
+
+def test_no_flags_resolves_to_nothing(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    result = orchestrate._resolve_plan_change_flags(
+        workdir=workdir, plan_name="testplan", units=units, accept=None, reject=None, until_pr_closure=None,
+    )
+    assert result.resolution_by_index == {}
+    assert result.accepted_units == {}
+    assert result.scope is None
+
+
+def test_a_unit_under_both_flags_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    with pytest.raises(PlanError, match="both"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=["1"], until_pr_closure=None,
+        )
+
+
+def test_an_unknown_unit_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    with pytest.raises(PlanError, match="does not match any PR unit"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["99"], reject=None, until_pr_closure=None,
+        )
+
+
+def test_a_unit_outside_a_named_until_pr_closure_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-3", _hold_record())
+    with pytest.raises(PlanError, match="until-pr closure"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["3"], until_pr_closure={"1", "2"},
+        )
+
+
+def test_reject_with_no_hold_record_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    with pytest.raises(PlanError, match="no hold record"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], until_pr_closure=None,
+        )
+
+
+def test_accept_with_no_hold_record_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    with pytest.raises(PlanError, match="no hold record"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        )
+
+
+def test_reject_with_no_worktree_left_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    # No worktree at all under `.worktrees/testplan/pr-1` -- never created.
+    with pytest.raises(PlanError, match="no worktree left"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=None, reject=["1"], until_pr_closure=None,
+        )
+
+
+def test_accept_with_no_worktree_left_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    with pytest.raises(PlanError, match="held blob cannot be read"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        )
+
+
+def _git(args, cwd, **kw):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True, **kw)
+
+
+def _accept_worktree(workdir, plan_name, stage_name, text) -> str:
+    """A real git repo at this unit's real worktree path, with `text`
+    written into its object database as a blob (never committed -- `git
+    hash-object -w` is enough for `git cat-file blob <sha>` to read it
+    back, which is all `--accept-plan-change`'s own validation does).
+    Returns the blob sha."""
+    path = _worktree_mod.unit_worktree_path(workdir, plan_name, stage_name)
+    path.mkdir(parents=True)
+    _git(["init", "-q"], path)
+    _git(["config", "user.email", "t@t"], path)
+    _git(["config", "user.name", "t"], path)
+    (path / "plan.md").write_text(text)
+    return _git(["hash-object", "-w", "plan.md"], path).stdout.strip()
+
+
+def test_accept_reads_validates_and_resolves_the_held_text(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    accepted_text = MIXED_PLAN.replace('title: "shared contract"', 'title: "shared contract, accepted"')
+    blob = _accept_worktree(workdir, "testplan", "pr-1", accepted_text)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+
+    result = orchestrate._resolve_plan_change_flags(
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+    )
+
+    assert result.resolution_by_index == {"1": PlanChangeResolution.ACCEPT}
+    assert result.accepted_units["1"].unit.title == "shared contract, accepted"
+    assert result.scope == {"1"}
+
+
+def test_accept_with_a_blob_that_does_not_parse_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", "not a plan at all, no frontmatter")
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+
+    with pytest.raises(PlanError, match="does not parse"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        )
+
+
+def test_accept_with_no_unit_at_the_named_index_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    only_pr2 = MIXED_PLAN.replace(
+        '  - index: 1\n    title: "shared contract"\n    files: [crates/core/src/lib.rs]\n', "",
+    ).replace("## PR 1: shared contract\n\n- [ ] define it\n\n", "")
+    blob = _accept_worktree(workdir, "testplan", "pr-1", only_pr2)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+
+    with pytest.raises(PlanError, match="carries no unit at index"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        )
+
+
+def test_accept_with_an_undecided_open_decision_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    undecided = MIXED_PLAN + "\n## Open decisions (human)\n\n- [key: x] A question?\n  - Default if unresolved: y\n"
+    blob = _accept_worktree(workdir, "testplan", "pr-1", undecided)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+
+    with pytest.raises(PlanError, match="does not validate"):
+        orchestrate._resolve_plan_change_flags(
+            workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+        )
+
+
+# --- _apply_reject_resolutions ------------------------------------------------
+
+_PLAN_REL = "docs/plans/x.md"
+
+_BASE_PLAN_TEXT = """\
+---
+pr_units:
+  - index: "1"
+    title: "First unit"
+---
+
+# Sample plan
+
+## PR 1: First unit
+
+**Items**:
+
+- [ ] Do the first thing.
+"""
+_HELD_PLAN_TEXT = _BASE_PLAN_TEXT.replace("thing.", "thing, changed.")
+
+
+def _reject_worktree(workdir, plan_name, stage_name, base_text, head_text, *, rel=_PLAN_REL) -> Path:
+    """A real git repo at this unit's real worktree path -- `base_text`
+    committed first and branched as `origin/main` (what `base=` below
+    points at), `head_text` committed on top as `HEAD` -- the shape
+    `_apply_reject_resolutions()`'s own `git merge-base HEAD <base>` reads.
+    `base_text=None` commits no plan document at the base at all."""
+    path = _worktree_mod.unit_worktree_path(workdir, plan_name, stage_name)
+    (path / rel).parent.mkdir(parents=True)
+    _git(["init", "-q", "-b", "main"], path)
+    _git(["config", "user.email", "t@t"], path)
+    _git(["config", "user.name", "t"], path)
+    # The host's own global git config may set `core.autocrlf` -- this repo
+    # must not inherit it, or a CRLF `base_text`/`head_text` normalizes to
+    # LF on `git add` here, before `_apply_reject_resolutions()` ever runs,
+    # which would mask exactly the byte-fidelity bug this fixture exists to
+    # reproduce.
+    _git(["config", "core.autocrlf", "false"], path)
+    (path / "seed.txt").write_text("seed\n")
+    if base_text is not None:
+        (path / rel).write_text(base_text)
+    _git(["add", "-A"], path)
+    _git(["commit", "-qm", "base"], path)
+    _git(["branch", "origin/main"], path)
+    if head_text != base_text:
+        (path / rel).write_text(head_text)
+        _git(["add", "-A"], path)
+        _git(["commit", "-qm", "edit plan"], path)
+    return path
+
+
+def _reject(workdir, *, plan_path, base="origin/main", resolution=PlanChangeResolution.REJECT):
+    orchestrate._apply_reject_resolutions(
+        workdir=workdir, plan_name="testplan", units=[_up("1")],
+        resolution_by_index={"1": resolution}, plan_path=plan_path, base=base,
+    )
+
+
+def _head(path) -> str:
+    return _git(["rev-parse", "HEAD"], path).stdout.strip()
+
+
+def test_reject_restores_commits_and_clears_the_hold(tmp_path):
+    """The CLI hands `run_plan()` an ABSOLUTE plan path; the restore must
+    make it repository-relative before any git call."""
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+
+    _reject(workdir, plan_path=str((workdir / _PLAN_REL).resolve()))
+
+    assert (worktree_path / _PLAN_REL).read_text() == _BASE_PLAN_TEXT
+    assert "restore plan document" in _git(["log", "--oneline", "-1"], worktree_path).stdout
+    assert _git(["status", "--porcelain"], worktree_path).stdout == ""
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") is None
+
+
+def test_reject_restores_crlf_line_endings_byte_for_byte(tmp_path):
+    """The restore must reproduce the merge base's bytes exactly. Reading
+    the blob through `_shell.run()` (`subprocess.run(..., text=True)`,
+    universal newlines) and writing it back with `Path.write_text()` would
+    silently turn a CRLF-committed plan document into LF -- a restore that
+    reads clean via `Path.read_text()` (which itself normalizes newlines
+    on read) but diffs against the merge base at the byte level."""
+    crlf_base = _BASE_PLAN_TEXT.replace("\n", "\r\n")
+    crlf_held = _HELD_PLAN_TEXT.replace("\n", "\r\n")
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", crlf_base, crlf_held)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+
+    _reject(workdir, plan_path=str((workdir / _PLAN_REL).resolve()))
+
+    assert (worktree_path / _PLAN_REL).read_bytes() == crlf_base.encode()
+    assert _git(["status", "--porcelain"], worktree_path).stdout == ""
+
+
+def test_reject_on_an_already_matching_document_commits_nothing_but_clears_the_hold(tmp_path):
+    """A double-apply (the restore already landed) must not create an empty
+    commit -- and must still clear the hold, since nothing is left to
+    restore."""
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _BASE_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    before = _head(worktree_path)
+
+    _reject(workdir, plan_path=str(workdir / _PLAN_REL))
+
+    assert _head(worktree_path) == before
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") is None
+
+
+def test_apply_reject_resolutions_skips_units_not_resolved_reject(tmp_path):
+    """An ACCEPT-resolved unit's plan document must not be touched by this
+    function -- only REJECT triggers a restore."""
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+
+    _reject(workdir, plan_path=str(workdir / _PLAN_REL), resolution=PlanChangeResolution.ACCEPT)
+
+    assert (worktree_path / _PLAN_REL).read_text() == _HELD_PLAN_TEXT
+
+
+def test_apply_reject_resolutions_with_no_reject_needs_no_plan_path(tmp_path):
+    _reject(_repo(tmp_path), plan_path=None, resolution=PlanChangeResolution.ACCEPT)  # must not raise
+
+
+def _assert_reject_refused(workdir, worktree_path, *, plan_path, base="origin/main", match):
+    """A failed restore raises before scheduling, and leaves the hold
+    record and the unit's committed plan document as they were."""
+    held = _hold_record()
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", held)
+    before = _head(worktree_path)
+
+    with pytest.raises(PlanError, match=match):
+        _reject(workdir, plan_path=plan_path, base=base)
+
+    assert _head(worktree_path) == before
+    assert _git(["show", f"HEAD:{_PLAN_REL}"], worktree_path).stdout == _HELD_PLAN_TEXT
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") == held
+
+
+def test_reject_with_no_plan_path_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _assert_reject_refused(workdir, worktree_path, plan_path=None, match="reject-plan-change 1")
+
+
+def test_reject_with_a_failing_merge_base_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _assert_reject_refused(
+        workdir, worktree_path, plan_path=str(workdir / _PLAN_REL), base="origin/missing", match="merge-base",
+    )
+    assert (worktree_path / _PLAN_REL).read_text() == _HELD_PLAN_TEXT
+
+
+def _drop_base_tree(worktree_path: Path) -> None:
+    """Delete the base commit's root tree object -- `git merge-base` still
+    answers (it reads commits only), but reading the document at the base
+    genuinely fails."""
+    tree = _git(["rev-parse", "origin/main^{tree}"], worktree_path).stdout.strip()
+    (worktree_path / ".git" / "objects" / tree[:2] / tree[2:]).unlink()
+
+
+def test_reject_with_an_unreadable_base_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _drop_base_tree(worktree_path)
+    _assert_reject_refused(workdir, worktree_path, plan_path=str(workdir / _PLAN_REL), match="could not read")
+    assert (worktree_path / _PLAN_REL).read_text() == _HELD_PLAN_TEXT
+
+
+def test_reject_of_a_plan_the_unit_added_restores_its_absence(tmp_path):
+    """PR 3 holds a plan document absent at the merge base and present at
+    `HEAD`; rejecting that change deletes it, commits the deletion and
+    clears the hold."""
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", None, _HELD_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    before = _head(worktree_path)
+
+    _reject(workdir, plan_path=str(workdir / _PLAN_REL))
+
+    assert not (worktree_path / _PLAN_REL).exists()
+    assert _head(worktree_path) != before
+    assert "restore plan document" in _git(["log", "--oneline", "-1"], worktree_path).stdout
+    assert _git(["ls-tree", "HEAD", "--", _PLAN_REL], worktree_path).stdout == ""
+    assert _git(["status", "--porcelain"], worktree_path).stdout == ""
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") is None
+
+
+def test_reject_commits_only_the_plan_document(tmp_path):
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    (worktree_path / "staged.txt").write_text("unrelated\n")
+    _git(["add", "staged.txt"], worktree_path)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+
+    _reject(workdir, plan_path=str(workdir / _PLAN_REL))
+
+    changed = _git(["show", "--name-only", "--format=", "HEAD"], worktree_path).stdout.split()
+    assert changed == [_PLAN_REL]
+    assert "A  staged.txt" in _git(["status", "--porcelain"], worktree_path).stdout
+
+
+def test_reject_with_a_failing_commit_is_refused(tmp_path):
+    workdir = _repo(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    hook = worktree_path / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    _assert_reject_refused(workdir, worktree_path, plan_path=str(workdir / _PLAN_REL), match="committing")
+
+
+def test_reject_invalidates_pr_url_and_progress_before_clearing_the_hold(tmp_path):
+    """A process killed right after `_apply_reject_resolutions()` returns --
+    before `run_plan()`'s own dispatch (`_run_units_concurrently()` ->
+    `_process_unit()`) ever reaches this unit -- must not leave a stale
+    `pr_url`/`progress` behind: the hold is gone (a repeated
+    `--reject-plan-change` would refuse with "no hold record"), so a bare
+    resume is the operator's only path back in, and it must not trust a
+    resume-merge checkpoint recorded under the contract this call just
+    rejected."""
+    workdir = _repo(tmp_path)
+    _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+
+    _reject(workdir, plan_path=str((workdir / _PLAN_REL).resolve()))
+
+    assert _ledger_mod.known_pr_url(workdir, "testplan", "pr-1") is None
+    assert _ledger_mod.load_progress(workdir, "testplan", "pr-1") is None
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") is None
+
+
+def test_a_bare_resume_after_an_interrupted_reject_still_reviews_again(tmp_path):
+    """End-to-end regression for the same interruption: simulate the driver
+    dying right after `_apply_reject_resolutions()` (called directly, the
+    same preparation step `run_plan()` runs before any dispatch) by never
+    invoking `run_plan()` itself for that call, then resume with a PLAIN
+    re-run -- no `--reject-plan-change` at all, since the hold it required
+    is already gone. Before the fix, the surviving `pr_url` and `scan`
+    checkpoint sent this straight to the resume-merge path and `cycle_fn`
+    was never called."""
+    workdir, plan_file = _repo_with_origin(tmp_path)
+    _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+    orchestrate._apply_reject_resolutions(
+        workdir=workdir, plan_name="testplan", units=[_up("1")],
+        resolution_by_index={"1": PlanChangeResolution.REJECT}, plan_path=plan_file, base="origin/main",
+    )
+    cycle_fn, tail_fn, cycle_calls, _tails = _dispatch_recorder()
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=tail_fn, plan_path=plan_file,
+    )
+
+    assert "pr-1" in [c["stage_name"] for c in cycle_calls]
+
+
+# --- run_plan()-level wiring ---------------------------------------------------
+
+def _repo_with_origin(tmp_path):
+    """`_repo()` as a real git repository with an `origin`, so
+    `_stale_plan_reason()`'s fetch succeeds for a `plan_path` inside it;
+    the plan file is written after the seed commit, so `origin/main` does
+    not carry it (the tolerated not-yet-on-base case)."""
+    repo = _repo(tmp_path)
+    _git(["init", "-q", "-b", "main"], repo)
+    _git(["config", "user.email", "t@t"], repo)
+    _git(["config", "user.name", "t"], repo)
+    (repo / ".gitignore").write_text(".worktrees/\n.reasona/\n")
+    _git(["add", "-A"], repo)
+    _git(["commit", "-qm", "init"], repo)
+    origin = tmp_path / "origin.git"
+    _git(["clone", "-q", "--bare", str(repo), str(origin)], tmp_path)
+    _git(["remote", "add", "origin", str(origin)], repo)
+    _git(["fetch", "-q", "origin"], repo)
+    plan_file = repo / _PLAN_REL
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(MIXED_PLAN)
+    return repo, str(plan_file)
+
+
+def _dispatch_recorder():
+    cycle_calls, tail_calls = [], []
+
+    def cycle_fn(**kw):
+        cycle_calls.append(kw)
+        return _pass_cycle()
+
+    def tail_fn(**kw):
+        tail_calls.append(kw["stage_name"])
+        return _tail_ok(kw["stage_name"])
+
+    return cycle_fn, tail_fn, cycle_calls, tail_calls
+
+
+INDEPENDENT_PLAN = MIXED_PLAN.replace(
+    '  - index: 3\n    title: "python consumer"\n    depends_on: [1]\n',
+    '  - index: 3\n    title: "python consumer"\n',
+)
+
+
+def test_accept_plan_change_restricts_the_run_to_named_units(tmp_path):
+    """docs/plans/07-contract-gate.md PR 4: an ACCEPT run executes only
+    the units it names; a dependent of the accepted unit AND a unit with no
+    ordering against it both settle `stopped` without a dispatch or a
+    final stage."""
+    assert INDEPENDENT_PLAN != MIXED_PLAN
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", INDEPENDENT_PLAN)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    cycle_fn, tail_fn, cycle_calls, tail_calls = _dispatch_recorder()
+
+    result = _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), plan=INDEPENDENT_PLAN, workdir_override=workdir,
+        ship=True, final_stage_fn=tail_fn, accept_plan_change=["1"],
+    )
+
+    assert [c["stage_name"] for c in cycle_calls] == ["pr-1"]
+    assert tail_calls == ["pr-1"]
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses == {"pr-1": "shipped", "pr-2": "stopped", "pr-3": "stopped"}
+    for stage in ("pr-2", "pr-3"):
+        reason = next(o.reason for o in result.outcomes if o.stage_name == stage)
+        assert "accept-plan-change" in reason and "re-run" in reason
+
+
+_ACCEPTED_TEXT = MIXED_PLAN.replace(
+    '  - index: 1\n    title: "shared contract"\n    files: [crates/core/src/lib.rs]\n',
+    '  - index: 1\n    title: "shared contract"\n    files: [crates/core/src/accepted.rs]\n'
+    '    depends_on: [2]\n'
+    '    acceptance:\n      - id: AC-1-9\n        cmd: "true"\n        expect: exit0\n',
+).replace(
+    '  - index: 2\n    title: "rust consumer"\n    depends_on: [1]\n    files: [crates/flow/src/x.rs]\n',
+    '  - index: 2\n    title: "rust consumer"\n    files: [crates/flow/src/x.rs]\n',
+).replace("- [ ] define it\n", "- [ ] define it, as accepted\n")
+
+
+def test_accept_plan_change_substitutes_the_accepted_unit_plan(tmp_path):
+    """The accepted section, `files:`, acceptance criteria and `depends_on`
+    -- none of which the startup plan carries -- are what the review, the
+    ship gate and the scheduler use for the named units."""
+    assert "AC-1-9" in _ACCEPTED_TEXT and "depends_on: [2]" in _ACCEPTED_TEXT
+    workdir = _repo(tmp_path)
+    for stage in ("pr-1", "pr-2"):
+        blob = _accept_worktree(workdir, "testplan", stage, _ACCEPTED_TEXT)
+        _ledger_mod.save_contract_hold(workdir, "testplan", stage, _hold_record(head_blob=blob))
+    cycle_calls = []
+    gated = {}
+
+    def cycle_fn(**kw):
+        cycle_calls.append(kw)
+        return _pass_cycle()
+
+    def ship_fn(workdir_, stage_name, **kw):
+        path = _ledger_mod.unit_dir(workdir, "testplan", stage_name) / "acceptance.json"
+        gated[stage_name] = json.loads(path.read_text()) if path.is_file() else None
+        return _pass_ship()
+
+    _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, accept_plan_change=["1", "2"])
+
+    assert [c["stage_name"] for c in cycle_calls] == ["pr-2", "pr-1"]  # accepted depends_on
+    pr1 = next(c for c in cycle_calls if c["stage_name"] == "pr-1")
+    assert "as accepted" in pr1["pr_section"]
+    assert pr1["files"] == ["crates/core/src/accepted.rs"]
+    assert [c["id"] for c in gated["pr-1"]["criteria"]] == ["AC-1-9"]
+
+
+def test_accept_plan_change_serializes_on_the_accepted_shared_source_file(tmp_path):
+    """Two accepted units the startup plan keeps apart, but whose accepted
+    `files:` share a source file, never run at once."""
+    import threading
+    import time
+
+    shared = MIXED_PLAN.replace("crates/flow/src/x.rs", "crates/flow/src/shared.rs").replace(
+        "services/api/ingest.py", "crates/flow/src/shared.rs",
+    )
+    workdir = _repo(tmp_path)
+    _ledger_mod.mark_unit_terminal(workdir, "testplan", "pr-1", status="shipped", reason="earlier run")
+    for stage in ("pr-2", "pr-3"):
+        blob = _accept_worktree(workdir, "testplan", stage, shared)
+        _ledger_mod.save_contract_hold(workdir, "testplan", stage, _hold_record(head_blob=blob))
+    lock = threading.Lock()
+    state = {"now": 0, "peak": 0}
+
+    def cycle_fn(**kw):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.3)
+        with lock:
+            state["now"] -= 1
+        return _pass_cycle()
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir,
+        accept_plan_change=["2", "3"], job=2,
+    )
+
+    assert state["peak"] == 1
+
+
+def _dispatch_recorder_with_progress_snapshot(workdir, plan_name, stage_name):
+    """Like `_dispatch_recorder()`, except `cycle_fn` also snapshots the
+    ledger's OWN `progress` checkpoint at the moment of dispatch -- the
+    point where the real (non-mocked) `run_pr_cycle()` would have decided
+    `resuming_into_scan` off exactly this state. `mark_unit_terminal()`
+    clears `progress` on a later "shipped" outcome regardless of this
+    resolution's own checkpoint handling, so asserting on the ledger AFTER
+    `_run()` returns cannot tell the two apart -- only a snapshot taken
+    at dispatch time can."""
+    cycle_calls, tail_calls, progress_snapshots = [], [], []
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] == stage_name:
+            progress_snapshots.append(_ledger_mod.load_progress(workdir, plan_name, stage_name))
+        cycle_calls.append(kw)
+        return _pass_cycle()
+
+    def tail_fn(**kw):
+        tail_calls.append(kw["stage_name"])
+        return _tail_ok(kw["stage_name"])
+
+    return cycle_fn, tail_fn, cycle_calls, tail_calls, progress_snapshots
+
+
+def test_accept_plan_change_forces_a_resumed_unit_back_through_review(tmp_path):
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", MIXED_PLAN)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    # A unit held after scan passed leaves exactly this checkpoint behind --
+    # the REAL `run_pr_cycle()` (not this test's mocked `cycle_fn`) reads it
+    # straight off the ledger and resumes INTO scan, skipping review, unless
+    # the resolution invalidates the checkpoint too.
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+    cycle_fn, tail_fn, cycle_calls, _tails, progress_snapshots = (
+        _dispatch_recorder_with_progress_snapshot(workdir, "testplan", "pr-1")
+    )
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=tail_fn, accept_plan_change=["1"],
+    )
+
+    assert [c["stage_name"] for c in cycle_calls] == ["pr-1"]  # reviewed again despite the known PR url
+    # The stale scan-phase checkpoint must be gone BEFORE dispatch --
+    # otherwise `run_pr_cycle()` would resume straight into scan for real.
+    assert progress_snapshots == [None]
+
+
+def test_accept_plan_change_clears_the_scan_checkpoint_without_ship(tmp_path):
+    """`--no-ship` never records a PR url, so the checkpoint clear must key
+    on the resolution alone."""
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", MIXED_PLAN)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+    cycle_fn, _tail_fn, cycle_calls, _tails, progress_snapshots = (
+        _dispatch_recorder_with_progress_snapshot(workdir, "testplan", "pr-1")
+    )
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=False,
+        accept_plan_change=["1"],
+    )
+
+    assert [c["stage_name"] for c in cycle_calls] == ["pr-1"]
+    assert progress_snapshots == [None]
+
+
+def test_an_unresolved_unit_keeps_its_scan_checkpoint(tmp_path):
+    """No resolution flag: the checkpoint is the resume position and must
+    reach dispatch untouched."""
+    workdir = _repo(tmp_path)
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+    cycle_fn, _tail_fn, _calls, _tails, progress_snapshots = (
+        _dispatch_recorder_with_progress_snapshot(workdir, "testplan", "pr-1")
+    )
+
+    _run(tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=False)
+
+    assert progress_snapshots[0]["phase"] == "scan"
+
+
+def test_reject_plan_change_restores_and_forces_a_resumed_unit_back_through_review(tmp_path):
+    """Both resolutions force the unit back through review -- `known_pr_url`
+    is dropped without consulting `_manifest_changed()` -- and the review
+    runs on the restored text, from the absolute plan path the CLI hands
+    over."""
+    workdir, plan_file = _repo_with_origin(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    # Same stale scan-phase checkpoint a held unit leaves behind on the
+    # REJECT path -- the section a rejected change restores never touches
+    # this unit's fingerprint, so `_manifest_changed()` alone would never
+    # catch it.
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+    cycle_fn, tail_fn, cycle_calls, _tails, progress_snapshots = (
+        _dispatch_recorder_with_progress_snapshot(workdir, "testplan", "pr-1")
+    )
+
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=tail_fn, reject_plan_change=["1"], plan_path=plan_file,
+    )
+
+    assert "pr-1" in [c["stage_name"] for c in cycle_calls]
+    assert (worktree_path / _PLAN_REL).read_text() == _BASE_PLAN_TEXT
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") is None
+    # Same guard as the ACCEPT case above: the checkpoint must be gone
+    # BEFORE dispatch, not merely by the time the run finishes.
+    assert progress_snapshots == [None]
+
+
+def test_a_failed_reject_restore_dispatches_nothing(tmp_path):
+    workdir, plan_file = _repo_with_origin(tmp_path)
+    worktree_path = _reject_worktree(workdir, "testplan", "pr-1", _BASE_PLAN_TEXT, _HELD_PLAN_TEXT)
+    _drop_base_tree(worktree_path)
+    held = _hold_record()
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", held)
+    cycle_fn, tail_fn, cycle_calls, tail_calls = _dispatch_recorder()
+
+    with pytest.raises(PlanError, match="reject-plan-change 1"):
+        _run(
+            tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+            final_stage_fn=tail_fn, reject_plan_change=["1"], plan_path=plan_file,
+        )
+
+    assert cycle_calls == [] and tail_calls == []
+    assert (worktree_path / _PLAN_REL).read_text() == _HELD_PLAN_TEXT
+    assert _ledger_mod.read_contract_hold(workdir, "testplan", "pr-1") == held
+
+
+def test_a_never_held_unit_is_unaffected_by_another_units_accept_flag(tmp_path):
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", MIXED_PLAN)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    _ledger_mod.mark_unit_terminal(workdir, "testplan", "pr-3", status="shipped", reason="earlier run")
+
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir, accept_plan_change=["1"])
+
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    # pr-3 already shipped -- unaffected by pr-1's accept scope, reported as shipped, not stopped
+    assert statuses["pr-3"] == "shipped"
+
+
+def test_a_plain_rerun_of_a_held_unit_is_not_affected_by_the_hold_record(tmp_path):
+    """No flag at all -- a plain re-run reads no acceptance back from the
+    ledger; `known_pr_url`'s ordinary `_manifest_changed()` check still
+    applies, unaffected by a stale hold record sitting in the ledger."""
+    workdir = _repo(tmp_path)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record())
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    seen = []
+
+    def tail_fn(**kw):
+        seen.append((kw["stage_name"], kw["plan_change_resolution"]))
+        return _tail_ok(kw["stage_name"])
+
+    cycle_fn, _t, cycle_calls, _tails = _dispatch_recorder()
+    _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=tail_fn,
+    )
+
+    assert "pr-1" not in [c["stage_name"] for c in cycle_calls]  # resume-merge mode, unaffected
+    assert ("pr-1", None) in seen  # no acceptance reaches the merge check
+
+
+UNORDERED_PLAN = """\
+---
+plan: unordered
+pr_units:
+  - index: 1
+    title: "first"
+    files: [crates/a/src/lib.rs]
+  - index: 2
+    title: "second"
+    files: [crates/b/src/lib.rs]
+---
+
+## PR 1: first
+
+- [ ] one
+
+## PR 2: second
+
+- [ ] two
+"""
+
+
+def test_until_pr_filters_on_the_accepted_depends_on(tmp_path):
+    """`--until-pr 1 --accept-plan-change 1` where the accepted text makes
+    PR 1 depend on a PR 2 that has not shipped: the filtering closure is
+    recomputed on the accepted contract, so PR 2 is part of the run, settles
+    `stopped` outside the accept scope, and PR 1 is never dispatched ahead
+    of it."""
+    accepted = UNORDERED_PLAN.replace(
+        '    title: "first"\n', '    title: "first"\n    depends_on: [2]\n',
+    )
+    assert accepted != UNORDERED_PLAN
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", accepted)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    cycle_fn, tail_fn, cycle_calls, tail_calls = _dispatch_recorder()
+
+    result = _run(
+        tmp_path, cycle_fn, lambda *a, **kw: _pass_ship(), plan=UNORDERED_PLAN, workdir_override=workdir,
+        ship=True, final_stage_fn=tail_fn, until_pr=["1"], accept_plan_change=["1"],
+    )
+
+    assert cycle_calls == [] and tail_calls == []
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses == {"pr-2": "stopped", "pr-1": "skipped"}

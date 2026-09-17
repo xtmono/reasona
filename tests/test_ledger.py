@@ -161,6 +161,17 @@ def test_pr_url_hint_roundtrips(tmp_path):
     assert ledger.known_pr_url(tmp_path, PLAN, "pr-1") == "https://github.com/x/y/pull/1"
 
 
+def test_clear_pr_url_drops_the_hint(tmp_path):
+    ledger.mark_pr_created(tmp_path, PLAN, "pr-1", "https://github.com/x/y/pull/1")
+    ledger.clear_pr_url(tmp_path, PLAN, "pr-1")
+    assert ledger.known_pr_url(tmp_path, PLAN, "pr-1") is None
+
+
+def test_clear_pr_url_on_nothing_recorded_does_not_raise(tmp_path):
+    ledger.clear_pr_url(tmp_path, PLAN, "pr-1")
+    assert ledger.known_pr_url(tmp_path, PLAN, "pr-1") is None
+
+
 def test_clear_wipes_dev_flag_and_every_unit_ledger(tmp_path):
     ledger.mark_dev_dispatched(tmp_path, PLAN, "pr-1")
     ledger.mark_dev_dispatched(tmp_path, PLAN, "pr-2")
@@ -326,3 +337,75 @@ def test_reset_allowances_on_a_unit_with_no_progress_does_not_raise(tmp_path):
     ledger.reset_allowances(tmp_path, PLAN, ["pr-1", "pr-2"])
     assert ledger.load_progress(tmp_path, PLAN, "pr-1") is None
     assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "shipped"
+
+
+# --- plan-contract hold (docs/plans/07-contract-gate.md PR 4) ----------------
+
+_RECORD = {
+    "base_sha": "aaa111", "base_blob": "blob-base",
+    "head_sha": "bbb222", "head_blob": "blob-head",
+    "entries": [
+        {"category": "unit-item-changed", "tier": "blocking", "location": "unit:1:items#0",
+         "description": "PR 1 Items: entry changed", "base_digest": "d1", "head_digest": "d2"},
+    ],
+}
+
+
+def test_contract_hold_is_none_by_default(tmp_path):
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") is None
+
+
+def test_contract_hold_roundtrips(tmp_path):
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") == _RECORD
+
+
+def test_contract_hold_reports_progress(tmp_path, capsys):
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    err = capsys.readouterr().err
+    assert "[pr-1]" in err and "hold" in err
+
+
+def test_a_later_hold_replaces_the_record(tmp_path):
+    """PR 4's own Item: a later hold replaces the record, it does not
+    merge with or append to the old one."""
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    second = {**_RECORD, "head_sha": "ccc333", "head_blob": "blob-head-2", "entries": []}
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", second)
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") == second
+
+
+def test_clear_contract_hold_removes_the_record(tmp_path):
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    ledger.clear_contract_hold(tmp_path, PLAN, "pr-1")
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") is None
+
+
+def test_clear_contract_hold_on_nothing_held_does_not_raise(tmp_path):
+    ledger.clear_contract_hold(tmp_path, PLAN, "pr-1")  # must not raise
+
+
+def test_contract_hold_survives_alongside_other_ledger_fields(tmp_path):
+    """The hold record lives in the same unit `ledger.json` as
+    `known_pr_url`/`progress`/`status` -- writing one must not clobber the
+    others."""
+    ledger.mark_pr_created(tmp_path, PLAN, "pr-1", "https://github.com/x/y/pull/1")
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {"phase": "review", "review_cycle": 1})
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    assert ledger.known_pr_url(tmp_path, PLAN, "pr-1") == "https://github.com/x/y/pull/1"
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "review", "review_cycle": 1}
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") == _RECORD
+
+    ledger.clear_contract_hold(tmp_path, PLAN, "pr-1")
+    assert ledger.known_pr_url(tmp_path, PLAN, "pr-1") == "https://github.com/x/y/pull/1"
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "review", "review_cycle": 1}
+
+
+def test_contract_hold_is_per_unit(tmp_path):
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-2") is None
+
+
+def test_contract_hold_is_plan_scoped(tmp_path):
+    ledger.save_contract_hold(tmp_path, "plan-a", "pr-1", _RECORD)
+    assert ledger.read_contract_hold(tmp_path, "plan-b", "pr-1") is None

@@ -430,6 +430,14 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unit_indexes(value: str | None) -> list[str] | None:
+    """An `INDEX[,INDEX...]` flag value as a list -- `None` when the flag
+    was not given, `[]` when it was given with no index at all."""
+    if value is None:
+        return None
+    return [p.strip() for p in value.split(",") if p.strip()]
+
+
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
         config_file, console, cycles_query, merge_ci, orchestrate, plan_report,
@@ -491,6 +499,28 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
 
     until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+    accept_plan_change = _unit_indexes(args.accept_plan_change)
+    reject_plan_change = _unit_indexes(args.reject_plan_change)
+    for flag, value in (("--accept-plan-change", accept_plan_change), ("--reject-plan-change", reject_plan_change)):
+        if value == []:
+            print(f"reasona: {flag} needs at least one unit index (INDEX[,INDEX...])", file=sys.stderr)
+            return 1
+
+    # docs/plans/07-contract-gate.md PR 4: refused HERE, before
+    # `orchestrate.restart_units()` runs -- restart is an irreversible
+    # preparation step that discards the unfinished units' worktrees and
+    # ledger state, the very evidence a resolution reads. The same refusal
+    # raised inside `run_plan()`'s own startup would arrive after that
+    # evidence was already gone. Keyed on the flag being GIVEN, not on
+    # what it parsed to.
+    if args.restart and (accept_plan_change is not None or reject_plan_change is not None):
+        print(
+            "reasona: --restart cannot be combined with --accept-plan-change/--reject-plan-change -- "
+            "restart discards the worktree and ledger state a resolution reads. Resolve the hold "
+            "first (a plain re-run with one of those flags), then --restart if still needed.",
+            file=sys.stderr,
+        )
+        return 1
 
     # Restart is a PREPARATION step, not a run mode -- it discards the
     # unfinished units and the run below then resumes normally, which is
@@ -529,6 +559,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             ship=not opts["no_ship"],
             merge=not opts["no_ship"] and not opts["no_merge"],
             until_pr=until_pr,
+            accept_plan_change=accept_plan_change,
+            reject_plan_change=reject_plan_change,
             skip_dev=args.skip_dev,
             dev_flag=flags.get("dev"),
             policy_flags=flags,
@@ -928,6 +960,31 @@ def build_parser() -> argparse.ArgumentParser:
             "un-named is an error, not a guess. Where to resume needs no flag of "
             "its own: a plain re-run always picks up at the first not-yet-shipped "
             "unit, checking both the ledger and GitHub's actual merged PRs."
+        ),
+    )
+    p_run.add_argument(
+        "--accept-plan-change", default=None, metavar="INDEX[,INDEX...]",
+        help=(
+            "Resolve a hold from docs/plans/07-contract-gate.md PR 3 by accepting the plan-contract "
+            "change PR <INDEX>'s own branch made: the held text becomes that unit's authoritative "
+            "contract for THIS run (Items, files:, depends_on and acceptance all read from the "
+            "accepted text, not the startup plan), the unit is reviewed again, and this run executes "
+            "ONLY the named unit(s) -- every other not-yet-shipped unit settles stopped, picked up by "
+            "a fresh re-run once the accepted unit(s) merge. Not a standing acceptance -- a plain "
+            "re-run of a unit still held is held again. Refused at startup (before any dispatch) "
+            "unless the unit is actually held, or when the held blob cannot be read, its text "
+            "fails to parse or validate, or carries no unit at that index; a unit's hold may be "
+            "accepted or rejected, never both, in the same run."
+        ),
+    )
+    p_run.add_argument(
+        "--reject-plan-change", default=None, metavar="INDEX[,INDEX...]",
+        help=(
+            "Resolve a hold from docs/plans/07-contract-gate.md PR 3 by rejecting the plan-contract "
+            "change: the plan document in PR <INDEX>'s own worktree is restored to the merge base, "
+            "committed, and the hold cleared -- then the unit is reviewed again before it resumes. "
+            "Unlike accepting, this does not restrict the rest of the run. Refused at startup unless "
+            "the unit is actually held, or when its worktree is gone (nothing left to restore in)."
         ),
     )
     _add_role_flags(p_run, _ROLE_FLAGS)

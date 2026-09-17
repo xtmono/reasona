@@ -519,6 +519,128 @@ def test_run_plan_restart_is_scoped_by_until_pr(tmp_path, monkeypatch):
     assert reset["stages"] == ["pr-1", "pr-2"], "PR 3 is outside the closure and must be left alone"
 
 
+# --- docs/plans/07-contract-gate.md PR 4: --accept-plan-change / --reject-plan-change ---
+
+def test_run_plan_accept_plan_change_reaches_orchestrate_as_a_list(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["accept_plan_change"] = kw["accept_plan_change"]
+        seen["reject_plan_change"] = kw["reject_plan_change"]
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--accept-plan-change", "2, 3"])
+    assert rc == 0
+    assert seen["accept_plan_change"] == ["2", "3"]
+    assert seen["reject_plan_change"] is None
+
+
+def test_run_plan_reject_plan_change_reaches_orchestrate_as_a_list(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["accept_plan_change"] = kw["accept_plan_change"]
+        seen["reject_plan_change"] = kw["reject_plan_change"]
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--reject-plan-change", "4"])
+    assert rc == 0
+    assert seen["accept_plan_change"] is None
+    assert seen["reject_plan_change"] == ["4"]
+
+
+def test_run_plan_without_either_flag_passes_none_for_both(tmp_path, monkeypatch):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    seen = {}
+
+    def _fake_run_plan(**kw):
+        seen["accept_plan_change"] = kw["accept_plan_change"]
+        seen["reject_plan_change"] = kw["reject_plan_change"]
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
+    assert rc == 0
+    assert seen == {"accept_plan_change": None, "reject_plan_change": None}
+
+
+def _held_unit_evidence(workdir):
+    """A unit worktree directory and a ledger carrying a hold record --
+    what `--restart` would discard and a resolution reads."""
+    from reasona import ledger, worktree
+
+    path = worktree.unit_worktree_path(workdir, "plan", "pr-1")
+    path.mkdir(parents=True)
+    (path / "marker.txt").write_text("evidence\n")
+    record = {"base_sha": "b", "base_blob": "bb", "head_sha": "h", "head_blob": "hh", "entries": []}
+    ledger.save_contract_hold(workdir, "plan", "pr-1", record)
+    ledger_file = ledger.unit_dir(workdir, "plan", "pr-1") / "ledger.json"
+    return path, record, ledger_file, ledger_file.read_text()
+
+
+@pytest.mark.parametrize("flag", ["--accept-plan-change", "--reject-plan-change"])
+@pytest.mark.parametrize("value", ["1", "", " , "])
+def test_run_plan_restart_with_a_resolution_flag_is_refused(tmp_path, monkeypatch, capsys, flag, value):
+    """docs/plans/07-contract-gate.md PR 4: refused in `cli._cmd_run_plan()`,
+    BEFORE `orchestrate.restart_units()` runs -- asserted on the worktree
+    and the ledger, not on the exit code alone. Keyed on the flag being
+    given, so an empty value cannot slip past it."""
+    from reasona import ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    path, record, ledger_file, ledger_before = _held_unit_evidence(workdir)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: pytest.fail("must not run"))
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart", flag, value])
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert ("--restart cannot be combined" in err) if value.strip(" ,") else ("needs at least one unit index" in err)
+    assert (path / "marker.txt").is_file()
+    assert ledger_file.read_text() == ledger_before
+    assert ledger.read_contract_hold(workdir, "plan", "pr-1") == record
+
+
+@pytest.mark.parametrize("flag", ["--accept-plan-change", "--reject-plan-change"])
+@pytest.mark.parametrize("value", ["", " , "])
+def test_run_plan_resolution_flag_without_an_index_is_refused(tmp_path, monkeypatch, capsys, flag, value):
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: pytest.fail("must not run"))
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), flag, value])
+
+    assert rc == 1
+    assert "needs at least one unit index" in capsys.readouterr().err
+
+
+def test_run_plan_restart_alone_is_unaffected(tmp_path, monkeypatch):
+    """The refusal is only for `--restart` COMBINED with a resolution flag
+    -- plain `--restart` must keep working exactly as before."""
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+    monkeypatch.setattr(orchestrate, "restart_units", lambda workdir, plan_name, units, **kw: [])
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--restart"])
+    assert rc == 0
+
+
 # --- workdir resolution ------------------------------------------------------
 
 def _args(**kw):

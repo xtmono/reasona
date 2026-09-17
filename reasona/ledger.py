@@ -224,6 +224,18 @@ def mark_pr_created(workdir: str | Path, plan_name: str, stage_name: str, pr_url
     console.report(stage_name, f"PR opened: {pr_url}")
 
 
+def clear_pr_url(workdir: str | Path, plan_name: str, stage_name: str) -> None:
+    """Drops the recorded `pr_url` hint -- called by `orchestrate.
+    _apply_reject_resolutions()` (docs/plans/07-contract-gate.md PR 4) so a
+    process interrupted before that unit is ever dispatched again still
+    forces a fresh review on resume, rather than a bare re-run trusting a
+    `pr_url` recorded under the still-held contract."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    if data.pop("pr_url", None) is not None:
+        _write(path, data)
+
+
 def known_issue_number(workdir: str | Path, plan_name: str, stage_name: str) -> int | None:
     """The GitHub issue `gh_pr.run_gh_pr()` already created for this unit on
     an earlier, interrupted run (if any) -- consulted only as a fallback when
@@ -238,6 +250,40 @@ def mark_issue_created(workdir: str | Path, plan_name: str, stage_name: str, iss
     data["issue_number"] = issue_number
     _write(path, data)
     console.report(stage_name, f"issue #{issue_number} created")
+
+
+# --- unit-level: plan-contract hold (docs/plans/07-contract-gate.md PR 4) ----
+
+def save_contract_hold(workdir: str | Path, plan_name: str, stage_name: str, record: dict) -> None:
+    """Persist a plan-contract hold -- `reasona.plan_contract.build_hold_record()`
+    builds `record`; this module does not interpret its shape, the same
+    split `save_progress()` already keeps for review/scan checkpoints. A
+    later hold REPLACES the record; `clear_contract_hold()` is the only
+    other way it goes away (docs/plans/07-contract-gate.md PR 4: "a later
+    hold replaces the record; a merge clears it")."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data["contract_hold"] = record
+    _write(path, data)
+    console.report(stage_name, "plan contract: hold recorded")
+
+
+def read_contract_hold(workdir: str | Path, plan_name: str, stage_name: str) -> dict | None:
+    """The unit's current plan-contract hold record, or `None` when it was
+    never held or the hold already cleared -- `--accept-plan-change`/
+    `--reject-plan-change` both refuse at startup when this is `None` for a
+    named unit (docs/plans/07-contract-gate.md PR 4)."""
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get("contract_hold")
+
+
+def clear_contract_hold(workdir: str | Path, plan_name: str, stage_name: str) -> None:
+    """Clears a unit's plan-contract hold record -- called on a merge, and
+    by `--reject-plan-change`'s own restore (docs/plans/07-contract-gate.md
+    PR 4)."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    if data.pop("contract_hold", None) is not None:
+        _write(path, data)
 
 
 # --- clearing (--restart) ----------------------------------------------------

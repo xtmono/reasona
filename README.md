@@ -491,17 +491,48 @@ already stops every unit at an open PR for review by hand, and the check
 still runs there too (both lists reach the run summary, no comment is
 posted, and nothing is held).
 
-A blocked unit has two ways out:
+A blocked unit has two ways out, resolved by re-running `run-plan` with one
+of two flags (`docs/plans/07-contract-gate.md` PR 4):
 
-- **accept** — merge the PR on GitHub. The held head is the PR's own head,
-  so the merge carries the change that was read; a re-run finds the unit
+- **`--accept-plan-change <INDEX>`** — makes the held text PR `<INDEX>`'s
+  authoritative contract for this run: Items, `files:`, `depends_on`,
+  acceptance criteria and profile all read from the accepted text, not the
+  plan this run started with. The unit is reviewed again, and this run
+  executes ONLY the named unit(s) — every other unit that has not already
+  shipped settles `stopped`, naming the fresh re-run that picks the merged
+  plan up once the accepted unit(s) merge. At the merge, the acceptance
+  covers the exact delta read: a later edit to the same location, or a
+  further Item/criterion added or withdrawn after the acceptance, holds
+  the unit again with the fresh list.
+- **`--reject-plan-change <INDEX>`** — restores the plan document in PR
+  `<INDEX>`'s own worktree from the merge base, commits it, clears the
+  hold, and reviews the unit again before resuming it. Unlike accepting,
+  this does not restrict the rest of the run.
+
+Neither flag writes a standing acceptance: a plain re-run of a unit still
+held is held again. Both take a comma list (`INDEX[,INDEX...]`, like
+`--until-pr`), refuse combining with `--restart` (restart discards the
+worktree and ledger state a resolution reads), and refuse at startup —
+before any dispatch — when the named unit is not actually held, appears
+under both flags, does not match any PR unit in the plan, or falls
+outside a named `--until-pr` closure. `--reject-plan-change` also refuses
+when the unit's worktree is gone (nothing left to restore in);
+`--accept-plan-change` also refuses when the held blob cannot be read, its
+text does not parse or validate, or carries no unit at that index.
+
+The two ways out PR 3 originally documented still work by hand, as the
+manual equivalent of each flag:
+
+- merge the PR on GitHub directly. The held head is the PR's own head, so
+  the merge carries the change that was read; a re-run finds the unit
   already merged and continues with its dependents — pulling the base
   branch into the top-level checkout first, since a dependent is otherwise
   scheduled from the plan version the accepted merge just replaced.
-- **reject** — in the unit's worktree, restore the plan document from the
-  base, commit, and re-run. The restore clears the hold; whether it also
-  orders a new review depends on where the edit was (Background,
-  `_manifest_fingerprint()`), so read the PR before letting it merge.
+- in the unit's worktree, restore the plan document from the base, commit,
+  and re-run. The restore clears the hold; whether it also orders a new
+  review depends on where the edit was (Background,
+  `_manifest_fingerprint()`), so read the PR before letting it merge —
+  `--reject-plan-change` makes that review unconditional instead.
 
 ## Run options
 
@@ -536,9 +567,13 @@ merge requires that check (`docs/ARCHITECTURE.md` §3.109), and `job`, so concur
 retuned without killing the run.
 
 Flags that select what *this invocation does* rather than what value it
-uses — `--restart`, `--skip-dev`, `--until-pr` — are deliberately not
-options. A standing `restart: true` in a config file is a footgun with no
-use case. `no_ship` and `no_merge` are options by that same test: how far a
+uses — `--restart`, `--skip-dev`, `--until-pr`, `--accept-plan-change`,
+`--reject-plan-change` — are deliberately not options. A standing
+`restart: true` in a config file is a footgun with no use case, and an
+acceptance that outlives the run that granted it (a standing
+`accept_plan_change:` an operator forgot was set) is exactly the standing
+permission `docs/plans/07-contract-gate.md` PR 4's design refuses.
+`no_ship` and `no_merge` are options by that same test: how far a
 repository's runs go is a standing property of the repository, not a choice
 about one invocation. Both are generated as `store_true` flags, so a
 `no_merge: true` in `reasona.yaml` is switched off for a single run through

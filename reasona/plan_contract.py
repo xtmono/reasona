@@ -34,6 +34,7 @@ import json
 import re
 from collections import Counter
 from dataclasses import dataclass
+from enum import Enum
 
 import yaml
 
@@ -41,6 +42,20 @@ from reasona import open_decisions, plan_compile
 
 BLOCKING = "blocking"
 REPORTED = "reported"
+
+
+class PlanChangeResolution(Enum):
+    """PR 4 (docs/plans/07-contract-gate.md): an operator's per-unit
+    instruction for a held unit, resolved by `orchestrate.run_plan()` at
+    startup and reached by `final_phase.run_final_stage()` as this enum --
+    never as two booleans (PR 4's own Items on why).
+
+    `ACCEPT` (`--accept-plan-change`) makes the held text this unit's
+    authoritative contract for the run; `REJECT` (`--reject-plan-change`)
+    restores the base text in the unit's own worktree before it resumes."""
+
+    ACCEPT = "accept"
+    REJECT = "reject"
 
 #: No sha256 hexdigest (64 lowercase hex chars) can ever equal this --
 #: `_digest(None)`'s value for a location absent on one side of a diff.
@@ -1202,15 +1217,31 @@ def diff_contract(
 # --- rendering --------------------------------------------------------------
 
 _WAYS_OUT = (
-    "Two ways out: accept -- merge this PR on GitHub; the held head is the PR's own head, so "
-    "the merge carries the change that was read, and a re-run finds it merged and continues "
-    "with its dependents -- pull the base branch into the top-level checkout first, since a "
-    "re-run that never does raises a plan error rather than resolving a dependent from the "
-    "contract this merge just superseded. Or reject -- in the unit's worktree, restore the "
-    "plan document from the base, commit, and re-run; the restore clears the hold (whether it "
-    "also orders a new review depends on where the edit was, so read the PR before letting it "
-    "merge)."
+    "Two ways out, resolved by re-running `run-plan`: `--accept-plan-change <INDEX>` makes the "
+    "held text this unit's authoritative contract for this run and reviews it again -- the run "
+    "then executes ONLY the named unit(s), and a later edit to the accepted delta holds the unit "
+    "again with the fresh list. Or `--reject-plan-change <INDEX>` restores the plan document "
+    "from the base in the unit's own worktree, commits it, clears the hold, and reviews the "
+    "unit again before it resumes. Neither writes a standing acceptance -- a plain re-run of a "
+    "still-held unit is held again. Manual equivalents: merge this PR on GitHub directly (the "
+    "held head is the PR's own head, so the merge carries the change that was read, and a "
+    "re-run finds it merged and continues with its dependents -- pull the base branch into the "
+    "top-level checkout first, since a re-run that never does raises a plan error rather than "
+    "resolving a dependent from the contract this merge just superseded); or, in the unit's "
+    "worktree, restore the plan document from the base, commit, and re-run by hand (whether "
+    "that also orders a new review depends on where the edit was, so read the PR before letting "
+    "it merge)."
 )
+
+
+def ways_out_text() -> str:
+    """The two ways out of a hold, in prose -- what `render_reason()`
+    appends to a fresh contract-rewrite reason below, and what
+    `final_phase.run_final_stage()`'s own "still held" reason (a plain
+    re-run of an unresolved hold, no fresh delta to render) needs
+    appended too, without that caller reaching past this module's
+    boundary for `_WAYS_OUT` directly."""
+    return _WAYS_OUT
 
 
 def summarize(blocking: list[ContractChange], reported: list[ContractChange]) -> str:
@@ -1222,7 +1253,94 @@ def summarize(blocking: list[ContractChange], reported: list[ContractChange]) ->
     return ", ".join(parts) if parts else "no change"
 
 
-def render_reason(unit_index: str, blocking: list[ContractChange], reported: list[ContractChange]) -> str:
+# --- PR 4: hold records (docs/plans/07-contract-gate.md) -------------------
+#
+# `final_phase.run_final_stage()` persists every hold this module causes to
+# `reasona.ledger` (`build_hold_record()` below, written through
+# `ledger.save_contract_hold()`), and `orchestrate.run_plan()` reads the
+# record back to resolve `--accept-plan-change`/`--reject-plan-change` at
+# startup. The record's shape is owned here, not by `ledger.py` -- that
+# module only persists whatever dict it is handed, the same split
+# `save_progress()` already keeps for review/scan checkpoints.
+
+
+def change_entry(c: ContractChange) -> dict:
+    """One `ContractChange` as a JSON-safe dict -- what a hold record's
+    `entries` list carries, one per entry `diff_contract()` returned, BOTH
+    tiers (this module's own Design note: an acceptance covers the whole
+    delta, not only what blocked)."""
+    return {
+        "category": c.category, "tier": c.tier, "location": c.location,
+        "description": c.description, "base_digest": c.base_digest, "head_digest": c.head_digest,
+    }
+
+
+def entry_identity(entry: dict) -> tuple[str, str, str, str]:
+    """An `entries` dict's identity, read back through
+    `ContractChange.identity` itself -- the single definition of what an
+    acceptance is bound to (this module's own docstring), rather than a
+    second tuple that would drift from it silently if either changed
+    alone."""
+    return ContractChange(
+        category=entry["category"], tier=entry["tier"], location=entry["location"],
+        description=entry["description"], base_digest=entry["base_digest"], head_digest=entry["head_digest"],
+    ).identity
+
+
+def build_hold_record(
+    *, base_sha: str, base_blob: str | None, head_sha: str, head_blob: str | None,
+    blocking: list[ContractChange], reported: list[ContractChange],
+) -> dict:
+    """A hold's ledger record: both plan blobs (the fast path) and every
+    entry's identity, blocking AND reported (the general path) -- both
+    recorded because a blob names one side of a delta, and what is held --
+    and later accepted -- is the delta."""
+    return {
+        "base_sha": base_sha, "base_blob": base_blob,
+        "head_sha": head_sha, "head_blob": head_blob,
+        "entries": [change_entry(c) for c in blocking + reported],
+    }
+
+
+def accepted_delta_matches(
+    record: dict, *, base_blob: str | None, head_blob: str | None,
+    blocking: list[ContractChange], reported: list[ContractChange],
+) -> bool:
+    """Whether an `ACCEPT`-resolved unit's fresh plan-contract delta still
+    matches what the operator accepted -- either the blob fast path (both
+    recorded blobs still match the document at the merge base and at
+    `HEAD`) or the identity-set equality general path (spanning both
+    tiers, in both directions -- equality, not containment: an identity the
+    record does not carry is contract the operator never read, and one the
+    fresh delta no longer carries is contract the operator read and the
+    unit then withdrew)."""
+    recorded_blobs = (record.get("base_blob"), record.get("head_blob"))
+    if None not in recorded_blobs and recorded_blobs == (base_blob, head_blob):
+        return True
+    fresh_ids = {c.identity for c in blocking + reported}
+    recorded_ids = {entry_identity(e) for e in record.get("entries", [])}
+    return fresh_ids == recorded_ids
+
+
+def parses_cleanly(text: str) -> str | None:
+    """`None` when `text` parses under this module's own fail-closed rules
+    (`_parse_side()`); the reason otherwise. `orchestrate.run_plan()` uses
+    this to validate an `--accept-plan-change` text before anything else."""
+    _parsed, err = _parse_side(text)
+    return err
+
+
+class WaysOut(Enum):
+    """Whether `render_reason()` appends the ways out of a hold."""
+
+    INCLUDE = "include"
+    OMIT = "omit"
+
+
+def render_reason(
+    unit_index: str, blocking: list[ContractChange], reported: list[ContractChange],
+    *, ways_out: WaysOut = WaysOut.INCLUDE,
+) -> str:
     """A human-readable rendering of both tiers, for the merge-blocked
     reason and the PR comment alike -- the two ways out are appended only
     when `blocking` is non-empty, so the same text works for a hold
@@ -1235,6 +1353,6 @@ def render_reason(unit_index: str, blocking: list[ContractChange], reported: lis
     if reported:
         lines.append("reported:")
         lines += [f"  - {c.description}" for c in reported]
-    if blocking:
+    if blocking and ways_out is WaysOut.INCLUDE:
         lines.append(_WAYS_OUT)
     return "\n".join(lines)

@@ -4,7 +4,13 @@ from reasona.plan_contract import (
     _TOMBSTONE,
     BLOCKING,
     REPORTED,
+    PlanChangeResolution,
+    accepted_delta_matches,
+    build_hold_record,
+    change_entry,
     diff_contract,
+    entry_identity,
+    parses_cleanly,
     render_reason,
     summarize,
     unreadable_change,
@@ -1165,3 +1171,193 @@ def test_every_perturbed_region_lands_in_exactly_one_list(region, unit):
     assert bool(blocking) != bool(reported), (region, unit, blocking, reported)
     identities = [c.identity for c in blocking + reported]
     assert len(identities) == len(set(identities))
+
+
+# --- PR 4: hold records (docs/plans/07-contract-gate.md) -------------------
+
+def test_plan_change_resolution_has_accept_and_reject():
+    assert PlanChangeResolution.ACCEPT.value == "accept"
+    assert PlanChangeResolution.REJECT.value == "reject"
+
+
+def test_change_entry_and_entry_identity_roundtrip():
+    blocking, _reported = _diff(BASE.replace("Do the first thing.", "Do the first thing, changed."))
+    entry = change_entry(blocking[0])
+    assert entry_identity(entry) == blocking[0].identity
+
+
+def test_build_hold_record_carries_both_blobs_and_every_entry():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.").replace(
+        "      - a.py\n", "      - a.py\n      - c.py\n",
+    )
+    blocking, reported = _diff(head)
+    assert blocking and reported  # both tiers present in this fixture
+
+    record = build_hold_record(
+        base_sha="base-sha", base_blob="base-blob", head_sha="head-sha", head_blob="head-blob",
+        blocking=blocking, reported=reported,
+    )
+    assert record["base_sha"] == "base-sha"
+    assert record["base_blob"] == "base-blob"
+    assert record["head_sha"] == "head-sha"
+    assert record["head_blob"] == "head-blob"
+    assert len(record["entries"]) == len(blocking) + len(reported)
+    identities = {entry_identity(e) for e in record["entries"]}
+    assert identities == {c.identity for c in blocking + reported}
+
+
+def test_accepted_delta_matches_on_the_blob_fast_path():
+    """Both recorded blobs still matching the current document is enough,
+    even with no entries recorded at all (a moved-base-unmoved-delta
+    case)."""
+    record = {"base_blob": "b1", "head_blob": "h1", "entries": []}
+    assert accepted_delta_matches(record, base_blob="b1", head_blob="h1", blocking=[], reported=[]) is True
+
+
+def test_accepted_delta_matches_requires_both_blobs_for_the_fast_path():
+    """A moved base with an unmoved head is a DIFFERENT delta -- both
+    halves of the blob pair must hold, and with a genuinely different
+    fresh delta (so the identity path fails too), only the blob pair
+    could have passed this."""
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    record = build_hold_record(
+        base_sha="b", base_blob="b1", head_sha="h", head_blob="h1", blocking=blocking, reported=reported,
+    )
+    other_head = BASE.replace("Do the first thing.", "Do the first thing, differently.")
+    other_blocking, other_reported = _diff(other_head)
+    assert accepted_delta_matches(
+        record, base_blob="b2", head_blob="h1", blocking=other_blocking, reported=other_reported,
+    ) is False
+
+
+def test_accepted_delta_matches_on_identity_equality_when_blobs_moved():
+    """The unit branch synced with the trunk -- the merge base (and so the
+    base blob) moved, but the delta itself is unchanged, so the identity
+    set still matches."""
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    record = build_hold_record(
+        base_sha="old-base", base_blob="old-blob", head_sha="h", head_blob="head-blob",
+        blocking=blocking, reported=reported,
+    )
+    assert accepted_delta_matches(
+        record, base_blob="new-blob", head_blob="head-blob", blocking=blocking, reported=reported,
+    ) is True
+
+
+def test_accepted_delta_matches_fails_when_a_new_entry_was_never_read():
+    """An identity in the fresh delta the record does not carry is
+    contract the operator never read -- an added Item on top of an
+    already-accepted text change."""
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    record = build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=blocking, reported=reported,
+    )
+    head2 = head.replace(
+        "- [ ] Do the second thing.\n", "- [ ] Do the second thing.\n- [ ] A brand new item.\n",
+    )
+    blocking2, reported2 = _diff(head2)
+    assert accepted_delta_matches(
+        record, base_blob="different", head_blob="different", blocking=blocking2, reported=reported2,
+    ) is False
+
+
+_NEW_ITEM = ("- [ ] Do the second thing.\n", "- [ ] Do the second thing.\n- [ ] A brand new item.\n")
+_NEW_CRITERION = (
+    '        expect: exit0\n  - index: "2"',
+    '        expect: exit0\n      - id: AC-1-2\n        cmd: "ruff check"\n        expect: exit0\n'
+    '  - index: "2"',
+)
+_CHANGED_ITEM = ("Do the first thing.", "Do the first thing, changed.")
+
+
+def _record_for(head: str) -> dict:
+    blocking, reported = _diff(head)
+    return build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=blocking, reported=reported,
+    )
+
+
+def _matches(record: dict, head: str) -> bool:
+    blocking, reported = _diff(head)
+    return accepted_delta_matches(
+        record, base_blob="different", head_blob="different", blocking=blocking, reported=reported,
+    )
+
+
+def test_accepted_delta_matches_fails_on_a_withdrawn_item_with_the_rest_kept():
+    """An identity in the record the fresh delta no longer carries is
+    contract the operator read and the unit then withdrew -- a NON-EMPTY
+    strict subset of the record (the changed Item kept, the added Item
+    reverted) must not pass a containment-shaped check."""
+    accepted = BASE.replace(*_CHANGED_ITEM).replace(*_NEW_ITEM)
+    reverted = BASE.replace(*_CHANGED_ITEM)
+    record = _record_for(accepted)
+    fresh_blocking, fresh_reported = _diff(reverted)
+    fresh_ids = {c.identity for c in fresh_blocking + fresh_reported}
+    recorded_ids = {entry_identity(e) for e in record["entries"]}
+    assert fresh_ids and fresh_ids < recorded_ids
+    assert _matches(record, reverted) is False
+
+
+def test_accepted_delta_matches_fails_on_a_withdrawn_criterion_with_the_rest_kept():
+    accepted = BASE.replace(*_CHANGED_ITEM).replace(*_NEW_CRITERION)
+    reverted = BASE.replace(*_CHANGED_ITEM)
+    assert accepted != BASE.replace(*_CHANGED_ITEM)
+    record = _record_for(accepted)
+    fresh_blocking, fresh_reported = _diff(reverted)
+    fresh_ids = {c.identity for c in fresh_blocking + fresh_reported}
+    assert fresh_ids and fresh_ids < {entry_identity(e) for e in record["entries"]}
+    assert _matches(record, reverted) is False
+
+
+def test_accepted_delta_matches_fails_on_a_criterion_added_after_the_acceptance():
+    accepted = BASE.replace(*_CHANGED_ITEM)
+    record = _record_for(accepted)
+    assert _matches(record, accepted.replace(*_NEW_CRITERION)) is False
+
+
+def test_accepted_delta_matches_fails_on_a_complete_withdrawal():
+    """An empty fresh delta against a non-empty record is a strict subset
+    too."""
+    record = _record_for(BASE.replace(*_NEW_ITEM))
+    assert _matches(record, BASE) is False
+
+
+def test_accepted_delta_matches_takes_no_fast_path_on_unread_blobs():
+    """A record whose blob reads failed (`None`) must not match a check
+    whose reads failed the same way -- a failed read is never a pass."""
+    head = BASE.replace(*_CHANGED_ITEM)
+    blocking, reported = _diff(head)
+    record = build_hold_record(
+        base_sha="b", base_blob=None, head_sha="h", head_blob=None, blocking=blocking, reported=reported,
+    )
+    other_blocking, other_reported = _diff(BASE.replace("Do the first thing.", "Do it differently."))
+    assert accepted_delta_matches(
+        record, base_blob=None, head_blob=None, blocking=other_blocking, reported=other_reported,
+    ) is False
+
+
+def test_accepted_delta_matches_fails_on_a_re_edit_of_the_same_location():
+    """Same category and location, different value digests -- re-editing
+    an already-accepted location must hold again, not pass through."""
+    head1 = BASE.replace("Do the first thing.", "Do the first thing, v1.")
+    blocking1, reported1 = _diff(head1)
+    record = build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=blocking1, reported=reported1,
+    )
+    head2 = BASE.replace("Do the first thing.", "Do the first thing, v2.")
+    blocking2, reported2 = _diff(head2)
+    assert accepted_delta_matches(
+        record, base_blob="different", head_blob="different", blocking=blocking2, reported=reported2,
+    ) is False
+
+
+def test_parses_cleanly_on_a_valid_document():
+    assert parses_cleanly(BASE) is None
+
+
+def test_parses_cleanly_names_the_reason_for_a_broken_document():
+    assert parses_cleanly("not a plan at all") is not None

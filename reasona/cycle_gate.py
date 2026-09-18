@@ -617,13 +617,27 @@ class GateDecision:
 NAMED_PATHS_LIMIT = 5
 
 
-def name_paths(paths: Sequence[str], limit: int = NAMED_PATHS_LIMIT) -> str:
+def name_paths(paths: Sequence[str], limit: int = NAMED_PATHS_LIMIT, sep: str = ", ") -> str:
     """`a, b, c` -- or `a, b, c and N more` past `limit`. For a person reading
     a block reason or a console line, where forty paths would bury the
     sentence they belong to."""
-    shown = ", ".join(paths[:limit])
+    shown = sep.join(paths[:limit])
     rest = len(paths) - limit
     return f"{shown} and {rest} more" if rest > 0 else shown
+
+
+#: How much of a finding's contract a block reason quotes.
+_GIST_CHARS = 120
+
+
+def _finding_gist(f: Finding) -> str:
+    """`path:line symbol: contract` -- one finding, as a block reason names it."""
+    line = f":{f.line}" if f.line is not None else ""
+    symbol = f" {f.symbol}" if f.symbol else ""
+    gist = " ".join((f.contract or f.note or "").split())
+    if len(gist) > _GIST_CHARS:
+        gist = gist[:_GIST_CHARS].rstrip() + "..."
+    return f"{f.path}{line}{symbol}: {gist}" if gist else f"{f.path}{line}{symbol}"
 
 
 def _block_prefix(gate: str, must_fix_count: int, round_num: int | None, cycle: int | None) -> str:
@@ -933,7 +947,8 @@ def evaluate(
                 "fail",
                 f"{prefix}, and the previous fix cycle made no new commit, so the tree this "
                 "verdict re-checks did not move -- dispatching another fix would repeat the "
-                "same no-op",
+                "same no-op. Still open: "
+                + name_paths([_finding_gist(f) for f in result.must_fix], sep="; "),
             )
         # See this function's own docstring for `meta_landed`. Neither
         # discard nor uncommitted explains the unmoved tree above, so

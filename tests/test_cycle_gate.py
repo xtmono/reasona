@@ -1,4 +1,5 @@
 import subprocess
+from dataclasses import replace
 
 import pytest
 
@@ -13,6 +14,7 @@ from reasona.cycle_gate import (
     MAX_SHIP_CYCLES,
     MAX_SYNC_CYCLES,
     MAX_TOTAL_FIX_CYCLES,
+    NAMED_PATHS_LIMIT,
     ConvergenceTracker,
     FixBudget,
     RecurrenceTracker,
@@ -165,6 +167,31 @@ def test_unchanged_since_last_fix_fails_immediately_without_spending_an_escalati
     # the push step on target-repo plan 56 PR 2, where the
     # real cause was an edit that was never committed.
     assert "remote" not in d.reason
+
+
+def test_the_no_op_block_names_each_finding_still_open():
+    """A block that said only "made no new commit" sent the reader back to
+    the logs to find WHICH finding kept coming back (project-e plan 60)."""
+    first = replace(_mf("docs/a.md"), line=12, contract="the Test section must show `make ci`")
+    second = replace(_mf("PR"), line=None, symbol="body", contract="drop the stale bullet")
+    d = evaluate(
+        _result_with([first, second]), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+    )
+    assert d.action == "fail"
+    assert "docs/a.md:12: the Test section must show `make ci`" in d.reason
+    assert "PR body: drop the stale bullet" in d.reason
+
+
+def test_the_no_op_block_lists_only_the_first_few_findings():
+    findings = [_mf(f"f{i}.rs") for i in range(NAMED_PATHS_LIMIT + 2)]
+    d = evaluate(
+        _result_with(findings), FixBudget(), "final", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+    )
+    assert f"f{NAMED_PATHS_LIMIT - 1}.rs:1" in d.reason
+    assert f"f{NAMED_PATHS_LIMIT}.rs:1" not in d.reason
+    assert "and 2 more" in d.reason
 
 
 def test_a_discarded_fix_is_reported_as_discarded_not_as_a_no_op():

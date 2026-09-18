@@ -87,7 +87,9 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, ledger, plan_contract, run_artifacts, squash
+from reasona import (
+    _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, plan_contract, run_artifacts, squash,
+)
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
 from reasona.cycle_gate import (
@@ -1779,9 +1781,13 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, ro
     return outcome.session_id if outcome.ok else ""
 
 
+#: Opens the follow-up's list of previous MUST_FIX dev declined with a reason.
+_DECLINED_HEADER = "Dev declined these previous MUST_FIX, each with a reason:"
+
+
 def _audit_cycle_prompt(
     prompt: str, *, cycle: int, prev_must: list, resumed: bool, pr_meta_trailer: str = "",
-    pr_meta_state: _PrMetaState,
+    pr_meta_state: _PrMetaState, prev_declined: list[fix_account.AccountLine] = (),
 ) -> str:
     """The whole-PR audit on cycle 1; a confirmation pass after that.
 
@@ -1811,6 +1817,12 @@ def _audit_cycle_prompt(
     `:<line>` for a line-less one -- since the audit may repeat it, and
     `PR:None description` is not the `PR description` location
     `_pr_meta_fix_authorized()` accepts.
+
+    `prev_declined` is dev's own `not fixed: <location> -- <why>` for the
+    previous cycle's findings. Each cycle is otherwise a fresh look that
+    never saw why dev declined, so a finding dev CANNOT satisfy -- e.g. one
+    demanding a project-wide build the CI gate forbids dev to run -- came
+    back unchanged, the fix no-op'd, and the unit blocked.
     """
     if cycle == 1:
         return f"{prompt}{pr_meta_trailer}"
@@ -1824,10 +1836,35 @@ def _audit_cycle_prompt(
         "Do not hunt the rest of the PR again.\n"
         f"Previous MUST_FIX:\n{listed}\n"
     )
+    if prev_declined:
+        declined = "\n".join(f"- {ln.location} -- {ln.reason}" for ln in prev_declined)
+        follow_up += (
+            f"{_DECLINED_HEADER}\n{declined}\n"
+            "Weigh each reason before reporting that finding again. If it holds -- the finding "
+            "was wrong, or the change it asks for cannot be made under this run's own rules "
+            "(dev may not run a project-wide build or test before committing) -- do not report "
+            "it again. Report it again only if the reason does not hold, and say why.\n"
+        )
     stale = f"{_PR_META_STALE_LINE}\n" if pr_meta_state is _PrMetaState.ABSENT else ""
     if resumed:
         return f"{follow_up}{pr_meta_trailer}{stale}"
     return f"{prompt}{pr_meta_trailer}\n\n---\n{follow_up}{stale}"
+
+
+def _declined_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_account.AccountLine]:
+    """Dev's `not fixed:` lines that carry a reason and name a MUST_FIX.
+
+    `[]` on an unreadable output: a missing account only means the next
+    cycle sees no reason, exactly as before."""
+    paths = {f.path for f in must_fix}
+    try:
+        text = fix.raw_output_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [
+        ln for ln in fix_account.parse(text, paths).lines
+        if ln.outcome == "not_fixed" and ln.reason and paths.intersection(ln.paths)
+    ]
 
 
 def _listed_location(f: Finding) -> str:
@@ -2148,6 +2185,9 @@ def run_final_audit(
     # the next fix prompt. Only a notice: it asks for nothing to be rebuilt
     # and earns no retry allowance.
     last_desc_fix_ignored: str | None = None
+    # Dev's reasoned `not fixed:` lines from the last fix dispatch, for the
+    # next cycle's follow-up -- see `_audit_cycle_prompt()`.
+    prev_declined: list[fix_account.AccountLine] = []
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -2204,6 +2244,7 @@ def run_final_audit(
             resumed=bool(audit_session_id) and not is_new_session_this_cycle,
             pr_meta_trailer=_pr_meta_trailer(cycle_pr_url, cycle_pr_meta),
             pr_meta_state=_PrMetaState.ABSENT if cycle_pr_meta is None else _PrMetaState.PRESENT,
+            prev_declined=prev_declined,
         )
         console.report(stage_name, f"final audit: dispatching cycle {cycle}")
         guard_before = worktree_guard.capture(workdir)
@@ -2551,6 +2592,8 @@ def run_final_audit(
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
         )
+        prev_declined = _declined_lines(fix, result.review_result.must_fix)
+
         # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
         for dispatch in (fix, *fix.ci_fix_rounds):
             dispatches.append(dispatch)

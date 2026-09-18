@@ -2765,6 +2765,50 @@ def test_a_resumed_follow_up_does_not_resend_the_whole_pr_audit(tmp_path, rust_d
     assert "Follow-up audit (cycle 2)" in prompts[1]
 
 
+def _audit_prompts_after_dev_account(tmp_path, dev_dir, account: str) -> list[str]:
+    """Audit prompts of a two-cycle run whose one dev fix wrote `account`."""
+    _init_repo(tmp_path)
+    dev_out = dev_dir / "dev-out.txt"
+    dev_out.write_text(account, encoding="utf-8")
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=dev_out)
+        prompts.append(prompt)
+        text = PASS_TEXT if len(prompts) >= 2 else MUST_FIX_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return prompts
+
+
+def test_the_follow_up_carries_devs_reason_for_a_declined_finding(tmp_path, tmp_path_factory, rust_dev_prompts):
+    """A fresh look at each cycle never saw why dev declined: the same
+    finding came back, the fix no-op'd, and the unit blocked on a request
+    the CI gate forbids dev to satisfy."""
+    reason = "the CI gate forbids a project-wide build before committing"
+    prompts = _audit_prompts_after_dev_account(
+        tmp_path, tmp_path_factory.mktemp("dev"), f"- not fixed: src/a.py:1 -- {reason}\n",
+    )
+    assert len(prompts) == 2
+    assert reason in prompts[1]
+    assert reason not in prompts[0]
+
+
+def test_the_follow_up_carries_no_decline_for_a_fixed_finding(tmp_path, tmp_path_factory, rust_dev_prompts):
+    prompts = _audit_prompts_after_dev_account(tmp_path, tmp_path_factory.mktemp("dev"), "- fixed: src/a.py:1\n")
+    assert len(prompts) == 2
+    assert final_phase._DECLINED_HEADER not in prompts[1]
+
+
 # --- composition ------------------------------------------------------------
 
 def _stub(monkeypatch, *, gh=None, sync=(True, "ok"), up=(True, "ok"),

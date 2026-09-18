@@ -1206,14 +1206,31 @@ def _pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
     URL, `pr_url`, compared by `_same_pr_url()` -- with a `title`, `body` or
     `description` symbol, case-insensitively. A finding about some OTHER
     PR's description, filed under that PR's URL, authorizes nothing here.
+
+    A subject followed by a section of the body (`PR body Changes`) does
+    not fit the item parser's strict shape, so it arrives with no symbol;
+    its subject is then read as the word right after the location.
     """
     for f in findings:
         path = f.path.strip()
         if path.casefold() != _PR_META_PATH and not _same_pr_url(path, pr_url):
             continue
-        if (f.symbol or "").casefold() in _PR_META_SUBJECTS:
+        if _pr_meta_subject(f).casefold() in _PR_META_SUBJECTS:
             return True
     return False
+
+
+#: An item line's location and what follows it, severity tag removed.
+_ITEM_REST_RE = re.compile(r"^\s*-\s*\[\w+\]\s*(?P<rest>.*)")
+
+
+def _pr_meta_subject(f: Finding) -> str:
+    """The parsed symbol, else the word after the location on the item line."""
+    if f.symbol:
+        return f.symbol
+    m = _ITEM_REST_RE.match(f.raw or "")
+    words = m.group("rest").split() if m else []
+    return words[1] if len(words) > 1 else ""
 
 
 def _apply_description_fix(

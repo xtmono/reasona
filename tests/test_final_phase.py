@@ -758,6 +758,12 @@ def _one_finding(line: str, contract: str = "c") -> str:
         "- [HIGH] https://example.invalid/org/ci-infra/pull/12 description",
         "- [HIGH] https://example.invalid/org/ci-infra/pull/12/ body",
         "- [HIGH] https://example.invalid/Org/CI-Infra/pull/12 title",
+        # A section of the body named after the subject -- the audit wrote
+        # these on a real run, and the block answering them was dropped.
+        "- [MEDIUM] PR body Changes",
+        "- [MEDIUM] PR body Plan reference",
+        "- [HIGH] PR title wording",
+        "- [HIGH] https://example.invalid/org/ci-infra/pull/12 description Test section",
     ],
 )
 def test_the_documented_pr_metadata_location_authorizes_a_block(line):
@@ -785,6 +791,10 @@ _OWN_PR_URL = "https://example.invalid/org/ci-infra/pull/12"
         ("- [HIGH] PR", "the description is wrong"),
         ("- [HIGH] PR-description", "c"),
         ("- [HIGH] somewhere-else description", "c"),
+        # A subject word anywhere but right after the location.
+        ("- [HIGH] PR checks body", "c"),
+        ("- [HIGH] PR bodyguard section", "c"),
+        ("- [HIGH] src/a.py body text", "c"),
         # Another page of this PR, or its URL with no subject.
         ("- [HIGH] https://example.invalid/org/ci-infra/pull/12/checks description", "c"),
         ("- [HIGH] https://example.invalid/org/ci-infra/pull/12", "the description is wrong"),

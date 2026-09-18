@@ -543,6 +543,23 @@ def dispatch_role(
     after an attempt that never got far enough to create one must still be
     allowed to create it.
 
+    `resolve_session()` withholds the store entry for a locally minted id
+    (`claude`/`muse`) until something confirms the id was actually used --
+    see that function's own docstring. This call is the one that confirms
+    it, via `agent_dispatch.confirm_session()`, the moment a retry attempt
+    returns a readable answer (`_parsed_ok()`). It is gated on
+    `created_locally`, a copy of `resolution.new_session` taken ONCE before
+    the retry loop and never written to again -- never on `new_session`
+    itself, which the loop above demotes mid-flight on evidence (the id
+    echoed in `claude`'s own log) that `muse` never promises to leave; keying
+    the confirm on that evidence would leave every successful `muse` call
+    confirming nothing, reintroducing the same stale-entry failure for the
+    other locally-minted provider. A call that never created a conversation
+    (`created_locally` is `False`) or that created one and then exhausted
+    every retry unparsed confirms nothing either way, so the next
+    `dispatch_role()` call for this role resolves a fresh id and tries
+    again rather than resuming a conversation that may never have existed.
+
     `timeout` is passed explicitly (`dev_dispatch_timeout_s` resolved fresh
     for `role == "dev"`, `review_dispatch_timeout_s` otherwise, both via
     `config_file.resolve_limit()` against `paths.workdir`) rather than
@@ -635,6 +652,16 @@ def dispatch_role(
         session_id = resolution.session_id
         new_session = resolution.new_session
 
+    # Captured now, before the retry loop below ever runs, and never
+    # written to again: `new_session` itself is the loop's own argv state
+    # and gets demoted to `False` mid-loop the moment an attempt leaves
+    # positive evidence its conversation was established (see the loop's
+    # own comment), so by loop exit it no longer says what THIS CALL
+    # started as. `created_locally` is that immutable fact -- whether THIS
+    # call is the one that resolved a locally minted id (`claude`/`muse`)
+    # -- and is what the confirm call below is gated on instead.
+    created_locally = new_session
+
     tracker = agent_dispatch.DispatchTracker()
     dr = None
     text = ""
@@ -714,6 +741,24 @@ def dispatch_role(
         if result_path.exists():
             text = result_path.read_text(encoding="utf-8")
             if _parsed_ok(role, text):
+                if created_locally:
+                    # This attempt is the one that actually used a locally
+                    # minted id (`resolve_session()` above never saved an
+                    # entry for it) and produced a readable answer --
+                    # `session_id` names a real, now-confirmed conversation.
+                    # Gated on `created_locally`, never on `new_session`'s
+                    # own demotion above: the demotion is evidence the id
+                    # APPEARED in `claude`'s own log, which `muse` gives no
+                    # such promise of, and keying the confirm on it would
+                    # leave every successful `muse` call confirming nothing.
+                    # `dispatch_cwd` is the same directory this call's own
+                    # dispatches ran in -- the reviewer's own worktree under
+                    # concurrent review, `warm_cwd` above already passes it.
+                    agent_dispatch.confirm_session(
+                        model=model, role=session_role, phase=phase, workdir=paths.workdir,
+                        plan_name=paths.plan_name, stage_name=SESSION_STAGE, index=session_index,
+                        session_id=session_id, created_in=dispatch_cwd, half=SESSION_HALF,
+                    )
                 return text
         else:
             text = ""

@@ -27,9 +27,14 @@ plan half is the one caller that passes `half="plan"`.
 **A separate module and a separate file, not more fields on
 `ledger.json`.** The two have different lifetimes and different owners.
 `ledger.json` is per-unit progress the scheduler writes at terminal
-transitions; a session id is written once at warmup and read on every
-cycle after, and belongs to a role (and, for a fanned-out role, one
-reviewer among several) rather than to the unit's own progress. The plan
+transitions; a session id's entry is first written once per conversation
+(a `session_model_swappable` re-point may later rewrite it under the same
+id, keeping its provenance) and read on every cycle after -- for a
+`warmup_required` provider right after its warmup dispatch succeeds (`save_session()`), and for a locally minted
+`claude`/`muse` id only once the dispatch that used it has succeeded
+(`confirm_session()`), never before -- and belongs to a role (and, for a
+fanned-out role, one reviewer among several) rather than to the unit's
+own progress. The plan
 half has its own `state.py` and no ledger at all, and both halves need a
 session store, which is what settles it as its own module.
 
@@ -73,12 +78,23 @@ unit's session table.
 
 **What gets stored, and why nothing else does.** Just the session id and
 enough provenance to make sense of the file by hand: the tool, the
-resolved model, and when it was warmed. Never the prompt and never the
-role's output -- those already live in that unit's own dispatch files
-(named under the phase-first scheme, `run_artifacts.build_group()`,
-docs/ARCHITECTURE.md §3.93), and duplicating them here would make this
-file exactly the thing a reviewer has to re-read to trust, instead of a
-small lookup table.
+resolved model, when it was warmed, and, for a locally minted id
+(`confirm_session()`'s own entries), the directory the creating dispatch
+ran in (`created_in`). A warmup-route entry never carries `created_in`,
+because the save site cannot recover the creating cwd: the warmup runs in
+the unit worktree (dev half, `pr_cycle.resolve_unit_session()`'s
+`_warm_in_unit_worktree` closure discards the `workdir` it is handed and
+dispatches in its own captured directory) or the reviewer worktree (plan
+half, `warm_cwd`), neither of which is this store's anchor, and
+`warmup.WarmupOutcome` carries no cwd field to return one on. Nothing needs
+it there either -- PR 2's `codex` probe finds its file by id under a
+date-partitioned tree, not by cwd. An entry with no `created_in` reads back
+without it, and every reader treats that as "not known". Never the
+prompt and never the role's output -- those already live in that unit's
+own dispatch files (named under the phase-first scheme,
+`run_artifacts.build_group()`, docs/ARCHITECTURE.md §3.93), and
+duplicating them here would make this file exactly the thing a reviewer
+has to re-read to trust, instead of a small lookup table.
 
 **A missing or structurally corrupt entry reads as absent, never
 raises.** A lost session costs one extra warmup; treating a read failure
@@ -190,6 +206,7 @@ def save_session(
     tool: str,
     model: str,
     warmed_at: str,
+    created_in: str | None = None,
     half: str = "dev",
 ) -> None:
     """Record the session id warmed for `(phase, role, index)` in this unit,
@@ -197,14 +214,75 @@ def save_session(
     an explicit `clear()` is expected to replace, not merge with, whatever
     was there before. Writes only the one file this key owns, so a
     concurrent `save_session()` for a different `(phase, role, index)` in
-    the same unit never contends with this one."""
+    the same unit never contends with this one.
+
+    `created_in`, when given, is carried into the entry unchanged. Two
+    callers pass it: `confirm_session()` below, with the creating
+    dispatch's cwd, and `dispatch.resolve_session()`'s
+    `session_model_swappable` re-point branch, forwarding whatever the entry
+    it is re-pointing already held so a model change never erases it.
+    Omitted (the warmup route), the field is left out of the entry entirely
+    rather than written as `None` -- see this module's own docstring for why
+    the warmup route never has a value to give it."""
     path = session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half)
-    _write_entry(path, {
+    entry = {
         "session_id": session_id,
         "tool": tool,
         "model": model,
         "warmed_at": warmed_at,
-    })
+    }
+    if created_in is not None:
+        entry["created_in"] = created_in
+    _write_entry(path, entry)
+
+
+def confirm_session(
+    workdir: str | Path,
+    plan_name: str,
+    stage_name: str,
+    phase: str,
+    role: str,
+    index: int,
+    session_id: str,
+    *,
+    tool: str,
+    model: str,
+    warmed_at: str,
+    created_in: str | None = None,
+    half: str = "dev",
+) -> None:
+    """Write the entry for a LOCALLY MINTED id (`claude`/`muse`,
+    `Provider.warmup_required = False`), once the dispatch that used it has
+    actually completed -- the write `resolve_session()` no longer performs
+    for these two providers at warm time, since at warm time nothing has
+    used the id yet. Same key and same fields as `save_session()`, plus
+    `created_in`.
+
+    A no-op when the stored entry already names this SAME `session_id`,
+    which protects the entry against a later or redundant confirmation of a
+    conversation already on record: it must never move
+    `warmed_at`/`created_in` off the first confirm. This is not how a
+    plan-half retry confirms once -- there attempt 1 creates the
+    conversation and, being unparseable, confirms nothing; the later
+    successful resume is the sole confirmation, made at the retry loop's
+    single `_parsed_ok()` success exit.
+
+    A confirm naming a DIFFERENT `session_id` replaces the entry outright.
+    The entry it replaces is necessarily stale: `resolve_session()` only
+    reaches the warm-and-confirm path when the stored entry, if any, failed
+    its own tool/model match, so what's on disk under this key names a
+    conversation this resolution has already moved past. Left in place
+    under a blanket no-op, that stale entry would outlive the resolution
+    that superseded it and resume into the wrong tool on the very next
+    cycle."""
+    path = session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half)
+    existing = _read_entry(path)
+    if existing is not None and existing.get("session_id") == session_id:
+        return
+    save_session(
+        workdir, plan_name, stage_name, phase, role, index, session_id,
+        tool=tool, model=model, warmed_at=warmed_at, created_in=created_in, half=half,
+    )
 
 
 def load_session(

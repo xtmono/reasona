@@ -1790,6 +1790,11 @@ def test_session_index_for_reviewer_and_recheck_labels():
 
 
 def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_worktree(tmp_path):
+    """`claude` is `warmup_required = False`, so `resolve_unit_session()`
+    alone writes no entry (PR 1's own split) -- confirming with
+    `agent_dispatch.confirm_session()`, the way `pr_cycle.run_role()` does
+    after a successful dispatch, is what anchors it under `repo_workdir`
+    and lets a later resolution reuse it."""
     unit_workdir = tmp_path / "unit"
     repo_workdir = tmp_path / "repo"
     unit_workdir.mkdir()
@@ -1802,10 +1807,19 @@ def test_resolve_unit_session_anchors_storage_to_repo_workdir_not_the_unit_workt
     )
     assert resolution.session_id
     assert resolution.new_session is True
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+    # never written under the unit's own worktree -- that gets deleted on ship
+    assert not (unit_workdir / ".reasona").exists()
+
+    agent_dispatch.confirm_session(
+        model=model, role=model.role, phase="main", workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", index=1,
+        session_id=resolution.session_id, created_in=unit_workdir,
+    )
     stored = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)
     assert stored is not None
     assert stored["session_id"] == resolution.session_id
-    # never written under the unit's own worktree -- that gets deleted on ship
+    assert stored["created_in"] == str(unit_workdir)
     assert not (unit_workdir / ".reasona").exists()
 
     second = resolve_unit_session(
@@ -1821,7 +1835,10 @@ def test_resolve_unit_session_two_phases_of_the_same_dev_role_keep_separate_entr
     derive `phase` from `_WARMUP_NAMING[model.role]` instead of taking the
     caller's own -- every fix dispatch resolves `model.role == "dev"`
     regardless of phase, so a `main` fix and a `bugbot` fix collapsed onto
-    one entry, `sessions/main-dev-1.json`, no matter which phase asked."""
+    one entry, `sessions/main-dev-1.json`, no matter which phase asked.
+    `claude` writes no entry until confirmed (PR 1), so each phase's
+    resolution is confirmed here the way `pr_cycle.run_role()` would after
+    a successful dispatch, before checking the two stayed separate."""
     repo_workdir = tmp_path / "repo"
     repo_workdir.mkdir()
     model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
@@ -1830,9 +1847,17 @@ def test_resolve_unit_session_two_phases_of_the_same_dev_role_keep_separate_entr
         model=model, phase="main", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
     )
+    agent_dispatch.confirm_session(
+        model=model, role=model.role, phase="main", workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", index=1, session_id=main_resolution.session_id,
+    )
     bugbot_resolution = resolve_unit_session(
         model=model, phase="bugbot", index=1, naming_index=1, workdir=tmp_path / "unit", repo_workdir=repo_workdir,
         plan_name="plan", stage_name="pr-1", rundir=tmp_path / "run",
+    )
+    agent_dispatch.confirm_session(
+        model=model, role=model.role, phase="bugbot", workdir=repo_workdir,
+        plan_name="plan", stage_name="pr-1", index=1, session_id=bugbot_resolution.session_id,
     )
     assert main_resolution.session_id != bugbot_resolution.session_id
     assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)["session_id"] == main_resolution.session_id
@@ -2150,6 +2175,153 @@ def test_run_role_resumes_the_same_dev_session_across_two_dispatches(tmp_path, m
     assert sid1 and sid1 == sid2
     assert new1 is True
     assert new2 is False
+
+
+# ---- `run_role()` confirms a new session after a successful dispatch (PR 1) --
+
+
+def test_run_role_confirms_a_new_session_with_the_unit_workdir_as_created_in(tmp_path, monkeypatch):
+    """`claude` is `warmup_required = False`: `resolve_session()` above
+    withholds the entry, so this dispatch actually SUCCEEDING is the only
+    thing that ever writes one -- and it must record the directory THIS
+    dispatch ran in (the unit's own worktree), not the storage anchor
+    (`repo_workdir`)."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    unit_workdir = tmp_path / "unit"
+    repo_workdir = tmp_path / "repo"
+    run_role(
+        workdir=unit_workdir, role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir,
+    )
+
+    stored = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)
+    assert stored is not None
+    assert stored["created_in"] == str(unit_workdir)
+
+
+def test_run_role_does_not_confirm_a_new_session_after_a_failed_dispatch(tmp_path, monkeypatch):
+    """A dispatch that carried `new_session=True` and then failed (nonzero
+    exit) must leave no entry behind -- the next resolution mints a fresh
+    id and tries again, rather than resuming a conversation this dispatch
+    may never have actually created."""
+    captured = []
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        captured.append((session_id, new_session))
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    repo_workdir = tmp_path / "repo"
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+    )
+    run_role(cycle=1, **common)
+
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+
+    run_role(cycle=2, **common)
+
+    (sid1, new1), (sid2, new2) = captured
+    assert new1 is True
+    assert new2 is True  # the next resolution creates again rather than resuming
+    assert sid2 != sid1  # a freshly minted id, not the failed dispatch's
+
+
+def test_run_role_never_confirms_a_reused_session(tmp_path, monkeypatch):
+    """A dispatch resuming an already-confirmed session (`new_session ==
+    False`) has nothing new to confirm -- `confirm_session()` would be a
+    no-op there anyway, but this pins that the call site does not even try,
+    by confirming `warmed_at` never moves off the original confirm."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    repo_workdir = tmp_path / "repo"
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+    )
+    run_role(cycle=1, **common)
+    first_warmed_at = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)["warmed_at"]
+    run_role(cycle=2, **common)
+    second_warmed_at = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)["warmed_at"]
+
+    assert first_warmed_at == second_warmed_at
+
+
+def test_run_role_does_not_confirm_a_zero_exit_transient_dispatch(tmp_path, monkeypatch):
+    """A locally minted `claude`/`muse` dispatch that exits 0 with an
+    essentially-empty log classifies TRANSIENT (`_empty_kind()`'s first-
+    offense case), not COMPLETED -- `dispatch.ok` alone is true, but that
+    is not positive evidence the conversation this id names was ever
+    established. Confirming here would store an id the next resolution
+    then resumes as though it existed, exactly the tombstone this PR
+    closes -- only reachable from the other direction (a nonzero exit)."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(
+            returncode=0, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(agent_dispatch.DispatchKind.TRANSIENT),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    repo_workdir = tmp_path / "repo"
+    run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir,
+    )
+
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+
+
+def test_run_role_does_not_confirm_a_zero_exit_marker_dispatch(tmp_path, monkeypatch):
+    """A locally minted dispatch can exit 0 and still classify
+    MODEL_UNAVAILABLE (an exhaustion/auth marker in its own log) -- the
+    hard-blocker abort below fires either way, but the confirm must never
+    run first: this pins that no entry lands even transiently before that
+    abort unwinds."""
+    from reasona.pr_cycle import ModelUnavailableAbort
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(
+            returncode=0, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="usage limit",
+            ),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    repo_workdir = tmp_path / "repo"
+    try:
+        run_role(
+            workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+            rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+            repo_workdir=repo_workdir,
+        )
+    except ModelUnavailableAbort:
+        pass
+
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
 
 
 def test_run_role_reads_dispatch_timeout_limits_from_repo_workdir_not_the_worktree(tmp_path, monkeypatch):

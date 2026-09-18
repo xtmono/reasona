@@ -1032,6 +1032,8 @@ def test_resolve_session_warms_once_and_stores_the_id(tmp_path):
     stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
     assert stored["session_id"] == "sess-1"
     assert stored["tool"] == "codex"
+    # The warmup route cannot recover the creating cwd, so it never writes one.
+    assert "created_in" not in stored
 
 
 def test_resolve_session_reuses_a_stored_id_with_no_warmup(tmp_path):
@@ -1073,9 +1075,12 @@ def test_resolve_session_warms_fresh_when_the_stored_entry_is_a_different_tool(t
     assert first.session_id == "sess-codex"
     assert second.session_id == "sess-claude"
     assert len(warm.calls) == 2  # a mismatched entry warms fresh instead of resuming
+    # `claude` is `warmup_required = False`: this resolve alone does not
+    # overwrite the stored entry -- only `confirm_session()`, once the real
+    # dispatch actually uses `sess-claude`, replaces it (see
+    # `confirm_session()`'s own tests for that replace path).
     stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
-    assert stored["session_id"] == "sess-claude"
-    assert stored["tool"] == "claude"
+    assert stored["session_id"] == "sess-codex"
 
 
 def test_resolve_session_keeps_the_conversation_when_only_the_model_changed(tmp_path):
@@ -1083,21 +1088,29 @@ def test_resolve_session_keeps_the_conversation_when_only_the_model_changed(tmp_
     `--model <m>` are independent flags in its `build_command`, so the new
     model continues the SAME conversation. That is what an escalation
     wants -- the stronger model inherits everything the weaker one already
-    tried, instead of starting from a blank turn."""
-    warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
+    tried, instead of starting from a blank turn.
+
+    The re-point branch only fires against a STORED entry, and `claude`
+    (`warmup_required = False`) no longer gets one from `resolve_session()`
+    alone -- the confirm in between is what the real dispatch site would
+    have done after using `first.session_id` successfully."""
     first = dispatch.resolve_session(
         model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
-        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+        now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
         model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
-        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
+        now_fn=lambda: "2026-08-25T00:00:01Z",
     )
-    assert second.session_id == first.session_id == "sess-1"
+    assert second.session_id == first.session_id
     assert second.new_session is False
-    assert len(warm.calls) == 1  # the model changed; the conversation did not
 
 
 def test_resolve_session_records_the_model_it_is_now_resuming_under(tmp_path):
@@ -1106,16 +1119,24 @@ def test_resolve_session_records_the_model_it_is_now_resuming_under(tmp_path):
     happened, and the next mismatch check compares against a model no
     dispatch is using. `warmed_at` and `session_id` stay put -- the
     conversation was not re-created, only re-pointed."""
-    warm = _warm_stub([_outcome(tool="claude", model="sonnet", session_id="sess-1")])
-    for spec_model, now in (("sonnet", "2026-08-25T00:00:00Z"), ("opus", "2026-08-25T09:99:99Z")):
-        dispatch.resolve_session(
-            model=_model(adapter="claude", model=spec_model, effort="high"), role="dev", phase="main", workdir=tmp_path,
-            plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
-            warm_fn=warm, now_fn=lambda now=now: now,
-        )
+    first = dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        now_fn=lambda: "2026-08-25T09:99:99Z",
+    )
     stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
     assert stored["model"] == "claude:opus:high"
-    assert stored["session_id"] == "sess-1"
+    assert stored["session_id"] == first.session_id
     assert stored["tool"] == "claude"
     assert stored["warmed_at"] == "2026-08-25T00:00:00Z"
 
@@ -1146,15 +1167,19 @@ def test_resolve_session_warms_fresh_on_a_model_change_for_a_non_swappable_provi
 def test_resolve_session_never_swaps_across_tools_even_when_swappable(tmp_path):
     """`session_model_swappable` relaxes the MODEL half of the match and
     nothing else. A `claude` id names a conversation `omp` never created,
-    so the tool check stays absolute in both directions."""
-    warm = _warm_stub([
-        _outcome(tool="claude", model="sonnet", session_id="sess-claude"),
-        _outcome(tool="omp", model="deepseek_v4_pro", session_id="sess-omp"),
-    ])
-    dispatch.resolve_session(
+    so the tool check stays absolute in both directions. Confirmed after
+    the first resolve so the second one has a real stored entry to reject
+    on tool alone, rather than trivially finding none at all."""
+    warm = _warm_stub([_outcome(tool="omp", model="deepseek_v4_pro", session_id="sess-omp")])
+    first = dispatch.resolve_session(
         model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
-        warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:00Z",
+        now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
         model=_model(adapter="omp", model="deepseek_v4_pro", effort="high"), role="dev", phase="main", workdir=tmp_path,
@@ -1162,7 +1187,7 @@ def test_resolve_session_never_swaps_across_tools_even_when_swappable(tmp_path):
         warm_fn=warm, now_fn=lambda: "2026-08-25T00:00:01Z",
     )
     assert second.session_id == "sess-omp"
-    assert len(warm.calls) == 2
+    assert len(warm.calls) == 1  # the mismatched claude entry warms fresh instead of resuming
 
 
 def test_resolve_session_second_reviewer_index_warms_its_own(tmp_path):
@@ -1189,14 +1214,51 @@ def test_resolve_session_claude_generates_locally_with_no_warmup_dispatch(tmp_pa
     )
     assert result.session_id
     assert result.new_session is True
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
-    assert stored["session_id"] == result.session_id
 
 
-def test_resolve_session_claude_creates_on_first_dispatch_then_continues(tmp_path):
+def test_resolve_session_claude_saves_no_entry_until_confirmed(tmp_path):
+    """PR 1's own fix: a `provider.warmup_required = False` resolve (`claude`,
+    `muse`) must not write a store entry by itself -- `warm_fn` only minted
+    the id locally, nothing has used it yet, and an entry written here would
+    outlive a dispatch that then died, exactly the observed tombstone this
+    split removes."""
+    dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+
+
+def test_resolve_session_claude_without_a_confirm_mints_a_fresh_id_every_time(tmp_path):
+    """The negative this split is FOR: with no `confirm_session()` call in
+    between (the dispatch that would have made one never happened, or
+    failed), nothing was ever saved -- so a second resolve for the same key
+    finds no entry and mints an unrelated id, `new_session=True` again,
+    rather than incorrectly reusing/continuing anything."""
     first = dispatch.resolve_session(
         model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    second = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    assert first.new_session is True
+    assert second.new_session is True
+    assert second.session_id != first.session_id
+
+
+def test_resolve_session_claude_confirmed_then_continues(tmp_path):
+    """The positive counterpart: once the dispatch that used the first id
+    confirms it, the NEXT resolve finds the entry and reuses it."""
+    first = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
         model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
@@ -1306,6 +1368,132 @@ def test_resolve_session_after_a_driver_restart_reuses_the_stored_id_rather_than
     assert result.session_id == "sess-from-before-restart"
     assert result.new_session is False
     assert warm.calls == []
+
+
+# ---- confirm_session(): the write withheld from a locally minted id (PR 1) --
+
+
+def test_confirm_session_writes_the_entry_with_created_in(tmp_path):
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-1",
+        created_in=tmp_path / "unit-worktree", now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert stored["session_id"] == "sess-1"
+    assert stored["tool"] == "claude"
+    assert stored["created_in"] == str(tmp_path / "unit-worktree")
+
+
+def test_confirm_session_for_the_same_session_id_is_a_no_op(tmp_path):
+    """A later or redundant confirmation of the SAME conversation must never
+    move `warmed_at`/`created_in` off the first confirm."""
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-1",
+        created_in="worktree-1", now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-1",
+        created_in="worktree-2", now_fn=lambda: "2026-08-25T09:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert stored["warmed_at"] == "2026-08-25T00:00:00Z"
+    assert stored["created_in"] == "worktree-1"
+
+
+def test_confirm_session_for_a_different_session_id_replaces_the_entry(tmp_path):
+    """A confirm naming a DIFFERENT id is the tool/model-mismatch path's own
+    terminal write -- the entry it replaces is already stale, and a blanket
+    no-op would leave it resuming into the wrong tool forever."""
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-old",
+        created_in="worktree-old", now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-new",
+        created_in="worktree-new", now_fn=lambda: "2026-08-25T09:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert stored["session_id"] == "sess-new"
+    assert stored["created_in"] == "worktree-new"
+    assert stored["warmed_at"] == "2026-08-25T09:00:00Z"
+
+
+def test_confirm_session_omits_created_in_when_not_given(tmp_path):
+    dispatch.confirm_session(
+        model=_model(adapter="muse"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-1",
+        now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert "created_in" not in stored
+
+
+def test_confirm_session_a_muse_call_confirms_with_no_id_echo_involved(tmp_path):
+    """The scenario item 8 of the plan exists for: `muse` never promises its
+    id appears anywhere `confirm_session()`'s caller could read back out of
+    a log, so the call itself carries the id directly rather than deriving
+    it from one."""
+    dispatch.confirm_session(
+        model=_model(adapter="muse", model="m", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id="sess-muse",
+        created_in="reviewer-worktree", now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
+    assert stored["session_id"] == "sess-muse"
+    assert stored["tool"] == "muse"
+    assert stored["created_in"] == "reviewer-worktree"
+
+
+def test_resolve_session_model_repoint_preserves_created_in_from_a_confirmed_entry(tmp_path):
+    """`created_in` is written only by `confirm_session()` (never by the
+    warmup route), so the re-point branch must forward it from `existing`
+    rather than drop it -- dropping it would silently disable PR 2's
+    `claude` probe on the very first `dev` -> `dev_escalation` escalation."""
+    first = dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        created_in="unit-worktree", now_fn=lambda: "2026-08-25T00:00:00Z",
+    )
+    dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        now_fn=lambda: "2026-08-25T09:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
+    assert stored["model"] == "claude:opus:high"
+    assert stored["created_in"] == "unit-worktree"
+
+
+def test_resolve_session_model_repoint_on_an_entry_with_no_created_in_writes_none(tmp_path):
+    """An entry that never had `created_in` (a `confirm_session()` call that
+    was not given one) must not GAIN the field on re-point -- re-pointing
+    forwards whatever `existing` held, `None` included."""
+    first = dispatch.resolve_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+    dispatch.confirm_session(
+        model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=first.session_id,
+        now_fn=lambda: "2026-08-25T00:00:00Z",  # no `created_in` given
+    )
+    dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+        now_fn=lambda: "2026-08-25T09:00:00Z",
+    )
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
+    assert stored["model"] == "claude:opus:high"
+    assert "created_in" not in stored
 
 
 # ---- resolve_session(): `phase` (docs/plans/03-run-log-naming.md PR 5) -------

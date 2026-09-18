@@ -346,3 +346,71 @@ def test_no_stray_temp_files_survive_a_save(tmp_path):
     _save(tmp_path)
     names = {p.name for p in session_store.session_dir(tmp_path, PLAN, "pr-1").iterdir()}
     assert names == {"main-review-1.json"}
+
+
+# ---- `created_in` (docs/plans/09-session-liveness.md PR 1) --------------------
+
+
+def test_save_session_omits_created_in_by_default(tmp_path):
+    _save(tmp_path)
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert "created_in" not in entry
+
+
+def test_save_session_writes_created_in_when_given(tmp_path):
+    session_store.save_session(
+        tmp_path, PLAN, "pr-1", "main", "review", 1, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z",
+        created_in="/repo/unit-worktree",
+    )
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert entry["created_in"] == "/repo/unit-worktree"
+
+
+# ---- confirm_session() -- the write withheld for a locally minted id ---------
+
+
+def _confirm(tmp_path, stage_name="pr-1", phase="main", role="review", index=1,
+             session_id="sess-1", created_in=None, warmed_at="2026-08-25T00:00:00Z"):
+    session_store.confirm_session(
+        tmp_path, PLAN, stage_name, phase, role, index, session_id,
+        tool="claude", model="claude:sonnet:high", warmed_at=warmed_at, created_in=created_in,
+    )
+
+
+def test_confirm_session_writes_an_entry_where_none_existed(tmp_path):
+    _confirm(tmp_path, session_id="sess-1", created_in="/repo/unit-worktree")
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert entry["session_id"] == "sess-1"
+    assert entry["created_in"] == "/repo/unit-worktree"
+
+
+def test_confirm_session_for_the_same_id_leaves_warmed_at_and_created_in_untouched(tmp_path):
+    _confirm(tmp_path, session_id="sess-1", created_in="/repo/first", warmed_at="2026-08-25T00:00:00Z")
+    _confirm(tmp_path, session_id="sess-1", created_in="/repo/second", warmed_at="2026-08-25T09:00:00Z")
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert entry["warmed_at"] == "2026-08-25T00:00:00Z"
+    assert entry["created_in"] == "/repo/first"
+
+
+def test_confirm_session_for_a_different_id_replaces_the_entry(tmp_path):
+    _confirm(tmp_path, session_id="sess-old", created_in="/repo/old")
+    _confirm(tmp_path, session_id="sess-new", created_in="/repo/new", warmed_at="2026-08-25T09:00:00Z")
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert entry["session_id"] == "sess-new"
+    assert entry["created_in"] == "/repo/new"
+    assert entry["warmed_at"] == "2026-08-25T09:00:00Z"
+
+
+def test_confirm_session_replaces_an_entry_from_a_different_tool(tmp_path):
+    """The tool-swap case `confirm_session()`'s own no-op qualification
+    exists for: a stale entry from a superseded tool must not survive a
+    confirm for the tool now actually running."""
+    _save(tmp_path, session_id="sess-codex")
+    session_store.confirm_session(
+        tmp_path, PLAN, "pr-1", "main", "review", 1, "sess-claude",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T09:00:00Z",
+    )
+    entry = session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert entry["session_id"] == "sess-claude"
+    assert entry["tool"] == "claude"

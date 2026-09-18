@@ -545,9 +545,14 @@ def resolve_session(
     `build_command` asks that tool to resume a conversation it never
     created -- observed directly as three straight `No conversation found
     with session ID: ...` failures and an `INCONCLUSIVE` abort. Such an
-    entry is treated exactly like a missing one: warmed fresh below, and
-    the stale entry is overwritten by the `save_session()` call that
-    follows.
+    entry is treated exactly like a missing one: warmed fresh below. For a
+    `provider.warmup_required = True` tool the stale entry is overwritten
+    immediately, by the `save_session()` call that follows below; for
+    `claude`/`muse` it is overwritten instead by the `confirm_session()`
+    call the dispatch site makes once ITS dispatch actually uses the fresh
+    id (`session_store.confirm_session()`'s own different-`session_id`
+    replace) -- either way, nothing here ever hands the stale id back to
+    the new tool's `build_command`.
 
     **The model may change, on a provider that says so.** Same tool,
     different `_spec(model)` (an escalation `dev` -> `dev_escalation`, or a
@@ -563,15 +568,26 @@ def resolve_session(
     does not prove the tool honors it rather than replaying the model the
     conversation was created with.
 
-    A missing (or mismatched) entry is warmed through `warm_fn`
-    (`warmup.warm` by default, which itself returns a locally generated id
-    with no dispatch at all for `claude`/`muse` -- `provider.warmup_required`
-    is `False`), and the result is saved before being handed back.
-    `new_session` is `True` only then, and in practice only matters for
-    `claude`: the one tool whose `build_command` distinguishes creating a
-    conversation from resuming one (`muse` also gets `new_session=True` here,
-    but its `build_command` has no such parameter -- the same `--session-id`
-    flag serves both, so the value is simply unused).
+    A missing (or mismatched) entry is warmed through `warm_fn` (`warmup.warm`
+    by default). What happens to the result next SPLITS on
+    `provider.warmup_required`. `True` (every tool but `claude`/`muse`): the
+    warmup dispatch above already created the conversation, so the entry is
+    saved immediately, exactly as before this split existed. `False`
+    (`claude`, `muse`): `warm_fn` only minted `outcome.session_id` locally and
+    dispatched nothing, so nothing has used that id yet -- no entry is saved
+    here at all, and none exists until the caller's own dispatch succeeds and
+    calls `confirm_session()` below. Saving here regardless of
+    `warmup_required` was the defect this split closes: a `claude`/`muse`
+    dispatch that then died left an entry naming a conversation that was
+    never created, and every later resolution reused it, `--resume`-ing an id
+    the tool had never seen.
+
+    `new_session` is `True` only for a `provider.warmup_required = False`
+    warm, and in practice only matters for `claude`: the one tool whose
+    `build_command` distinguishes creating a conversation from resuming one
+    (`muse` also gets `new_session=True` here, but its `build_command` has no
+    such parameter -- the same `--session-id` flag serves both, so the value
+    is simply unused).
 
     A warmup failure is returned UNCHANGED as the `WarmupOutcome` `warm_fn`
     produced -- never classified as one of `DispatchKind`'s three dispatch
@@ -593,12 +609,21 @@ def resolve_session(
             # Re-point the entry at the model now running on it. Left at the
             # old spec it would read as a warmup that never happened, and the
             # comparison above would keep firing against a model no dispatch
-            # is using. The conversation itself is untouched, so `session_id`
-            # and `warmed_at` (when it was CREATED) stay exactly as they were.
+            # is using. The conversation itself is untouched, so `session_id`,
+            # `warmed_at` (when it was CREATED) and `created_in` (where it was
+            # created) all stay exactly as they were -- `created_in` forwarded
+            # from `existing` rather than dropped, since this is the entry a
+            # `dev` -> `dev_escalation` escalation re-points, and dropping it
+            # here would silently disable PR 2's `claude` probe for the one
+            # role it exists to serve. `existing.get("created_in")` is `None`
+            # for an entry that never had the field (any warmup-route entry,
+            # or one written before this field existed), and `save_session()`
+            # then omits it exactly as it would for a fresh warmup-route
+            # entry -- re-pointing never ADDS a field the entry never had.
             session_store.save_session(
                 workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
                 tool=existing["tool"], model=_spec(model),
-                warmed_at=existing.get("warmed_at", ""), half=half,
+                warmed_at=existing.get("warmed_at", ""), created_in=existing.get("created_in"), half=half,
             )
             return SessionResolution(session_id=existing["session_id"], new_session=False)
 
@@ -607,12 +632,76 @@ def resolve_session(
     if not outcome.ok:
         return outcome
 
-    warmed_at = (now_fn or _default_now)()
-    session_store.save_session(
-        workdir, plan_name, stage_name, phase, role, index, outcome.session_id,
-        tool=outcome.tool, model=outcome.spec, warmed_at=warmed_at, half=half,
-    )
+    if provider.warmup_required:
+        # The warmup dispatch above already created this conversation, so
+        # there is no "used the id successfully" moment left to gate the
+        # write on -- saving here, immediately, is unchanged from before this
+        # split existed.
+        session_store.save_session(
+            workdir, plan_name, stage_name, phase, role, index, outcome.session_id,
+            tool=outcome.tool, model=outcome.spec, warmed_at=(now_fn or _default_now)(), half=half,
+        )
+    # `provider.warmup_required is False` (`claude`, `muse`): `warm_fn`
+    # above minted `outcome.session_id` locally and dispatched nothing, so
+    # no conversation exists yet under that id -- only the caller's own
+    # dispatch, next, creates one. Writing an entry here would name a
+    # conversation before anything exists to point at, which is exactly the
+    # tombstone this split removes: a creating dispatch that then dies would
+    # leave the entry behind anyway, and every later resolution would
+    # `--resume` an id `claude` never created. `confirm_session()` is the
+    # only path that ever writes this id's entry now, called by the
+    # dispatch site once that dispatch actually succeeds.
     return SessionResolution(session_id=outcome.session_id, new_session=not provider.warmup_required)
+
+
+def confirm_session(
+    *,
+    model: ResolvedModel,
+    role: str,
+    phase: str,
+    workdir: Path,
+    plan_name: str,
+    stage_name: str,
+    session_id: str,
+    index: int = 1,
+    created_in: str | Path | None = None,
+    now_fn=None,
+    half: str = "dev",
+) -> None:
+    """Write the entry for `session_id` once the dispatch that minted it has
+    actually used it -- the write `resolve_session()` withholds for a
+    `provider.warmup_required = False` provider (`claude`, `muse`; see its
+    own docstring). Exposed here, rather than left to each half to call
+    `session_store` directly, so neither half builds this store's key on its
+    own: `resolve_session()` is already the one place that decides
+    warm-or-reuse for one role's session, and the key it builds from is
+    subtler than it looks (the store's role field is `model.role`, not
+    necessarily the caller's own dispatch role/label -- see
+    `pr_cycle.resolve_unit_session()`'s own docstring).
+
+    Same key as `resolve_session()`: `(plan_name, stage_name, phase, role,
+    index)` under `half`. `tool`/`model` are recomputed from `model` here
+    (`model.adapter`/`_spec(model)`) rather than threaded through from
+    `SessionResolution`, which carries neither -- this is the dispatch
+    site's own `ResolvedModel`, the same one it just dispatched with.
+
+    `created_in`, when given, is the cwd the CREATING dispatch ran in --
+    the dev half's own unit worktree, or the plan half's reviewer worktree
+    for that call -- coerced to `str` for `session_store`'s own JSON entry.
+    Omitted (the warmup route never calls this at all, so there is no
+    caller that omits it on purpose here), no `created_in` reaches the
+    entry.
+
+    A call for a key whose stored entry already names this exact
+    `session_id` is a no-op (`session_store.confirm_session()`'s own
+    contract) -- a caller is free to call this on every dispatch of a role
+    that already confirmed once, and the second call changes nothing.
+    """
+    session_store.confirm_session(
+        workdir, plan_name, stage_name, phase, role, index, session_id,
+        tool=model.adapter, model=_spec(model), warmed_at=(now_fn or _default_now)(),
+        created_in=str(created_in) if created_in is not None else None, half=half,
+    )
 
 
 def run_role(

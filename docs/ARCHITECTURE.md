@@ -10324,3 +10324,118 @@ next cycle's edit, by this run or another plan sharing the tree, invalidates it.
 therefore drift out from under the plan the moment it was written, which is exactly the defect `[key:
 repo-key-anchor]` exists to close for the repo scope specifically -- the schema stamp closes the same
 class of drift one level up, for the key SHAPE itself rather than any one key's content.
+
+## 3.152 A session entry is confirmed by use, not saved by warmup -- closing the `claude`/`muse` tombstone
+
+`dispatch.resolve_session()` used to save a session-store entry immediately after `warm_fn` returned, for
+every provider alike:
+
+```python
+outcome = warm(...)
+if not outcome.ok:
+    return outcome
+session_store.save_session(...)
+return SessionResolution(session_id=outcome.session_id, new_session=not provider.warmup_required)
+```
+
+For a `provider.warmup_required = True` tool (`codex`, `agy`, `opencode`, `omp`, `cursor`), that ordering
+is right: `warm_fn` just RAN the warmup dispatch, and a successful one already created the conversation
+the entry is about to name. For `claude` and `muse` (`warmup_required = False`), `warm_fn` dispatches
+nothing at all -- `warmup.warm()` returns immediately with a locally generated `uuid.uuid4()` and no
+conversation exists under it yet. The conversation is created by the CALLER's own next dispatch, the one
+that hands this id to `build_command` under `--session-id` (`claude`) or the identical flag `muse` uses
+for both create and resume. Saving the entry here put it on disk before anything existed to point at it.
+
+**Observed directly** (docs/plans/09-session-liveness.md's own incident section carries the full run
+excerpts): a `compliance` unit's fix dispatch was killed from outside the run
+(`pkill -f "reasona run-plan"`) immediately after `resolve_session()` had already saved its entry. Every
+later cycle then took the reuse branch -- the entry was present and its `tool` still matched -- and
+resolved `new_session=False`, sending `claude` a `--resume <id>` for a conversation it had never created.
+The unit stayed stuck (`No conversation found with session ID: ...`, `INCONCLUSIVE`) until an operator
+deleted the entry file by hand; `session_store.clear()` is reachable only from `--restart`, which a run
+with units already shipped cannot safely use. `resolve_session()`'s own tool-mismatch guard and
+`pr_cycle._warmup_targets()`'s own pre-warm exclusion both already named a version of this failure --
+a tool that never created the conversation it is asked to resume -- but neither covers a CREATING
+dispatch that dies mid-flight; nothing on the codepath had ever checked for that specific case before.
+
+**The fix moves the write from warm time to confirm time, for these two providers only.**
+`resolve_session()` now branches on `provider.warmup_required` after `warm_fn` succeeds: `True` saves
+immediately, unchanged from before. `False` saves nothing and returns the `SessionResolution` bare
+(`new_session=True`, the id, nothing on disk). The entry is written only by `session_store.
+confirm_session()` (new in this PR, same key and fields as `save_session()` plus `created_in`), called
+by `agent.dispatch.confirm_session()` -- the one facade both halves go through, so neither builds this
+store's key by hand (the store's role field is `model.role`, not necessarily a caller's own dispatch
+role/label; see `pr_cycle.resolve_unit_session()`'s own docstring for why that distinction is subtle
+enough to be worth a shared owner) -- from the DISPATCH SITE, once that dispatch actually returns having
+used the id. A dispatch that dies before returning, or returns having failed, confirms nothing: the next
+resolution finds no entry, mints an unrelated fresh id, and tries again. That is the whole fix -- a
+tombstone can no longer be written by a dispatch that never lived long enough to earn one.
+
+`confirm_session()`'s own qualification is what keeps a SECOND confirm from corrupting the first one's
+record: a call naming the SAME `session_id` the entry already holds is a no-op (so a plan-half retry that
+confirms once per successful `dispatch_role()` call, or a dev-half caller confirming after every
+subsequent cycle's dispatch of an already-established session, never moves `warmed_at`/`created_in` off
+the dispatch that actually created the conversation), while a call naming a DIFFERENT `session_id`
+replaces the entry outright -- the entry it replaces is necessarily stale, superseded by
+`resolve_session()`'s own tool/model mismatch handling on the way to minting the id now being confirmed,
+and a blanket no-op would leave that stale entry resuming into the wrong tool forever.
+
+**Each half confirms on its own definition of "the dispatch that created this conversation," because
+each half's dispatch shape differs.**
+
+- `pr_cycle.run_role()` makes exactly one dispatch per call (`agent_dispatch.run_role()`, no retry loop
+  of its own), so `new_session and dispatch.ok` alone is not enough: exit code 0 also covers an
+  essentially-empty log (`DispatchKind.TRANSIENT`, the classification's own first-offense case) and an
+  exhaustion/auth marker or repeated-empty streak (`DispatchKind.MODEL_UNAVAILABLE`), neither of which
+  proves the dispatch actually used the id. `dispatch.classification` supplies the positive evidence
+  `dispatch.ok` alone cannot: confirming also requires `classification is None` (a test double that never
+  wires one up, unchanged from before) or `classification.kind is DispatchKind.COMPLETED`. Checked once,
+  immediately after that one call, this is the whole of "this call created the conversation and used it
+  successfully." The cwd recorded is `workdir`, the exact unit worktree that one dispatch ran in, anchored
+  under `repo_workdir` (or `workdir` itself when the caller passes none) the same way
+  `resolve_unit_session()` already anchors the resolution.
+- `plan/orchestrate.dispatch_role()` makes UP TO THREE dispatches in a retry loop (worker.md:129), and the
+  loop's own `new_session` local is deliberately mutable -- it demotes to `False` the moment an attempt
+  leaves positive evidence its conversation was established (the id echoed in `claude`'s own
+  `--output-format stream-json` init event), so a retry after an unparseable-but-real attempt 1 resumes
+  rather than re-creates. That demotion evidence is `claude`-specific: `MuseProvider.build_command()`
+  passes one `--session-id` for both create and resume, and `extract_result()` reads a
+  `run.terminal.completed` payload that makes no promise the id appears anywhere in the log. Keying the
+  confirm on the demotion would leave every successful `muse` call confirming nothing -- reintroducing
+  this section's own defect for the other locally-minted provider. `dispatch_role()` instead captures
+  `resolution.new_session` into `created_locally`, a local set once before the loop and never written to
+  again, and confirms when that local is set and an attempt's answer parses (`_parsed_ok()`) -- one
+  condition, both providers, and the retry case (attempt 1 creates and is unparseable, attempt 2 succeeds
+  on a resume) still confirms exactly once: attempt 2 resumes under the same `session_id` (the loop
+  demotes only `new_session`; `session_id` never changes within a call), and the confirm runs only on
+  the loop's one success exit. The cwd recorded is `dispatch_cwd` -- the reviewer's own worktree under concurrent
+  review, the same value `warm_cwd` already carried into `resolve_session()`.
+
+**`created_in` is the one field this PR adds to the entry schema, and it moves in one direction only: it
+did not exist before, `confirm_session()` writes it when given one, `resolve_session()`'s
+`session_model_swappable` re-point branch (the swappable path -- today, `claude` alone) forwards whatever `existing` already held
+rather than dropping it, and it is absent everywhere else.** Why it exists at all: at `resolve_session()`
+time the creating cwd is not knowable in general -- the dev half's own `_warm_in_unit_worktree` closure
+(`pr_cycle.resolve_unit_session()`) discards the `workdir` argument it is handed (`del workdir`) and runs
+the real warmup against its own captured `dispatch_workdir` instead, so the value `resolve_session()`
+itself holds is the storage anchor (`repo_workdir`), never the place a dispatch actually runs. The
+dispatch SITE knows that place, which is why it is the dispatch site, not `resolve_session()`, that
+supplies `created_in` on confirm. The warmup route never writes it at all, because there the value is
+not recoverable: every dev-half warmup, `codex`'s included, goes through that same
+`_warm_in_unit_worktree` closure (`warm_unit_sessions()` and `run_role()` both reach it via
+`resolve_unit_session()`), which discards the forwarded `workdir` and dispatches in its captured unit
+worktree, and `warmup.WarmupOutcome` carries no cwd field to return that directory on -- so the
+`save_session()` call after a successful warmup holds only the storage anchor, which is not where the
+conversation was created. Nothing needs the value there either: `codex` is the only `warmup_required`
+provider PR 2 gives a probe, and that probe finds its file by id under a date-partitioned tree rather
+than by cwd. An entry with no `created_in` reads back without one, and every reader treats
+that as "not known" rather than as a value -- never a missing-field crash.
+
+**What this PR does not do.** It stops a NEW tombstone from being written; it does not clear one that
+already exists on disk from before this PR shipped. Judging whether an existing `claude`/`muse` entry
+still names a live conversation is PR 2's own subject (asking the provider directly, by probing its local
+conversation-log layout) and PR 4's (dropping a pre-plan entry this route's own contract says could never
+have been written correctly). `final_phase.py`'s audit session is unaffected either way: it is warmed into
+a local variable and never promoted to `session_store`'s plan-wide persistence at all (`resolve_session()`'s
+own `FINAL_AUDIT_ROLE` exemption, unchanged by this PR), so it was never exposed to the failure this
+section describes.

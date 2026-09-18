@@ -1691,6 +1691,254 @@ SCOPE: substantive
     assert "could not apply" not in reason
 
 
+# ---- `dispatch_role()` confirms a locally minted session (PR 1) --------------
+
+
+def test_dispatch_role_confirms_a_locally_minted_session_after_a_successful_dispatch(tmp_path, monkeypatch):
+    """`claude` is `warmup_required = False`: `resolve_session()` withholds
+    the entry until something confirms the id was actually used --
+    `dispatch_role()` is that something, once an attempt returns a readable
+    answer. `created_in` is the reviewer's own worktree (`cwd=`), distinct
+    from the run root the entry itself is anchored under."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    reviewer_worktree = tmp_path / "reviewer-wt"
+    reviewer_worktree.mkdir()
+    group = _group(paths.logdir, "confirm-positive")
+    result_path = group.out
+    dispatched_in = []
+
+    def fake_run_role(**kw):
+        dispatched_in.append(kw["workdir"])
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    orchestrate.dispatch_role(
+        phase="main", role="dev", label="dev", prompt="p", model=model, group=group,
+        paths=paths, cycle=0, cwd=reviewer_worktree, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    stored = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    assert dispatched_in == [reviewer_worktree]
+    assert stored is not None
+    assert stored["created_in"] == str(reviewer_worktree)
+    assert stored["created_in"] != str(paths.workdir)
+    assert not (reviewer_worktree / ".reasona").exists()  # anchored under the run root, not the worktree
+
+
+def test_dispatch_role_confirms_exactly_once_across_an_unparseable_then_successful_retry(tmp_path, monkeypatch):
+    """The retry loop this project has: attempt 1 creates the conversation
+    (its log echoes the id, as `claude`'s init event does, but its result is
+    unparseable), so attempt 2 resumes that same conversation
+    (`new_session=False`) and succeeds. The confirm must run exactly once,
+    after the parseable attempt -- never for attempt 1."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    group = _group(paths.logdir, "confirm-retry")
+    result_path = group.out
+    calls = []
+
+    UNPARSEABLE = """=== reasona-plan-dev RESULT ===
+**RESULT: PASS**
+CHANGES: n/a
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+=== END ==="""
+
+    confirms = []
+    real_confirm = agent_dispatch.confirm_session
+
+    def spy_confirm(**kw):
+        confirms.append((len(calls), kw))
+        real_confirm(**kw)
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        if len(calls) < 2:
+            kw["log_path"].write_text(f'{{"type":"system","subtype":"init","session_id":"{kw["session_id"]}"}}\n')
+            result_path.write_text(UNPARSEABLE, encoding="utf-8")
+        else:
+            result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    monkeypatch.setattr(agent_dispatch, "confirm_session", spy_confirm)
+
+    reviewer_worktree = tmp_path / "reviewer-wt"
+    reviewer_worktree.mkdir()
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    orchestrate.dispatch_role(
+        phase="main", role="dev", label="dev", prompt="p", model=model, group=group,
+        paths=paths, cycle=0, cwd=reviewer_worktree, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(calls) == 2
+    assert [c["new_session"] for c in calls] == [True, False]  # attempt 2 resumes, never re-creates
+    assert calls[0]["session_id"] == calls[1]["session_id"]
+    assert len(confirms) == 1
+    assert confirms[0][0] == 2  # after the parseable attempt, never after attempt 1
+    stored = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    assert stored is not None
+    assert stored["session_id"] == calls[0]["session_id"]  # attempt 2 resumed attempt 1's id
+    assert stored["created_in"] == str(reviewer_worktree)
+    assert stored["created_in"] != str(paths.workdir)
+
+
+def test_dispatch_role_confirms_a_muse_dispatch_with_no_id_echo_in_the_log(tmp_path, monkeypatch):
+    """`muse`'s `extract_result()` reads a `run.terminal.completed` payload
+    and never promises the id appears in the log at all -- confirmed here
+    all the same, since the confirm is gated on `created_locally`, never on
+    the id-in-log evidence `claude`'s own demotion check reads."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    group = _group(paths.logdir, "confirm-muse")
+    result_path = group.out
+
+    def fake_run_role(**kw):
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter="muse", effort="high", source="default")
+    orchestrate.dispatch_role(
+        phase="main", role="dev", label="dev", prompt="p", model=model, group=group,
+        paths=paths, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    stored = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    assert stored is not None
+    assert stored["tool"] == "muse"
+
+
+@pytest.mark.parametrize("adapter", ["claude", "muse"])
+def test_dispatch_role_confirms_nothing_when_every_attempt_stays_unparseable(tmp_path, monkeypatch, adapter):
+    """The negative half: a call that created a conversation and then
+    exhausted every retry unparsed must confirm nothing, so the next
+    `dispatch_role()` call for this role resolves a fresh id rather than
+    resuming a conversation that never produced a real answer. For
+    `claude`, attempt 1's log echoes the id -- the conversation WAS
+    established, so later attempts resume it (`new_session=False`) -- and
+    still nothing is confirmed. `muse` writes a log carrying no id echo at
+    all: an absent echo must not be read as evidence in either direction."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    group = _group(paths.logdir, "confirm-never-parsed")
+    result_path = group.out
+
+    UNPARSEABLE = """=== reasona-plan-dev RESULT ===
+**RESULT: PASS**
+CHANGES: n/a
+CONFLICT: none
+ESCALATED: none
+SCOPE: n/a
+=== END ==="""
+
+    calls = []
+    logs = []
+
+    def fake_run_role(**kw):
+        calls.append(kw)
+        if adapter == "claude" and len(calls) == 1:
+            log_text = f'{{"type":"system","subtype":"init","session_id":"{kw["session_id"]}"}}\n'
+        else:
+            log_text = '{"payload_type":"run.terminal.completed","payload":{"text":"garbled"}}\n'
+        kw["log_path"].write_text(log_text)
+        logs.append(log_text)
+        result_path.write_text(UNPARSEABLE, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter=adapter, effort="high", source="default")
+    orchestrate.dispatch_role(
+        phase="main", role="dev", label="dev", prompt="p", model=model, group=group,
+        paths=paths, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    assert len(calls) == orchestrate._dispatch_attempts(paths)  # every attempt spent, none parsed
+    if adapter == "claude":
+        assert [c["new_session"] for c in calls] == [True] + [False] * (len(calls) - 1)
+    else:
+        assert all(c["new_session"] for c in calls)
+        assert all(calls[0]["session_id"] not in text for text in logs)
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    ) is None
+
+
+def test_dispatch_role_confirms_nothing_for_a_resumed_session(tmp_path, monkeypatch):
+    """A second `dispatch_role()` call reusing an already-confirmed session
+    (`created_locally` is `False`, since `resolve_session()` found the
+    stored entry) must not re-confirm -- pinned here by asserting
+    `warmed_at` never moves off the first confirm."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    group = _group(paths.logdir, "confirm-reuse")
+    result_path = group.out
+
+    def fake_run_role(**kw):
+        result_path.write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    model = ResolvedModel(role="dev", model="x", adapter="claude", effort="high", source="default")
+    common = dict(
+        phase="main", role="dev", label="dev", prompt="p", model=model, group=group,
+        paths=paths, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+    orchestrate.dispatch_role(cycle=0, **common)
+    first = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    orchestrate.dispatch_role(cycle=1, **common)
+    second = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+
+    assert second["warmed_at"] == first["warmed_at"]
+    assert second["session_id"] == first["session_id"]
+
+
 def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_retry(tmp_path, monkeypatch):
     """worker.md:129 item 3: an exhaustion/auth marker never routes through
     the retry above -- it is a hard blocker, detected and acted on at the

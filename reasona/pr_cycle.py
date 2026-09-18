@@ -629,15 +629,21 @@ def _warmup_targets(
     `supports_session = False`) has no THROWAWAY warmup dispatch to run
     ahead of time -- `warmup.warm()` either mints a local id instantly
     (`claude`, `muse`) or never gets called at all (`ocr`, `resolve_session()`'s
-    own exemption). Pre-resolving one of these anyway would consume
-    `resolve_session()`'s ONE-TIME create-vs-continue decision
-    (`SessionResolution.new_session`) on a call whose result is then
-    discarded -- the REAL first dispatch of that role would then
-    incorrectly `--resume` a `claude` conversation that was never actually
-    created. Leaving these roles OUT of this batch means their real first
-    dispatch (cycle-0 for `dev`, the first real review/scan dispatch for
-    everything else) is the one and only call that ever resolves their
-    session, so `new_session` lands on the dispatch that actually needs it.
+    own exemption). `resolve_session()` no longer saves an entry for either
+    of the first two at this call (`confirm_session()` is now the only
+    write, and only the real dispatch that goes on to use the id ever calls
+    it -- see that function's own docstring), so pre-resolving one of these
+    here is no longer UNSAFE the way it once was: a discarded pre-warm here
+    can no longer leave behind an entry the real dispatch would wrongly
+    `--resume`. It is simply POINTLESS. Nothing is saved for a discarded
+    `resolve_session()` result to reuse, so the real first dispatch
+    (cycle-0 for `dev`, the first real review/scan dispatch for everything
+    else) resolves its session exactly as if this batch had never touched
+    it, paying for a `warm_fn` call this batch made and threw away. Leaving
+    these roles OUT of this batch means that real first dispatch is the one
+    and only call that ever resolves their session, so `new_session` lands
+    on the dispatch that actually needs it and no `warm_fn` call goes to
+    waste.
 
     Each entry is `(naming_index, session_index, model)` -- two different
     numbers for one fan-out element, both taken from the same
@@ -987,6 +993,39 @@ def run_role(
         tracker=tracker, tracker_key=(tracker_key or file_key),
         session_id=session_id, new_session=new_session,
     )
+
+    # A zero exit alone is not positive evidence a conversation exists --
+    # it also covers an empty/unparseable log (TRANSIENT, first offense)
+    # and an exhaustion/auth marker or repeated-empty streak
+    # (MODEL_UNAVAILABLE), neither of which proves the locally minted id
+    # was ever actually used. Confirming on `dispatch.ok` alone would
+    # store an id the next cycle then resumes as though it existed.
+    # `classification is None` (a test double that never wires one up)
+    # keeps this the same as today's `dispatch.ok`-only check.
+    has_conversation_evidence = dispatch.classification is None or (
+        dispatch.classification.kind is agent_dispatch.DispatchKind.COMPLETED
+    )
+
+    if new_session and dispatch.ok and has_conversation_evidence and plan_name and stage_name:
+        # This dispatch is the one that just used a locally minted id
+        # (`claude`/`muse`) for the first time -- `resolve_unit_session()`
+        # above never saved an entry for it (`agent_dispatch.resolve_session()`'s
+        # own warmup_required split), so this is the only write that will
+        # ever record it. `model.role`, not `role`/`file_key`, is the
+        # store's own role field (`resolve_unit_session()`'s own docstring
+        # covers why the two differ), and `workdir` here is exactly the
+        # directory this dispatch just ran in -- the same value
+        # `resolve_unit_session()` holds as `dispatch_workdir`. A dispatch
+        # that failed (nonzero exit), or one that exited zero with no
+        # positive conversation evidence, confirms nothing, so the next
+        # resolution mints a fresh id and tries again rather than resuming a
+        # conversation this one may never have actually created.
+        agent_dispatch.confirm_session(
+            model=model, role=model.role, phase=phase,
+            workdir=repo_workdir if repo_workdir is not None else workdir,
+            plan_name=plan_name, stage_name=stage_name, index=session_index,
+            session_id=session_id, created_in=workdir,
+        )
 
     # PR 4's classification (`reasona.agent.dispatch.classify_dispatch`)
     # is the hard blocker -- a marker match or a second consecutive empty

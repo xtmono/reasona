@@ -7,6 +7,8 @@ from reasona import console, session_store
 from reasona.agent import dispatch, warmup
 from reasona.agent.env import filtered_env
 from reasona.agent.providers import claude as claude_provider
+from reasona.agent.providers import codex as codex_provider
+from reasona.agent.providers import muse as muse_provider
 from reasona.agent.providers.base import SessionExistence
 from reasona.agent.runner import DONE_MARKER_PREFIX, Mode, RunResult
 from reasona.model_config import ResolvedModel
@@ -1104,7 +1106,7 @@ def test_resolve_session_keeps_the_conversation_when_only_the_model_changed(tmp_
     dispatch.confirm_session(
         model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", session_id=first.session_id,
-        now_fn=lambda: "2026-08-25T00:00:00Z",
+        created_in=str(tmp_path), now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
         model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
@@ -1129,7 +1131,7 @@ def test_resolve_session_records_the_model_it_is_now_resuming_under(tmp_path):
     dispatch.confirm_session(
         model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", session_id=first.session_id,
-        now_fn=lambda: "2026-08-25T00:00:00Z",
+        created_in=str(tmp_path), now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     dispatch.resolve_session(
         model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
@@ -1260,7 +1262,7 @@ def test_resolve_session_claude_confirmed_then_continues(tmp_path):
     dispatch.confirm_session(
         model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", session_id=first.session_id,
-        now_fn=lambda: "2026-08-25T00:00:00Z",
+        created_in=str(tmp_path), now_fn=lambda: "2026-08-25T00:00:00Z",
     )
     second = dispatch.resolve_session(
         model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
@@ -1534,13 +1536,16 @@ def test_resolve_session_present_resumes_and_leaves_the_entry_untouched(tmp_path
     assert stored["warmed_at"] == "2026-08-25T00:00:00Z"
 
 
-def test_resolve_session_not_known_resumes_without_dropping_the_entry(tmp_path, monkeypatch):
-    """No `created_in` on the entry -- the `claude` probe cannot judge it,
-    so today's behaviour stands: resume, unchanged."""
+def test_resolve_session_not_known_with_created_in_resumes_without_dropping_the_entry(tmp_path, monkeypatch):
+    """`created_in` present but the claude probe still cannot resolve it (no
+    project directory set up here) -- an entry that reaches the probe at
+    all resumes exactly as before PR 4."""
     session_store.save_session(
         tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
         tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+        created_in=str(tmp_path / "unit-worktree"),
     )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))  # no project dir -- NOT_KNOWN
 
     def _poisoned_warm(**kwargs):
         raise AssertionError("warm_fn must not be called on a NOT_KNOWN probe answer")
@@ -1553,6 +1558,145 @@ def test_resolve_session_not_known_resumes_without_dropping_the_entry(tmp_path, 
     assert result.session_id == "sess-1"
     assert result.new_session is False
     assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+
+
+# ---- `_pre_plan_entry()` / `resolve_session()`'s pre-plan check (PR 4) -----
+# (docs/plans/09-session-liveness.md PR 4)
+
+
+def test_pre_plan_entry_true_for_a_locally_minted_entry_with_no_created_in():
+    provider = claude_provider.ClaudeProvider()
+    assert dispatch._pre_plan_entry(provider, {"tool": "claude", "model": "claude:opus:high"}) is True
+
+
+def test_pre_plan_entry_false_once_created_in_is_present():
+    provider = claude_provider.ClaudeProvider()
+    entry = {"tool": "claude", "model": "claude:opus:high", "created_in": "/unit-worktree"}
+    assert dispatch._pre_plan_entry(provider, entry) is False
+
+
+def test_pre_plan_entry_true_for_muse_too_the_rule_is_the_route_not_a_claude_special_case():
+    provider = muse_provider.MuseProvider()
+    assert dispatch._pre_plan_entry(provider, {"tool": "muse", "model": "muse:m:high"}) is True
+
+
+def test_pre_plan_entry_false_for_a_warmup_required_entry_regardless_of_created_in():
+    """`codex`'s route never writes `created_in` at any age, so its absence
+    says nothing about when the entry was written."""
+    provider = codex_provider.CodexProvider()
+    assert dispatch._pre_plan_entry(provider, {"tool": "codex", "model": "codex:opus:high"}) is False
+
+
+def test_resolve_session_pre_plan_claude_entry_is_dropped_without_the_probe_being_consulted(tmp_path, monkeypatch):
+    """A `claude` entry with no `created_in` predates PR 1
+    (docs/plans/09-session-liveness.md): `confirm_session()` is the only
+    writer on this route and it always records the field. This is read
+    from the entry itself -- the probe is never asked."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-old",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    monkeypatch.setattr(
+        claude_provider.ClaudeProvider, "session_exists",
+        lambda self, session_id, *, created_in: (_ for _ in ()).throw(AssertionError("probe must not run")),
+    )
+    entry_path = session_store.session_entry_path(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    reports = _reports(monkeypatch)
+    warm = _warm_stub([_outcome(tool="claude", session_id="sess-fresh")])
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=warm,
+    )
+
+    assert result.session_id == "sess-fresh"
+    assert result.new_session is True
+    # The claude/muse warmup route saves nothing at resolve time (§3.152) --
+    # the drop leaves the key with no entry at all, not a replacement one.
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+    assert len(reports) == 1
+    stage, message = reports[0]
+    assert stage == "reviewer"
+    assert str(entry_path) in message
+    assert "predates" in message
+
+
+def test_resolve_session_pre_plan_muse_entry_is_dropped_too(tmp_path, monkeypatch):
+    """The rule is `muse`'s own route contract, not a `claude` special
+    case -- a `muse` entry with no `created_in` is dropped exactly the
+    same way."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-old",
+        tool="muse", model="muse:m:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    monkeypatch.setattr(
+        muse_provider.MuseProvider, "session_exists",
+        lambda self, session_id, *, created_in: (_ for _ in ()).throw(AssertionError("probe must not run")),
+    )
+    reports = _reports(monkeypatch)
+    warm = _warm_stub([_outcome(tool="muse", session_id="sess-fresh", model="m", effort="high")])
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="muse", model="m", effort="high"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=warm,
+    )
+
+    assert result.session_id == "sess-fresh"
+    assert result.new_session is True
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+    assert len(reports) == 1
+
+
+def test_resolve_session_warmup_required_entry_with_no_created_in_still_resumes(tmp_path, monkeypatch):
+    """`codex`'s route never writes `created_in` regardless of age, so its
+    absence is not this rule's concern -- the entry reaches the probe and
+    resumes on its own `NOT_KNOWN` answer exactly as before PR 4."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "codex-home").mkdir()
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="codex", model="codex:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+    def _poisoned_warm(**kwargs):
+        raise AssertionError("warm_fn must not be called -- the codex entry is not pre-plan and resumes")
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=_poisoned_warm,
+    )
+
+    assert result.session_id == "sess-1"
+    assert result.new_session is False
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+
+
+def test_resolve_session_pre_plan_drop_is_judged_only_once(tmp_path):
+    """The `confirm_session()` call that follows a pre-plan drop's fresh
+    warmup writes `created_in` -- the same key is a conforming entry from
+    then on, and `_pre_plan_entry()` never has reason to fire against it
+    again."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-old",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    warm = _warm_stub([_outcome(tool="claude", session_id="sess-fresh")])
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=warm,
+    )
+    assert result.new_session is True
+
+    dispatch.confirm_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", session_id=result.session_id,
+        created_in=str(tmp_path / "unit-worktree"),
+    )
+
+    entry = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert entry["created_in"] == str(tmp_path / "unit-worktree")
+    assert dispatch._pre_plan_entry(claude_provider.ClaudeProvider(), entry) is False
 
 
 def test_resolve_session_a_tool_mismatch_still_warms_fresh_without_the_probe_being_consulted(tmp_path, monkeypatch):
@@ -1892,10 +2036,15 @@ def test_resolve_session_model_repoint_preserves_created_in_from_a_confirmed_ent
     assert stored["created_in"] == "unit-worktree"
 
 
-def test_resolve_session_model_repoint_on_an_entry_with_no_created_in_writes_none(tmp_path):
-    """An entry that never had `created_in` (a `confirm_session()` call that
-    was not given one) must not GAIN the field on re-point -- re-pointing
-    forwards whatever `existing` held, `None` included."""
+def test_resolve_session_pre_plan_check_runs_before_a_model_repoint_is_even_considered(tmp_path):
+    """A confirm that (unrealistically, since a real dispatch site always
+    supplies `created_in`) left the entry with none is the very shape PR 4
+    reads as pre-plan -- caught and dropped ahead of the model-repoint
+    branch even though the model also differs, since `_pre_plan_entry()`
+    never looks at the stored model at all. Superseded by PR 4: before this
+    plan, `resolve_session()` re-pointed such an entry and forwarded its
+    missing `created_in` unchanged; that shape is now judged pre-plan
+    before the re-point branch is ever reached."""
     first = dispatch.resolve_session(
         model=_model(adapter="claude", model="sonnet", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
@@ -1905,14 +2054,14 @@ def test_resolve_session_model_repoint_on_an_entry_with_no_created_in_writes_non
         plan_name="plan", stage_name="pr-1", session_id=first.session_id,
         now_fn=lambda: "2026-08-25T00:00:00Z",  # no `created_in` given
     )
-    dispatch.resolve_session(
+    second = dispatch.resolve_session(
         model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
         plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
         now_fn=lambda: "2026-08-25T09:00:00Z",
     )
-    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
-    assert stored["model"] == "claude:opus:high"
-    assert "created_in" not in stored
+    assert second.new_session is True
+    assert second.session_id != first.session_id
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1) is None
 
 
 # ---- resolve_session(): `phase` (docs/plans/03-run-log-naming.md PR 5) -------

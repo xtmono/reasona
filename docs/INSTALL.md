@@ -254,6 +254,15 @@ provider and the reason that provider itself gives (`Provider.session_gap()`, as
 directory or `codex` sessions tree that is not there, or one that could not be read or moved during the
 probe.
 
+**A pre-plan entry is dropped before the probe is even asked.** `claude`/`muse` (`Provider.warmup_required
+= False`) write `created_in` unconditionally once a session is confirmed; an entry on that route with no
+`created_in` at all can only have been written before this table's own PR 1
+(docs/plans/09-session-liveness.md), so `resolve_session()` drops it and warms fresh without ever
+consulting the liveness probe above -- the entry names a write the current contract cannot have produced,
+not a question about whether a conversation is still there. A `codex`/`agy`/`cursor`/`opencode`/`omp`
+entry with no `created_in` is unaffected: that route never writes the field at any age, so its absence
+proves nothing and the entry resumes exactly as the table above says.
+
 Three exemptions, called out explicitly because they are easy to mistake for bugs:
 
 - **`claude`** (and `muse`) never goes through a warmup *dispatch* (`Provider.warmup_required =

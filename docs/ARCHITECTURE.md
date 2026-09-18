@@ -10534,11 +10534,11 @@ warm-fresh code path a missing or tool-mismatched entry already used -- no secon
 `PRESENT` and `NOT_KNOWN` both return the reuse (or re-point) `SessionResolution` exactly as before this
 PR: the probe only ever downgrades a resume to a create, and only on positive evidence of absence.
 
-**What this still does not recover.** An entry written before PR 1 carries no `created_in` at all, so the
-`claude` probe answers `NOT_KNOWN` for it -- decided (iii) of `[key: probe-unknown-default]` on purpose,
-since discarding a live conversation on a stub answer is the worse failure. PR 4 is what judges that
-specific shape, by reading the entry's own absence of `created_in` rather than by asking this probe at
-all.
+**What this probe alone does not recover.** An entry written before PR 1 carries no `created_in` at all,
+so the `claude` probe answers `NOT_KNOWN` for it -- decided (iii) of `[key: probe-unknown-default]` on
+purpose, since discarding a live conversation on a stub answer is the worse failure. §3.155 is what judges
+that specific shape, by reading the entry's own absence of `created_in` rather than by asking this probe
+at all.
 
 ## 3.154 A lost conversation aborts differently from an unavailable model -- the post-failure probe
 
@@ -10632,3 +10632,64 @@ the ordinary bounded `INCONCLUSIVE` retry a truly fresh session earns.
 **What this changes at the run level.** The observed run above would have retried `compliance` once with
 a new conversation and, on success, shipped the PR that blocked and every unit behind it, instead of
 ending the run with one blocked and the rest skipped.
+
+## 3.155 A pre-plan entry is dropped on sight -- never asked of the probe
+
+§3.153's own "what this still does not recover" names the gap directly: an entry written before PR 1
+carries no `created_in`, so the `claude`/`muse` probe (`Provider.session_gap()`'s own reason string)
+answers `NOT_KNOWN` for it, and `[key: probe-unknown-default]`'s decided (iii) keeps `NOT_KNOWN` resuming
+-- on purpose, since discarding a live conversation on a stub answer is the worse of the two failures.
+Observed directly: `sessions/compliance-compliance-1.json` had no `created_in`, the probe answered
+`NOT_KNOWN`, and the entry resumed into the same failure PR 1/PR 2 exist to remove -- they only stop the
+NEXT tombstone from being written, never clear the one already on disk.
+
+**The rule reads the entry, never the probe.** `dispatch._pre_plan_entry(provider, entry)` returns
+`True` exactly when `provider.warmup_required` is `False` (`claude`, `muse`) and `entry.get("created_in")`
+is falsy. After PR 1, `confirm_session()` is the only writer on that route and it writes `created_in`
+unconditionally; a `session_model_swappable` re-point (`resolve_session()`'s own branch) forwards
+whatever the entry already held rather than dropping it. An entry on this route with no `created_in`
+therefore cannot be a write the current contract produced -- its absence is proof of age, a fact read
+from the entry's own contents, never a question put to `Provider.session_exists()`. `codex` and every
+other `provider.warmup_required = True` tool is exempt: that route never writes `created_in` regardless
+of when the entry was written (`session_store`'s own module docstring), so absence there says nothing,
+and `_pre_plan_entry()` returns `False` for it unconditionally. `ocr` never reaches this check at all --
+`supports_session = False` returns the empty `SessionResolution` one step earlier in `resolve_session()`.
+
+**Where it runs, and what it does on a match.** `resolve_session()`'s reuse branch calls
+`_pre_plan_entry()` immediately after the stored `tool` is confirmed to match `model.adapter`, ahead of
+the `model_matches`/`session_model_swappable` check and ahead of the `probe_and_drop_session()` call that
+check guards -- so a pre-plan entry is judged and, if it matches, disposed of before either the model
+comparison or the liveness probe ever runs. On a match, `session_store.drop()` removes the entry (the
+same removal `probe_and_drop_session()`'s own `ABSENT` branch performs, now with a second caller -- see
+`session_store.drop()`'s own docstring) and the function falls through to the exact warm-fresh path a
+missing or tool-mismatched entry already takes, returning `new_session=True` for a fresh id. No match
+(an entry with `created_in`, or one on a `warmup_required = True` route) reaches `probe_and_drop_session()`
+exactly as before this section existed.
+
+**One report, sharing its closing phrase with the probe's own.** `_report_session_discarded()` is the one
+`console.report()` call both `probe_and_drop_session()`'s `ABSENT` branch and this check go through --
+"`<message>` -- discarded; the next dispatch creates a new one" -- so the outcome's wording is spelled
+once between the two callers rather than copied. The two differ only in `<message>`: the probe's own says
+the provider no longer has the conversation (a probe answer); this rule's says the entry predates the
+plan (a fact about when it was written), naming the same entry file's path either way. This is not a call
+into `probe_and_drop_session()` itself -- the rule never reaches the provider, so there is no probe
+outcome to route through; only the report's closing phrase is shared.
+
+**Why this departs from `[key: probe-unknown-default]`, and how far.** Both rules can reach the same
+entry -- a pre-PR-1 `claude` entry with no `created_in` -- and point opposite ways: the probe's `NOT_KNOWN`
+resumes an entry that may still name a live conversation, because discarding it would throw away every
+turn silently; this rule drops the very same shape of entry outright. Decided (i) of
+`[key: plan-level|accepted-already-as-at-attributes-automatic-avoid-bypasses-case-conform]` on the
+operator's instruction of 2026-09-16: the difference that bounds the departure is what each rule reads,
+not what it risks. The probe's `NOT_KNOWN` is an answer about a conversation that may well exist; this
+rule instead reads a write shape the current contract cannot produce, one only an entry from before PR 1
+can carry -- so each key is judged by this rule at most once, and the `confirm_session()` call that
+follows a fresh warmup leaves a conforming entry (`created_in` present) behind, closing that key to this
+rule for good. Waiting for that role's dispatch to fail once first (option iii there) was rejected: it
+would pay, once per legacy entry, exactly the wasted dispatch this plan exists to remove.
+
+**What this still does not recover.** A resumed session whose context has gone bad still answers, so the
+probe (and this rule, which never asks the provider anything) both call it present and a run keeps
+resuming it. `[key: session-drop-flag]` records the decision not to build a general-purpose drop for
+that case without a measurement of it; this section's own drop is the bounded exception that measurement
+already justified.

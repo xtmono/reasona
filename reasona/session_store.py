@@ -89,7 +89,15 @@ half, `warm_cwd`), neither of which is this store's anchor, and
 `warmup.WarmupOutcome` carries no cwd field to return one on. Nothing needs
 it there either -- PR 2's `codex` probe finds its file by id under a
 date-partitioned tree, not by cwd. An entry with no `created_in` reads back
-without it, and every reader treats that as "not known". Never the
+without it, and what that absence MEANS splits by route. On the warmup
+route (`save_session()`, `provider.warmup_required = True`) it proves
+nothing -- that route never writes the field, at any age. On the locally
+minted route (`confirm_session()`, `provider.warmup_required = False`) the
+field is written unconditionally, so its absence there instead proves the
+entry predates PR 1 (docs/plans/09-session-liveness.md): PR 4's
+`dispatch._pre_plan_entry()` reads exactly that to drop such an entry ahead
+of the liveness probe, rather than asking the probe a question about a
+conversation the current contract could not have created. Never the
 prompt and never the role's output -- those already live in that unit's
 own dispatch files (named under the phase-first scheme,
 `run_artifacts.build_group()`, docs/ARCHITECTURE.md §3.93), and
@@ -125,11 +133,13 @@ same reason `ledger.clear()` does: `cli.py`'s restart path already calls
 `ledger.clear(workdir, plan_name, [u.stage_name for u in units])` once
 per run, and this is meant to sit right next to it.
 
-**`drop()` exists for one entry, not a whole unit.**
-`dispatch.probe_and_drop_session()` (docs/plans/09-session-liveness.md
-PR 2) is its only caller, on a `Provider.session_exists()` answer of
-"absent" -- a conversation the entry names that the provider itself no
-longer has. `clear()` is untouched by this: it stays the operator's own
+**`drop()` exists for one entry, not a whole unit.** Two callers, both in
+`dispatch.py` (docs/plans/09-session-liveness.md): `probe_and_drop_session()`
+(PR 2), on a `Provider.session_exists()` answer of "absent" -- a
+conversation the entry names that the provider itself no longer has -- and
+`resolve_session()`'s own pre-plan check (PR 4, `_pre_plan_entry()`), on an
+entry its route's own contract says could never have been written
+correctly. `clear()` is untouched by this: it stays the operator's own
 `--restart` reset, removing whole units by stage name, with its own
 callers. `drop()` is internal only -- no CLI flag reaches it
 (`[key: session-drop-flag]`).

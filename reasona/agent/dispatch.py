@@ -480,6 +480,35 @@ def _spec(model: ResolvedModel) -> str:
     return f"{model.adapter}:{model.model}:{model.effort}"
 
 
+def _pre_plan_entry(provider, entry: dict) -> bool:
+    """Whether `entry` could only have been written before this plan
+    (docs/plans/09-session-liveness.md) shipped, on `provider`'s route.
+
+    `provider.warmup_required = False` (`claude`, `muse`) is the one route
+    where `created_in` is written unconditionally: `confirm_session()` is
+    its only writer, and `resolve_session()`'s own `session_model_swappable`
+    re-point forwards whatever `existing` already held rather than dropping
+    it. An entry on that route with no `created_in` cannot be a write this
+    plan's contract produced, so its absence there is proof of age, not a
+    property a healthy current entry can have. The `warmup_required = True`
+    route never writes `created_in` at all (`session_store`'s own module
+    docstring), so absence there proves nothing and this predicate must
+    never be asked to judge it that way -- callers only reach this once the
+    stored `tool` already matches the resolving provider, so the route is
+    always this same provider's own.
+    """
+    return not provider.warmup_required and not entry.get("created_in")
+
+
+def _report_session_discarded(role: str, message: str) -> None:
+    """`console.report()`'s line for one discarded session entry --
+    `probe_and_drop_session()`'s `ABSENT` answer and `resolve_session()`'s
+    pre-plan check (`_pre_plan_entry()`) both discard an entry for a
+    different reason and share this one closing phrase rather than each
+    spelling it out."""
+    console.report(role, f"{message} -- discarded; the next dispatch creates a new one")
+
+
 def probe_and_drop_session(
     *,
     model: ResolvedModel,
@@ -557,11 +586,7 @@ def probe_and_drop_session(
 
     if answer is SessionExistence.ABSENT:
         session_store.drop(workdir, plan_name, stage_name, phase, role, index, half=half)
-        console.report(
-            role,
-            f"{model.adapter} no longer has the conversation in {entry_path} -- "
-            "discarded; the next dispatch creates a new one",
-        )
+        _report_session_discarded(role, f"{model.adapter} no longer has the conversation in {entry_path}")
     elif answer is SessionExistence.NOT_KNOWN:
         console.report(
             role,
@@ -646,6 +671,21 @@ def resolve_session(
     replace) -- either way, nothing here ever hands the stale id back to
     the new tool's `build_command`.
 
+    **A pre-plan entry is judged before either of those checks runs.**
+    `_pre_plan_entry()` catches the one shape neither the tool match above
+    nor the probe below can: a `provider.warmup_required = False` entry
+    (`claude`, `muse`) with no `created_in` at all. After this plan such an
+    entry can only have come from `confirm_session()`, which always writes
+    `created_in`, so its absence proves the entry predates PR 1 rather than
+    naming a healthy current write -- a fact read from the entry itself,
+    never asked of the probe (docs/plans/09-session-liveness.md PR 4,
+    `[key: plan-level|accepted-already-as-at-attributes-automatic-avoid-bypasses-case-conform]`).
+    Such an entry is dropped and reported, and resolution falls through to
+    warm fresh exactly as a tool mismatch does. A `provider.warmup_required
+    = True` entry is never judged this way: that route never writes
+    `created_in` regardless of age (`session_store`'s own module
+    docstring), so its absence says nothing.
+
     **The tool matching is one check; the conversation still existing is
     the other.** A tool match alone does not prove the conversation is
     still there -- its file can be removed, its config root can move, or
@@ -704,45 +744,60 @@ def resolve_session(
 
     existing = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
     if existing is not None and existing.get("tool") == model.adapter:
-        stored_spec = existing.get("model")
-        model_matches = stored_spec == _spec(model)
-        if model_matches or provider.session_model_swappable:
-            # Tool and model already agree (or the provider allows a
-            # re-point) -- before actually reusing, ask the provider whether
-            # the conversation itself is still there. `probe_and_drop_session()`
-            # loads this same entry again on its own (see its own docstring
-            # for why) and, on ABSENT, has already dropped it -- so falling
-            # through below is exactly the missing/mismatched-entry path.
-            answer = probe_and_drop_session(
-                model=model, role=role, phase=phase, workdir=workdir,
-                plan_name=plan_name, stage_name=stage_name, index=index, half=half,
+        if _pre_plan_entry(provider, existing):
+            # This entry's route always writes `created_in` after this plan
+            # (`confirm_session()`, the re-point below); its absence here is
+            # not a probe answer to weigh against `[key: probe-unknown-default]`
+            # -- it is proof the entry was written before PR 1 and the
+            # current contract could not have produced it. Dropped ahead of
+            # `probe_and_drop_session()` below, never through it: the probe
+            # asks a live provider about a conversation that may still
+            # exist, and this rule never asks that question at all.
+            entry_path = session_store.session_entry_path(
+                workdir, plan_name, stage_name, phase, role, index, half=half,
             )
-            if answer is not SessionExistence.ABSENT:
-                if model_matches:
-                    return SessionResolution(session_id=existing["session_id"], new_session=False)
-                # Re-point the entry at the model now running on it. Left at
-                # the old spec it would read as a warmup that never
-                # happened, and the comparison above would keep firing
-                # against a model no dispatch is using. The conversation
-                # itself is untouched, so `session_id`, `warmed_at` (when it
-                # was CREATED) and `created_in` (where it was created) all
-                # stay exactly as they were -- `created_in` forwarded from
-                # `existing` rather than dropped, since this is the entry a
-                # `dev` -> `dev_escalation` escalation re-points, and
-                # dropping it here would silently disable PR 2's `claude`
-                # probe for the one role it exists to serve.
-                # `existing.get("created_in")` is `None` for an entry that
-                # never had the field (any warmup-route entry, or one
-                # written before this field existed), and `save_session()`
-                # then omits it exactly as it would for a fresh warmup-route
-                # entry -- re-pointing never ADDS a field the entry never had.
-                session_store.save_session(
-                    workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
-                    tool=existing["tool"], model=_spec(model),
-                    warmed_at=existing.get("warmed_at", ""), created_in=existing.get("created_in"), half=half,
+            session_store.drop(workdir, plan_name, stage_name, phase, role, index, half=half)
+            _report_session_discarded(role, f"{model.adapter}'s entry in {entry_path} predates this plan")
+        else:
+            stored_spec = existing.get("model")
+            model_matches = stored_spec == _spec(model)
+            if model_matches or provider.session_model_swappable:
+                # Tool and model already agree (or the provider allows a
+                # re-point) -- before actually reusing, ask the provider whether
+                # the conversation itself is still there. `probe_and_drop_session()`
+                # loads this same entry again on its own (see its own docstring
+                # for why) and, on ABSENT, has already dropped it -- so falling
+                # through below is exactly the missing/mismatched-entry path.
+                answer = probe_and_drop_session(
+                    model=model, role=role, phase=phase, workdir=workdir,
+                    plan_name=plan_name, stage_name=stage_name, index=index, half=half,
                 )
-                return SessionResolution(session_id=existing["session_id"], new_session=False)
-            # ABSENT: fall through and warm fresh, same as a missing entry.
+                if answer is not SessionExistence.ABSENT:
+                    if model_matches:
+                        return SessionResolution(session_id=existing["session_id"], new_session=False)
+                    # Re-point the entry at the model now running on it. Left at
+                    # the old spec it would read as a warmup that never
+                    # happened, and the comparison above would keep firing
+                    # against a model no dispatch is using. The conversation
+                    # itself is untouched, so `session_id`, `warmed_at` (when it
+                    # was CREATED) and `created_in` (where it was created) all
+                    # stay exactly as they were -- `created_in` forwarded from
+                    # `existing` rather than dropped, since this is the entry a
+                    # `dev` -> `dev_escalation` escalation re-points, and
+                    # dropping it here would silently disable PR 2's `claude`
+                    # probe for the one role it exists to serve.
+                    # `existing.get("created_in")` is `None` for an entry that
+                    # never had the field (any warmup-route entry, or one
+                    # written before this field existed), and `save_session()`
+                    # then omits it exactly as it would for a fresh warmup-route
+                    # entry -- re-pointing never ADDS a field the entry never had.
+                    session_store.save_session(
+                        workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
+                        tool=existing["tool"], model=_spec(model),
+                        warmed_at=existing.get("warmed_at", ""), created_in=existing.get("created_in"), half=half,
+                    )
+                    return SessionResolution(session_id=existing["session_id"], new_session=False)
+                # ABSENT: fall through and warm fresh, same as a missing entry.
 
     warm = warm_fn or warmup.warm
     outcome = warm(model=model, workdir=warm_cwd if warm_cwd is not None else workdir, log_path=log_path)

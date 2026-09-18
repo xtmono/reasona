@@ -4595,7 +4595,54 @@ def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
         budget=FixBudget(), run_role_fn=_resolve,
     )
     msgs = [m for _, m in reports]
-    assert any("running CI check on the merge commit" in m for m in msgs)
+    assert any("CI check on the merge commit" in m for m in msgs)
+
+
+def _merge_commit_ci_commands(tmp_path, monkeypatch, change_kind: str) -> tuple[list[str], list[str]]:
+    """Commands the sync CI ran after one conflict resolution, and the
+    console reports, with the unit's diff classified as `change_kind`."""
+    from reasona import console
+
+    work = _repo_with_conflicting_origin(tmp_path)
+    ran: list[str] = []
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    monkeypatch.setattr(final_phase.config_file, "load_project", lambda _w: {"ci": {"fast": "FAST", "doc": "DOC"}})
+    monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: change_kind)
+
+    def _fake_run_fast(workdir, command, **kw):
+        ran.append(command)
+        return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
+
+    monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
+
+    def _resolve(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        (workdir / "a.txt").write_text("resolved\n")
+        _git(["add", "a.txt"], workdir)
+        _git(["commit", "-q", "--no-edit"], workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_sync_cycle(
+        workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), run_role_fn=_resolve,
+    )
+    return ran, reports
+
+
+def test_sync_ci_runs_ci_doc_on_the_merge_commit_of_a_markdown_only_unit(tmp_path, monkeypatch):
+    """A unit that changed only markdown has no source of its own to meet
+    the base's code, so the merge commit gets the same check the unit's
+    fixes do."""
+    ran, reports = _merge_commit_ci_commands(tmp_path, monkeypatch, "doc")
+    assert ran == ["DOC"]
+    assert any("running doc CI check on the merge commit" in m for m in reports)
+
+
+def test_sync_ci_still_runs_ci_fast_on_the_merge_commit_of_a_source_unit(tmp_path, monkeypatch):
+    ran, _ = _merge_commit_ci_commands(tmp_path, monkeypatch, "source")
+    assert ran == ["FAST"]
 
 
 def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path, monkeypatch):

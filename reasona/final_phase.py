@@ -473,9 +473,16 @@ def run_sync_cycle(
         # ignoring a CI failure -- so instead the CI-fail/re-fix exchange
         # happens right here, still spending from the same `"sync"` budget,
         # before control ever reaches the top of the outer loop again.
-        ci_fast_command = config_file.resolve_ci_command(
-            "fast", config_file.load_project(log_workdir), config_file.load_global(),
-        )
+        # The unit's whole diff against the base it just merged picks the
+        # check: a unit with no source of its own brings none to meet the
+        # base's code, so its merge commit gets the check its fixes get.
+        change_kind = ci_gate.classify_change(workdir, base)
+        project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
+        sync_ci_command = {
+            "source": config_file.resolve_ci_command("fast", project_cfg, global_cfg),
+            "doc": config_file.resolve_ci_command("doc", project_cfg, global_cfg),
+            "neither": None,
+        }[change_kind]
         # Folded into the resolution commit before the gate reads it. The
         # baseline is `pre_conflict_head` -- only how the formatter knows this
         # dispatch committed something of its own to amend, never a revert
@@ -483,10 +490,12 @@ def run_sync_cycle(
         ci_format_command = config_file.resolve_ci_command(
             "format", config_file.load_project(log_workdir), config_file.load_global(),
         )
-        console.report(pr_title, f"{label}: running CI check on the merge commit ({ci_fast_command!r})")
+        console.report(
+            pr_title, f"{label}: running {change_kind} CI check on the merge commit ({sync_ci_command!r})",
+        )
         ci_run = ci_fix.note_formatted(
             ci_gate.run_fast(
-                workdir, ci_fast_command, pre_fix_head=pre_conflict_head,
+                workdir, sync_ci_command, pre_fix_head=pre_conflict_head,
                 timeout=dev_limits["ci_fast_timeout_s"],
                 format_command=ci_format_command,
             ),
@@ -521,7 +530,7 @@ def run_sync_cycle(
         sync_fixes = ci_fix.run_rounds(
             ci_run,
             rerun=lambda: ci_gate.run_fast(
-                workdir, ci_fast_command, pre_fix_head=pre_ci_fix_head,
+                workdir, sync_ci_command, pre_fix_head=pre_ci_fix_head,
                 timeout=dev_limits["ci_fast_timeout_s"],
                 format_command=ci_format_command,
             ),

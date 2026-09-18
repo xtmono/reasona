@@ -1852,6 +1852,64 @@ def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_
     assert not (tmp_path / "docs" / "plan.md").exists()  # reverted, driven by ci.doc, not ci.fast
 
 
+def _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, fix_path: str) -> list[str]:
+    """Reports from one fix cycle that commits only `fix_path`, on a branch
+    that already carries a source change ahead of `base`."""
+    import subprocess
+
+    from reasona import console
+
+    _git_repo(tmp_path, mark_base=True)
+    (tmp_path / "src.py").write_text("x = 1\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "cycle-0"],
+        cwd=tmp_path, check=True,
+    )
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n  doc: 'true'\n")
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            target = tmp_path / fix_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fixed\n")
+            subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+            subprocess.run(
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "fix"],
+                cwd=tmp_path, check=True,
+            )
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=Path("/dev/null"))
+        script = [parse_text_contract(MUST_FIX_TEXT), None]
+        idx = fn.calls
+        fn.calls += 1
+        result = script[idx] if idx < len(script) and script[idx] is not None else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    fn.calls = 0
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src.py", fix_path], base_branch="base",
+    )
+    assert result.verdict == "PASS"
+    return reports
+
+
+def test_a_markdown_only_fix_runs_ci_doc_on_a_branch_that_already_changed_source(tmp_path, rust_dev_prompts, monkeypatch):
+    """The fix cycle's own diff picks the check: the source already on the
+    branch passed its own check when it landed, and `ci.full` re-checks the
+    whole branch before the PR opens."""
+    reports = _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, "docs/plan.md")
+    assert any("dev fix c1: running doc CI check" in m for m in reports)
+    assert not any("running source CI check" in m for m in reports)
+
+
+def test_a_source_fix_still_runs_ci_fast_on_that_branch(tmp_path, rust_dev_prompts, monkeypatch):
+    reports = _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, "lib/util.py")
+    assert any("dev fix c1: running source CI check" in m for m in reports)
+
+
 def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is_markdown_only(tmp_path, rust_dev_prompts):
     """`ci.doc` unset for a markdown-only live diff skips the gate entirely
     -- it must never fall back to `ci.fast` (that command may try to build

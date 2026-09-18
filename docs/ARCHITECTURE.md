@@ -3969,7 +3969,8 @@ ports that key back, keeping the two projects' CI-gate config aligned — includ
 an earlier draft of this port got wrong on the first pass: `dev-ralf/gh-pr` classifies from a LIVE
 `git diff`, recomputed fresh at every CI-gate dispatch, never a snapshot cached across a PR's whole
 lifetime, and from a genuine three-way split (source / markdown-only / neither), not two.
-`ci_gate.classify_change(workdir, base_branch)` mirrors both properties.
+`ci_gate.classify_change()` mirrors both properties. What it diffs against differs by gate: a dev
+fix classifies its own diff (§3.156), the gates that check the whole unit classify against the base.
 
 **Three-way, not two.** `dev-ralf/gh-pr` SKILL.md §4 classifies a diff as **source** (anything the
 build compiles/links/tests, or whose build impact is unclear), **markdown only** (markdown present,
@@ -10693,3 +10694,35 @@ probe (and this rule, which never asks the provider anything) both call it prese
 resuming it. `[key: session-drop-flag]` records the decision not to build a general-purpose drop for
 that case without a measurement of it; this section's own drop is the bounded exception that measurement
 already justified.
+
+## 3.156 A fix cycle's CI is picked by what that fix changed
+
+**What was measured.** `target-repo` plan 61 (a configuration-document split, 33 units run
+serially) ran 75-190 minutes per unit, about 42% of it outside any model call. One unit ran
+`make ci-fast` five times -- cycle-0, three review fixes and one final-audit fix -- and most of those
+fixes changed only markdown. The unit's PR also changed `.rs` files, so every fix classified as
+source: `_run_dev_fix()` passed `base_branch` to `ci_gate.classify_change()`, which diffs the whole
+branch against the base.
+
+**What changed.** `_run_dev_fix()` now classifies from `pre_fix_head`, so a fix's own diff picks the
+check: `ci.doc` for a markdown-only fix, `ci.fast` for one that touches source, nothing for neither.
+The review, scan and final-audit fix loops all go through this one function. With no `pre_fix_head` it still falls back to `base_branch`.
+
+The sync CI after a conflict resolution (`final_phase.run_sync_cycle()`) ran `ci.fast`
+unconditionally. It now classifies the unit's whole diff against the base it just merged: that check
+guards the combination of this unit with the base's new code, so its scope is the unit, not the
+resolution commit. A markdown-only unit gets `ci.doc`; a unit that changed source still gets
+`ci.fast`.
+
+**Why a fix's own diff is enough.** What the branch carried before the fix already passed a check:
+a fix whose `ci.fast` fails is repaired or reverted (`ci_gate.discard()`), so the tree a later fix
+starts from passed. The one exception is an `UNKNOWN` run (a timeout), whose commit is kept
+unverified. Nothing tracks that across cycles: the whole branch is still checked by `ci.full` before
+the PR opens (`gh_pr.py`, which classifies against the base), and after that by the PR's own CI,
+which `gh-review` waits on before the merge. A defect a markdown-only fix introduces -- a test that
+reads the document it edited -- is caught there, one round later than before.
+
+**What stays source.** Classification is by file extension. A `.rs`/`.py` change that edits only a
+comment is still source: Rust doc comments run as doctests and are linted by clippy, and telling a
+comment from code needs a parser per language.
+

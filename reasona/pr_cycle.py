@@ -2198,9 +2198,13 @@ def _run_dev_fix(
     `cycle_gate.evaluate()` already decided on, never a silent swap.
 
     **B-5**: right after the fix commits, `ci_gate.classify_change(workdir,
-    base_branch)` reads `workdir`'s NOW-CURRENT live git diff -- necessarily
-    AFTER the dispatch above, never before it, since the fix itself is what
-    produces the diff being classified -- and picks `ci_fast_command`
+    pre_fix_head)` reads THIS fix's own live git diff -- necessarily AFTER
+    the dispatch above, never before it, since the fix itself is what
+    produces the diff being classified. The branch's earlier commits passed
+    their own check when they landed, and `ci.full` re-checks the whole
+    branch before the PR opens, so a markdown-only fix on a branch that
+    already changed source still runs `ci.doc`. No `pre_fix_head` falls
+    back to `base_branch`. It picks `ci_fast_command`
     (source present), `ci_doc_command` (markdown-only), or nothing
     ("neither": no source, no markdown). Whichever command that resolves
     to runs. A FAIL is first repaired on top of the fix, in rounds paid
@@ -2385,7 +2389,10 @@ def _run_dev_fix(
                 f"({name_paths(leftover)})",
             )
 
-    change_kind = ci_gate.classify_change(workdir, base_branch)
+    # This fix's own diff picks the check, not the branch's: what the branch
+    # carried before this fix already passed a check when it landed, and
+    # `ci.full` re-checks the whole branch before the PR opens.
+    change_kind = ci_gate.classify_change(workdir, pre_fix_head or base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
         console.report(pr_title, f"dev fix c{cycle}: running {change_kind} CI check ({command!r})")
@@ -2686,11 +2693,11 @@ def run_pr_cycle(
 
     **`base_branch`.** The branch this unit's worktree was cut from
     (`orchestrate.py`'s own `base`, e.g. `"origin/main"`). Feeds
-    `ci_gate.classify_change()` at every fix dispatch -- source vs
-    markdown-only vs neither, computed from a live `git diff` against it,
-    never cached (see `ci_gate.py`'s own module docstring). `None` (the
-    default, kept for callers that do not care) makes every dispatch
-    classify as `"source"`, the pre-existing `ci.fast`/`ci.full` behavior.
+    `ci_gate.classify_change()` at a fix dispatch that has no
+    `pre_fix_head` to diff from -- source vs markdown-only vs neither,
+    computed from a live `git diff`, never cached (see `ci_gate.py`'s own
+    module docstring). `None` (the default, kept for callers that do not
+    care) then classifies as `"source"`, the `ci.fast`/`ci.full` behavior.
 
     **Resume (`plan_name` given).** `FixBudget`/
     `RecurrenceTracker`/`ConvergenceTracker` are checkpointed to
@@ -2828,7 +2835,7 @@ def run_pr_cycle(
     # unconfigured -- see `ci_gate.classify_change()`'s own docstring. WHICH
     # of the two commands actually runs is decided per fix dispatch, not
     # here -- `_run_dev_fix()` itself calls `ci_gate.classify_change(workdir,
-    # base_branch)` fresh, AFTER its own fix dispatch commits, never cached
+    # pre_fix_head)` fresh, AFTER its own fix dispatch commits, never cached
     # across cycles (a fix cycle can add a source file to what started as a
     # markdown-only diff, and classifying before that commit would miss it
     # entirely -- see `_run_dev_fix()`'s own docstring).

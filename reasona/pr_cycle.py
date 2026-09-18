@@ -56,7 +56,7 @@ from reasona.agent import role_prompt
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import UnknownProviderError
+from reasona.agent.providers.base import SessionExistence, UnknownProviderError
 from reasona.cycle_gate import (
     ConvergenceTracker,
     FixBudget,
@@ -332,6 +332,9 @@ def _provider_or_none(adapter: str):
 def _collect_stdout_result(
     *, provider, dispatch, log_path: Path, raw_output_path: Path,
     file_key: str, cycle: int, session_id: str,
+    session_probe_fn=None,
+    tracker: agent_dispatch.DispatchTracker | None = None,
+    tracker_key: str | None = None,
 ) -> RoleRunResult:
     """Build a `RoleRunResult` for a provider that prints its result instead
     of writing the handoff file (`reads_paths = False` -- only `ocr`).
@@ -351,8 +354,26 @@ def _collect_stdout_result(
     shape every other role produces. Anything unparseable is
     `INCONCLUSIVE` (verification did not run -- bounded retry), never a
     finding and never a silent pass; a nonzero exit stays `ERROR`.
+
+    `session_probe_fn`, when given by `run_role()` (only when THIS call
+    resolved the session from the store), is called at most once, exactly
+    where the unparseable branch below would otherwise call
+    `_status_for_failed_dispatch()` unconditionally -- never on a dispatch
+    that produced a usable result, since `probe_and_drop_session()` has its
+    own side effect (dropping the entry) that must not fire on an ordinary
+    success. `None` (the default) keeps every caller before this parameter
+    existed on today's exact classification.
+
+    `tracker`/`tracker_key`, when given, are `run_role()`'s own -- reset to
+    0 the moment this call classifies `SESSION_LOST`, the same way an
+    answering dispatch resets the streak, so the conversation's own empty
+    dispatches never count toward the NEXT (fresh-session) dispatch's
+    consecutive-empty streak. `None` leaves the streak untouched, matching
+    every caller before this parameter existed.
     """
     def _failed(status: RoleStatus, detail: str) -> RoleRunResult:
+        if status is RoleStatus.SESSION_LOST and tracker is not None:
+            tracker.record(tracker_key, empty=False)
         return RoleRunResult(
             role=file_key, cycle=cycle,
             review_result=ReviewResult(role_status=status),
@@ -374,7 +395,8 @@ def _collect_stdout_result(
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        status = _status_for_failed_dispatch(dispatch)
+        session_lost = session_probe_fn is not None and session_probe_fn() is SessionExistence.ABSENT
+        status = _status_for_failed_dispatch(dispatch, session_lost=session_lost)
         return _failed(status, f"{provider.name} output is not JSON ({exc}); exit={dispatch.returncode}")
 
     if not isinstance(payload, dict):
@@ -399,6 +421,9 @@ def _collect_stdout_result(
 def _collect_extracted_text_result(
     *, provider, dispatch, log_path: Path, raw_output_path: Path,
     file_key: str, cycle: int, session_id: str,
+    session_probe_fn=None,
+    tracker: agent_dispatch.DispatchTracker | None = None,
+    tracker_key: str | None = None,
 ) -> RoleRunResult:
     """Build a `RoleRunResult` from a role's own final answer, extracted
     straight from its dispatch log (`provider.extract_result()`) instead of
@@ -412,8 +437,17 @@ def _collect_extracted_text_result(
     written file or (now) the CLI's own terminal answer. See
     `_build_role_description()`'s own docstring for why this replaced the
     file-handoff wait, and the incident it closes.
+
+    `session_probe_fn` -- see `_collect_stdout_result()`'s own docstring;
+    the same lazy, at-most-once probe, threaded from `run_role()` alongside
+    `session_id`.
+
+    `tracker`/`tracker_key` -- see `_collect_stdout_result()`'s own
+    docstring; the same reset on a `SESSION_LOST` classification.
     """
     def _failed(status: RoleStatus, detail: str) -> RoleRunResult:
+        if status is RoleStatus.SESSION_LOST and tracker is not None:
+            tracker.record(tracker_key, empty=False)
         return RoleRunResult(
             role=file_key, cycle=cycle,
             review_result=ReviewResult(role_status=status),
@@ -439,7 +473,8 @@ def _collect_extracted_text_result(
         # already showed a full, substantive turn can end without the
         # expected closing text) -- bounded retry, not a hard blocker. A
         # nonzero exit stays ERROR, same split as every other path here.
-        status = _status_for_failed_dispatch(dispatch)
+        session_lost = session_probe_fn is not None and session_probe_fn() is SessionExistence.ABSENT
+        status = _status_for_failed_dispatch(dispatch, session_lost=session_lost)
         return _failed(
             status,
             f"no extractable final answer; dispatch exit={dispatch.returncode} "
@@ -794,6 +829,29 @@ def run_role(
     both into the same abort, which is the right gate decision and a useless
     diagnostic on its own.
 
+    **A dispatch resolved from the store that then produces no usable
+    result is checked once more before it earns that `ERROR`.** When
+    `plan_name`/`stage_name` resolved this call's own session (never when
+    the caller supplied `session_id` directly), the three "no usable
+    result" branches (`_collect_stdout_result()`, `_collect_extracted_text_
+    result()`, and this function's own `provider is None` fallback below)
+    ask `agent_dispatch.probe_and_drop_session()` whether the resumed
+    conversation is still there. An `ABSENT` answer classifies
+    `RoleStatus.SESSION_LOST` instead of `ERROR`/`INCONCLUSIVE` and drops
+    the stale entry, so the retry `cycle_gate.evaluate()` grants for it
+    resolves a fresh session rather than resuming a conversation already
+    confirmed gone (docs/plans/09-session-liveness.md PR 3).
+
+    **The markerless `MODEL_UNAVAILABLE` streak asks the same probe.** A
+    "second consecutive empty dispatch" carries no marker of its own, and a
+    resumed conversation that went away between a role's first (TRANSIENT)
+    dispatch and its retry produces exactly that streak. So before raising
+    `ModelUnavailableAbort` on a markerless classification, a
+    store-resolved dispatch asks `probe_and_drop_session()` too; `ABSENT`
+    returns `SESSION_LOST` instead of aborting. A marker match (the tool's
+    own exhaustion/auth text) and a `PRESENT`/`NOT_KNOWN` answer keep the
+    immediate abort unchanged.
+
     **This function no longer guards the worktree itself.** PR 8 had it
     capture/enforce `reasona.agent.worktree_guard` around every single
     dispatch; PR 10 (docs/plans/01-1-model-spec-parser.md) moved that pair
@@ -934,9 +992,18 @@ def run_role(
     # keeps its audit's session across its own cycles without ever putting a
     # per-unit, per-run conversation into a store keyed by `plan_name`
     # (which that caller leaves `None`).
+    # Recorded at this resolution site, not re-derived below: only a
+    # session THIS call resolved from the store (never one the caller
+    # handed us) is this call's own to probe after a failed dispatch --
+    # `final_phase.run_final_audit()`'s audit conversation is the caller-
+    # supplied case above, and stays outside `probe_and_drop_session()`
+    # entirely on `run_role()`'s own stated ground: "the CALLER owns this
+    # conversation and the store has nothing to say about it."
+    session_resolved_from_store = False
     if session_id:
         pass
     elif plan_name and stage_name:
+        session_resolved_from_store = True
         resolution = resolve_unit_session(
             model=model, phase=phase, index=session_index,
             # This dispatch's own naming index, the one its `(prompt, out,
@@ -970,6 +1037,33 @@ def run_role(
             )
         session_id, new_session = resolution.session_id, resolution.new_session
 
+    # Lazy and at most once: built here (where every field
+    # `resolve_unit_session()` resolved under is in scope -- `repo_workdir`,
+    # `plan_name`, `stage_name`, this call's own `phase`, `model.role`, and
+    # `session_index`), but never CALLED here. A dispatch that succeeds must
+    # never reach `probe_and_drop_session()` at all -- it drops the entry on
+    # an ABSENT answer, a side effect that has no business firing on an
+    # ordinary success -- so this closure is threaded to the collectors
+    # below (docs/plans/09-session-liveness.md PR 3) and invoked only from
+    # the exact branch that already decides "this dispatch produced no
+    # usable result." `None` when this call never resolved from the store.
+    # `expected_session_id=session_id` is this call's own resolved id,
+    # already assigned from `resolution.session_id` above and never
+    # reassigned below -- without it, a provider switch (`resolve_session()`'s
+    # tool-mismatch path) leaves the OLD tool's entry stored under this key
+    # until `confirm_session()` replaces it, and this probe would ask the
+    # NEW tool's provider about the OLD tool's id, misreading a still-live
+    # old conversation as this dispatch's conversation being gone.
+    session_probe_fn = (
+        (lambda: agent_dispatch.probe_and_drop_session(
+            model=model, role=model.role, phase=phase,
+            workdir=repo_workdir if repo_workdir is not None else workdir,
+            plan_name=plan_name, stage_name=stage_name,
+            index=session_index, half="dev", expected_session_id=session_id,
+        ))
+        if session_resolved_from_store else None
+    )
+
     provider = _provider_or_none(model.adapter)
     reads_paths = provider is None or provider.reads_paths
     description = (
@@ -985,12 +1079,17 @@ def run_role(
     dev_limits = config_file.resolve_limits(
         config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
     )
+    # Resolved once and reused below -- the SAME key `agent_dispatch.run_role()`
+    # records this dispatch's consecutive-empty streak under, so a
+    # SESSION_LOST return further down can reset the identical entry rather
+    # than a mismatched one.
+    resolved_tracker_key = tracker_key or file_key
     dispatch = agent_dispatch.run_role(
         role=role,
         prompt=description,
         model=model, workdir=workdir, log_path=log_path, prompt_path=group.prompt,
         limits=dev_limits,
-        tracker=tracker, tracker_key=(tracker_key or file_key),
+        tracker=tracker, tracker_key=resolved_tracker_key,
         session_id=session_id, new_session=new_session,
     )
 
@@ -1037,6 +1136,45 @@ def run_role(
     if dispatch.classification is not None and (
         dispatch.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE
     ):
+        # Markerless streak only: a lost conversation also reads as two
+        # empty dispatches in a row, so the probe decides before the abort.
+        # A marker is the tool's own outage text and is never second-guessed.
+        if (
+            not dispatch.classification.marker
+            and session_probe_fn is not None
+            and session_probe_fn() is SessionExistence.ABSENT
+        ):
+            # The streak that just tripped this branch was the lost
+            # conversation's OWN empty dispatches, not evidence about the
+            # model -- left standing, the retry's session-store entry is
+            # already dropped by the probe above, so a single empty
+            # dispatch on the fresh session would read as a second
+            # consecutive empty and reclassify a bounded session retry as
+            # a markerless model-unavailable abort. Reset here, the same
+            # way an answering dispatch resets it, so the retry starts at 0.
+            if tracker is not None:
+                tracker.record(resolved_tracker_key, empty=False)
+            return RoleRunResult(
+                role=file_key, cycle=cycle,
+                # Routed through `_status_for_failed_dispatch()` -- never
+                # `RoleStatus.SESSION_LOST` spelled out here directly -- so
+                # "an ABSENT probe answer means SESSION_LOST" is decided in
+                # the one place every other call site already defers to.
+                # `session_lost=True` is unconditional here (this branch
+                # only reaches this line after confirming ABSENT above), so
+                # the returned status is always `SESSION_LOST`.
+                review_result=ReviewResult(
+                    role_status=_status_for_failed_dispatch(dispatch, session_lost=True),
+                ),
+                raw_output_path=raw_output_path,
+                error_detail=(
+                    f"stored conversation {session_id!r} is gone "
+                    f"({dispatch.classification.consecutive_empty} consecutive empty dispatches)"
+                ),
+                session_id=session_id,
+                returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+                timed_out=dispatch.timed_out,
+            )
         marker = dispatch.classification.marker or (
             f"{dispatch.classification.consecutive_empty} consecutive empty/unparseable dispatches"
         )
@@ -1065,7 +1203,8 @@ def run_role(
         return _collect_stdout_result(
             provider=provider, dispatch=dispatch, log_path=log_path,
             raw_output_path=raw_output_path, file_key=file_key,
-            cycle=cycle, session_id=session_id,
+            cycle=cycle, session_id=session_id, session_probe_fn=session_probe_fn,
+            tracker=tracker, tracker_key=resolved_tracker_key,
         )
 
     if provider is not None:
@@ -1078,7 +1217,8 @@ def run_role(
         return _collect_extracted_text_result(
             provider=provider, dispatch=dispatch, log_path=log_path,
             raw_output_path=raw_output_path, file_key=file_key,
-            cycle=cycle, session_id=session_id,
+            cycle=cycle, session_id=session_id, session_probe_fn=session_probe_fn,
+            tracker=tracker, tracker_key=resolved_tracker_key,
         )
 
     # `provider is None`: no registered adapter to extract from -- a test
@@ -1102,7 +1242,10 @@ def run_role(
         # bounded retry a verification failure already does, which is what
         # an ambiguous one-off miss deserves. A nonzero exit stays ERROR --
         # a real crash is not this ambiguous case.
-        role_status = _status_for_failed_dispatch(dispatch)
+        session_lost = session_probe_fn is not None and session_probe_fn() is SessionExistence.ABSENT
+        role_status = _status_for_failed_dispatch(dispatch, session_lost=session_lost)
+        if role_status is RoleStatus.SESSION_LOST and tracker is not None:
+            tracker.record(resolved_tracker_key, empty=False)
         return RoleRunResult(
             role=file_key, cycle=cycle,
             review_result=ReviewResult(role_status=role_status),
@@ -2340,9 +2483,10 @@ def _run_dev_fix(
     return result
 
 
-def _status_for_failed_dispatch(dispatch) -> RoleStatus:
-    """`INCONCLUSIVE` or `ERROR` for a dispatch that produced no usable
-    result -- the difference is whether anything was actually established.
+def _status_for_failed_dispatch(dispatch, *, session_lost: bool = False) -> RoleStatus:
+    """`INCONCLUSIVE`, `ERROR`, or `SESSION_LOST` for a dispatch that
+    produced no usable result -- the difference is whether anything was
+    actually established, and about what.
 
     `ERROR` earns `cycle_gate.evaluate()`'s immediate "role/model
     unavailable -- hard blocker, never swap" abort with zero retries.
@@ -2363,7 +2507,32 @@ def _status_for_failed_dispatch(dispatch) -> RoleStatus:
     failure channel, and an agent dispatch has none -- its log is one
     merged stream of the role's own words. Matching those would read a
     review that happens to discuss a timeout as this dispatch timing out.
+
+    `session_lost`, when True, is the SAME inversion one step further out
+    (docs/plans/09-session-liveness.md PR 3): a caller-supplied fact, from
+    `run_role()`'s own post-failure `probe_and_drop_session()` call, never
+    re-derived from `dispatch` here -- this function has no session context
+    of its own. Checked FIRST and unconditionally, ahead of the exit-code
+    reasoning above -- INCLUDING the `timed_out` branch just above: a
+    probe-confirmed absent conversation is not the ambiguous "nothing was
+    learned" case a clean exit or a timeout is, it is a positive,
+    established fact about the ENVIRONMENT rather than about the model, and
+    it earns its own bounded retry (`cycle_gate.evaluate()`'s
+    `SESSION_LOST` branch) rather than either `INCONCLUSIVE`'s or `ERROR`'s.
+    This is deliberate for a dispatch the runner killed for wall clock too:
+    a hang that was actually the CLI blocking on a conversation that no
+    longer exists is exactly the case this probe is FOR, and reporting it
+    `SESSION_LOST` (name the session, retry fresh) is more useful than the
+    generic `INCONCLUSIVE` an ordinary timeout gets. An ORDINARY timeout --
+    the common case, where `session_lost` is `False` because either no
+    session was resolved from the store or the probe found the
+    conversation `PRESENT`/`NOT_KNOWN` -- still takes the `INCONCLUSIVE`
+    path below unchanged, since `session_lost=True` never fires for it.
+    Defaults False, so every caller before this parameter existed keeps
+    today's exact behavior.
     """
+    if session_lost:
+        return RoleStatus.SESSION_LOST
     if dispatch.returncode == 0:
         return RoleStatus.INCONCLUSIVE
     if dispatch.timed_out or dispatch.returncode in _shell.TRANSIENT_EXIT_CODES:
@@ -2849,6 +3018,22 @@ def run_pr_cycle(
         # `last_fix_uncommitted`.
         review_uncommitted: tuple[str, ...] = ()
         review_uncommitted_retry_used = False
+        # `(session-store role, dispatched RoleRunResult.role)` pairs --
+        # e.g. `("review", "reviewer")` vs `("recheck", "reviewer")` -- that
+        # already spent their one session retry this STAGE -- role
+        # granularity lives here, not in `evaluate()`, because `merge()`
+        # collapses the whole reviewer batch into one result before
+        # `evaluate()` ever sees it (`cycle_gate.evaluate()`'s own
+        # `session_retry_used` docstring). The session-store role is part of
+        # the key because a FULL review cycle and a LATER bounded recheck
+        # cycle both dispatch their first reviewer under the same bare
+        # label `"reviewer"` even though they resolve two independent
+        # sessions (`resolve_unit_session()`'s own `role="review"` vs
+        # `role="recheck"`) -- the bare label alone would collide the two.
+        # Per stage and in-process only, exactly like
+        # `review_discard_retry_used` above -- a driver resume refills the
+        # allowance.
+        review_session_lost_retried: set[tuple[str, str]] = set()
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
         restore_route = bool(progress) and not resuming_into_scan and not contract_changed
         route = progress["route"] if restore_route else "FULL"
@@ -3061,6 +3246,23 @@ def run_pr_cycle(
             # tracker needs this cycle's key set regardless of whether an
             # intersection can exist yet (see `RecurrenceTracker.record_cycle`).
             recurrence.record_cycle(result.review_result.must_fix)
+            # `merge()` collapses `dispatched` into `result.review_result`
+            # before `evaluate()` ever sees it, so the individual roles that
+            # actually lost their own conversation THIS cycle have to be
+            # read off `dispatched` directly, here, while they are still
+            # distinguishable -- `evaluate()`'s own `session_retry_used`
+            # docstring is what this feeds. Keyed by `(model.role, r.role)`,
+            # never bare `r.role` alone -- a FULL review cycle's first
+            # reviewer and a LATER bounded recheck cycle's first reviewer
+            # both dispatch under the same bare label "reviewer" even though
+            # `resolve_unit_session()` resolves them under two independent
+            # session-store roles (`"review"` vs `"recheck"`); the bare
+            # label alone would let a recheck session loss read as that same
+            # role losing its session a second time and abort a conversation
+            # that never retried at all.
+            this_cycle_session_lost = {
+                (m.role, r.role) for r, m in dispatched if r.review_result.role_status is RoleStatus.SESSION_LOST
+            }
             decision = evaluate(
                 result.review_result, budget, "review", recurrence,
                 inconclusive_attempts=review_inconclusive,
@@ -3075,6 +3277,16 @@ def run_pr_cycle(
                 discard_retry_used=review_discard_retry_used,
                 last_fix_uncommitted=review_uncommitted,
                 uncommitted_retry_used=review_uncommitted_retry_used,
+                # Intersection, never subset -- a MIXED batch where role A
+                # already spent its retry and role B loses its session for
+                # the FIRST time in the SAME cycle must still abort on A's
+                # second loss, even though B alone would earn a fresh one.
+                # A subset check reads that mix as "not every lost role has
+                # retried yet" and grants a retry to the whole batch,
+                # letting A ride B's allowance to a third dispatch in this
+                # stage -- the same abuse a single shared role key would be,
+                # just spread across two role keys instead of one.
+                session_retry_used=bool(this_cycle_session_lost & review_session_lost_retried),
             )
             # The retry `evaluate()` grants for a discard is spent the
             # moment it grants one -- read from its own decision rather
@@ -3084,6 +3296,8 @@ def run_pr_cycle(
                 review_discard_retry_used = True
             if review_uncommitted and not review_discarded and decision.action == "spawn_fix":
                 review_uncommitted_retry_used = True
+            if decision.action == "session_retry":
+                review_session_lost_retried |= this_cycle_session_lost
             _log_decision("review", cycle, decision)
             if decision.action in ("pass",):
                 console.report(stage_name or pr_title, f"review: clean after cycle {cycle}")
@@ -3092,12 +3306,14 @@ def run_pr_cycle(
                 # "fail" -- review actually evaluated the code and it does
                 # not meet the bar (findings survived, or the review budget
                 # ran out chasing real findings): a genuine defect. "abort"
-                # -- ERROR (role/model unavailable) or an exhausted
-                # INCONCLUSIVE retry budget (verification never ran): both
-                # are `cycle_gate.evaluate()`'s own "environment problem,
-                # not a code one" cases, so ABORT stays a distinct verdict
-                # rather than collapsing into FAIL -- `orchestrate.py` maps
-                # it to a `blocked` unit outcome, not `failed` (§3.7.11.1).
+                # -- ERROR (role/model unavailable), an exhausted
+                # INCONCLUSIVE retry budget (verification never ran), or the
+                # SAME role losing its session a second time in this stage
+                # (its one `session_retry` already spent): all three are
+                # `cycle_gate.evaluate()`'s own "environment problem, not a
+                # code one" cases, so ABORT stays a distinct verdict rather
+                # than collapsing into FAIL -- `orchestrate.py` maps it to a
+                # `blocked` unit outcome, not `failed` (§3.7.11.1).
                 verdict = "ABORT" if decision.action == "abort" else "FAIL"
                 reason = decision.reason
                 if decision.action == "abort":
@@ -3112,6 +3328,15 @@ def run_pr_cycle(
                 _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
                           scan_cycle=0, scope_suffix="")
                 continue  # re-run the SAME reviewer, no dev dispatch, no budget spend
+            if decision.action == "session_retry":
+                # `probe_and_drop_session()` already dropped the lost
+                # role(s)' entry -- the retry resolves a fresh conversation,
+                # never the one just confirmed gone. Unrelated to the
+                # INCONCLUSIVE streak, so `review_inconclusive` is left
+                # exactly where it was.
+                _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
+                          scan_cycle=0, scope_suffix="")
+                continue  # re-run the SAME reviewer(s), no dev dispatch, no budget spend
             review_inconclusive = 0  # conclusive result -- the streak is over
             # spawn_fix / spawn_fix_escalated
             # Read BEFORE the overwrite below -- `pending_confirm` still
@@ -3204,6 +3429,14 @@ def run_pr_cycle(
         scan_discard_retry_used = False
         scan_uncommitted: tuple[str, ...] = ()
         scan_uncommitted_retry_used = False
+        # Same per-stage, in-process bound as the review loop's own
+        # `review_session_lost_retried`, scoped to `bugbot`/`compliance`.
+        # Keyed by `(model.role, r.role)` too, for the same reason the
+        # review loop's own comment gives -- distinct session-store roles
+        # (a `resolve_models_fn` swap mid-run, e.g. `scan-a` -> `scan-b`)
+        # must never collide on the bare dispatched label alone, even
+        # though `bugbot`/`compliance` cannot collide with EACH OTHER.
+        scan_session_lost_retried: set[tuple[str, str]] = set()
         while True:
             cycle += 1
             # Same stop check as the review loop above, same reasoning.
@@ -3350,6 +3583,22 @@ def run_pr_cycle(
                 else convergent_keys(bugbot_result.review_result, compliance_result.review_result)
             )
             recurrence.record_cycle(merged.must_fix)
+            # Same reasoning as the review loop's: `merge()` above already
+            # collapsed the two scanners into `merged`, so which of them
+            # actually lost its own conversation THIS cycle has to be read
+            # off the individual results while they are still in hand.
+            # Keyed by `(model.role, r.role)`, matching the review loop's
+            # own key shape -- `models["bugbot"]`/`models["compliance"]` are
+            # this cycle's own resolved models (re-derived every cycle via
+            # `resolve_models_fn`, same as the review loop's `models`), so a
+            # config-driven session-store role swap between cycles is
+            # captured here exactly as it is there.
+            this_cycle_session_lost = {
+                (m.role, r.role) for r, m in (
+                    (bugbot_result, models["bugbot"]), (compliance_result, models["compliance"]),
+                )
+                if r is not None and r.review_result.role_status is RoleStatus.SESSION_LOST
+            }
             decision = evaluate(
                 merged, budget, "scan", recurrence,
                 inconclusive_attempts=scan_inconclusive,
@@ -3364,6 +3613,12 @@ def run_pr_cycle(
                 uncommitted_retry_used=scan_uncommitted_retry_used,
                 dev_model=models["dev"].model,
                 limits=dev_limits,
+                # Intersection, never subset -- see the review loop's
+                # identical `session_retry_used` derivation above for why: a
+                # MIXED batch where bugbot already spent its retry and
+                # compliance loses its session for the first time in the
+                # SAME cycle must still abort on bugbot's second loss.
+                session_retry_used=bool(this_cycle_session_lost & scan_session_lost_retried),
             )
             # Same reasoning as the review loop's: read the spend from the
             # decision that granted it.
@@ -3371,6 +3626,8 @@ def run_pr_cycle(
                 scan_discard_retry_used = True
             if scan_uncommitted and not scan_discarded and decision.action == "spawn_fix":
                 scan_uncommitted_retry_used = True
+            if decision.action == "session_retry":
+                scan_session_lost_retried |= this_cycle_session_lost
             _log_decision("scan", cycle, decision)
             if decision.action == "pass":
                 console.report(stage_name or pr_title, f"scan: clean after cycle {cycle}")
@@ -3390,6 +3647,12 @@ def run_pr_cycle(
                 )
             if decision.action == "inconclusive_retry":
                 scan_inconclusive += 1
+                _snapshot(phase="scan", review_cycle=review_cycles_used, route="FULL",
+                          pending_confirm=[], scan_cycle=cycle, scope_suffix=scope_suffix)
+                continue
+            if decision.action == "session_retry":
+                # Same reasoning as the review loop's: unrelated to the
+                # INCONCLUSIVE streak, so `scan_inconclusive` is untouched.
                 _snapshot(phase="scan", review_cycle=review_cycles_used, route="FULL",
                           pending_confirm=[], scan_cycle=cycle, scope_suffix=scope_suffix)
                 continue

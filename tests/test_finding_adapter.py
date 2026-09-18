@@ -4,6 +4,7 @@ from reasona.finding_adapter import (
     Disposition,
     DispositionBasis,
     Finding,
+    ReviewResult,
     RoleStatus,
     Severity,
     VerdictMismatch,
@@ -193,6 +194,41 @@ def test_merge_inconclusive_dominates():
     passing = parse_text_contract("VERDICT: PASS\n")
     merged = merge(inc, passing)
     assert merged.role_status is RoleStatus.INCONCLUSIVE
+
+
+# --- `SESSION_LOST` (docs/plans/09-session-liveness.md PR 3) ---------------
+
+
+def test_gate_maps_session_lost_to_its_own_string():
+    r = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    assert r.gate() == "SESSION_LOST"
+
+
+def test_merge_session_lost_alone_survives():
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    passing = parse_text_contract("VERDICT: PASS\n")
+    merged = merge(lost, passing)
+    assert merged.role_status is RoleStatus.SESSION_LOST
+
+
+def test_merge_error_outranks_session_lost():
+    """A retry re-dispatches the WHOLE reviewer set, so a batch holding one
+    lost conversation and one genuinely unavailable provider must still take
+    the hard abort rather than re-dispatch the blocked role."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    err = ReviewResult(role_status=RoleStatus.ERROR, findings=[])
+    assert merge(lost, err).role_status is RoleStatus.ERROR
+    assert merge(err, lost).role_status is RoleStatus.ERROR
+
+
+def test_merge_inconclusive_outranks_session_lost():
+    """A session loss alongside an inconclusive reviewer is billed to the
+    retry that re-dispatches the WHOLE set (`inconclusive_attempts`), not
+    the narrower session allowance."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    inc = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+    assert merge(lost, inc).role_status is RoleStatus.INCONCLUSIVE
+    assert merge(inc, lost).role_status is RoleStatus.INCONCLUSIVE
 
 
 KV_SAMPLE = """\

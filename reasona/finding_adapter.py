@@ -72,11 +72,23 @@ class Severity(str, Enum):
 
 
 class RoleStatus(str, Enum):
-    """Verification-execution status. Never a code finding (dev-ralf-renewal §6)."""
+    """Verification-execution status. Never a code finding (dev-ralf-renewal §6).
+
+    `SESSION_LOST` -- the dispatch produced no usable result AND a
+    post-failure probe (`reasona.agent.dispatch.probe_and_drop_session()`)
+    confirmed the resumed conversation is gone, never derived from the
+    dispatch's own exit code or text (docs/plans/09-session-liveness.md
+    PR 3). Distinct from `ERROR` (a provider genuinely unavailable) and
+    from `INCONCLUSIVE` (verification simply did not run this time): a
+    lost conversation is an environment fault this project can recover
+    from by resuming with a fresh session, which is neither of the other
+    two responses.
+    """
 
     COMPLETE = "COMPLETE"
     INCONCLUSIVE = "INCONCLUSIVE"
     ERROR = "ERROR"
+    SESSION_LOST = "SESSION_LOST"
 
 
 # OCR's existing severity mapping is reused verbatim -- it already coincides
@@ -212,6 +224,8 @@ class ReviewResult:
             return "INCONCLUSIVE"
         if self.role_status is RoleStatus.ERROR:
             return "ERROR"
+        if self.role_status is RoleStatus.SESSION_LOST:
+            return "SESSION_LOST"
         if self.must_fix:
             return "FIX_REQUIRED"
         # Checked only once the sections are known to be empty: with
@@ -666,6 +680,15 @@ def merge(*results: ReviewResult) -> ReviewResult:
         return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
     if any(r.role_status is RoleStatus.ERROR for r in results):
         return ReviewResult(role_status=RoleStatus.ERROR, findings=[])
+    # Checked LAST -- a retry re-dispatches the WHOLE reviewer set
+    # (`_dispatch_reviewer_set()`), so a batch holding one lost conversation
+    # and one genuinely unavailable provider must still take the hard abort
+    # rather than re-dispatch the blocked role, and a batch holding a lost
+    # conversation and an inconclusive reviewer must retry the whole set
+    # (billed to `inconclusive_attempts`) rather than the narrower session
+    # allowance.
+    if any(r.role_status is RoleStatus.SESSION_LOST for r in results):
+        return ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
 
     seen: dict[str, Finding] = {}
     for r in results:

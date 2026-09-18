@@ -3814,8 +3814,11 @@ design question the plan itself had left open. PR 4 (`reasona/agent/dispatch.py`
 its own `RoleStatus.INCONCLUSIVE` -- a state it had no way to express before -- with the same
 `DispatchKind.MODEL_UNAVAILABLE` hard blocker underneath it the dev half already had. The two state
 machines are NOT identical: `reasona/plan/roles.py`'s `RoleStatus` declares exactly two members,
-`COMPLETE` and `INCONCLUSIVE`; it has no `ERROR` member at all, unlike the dev half's three-member
-`finding_adapter.RoleStatus` (`COMPLETE`/`INCONCLUSIVE`/`ERROR`). What the dev half classifies
+`COMPLETE` and `INCONCLUSIVE`; it has no `ERROR` member at all, unlike the dev half's
+`finding_adapter.RoleStatus` (`COMPLETE`/`INCONCLUSIVE`/`ERROR`/`SESSION_LOST` -- the fourth,
+`SESSION_LOST`, added by §3.154; the plan half's own `dispatch_role()` records it on a
+`cycles_log` row through `finding_adapter.RoleStatus` directly, never through this
+`plan/roles.py` enum, which stays the two members above). What the dev half classifies
 `ERROR`, the plan half instead resolves one of two other ways: a missing or unparseable artifact
 becomes `parsed=False`, which `ReviewResult.role_status`/`DevResult.role_status` derives as
 `INCONCLUSIVE` (never a distinct error state); a `DispatchKind.MODEL_UNAVAILABLE` classification
@@ -10494,8 +10497,8 @@ to be the same directory (device and inode, `codex._tree_identity()`) after the 
 tree relocated mid-walk answers `NOT_KNOWN` rather than a clean absence.
 
 **`dispatch.probe_and_drop_session()` is the one place that turns an answer into an action.** It loads
-the entry itself from the same key `session_store` is keyed by (never accepting one from a caller, so a
-future caller -- PR 3's post-failure retry -- asks the identical question without a second copy of the
+the entry itself from the same key `session_store` is keyed by (never accepting one from a caller, so
+another caller -- §3.154's post-failure retry -- asks the identical question without a second copy of the
 load/report/drop sequence), asks that key's own provider with the entry's own `created_in`, and:
 `ABSENT` calls `session_store.drop()` (new in this PR -- removes one entry by key, distinct from
 `clear()`'s whole-unit `--restart` reset, and reachable from no CLI flag, `[key: session-drop-flag]`) and
@@ -10513,7 +10516,13 @@ entries never carry. `PRESENT`
 reports nothing: nothing changed, and a line on every ordinary resume would bury the two that need
 attention (`[key: probe-unknown-default]`). No entry at all for the key answers `NOT_KNOWN` and reports
 nothing -- nothing was checked, and there is no file to name; the ordinary state of a locally minted id's
-first dispatch after PR 1.
+first dispatch after PR 1. `expected_session_id`, when the caller supplies it, gates the load itself: an
+entry whose `tool` disagrees with `model.adapter` or whose `session_id` disagrees with
+`expected_session_id` names a DIFFERENT conversation than the one the caller is asking about (a provider
+switch mints a fresh id locally without saving it, leaving the OLD tool's entry stored under the same key
+until `confirm_session()` replaces it), so this answers `NOT_KNOWN` without probing or dropping it, same
+as no entry at all. `resolve_session()`'s own reuse call below omits it -- it already loaded a
+tool-matching `existing` entry before ever reaching here, so no mismatch is possible there.
 
 **`resolve_session()` calls it once, inside the branch that was already about to reuse.** Tool matching
 stays the first gate, unchanged from §3.152; model matching (or the provider's own
@@ -10530,3 +10539,96 @@ PR: the probe only ever downgrades a resume to a create, and only on positive ev
 since discarding a live conversation on a stub answer is the worse failure. PR 4 is what judges that
 specific shape, by reading the entry's own absence of `created_in` rather than by asking this probe at
 all.
+
+## 3.154 A lost conversation aborts differently from an unavailable model -- the post-failure probe
+
+§3.153's own probe runs BEFORE every resume, guarding the common case cheaply. It cannot catch the
+conversation that goes away DURING the dispatch it just cleared to reuse, or one written by a confirm
+this same run performed a moment earlier and never probed at all. Both used to reach `pr_cycle.
+_status_for_failed_dispatch()`/`cycle_gate.evaluate()` exactly like a dispatch that failed for any other
+reason -- a nonzero exit earns `RoleStatus.ERROR`, and `evaluate()`'s `ERROR` branch aborts the whole run
+immediately, reporting "role/model unavailable -- hard blocker, never swap". Observed directly: a batch
+holding `bugbot` (passed) and `compliance` (its stored `claude` conversation gone) aborted the run and
+blamed the model, on a cycle where the SAME model answered fine one role over.
+
+**The classification asks, rather than reads the CLI's error text.** Nothing in this repository parses
+`No conversation found with session ID: ...`, and nothing should start -- that wording belongs to the
+tool, and a reviewer quoting it in its own output would misread as this dispatch failing. Instead, a
+dispatch that resolved its session from the store (never one whose `session_id` the CALLER supplied --
+`final_phase.run_final_audit()`'s audit is the one case in this repository, and stays outside this
+entirely, per its own "the CALLER owns this conversation" rule) and then produces no usable result is
+checked once more, through the SAME `dispatch.probe_and_drop_session()` §3.153 already owns -- no second
+probe, no second drop, no re-derivation of the key. `pr_cycle.run_role()` records, at its own resolution
+site, whether THIS call resolved from the store, and builds a lazy, at-most-once closure over exactly the
+key `resolve_unit_session()` used (`repo_workdir`/`plan_name`/`stage_name`/`phase`/`model.role`/
+`session_index`, `half="dev"`), plus `expected_session_id=session_id` -- this dispatch's OWN resolved id,
+so a provider switch that mints a fresh local id without saving it (§3.153's `expected_session_id`) does
+not have this probe ask the NEW tool's provider about the OLD tool's still-stored entry and misread a
+still-live old conversation as this one being gone; the closure is threaded into `_collect_stdout_result()`/
+`_collect_extracted_text_result()` alongside `session_id`, and called only from the branch that already
+decided "this dispatch produced no usable result" -- never on an ordinary success, since the probe's own
+`ABSENT` answer drops the entry, a side effect with no business firing there. `pr_cycle._status_for_
+failed_dispatch()` checks `session_lost` FIRST and unconditionally, ahead of every other branch --
+INCLUDING a dispatch the runner killed for wall clock: a hang that was actually the CLI blocking on a
+conversation that no longer exists reports `SESSION_LOST`, not the generic `INCONCLUSIVE` an ordinary
+timeout gets, since `session_lost=True` is a positive, established fact about the environment rather than
+the ambiguous "nothing was learned" a bare timeout is. An ordinary timeout -- `session_lost=False` because
+no session was resolved from the store, or the probe found the conversation `PRESENT`/`NOT_KNOWN` -- still
+takes the `INCONCLUSIVE` path unchanged. The same probe also runs before
+`run_role()` raises `ModelUnavailableAbort` on a MARKERLESS `MODEL_UNAVAILABLE` classification: a
+conversation that disappears between a role's first (TRANSIENT) empty dispatch and its retry makes the
+retry the second consecutive empty dispatch on that tracker key, and without the probe that streak alone
+reported a lost conversation as a model outage. `ABSENT` returns `SESSION_LOST` there too; a marker match
+(the tool's own exhaustion/auth text) and a `PRESENT`/`NOT_KNOWN` answer keep the immediate abort.
+`plan/orchestrate.py`'s
+`dispatch_role()` asks the same question, with the same key and the same `expected_session_id=session_id`
+guard, only on a failed attempt that resolved a `session_role` -- and only records the answer on that
+attempt's `cycles_log` row; it has no gate of its own to grant a retry from (`RoleStatus` there feeds no
+`cycle_gate.evaluate()` call).
+
+**`RoleStatus.SESSION_LOST` is a third answer, not a variant of `ERROR`.** `finding_adapter.ReviewResult.
+gate()` gives it its own branch, and `merge()` checks it LAST, after `INCONCLUSIVE` and `ERROR`: a batch
+holding one lost conversation and one genuinely unavailable provider still takes the hard abort (a retry
+re-dispatches the WHOLE reviewer set, so a role that cannot even start must still block it), and one
+holding a lost conversation alongside an inconclusive reviewer bills the retry to `inconclusive_attempts`
+rather than the narrower session allowance. `cycle_gate.evaluate()` splits its old `ERROR` branch on this:
+a provider genuinely unavailable keeps the existing immediate abort and wording; `SESSION_LOST` returns a
+bounded retry instead, worded around the session rather than the model. The bound is `session_retry_used`,
+the same shape as `discard_retry_used` -- `evaluate()` stays stateless, and the caller (`pr_cycle.py`'s
+review/scan loops) carries a per-stage, in-process set of the role keys (the session-store role,
+`model.role`, e.g. `"review"`/`"recheck"`/`"bugbot"`, paired with the dispatched `RoleRunResult.role`,
+e.g. `"reviewer_2"`) that already spent theirs, computed from the INDIVIDUAL results `merge()` is about
+to collapse -- the session-store role is part of the key, not just the dispatched label, because a FULL
+review cycle's first reviewer and a later bounded recheck cycle's first reviewer both dispatch under the
+same bare label `"reviewer"` even though `resolve_unit_session()` resolves them under two independent
+session-store roles (`"review"` vs `"recheck"`); the label alone would read the recheck's loss as that
+same role losing its session a second time in the stage. `session_retry_used` itself is an
+INTERSECTION of this cycle's lost role keys against the already-retried set, never a subset check: a
+MIXED batch where one role already spent its retry and a DIFFERENT role loses its own session for the
+first time in the SAME cycle still aborts on the first role's second loss, even though the second role
+alone would earn a fresh retry -- a subset check would instead read the mix as "not every lost role has
+retried yet" and grant the whole batch a retry, letting the first role ride the second's allowance to a
+third dispatch in the stage. Role granularity has to live in the caller
+because `evaluate()` only ever sees the one merged verdict. A granted retry
+(`GateDecision.action == "session_retry"`) re-dispatches
+the same reviewer(s) with no dev fix and no budget spend, exactly like `inconclusive_retry`, but leaves
+the INCONCLUSIVE streak untouched -- the two are unrelated failure axes. The retry itself needs no new
+resolution logic: `probe_and_drop_session()` already dropped the stale entry, so the very next
+`resolve_session()` call for that role finds nothing stored and warms a fresh conversation, the same path
+a missing entry already took before this PR existed.
+
+**A `SESSION_LOST` classification also resets the dispatch's OWN consecutive-empty streak.** The lost
+conversation's empty dispatches are what tripped the classification (the markerless-streak path) or sit
+one dispatch short of tripping it (the ordinary first-offense path) -- either way, that streak belongs
+to the conversation that is now gone, not to the fresh one the retry mints. Every point
+`pr_cycle._status_for_failed_dispatch()`/the markerless-streak branch above returns `SESSION_LOST` resets
+`DispatchTracker`'s entry for that call's own tracker key to 0, the same way an answering dispatch does
+(`DispatchTracker.record(key, empty=False)`). Left unreset, the retry's fresh session inherits the old
+streak: a single empty dispatch on it would read as a SECOND consecutive empty (the stale count plus
+one), and by then the session-store entry the probe would otherwise consult is already dropped, so the
+probe answers `NOT_KNOWN` rather than `ABSENT` and the run aborts as model-unavailable instead of taking
+the ordinary bounded `INCONCLUSIVE` retry a truly fresh session earns.
+
+**What this changes at the run level.** The observed run above would have retried `compliance` once with
+a new conversation and, on success, shipped the PR that blocked and every unit behind it, instead of
+ending the run with one blocked and the rest skipped.

@@ -590,7 +590,7 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
 
 @dataclass
 class GateDecision:
-    action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "abort"
+    action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "session_retry" | "abort"
     reason: str
     escalated_model: str | None = None
     # Which trigger produced an escalation -- worker.md's three
@@ -694,6 +694,7 @@ def evaluate(
     uncommitted_retry_used: bool = False,
     desc_fix_retry: bool = False,
     meta_landed: bool = False,
+    session_retry_used: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -820,6 +821,34 @@ def evaluate(
     left `HEAD` where it was, but "no new commit" is the wrong reading of
     a cycle that fixed the description instead -- that one case, and only
     that one, is what `meta_landed` excuses from the generic no-op fail.
+
+    `session_retry_used`, when True, bounds the retry `SESSION_LOST` grants
+    the same way `discard_retry_used` bounds a discard's -- this function is
+    stateless, so the caller (`pr_cycle.py`'s review/scan loops) carries a
+    per-stage set of the role keys that already spent one and passes in
+    "ANY role lost THIS cycle has already retried" (docs/plans/
+    09-session-liveness.md PR 3, `[key: session-retry-budget]`) -- an
+    intersection of this cycle's lost roles against the already-retried set,
+    never a subset check: a MIXED batch where one role already spent its
+    retry and a DIFFERENT role loses its own session for the first time in
+    the same cycle must still abort on the first role's second loss, even
+    though the second role alone would earn a fresh retry -- a subset check
+    reads that mix as "not every lost role has retried yet" and grants the
+    whole batch a retry, letting the first role ride the second's allowance
+    to a third dispatch in the stage. A role key is the session-store role
+    (`model.role`, e.g. `"review"`/`"recheck"`) paired with the dispatched
+    `RoleRunResult.role`/label, never the label alone -- a FULL review
+    cycle's first reviewer and a later bounded recheck cycle's first
+    reviewer both dispatch under the same bare label but resolve two
+    independent sessions, so the label alone would read the second's loss as
+    the first role losing its session twice. Role granularity has to live in
+    the caller because `finding_adapter.merge()` hands this function one
+    result for the whole stage with the reviewers' identities already
+    collapsed -- this flag alone cannot distinguish "the SAME role lost its
+    conversation twice" from "a SECOND role lost its own, independent
+    conversation," and only the first of those is out of retries. Defaults
+    False, so a caller that never lost a session never
+    has to think about it.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -849,6 +878,27 @@ def evaluate(
 
     if gate == "ERROR":
         return GateDecision("abort", "role/model unavailable -- hard blocker, never swap")
+
+    if gate == "SESSION_LOST":
+        # The same inversion `_status_for_failed_dispatch()`'s own docstring
+        # already made one step in (a timeout is not evidence the model is
+        # down): a dispatch whose stored conversation a post-failure probe
+        # confirmed gone is not evidence the role/model is unavailable
+        # either -- "role/model unavailable" would be actively wrong here,
+        # since the SAME model answered fine in the same cycle under a
+        # different role (the observed run: `bugbot` passed while
+        # `compliance` lost its session). A fresh session recovers this
+        # cheaply, bounded by `session_retry_used` exactly as a discard is
+        # by `discard_retry_used` -- see this function's own docstring.
+        if session_retry_used:
+            return GateDecision(
+                "abort",
+                "session lost for this role a second time in one stage -- hard blocker, never swap",
+            )
+        return GateDecision(
+            "session_retry",
+            "conversation for this role's session was confirmed gone -- retrying with a fresh session",
+        )
 
     if gate in ("PASS", "PASS_WITH_NOTES"):
         return GateDecision("pass", gate)

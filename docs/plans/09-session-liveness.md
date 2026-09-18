@@ -63,6 +63,8 @@ pr_units:
       - reasona/plan/orchestrate.py
       - reasona/agent/dispatch.py
       - docs/ARCHITECTURE.md
+      - docs/INSTALL.md
+      - docs/plans/09-session-liveness.md
       - tests/test_finding_adapter.py
       - tests/test_pr_cycle.py
       - tests/test_cycle_gate.py
@@ -544,7 +546,11 @@ so no new tombstone is written, but an existing one is once more only removable 
       carries `session_id` and `new_session` and nothing else, `_status_for_failed_dispatch()` receives
       only the dispatch, and `created_in` lives in the entry rather than in either. That operation takes
       the store key and reads the entry itself, so the whole of this PR's addition on both halves is one
-      call with the key that half already has, plus the answer threaded to the classifier. The drop is
+      call with the key that half already has, plus the session id that dispatch actually used
+      (`expected_session_id`), plus the answer threaded to the classifier. `expected_session_id` guards
+      against a provider switch: without it, this probe would ask the NEW tool's provider about the OLD
+      tool's entry still stored under the same key, misreading a still-live old conversation as this
+      dispatch's conversation being gone. The drop is
       the operation's, so the absent entry is gone before any retry re-resolves the role.
 - [ ] Wire the dev half in `pr_cycle.run_role()`. Record, at the resolution site, whether THIS call
       resolved the session from the store: the `plan_name and stage_name` branch that calls
@@ -558,14 +564,17 @@ so no new tombstone is written, but an existing one is once more only removable 
       rather than the dispatch `role`/`label`/`naming_index`, for the reasons
       `resolve_unit_session()`'s own docstring gives.
 - [ ] Add the `SESSION_LOST` case to `pr_cycle._status_for_failed_dispatch()`, taken as a keyword the
-      caller supplies from that answer rather than re-derived from the dispatch. Its three call sites
-      are `_collect_stdout_result()`, `_collect_extracted_text_result()` and `run_role()`'s own
-      provider-is-None path, so the answer is threaded from `run_role()` into both collectors as a
-      parameter alongside the `session_id` they already take. Its own docstring already sets out the
-      tolerance this function balances — a timeout used to abort the unit and report the model as
-      unavailable — and this is the same inversion one step further out. A dispatch whose session the
-      caller supplied never gets the flag set, so the audit classifies exactly as it does today and its
-      own `evaluate()` branch list needs no new arm.
+      caller supplies from that answer rather than re-derived from the dispatch. Its four call sites
+      are `_collect_stdout_result()`, `_collect_extracted_text_result()`, `run_role()`'s own
+      provider-is-None path, and the markerless-`MODEL_UNAVAILABLE` classification's own probe (asked
+      before `run_role()` raises `ModelUnavailableAbort` on a second consecutive empty/unparseable
+      dispatch, so a conversation that disappears between that role's first empty dispatch and its
+      retry reports `SESSION_LOST` rather than a model outage) — so the answer is threaded from
+      `run_role()` into both collectors as a parameter alongside the `session_id` they already take.
+      Its own docstring already sets out the tolerance this function balances — a timeout used to
+      abort the unit and report the model as unavailable — and this is the same inversion one step
+      further out. A dispatch whose session the caller supplied never gets the flag set, so the audit
+      classifies exactly as it does today and its own `evaluate()` branch list needs no new arm.
 - [ ] Wire the plan half in `plan/orchestrate.py` through the SAME operation, called only when this
       call resolved a session at all (non-empty `session_role`, the branch that already resolved one)
       and the attempt returned non-zero, with the key that branch already passes to `resolve_session()`:
@@ -591,8 +600,17 @@ so no new tombstone is written, but an existing one is once more only removable 
       takes a `session_retry_used` flag from the caller, and the caller owns the count. The caller's
       state is a per-stage set of the role keys that have already spent it — role granularity has to
       live there because `merge()` hands `evaluate()` one result for the whole stage with the
-      reviewers' identities already collapsed. The flag passed in is "every role lost in this cycle
-      has already retried"; on a granted retry the caller adds this cycle's lost roles to the set.
+      reviewers' identities already collapsed. Each key is a `(session-store role, dispatched role)`
+      pair — `model.role` (e.g. `"review"`/`"recheck"`/`"bugbot"`) paired with the dispatched
+      `RoleRunResult.role` (e.g. `"reviewer_2"`) — because a full review cycle's first reviewer and a
+      later bounded recheck cycle's first reviewer both dispatch under the bare label `"reviewer"` even
+      though `resolve_unit_session()` resolves them under two independent session-store roles. The flag
+      passed in is an INTERSECTION, never a subset check: it is true when ANY role this cycle lost its
+      session has already spent its retry, so a mixed batch where one role already retried and a
+      different role loses its session for the first time in the same cycle still aborts on the first
+      role's second loss, rather than reading the mix as "not every lost role has retried yet" and
+      granting the whole batch a fresh retry. On a granted retry the caller adds this cycle's lost roles
+      to the set.
       The set is per stage and in-process, exactly like `review_discard_retry_used`, which
       `_checkpoint()` does not persist either: a driver resume refills the allowance, which is the
       established behaviour for a bound of this shape and needs no `ledger.py` invocation allowance and
@@ -667,8 +685,12 @@ on one holding `SESSION_LOST` and `INCONCLUSIVE` returns `INCONCLUSIVE`, so neit
 re-dispatches a hard-blocked role; a genuine provider outage still aborts immediately with the
 unchanged wording; the
 same role losing its conversation a second time in one stage aborts with a reason naming the session
-rather than retrying again; a timeout still takes the `INCONCLUSIVE` path rather than the new one; the
-fix budget is untouched by a session retry.
+rather than retrying again; an ordinary timeout whose probe is not `ABSENT` (no session resolved from
+the store, or the probe answers `PRESENT`/`NOT_KNOWN`) still takes the `INCONCLUSIVE` path unchanged,
+while a timeout whose probe confirms `ABSENT` remains `SESSION_LOST` — checked first and
+unconditionally, ahead of every other branch including the wall-clock kill itself, since a
+probe-confirmed loss is a positive, established fact about the environment rather than the ambiguous
+"nothing was learned" an ordinary timeout is; the fix budget is untouched by a session retry.
 
 **Rollback**: Revert the commit. A lost conversation aborts the run again and is reported as a model
 outage. PR 1 and PR 2 still stand, so the next run recovers on its own — this PR is what saves the

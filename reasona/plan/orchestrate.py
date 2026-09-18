@@ -54,6 +54,7 @@ from reasona import config_file, console, cycles_log, final_phase, open_decision
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
+from reasona.agent.providers.base import SessionExistence
 # Aliased: `reasona.plan.roles` has its own, unrelated `ReviewResult` (a
 # plan-review verdict shape, imported bare below) -- `cycles_log.record_
 # dispatch()` needs `finding_adapter`'s own, the shape it was actually built
@@ -568,6 +569,17 @@ def dispatch_role(
     a vocabulary this module's own roles (`"dev"`, `"plan_reviewer"`) were
     never part of.
 
+    **A failed attempt that resolved a session here is checked once more
+    before its `cycles_log` row settles on `ERROR`.** When `session_role`
+    is non-empty and an attempt exits nonzero, `agent_dispatch.
+    probe_and_drop_session()` -- the SAME operation PR 2 owns and PR 3
+    calls on the dev half -- is asked whether the resumed conversation is
+    still there. An `ABSENT` answer records `SESSION_LOST` on that row
+    instead and drops the stale entry; this call's own retry loop is
+    unaffected either way (docs/plans/09-session-liveness.md PR 3) -- the
+    NEXT `dispatch_role()` call for this role is what actually recovers,
+    resolving a fresh session because the entry is already gone.
+
     Retry is THIS call site's own policy (worker.md:129, PR 6), and the
     only one in the project. A retry is only correct once the failure has
     been classified, and the classification (`agent_dispatch.DispatchKind`,
@@ -689,14 +701,37 @@ def dispatch_role(
         # carries only the dispatch's own COMPLETE/ERROR outcome -- the
         # same filler shape `gh_pr.generate_pr_summary()`'s own
         # `cycles_log` row uses for the identical reason.
+        role_status = _DispatchRoleStatus.COMPLETE if dr.returncode == 0 else _DispatchRoleStatus.ERROR
+        # Asked only on a failed dispatch that actually resolved a session
+        # here (`session_role` non-empty) -- through the SAME operation PR 2
+        # owns (`agent_dispatch.probe_and_drop_session()`), with the exact
+        # key `resolve_session()` above resolved under. This makes a lost
+        # conversation legible in this row instead of recording it as
+        # ERROR; it buys this call no retry of its own -- `dispatch_role()`'s
+        # own retry loop above reacts to a failed dispatch on its own terms,
+        # and the NEXT `dispatch_role()` call for this role is what actually
+        # recovers, resolving a fresh session because this probe already
+        # dropped the stale entry (docs/plans/09-session-liveness.md PR 3).
+        # `expected_session_id=session_id` -- this attempt's own resolved id,
+        # set once before the retry loop and never reassigned inside it --
+        # so a provider switch that left the OLD tool's entry stored under
+        # this key answers NOT_KNOWN instead of asking the NEW tool's
+        # provider about the OLD tool's id and misreading a still-live old
+        # conversation as gone.
+        if dr.returncode != 0 and session_role:
+            answer = agent_dispatch.probe_and_drop_session(
+                model=model, role=session_role, phase=phase, workdir=paths.workdir,
+                plan_name=paths.plan_name, stage_name=SESSION_STAGE, index=session_index,
+                half=SESSION_HALF, expected_session_id=session_id,
+            )
+            if answer is SessionExistence.ABSENT:
+                role_status = _DispatchRoleStatus.SESSION_LOST
         cycles_log.record_dispatch(
             workdir=dispatch_cwd, log_workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=stage_name,
             stage=role, cycle=cycle,
             role=label, model=model.model, adapter=model.adapter,
-            result=_DispatchReviewResult(
-                role_status=_DispatchRoleStatus.COMPLETE if dr.returncode == 0 else _DispatchRoleStatus.ERROR,
-            ),
+            result=_DispatchReviewResult(role_status=role_status),
             error_detail=None if dr.returncode == 0 else f"dispatch exit={dr.returncode}: {dr.stderr_tail[:200]!r}",
             session_id=session_id or None,
             returncode=dr.returncode, duration_seconds=dr.duration_seconds, timed_out=dr.timed_out,

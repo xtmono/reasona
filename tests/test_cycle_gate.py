@@ -785,6 +785,42 @@ def test_error_is_hard_blocker_not_retryable():
     err = ReviewResult(role_status=RoleStatus.ERROR, findings=[])
     d = evaluate(err, FixBudget(), "review", RecurrenceTracker(), 0)
     assert d.action == "abort"
+    assert "role/model unavailable" in d.reason
+
+
+# --- `SESSION_LOST` (docs/plans/09-session-liveness.md PR 3) ---------------
+
+
+def test_session_lost_grants_a_retry_when_not_yet_used():
+    """A lost conversation is an environment fault, not a verdict on the
+    model -- the observed run's own case: the SAME model passed `bugbot` in
+    the same cycle `compliance` lost its session in."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    d = evaluate(lost, FixBudget(), "review", RecurrenceTracker(), 0)
+    assert d.action == "session_retry"
+    assert "session" in d.reason
+    assert "role/model unavailable" not in d.reason
+
+
+def test_session_lost_aborts_on_a_second_loss_in_one_stage():
+    """Bounded exactly like a discard's retry -- the same role losing its
+    conversation twice in one stage is a hard blocker, not a second
+    freebie."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    d = evaluate(lost, FixBudget(), "review", RecurrenceTracker(), 0, session_retry_used=True)
+    assert d.action == "abort"
+    assert "session" in d.reason
+    # The wording that stays on the genuine-outage branch must not leak
+    # onto this one -- it would misreport a recoverable environment fault
+    # as the model itself being unavailable.
+    assert "role/model unavailable" not in d.reason
+
+
+def test_session_lost_never_spends_the_fix_budget():
+    budget = FixBudget()
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    evaluate(lost, budget, "review", RecurrenceTracker(), 0)
+    assert budget.total_used == 0
 
 
 # --- `limits=` overrides (config_file.DEFAULT_LIMITS) --------------------

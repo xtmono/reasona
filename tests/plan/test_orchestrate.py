@@ -2277,6 +2277,169 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
     assert run_role_calls[1]["prompt"] == "p"
 
 
+# ---- `dispatch_role()` classifies a lost conversation as `SESSION_LOST` --
+# (docs/plans/09-session-liveness.md PR 3) -- through the SAME production
+# `claude` provider probe `dispatch_role()`'s own resolve-time check
+# already uses, not a stub of the probe itself.
+# ---------------------------------------------------------------------------
+
+
+def _claude_project_dir(tmp_path, monkeypatch, created_in: str) -> Path:
+    from reasona.agent.providers import claude as claude_provider
+
+    config_root = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    project_dir = config_root / "projects" / claude_provider._encode_project_key(created_in)
+    project_dir.mkdir(parents=True)
+    return project_dir
+
+
+def test_dispatch_role_records_session_lost_through_the_production_provider(tmp_path, monkeypatch):
+    """The conversation disappears DURING the attempt -- present when
+    `resolve_session()`'s own resume check ran, gone by the time this
+    attempt's own failed-dispatch probe asks again."""
+    from reasona import cycles_log
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    model = ResolvedModel(role="dev", model="sonnet", adapter="claude", effort="high", source="default")
+    created_in = str(paths.worktree)
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    id_file = project_dir / "sess-1.jsonl"
+    id_file.write_text("{}\n")
+    session_store.save_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        "sess-1", tool="claude", model=f"{model.adapter}:{model.model}:{model.effort}",
+        warmed_at="2026-08-25T00:00:00Z", created_in=created_in, half=orchestrate.SESSION_HALF,
+    )
+
+    def fake_run_role(**kw):
+        # Only the FIRST attempt actually removes the conversation --
+        # `dispatch_role()` retries up to three times on a failed dispatch,
+        # and `missing_ok=True` keeps the later attempts from raising on an
+        # already-gone file; they probe an entry the first attempt's own
+        # probe already dropped (NOT_KNOWN, recorded as ERROR), which does
+        # not disturb the SESSION_LOST assertion below.
+        id_file.unlink(missing_ok=True)
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    orchestrate.dispatch_role(
+        phase="main",
+        role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"),
+        paths=paths, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    rows = cycles_log.read_records(paths.workdir)
+    assert any(r["role_status"] == "SESSION_LOST" for r in rows)
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    ) is None
+
+
+def test_dispatch_role_provider_switch_does_not_misread_the_old_tools_entry(tmp_path, monkeypatch):
+    """A role switches provider (`muse` -> `claude`). The real
+    `agent_dispatch.resolve_session()` mints a fresh `claude` id locally on
+    the tool-mismatch path (`claude`'s `warmup_required = False`) without
+    saving it, so the store still holds the OLD `muse` entry until
+    `confirm_session()` replaces it. If the fresh attempt fails, the
+    failed-dispatch probe must not ask `claude`'s provider about the stale
+    `muse` id -- that would misread a possibly still-live muse conversation
+    as this attempt's own claude conversation being gone, and drop it
+    besides. Nothing here stubs `resolve_session()` itself, so the
+    tool-mismatch path runs for real -- `created_in` below names a REAL
+    claude project directory that exists (so the pre-fix code would have
+    asked `claude`'s real provider about `"muse-sess-1"`, found no such id
+    file inside it, and answered ABSENT; a NOT_KNOWN from a merely-missing
+    `CLAUDE_CONFIG_DIR` would prove nothing)."""
+    from reasona import cycles_log
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    model = ResolvedModel(role="dev", model="sonnet", adapter="claude", effort="high", source="default")
+    created_in = str(paths.worktree)
+    _claude_project_dir(tmp_path, monkeypatch, created_in)
+    session_store.save_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        "muse-sess-1", tool="muse", model="muse:m:high",
+        warmed_at="2026-08-25T00:00:00Z", created_in=created_in, half=orchestrate.SESSION_HALF,
+    )
+
+    def fake_run_role(**kw):
+        assert kw["session_id"] != "muse-sess-1"  # a fresh claude id, not the stale muse one
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    orchestrate.dispatch_role(
+        phase="main",
+        role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"),
+        paths=paths, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    rows = cycles_log.read_records(paths.workdir)
+    assert all(r["role_status"] != "SESSION_LOST" for r in rows)
+    # The stale muse entry is untouched -- it names a different
+    # conversation than the one this attempt resolved, so it is neither
+    # confirmed nor dropped by the failed probe.
+    entry = session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    )
+    assert entry["session_id"] == "muse-sess-1"
+    assert entry["tool"] == "muse"
+
+
+def test_dispatch_role_leaves_a_present_session_classified_as_error(tmp_path, monkeypatch):
+    """Negative: the conversation is still there -- a failed attempt on it
+    is a genuine, unrelated failure and must record `ERROR`, unchanged."""
+    from reasona import cycles_log
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    model = ResolvedModel(role="dev", model="sonnet", adapter="claude", effort="high", source="default")
+    created_in = str(paths.worktree)
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")  # left in place -- PRESENT
+    session_store.save_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        "sess-1", tool="claude", model=f"{model.adapter}:{model.model}:{model.effort}",
+        warmed_at="2026-08-25T00:00:00Z", created_in=created_in, half=orchestrate.SESSION_HALF,
+    )
+
+    def fake_run_role(**kw):
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    orchestrate.dispatch_role(
+        phase="main",
+        role="dev", label="dev", prompt="p", model=model, group=_group(paths.logdir, "dev-c0"),
+        paths=paths, cycle=0, session_role=orchestrate.DEV_SESSION_ROLE,
+    )
+
+    rows = cycles_log.read_records(paths.workdir)
+    assert all(r["role_status"] == "ERROR" for r in rows)
+    assert session_store.load_session(
+        paths.workdir, paths.plan_name, orchestrate.SESSION_STAGE, "main", orchestrate.DEV_SESSION_ROLE, 1,
+        half=orchestrate.SESSION_HALF,
+    ) is not None
+
+
 def test_dispatch_role_never_recreates_a_claude_session_on_a_retry_within_the_same_call(tmp_path, monkeypatch):
     """Regression: `new_session` used to be resolved ONCE outside the retry
     loop and passed unchanged to every attempt. `claude` (the plan half's

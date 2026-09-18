@@ -63,7 +63,13 @@ rule with exceptions:
   even when its RESULT block is garbled or missing. The first
   missing/empty dispatch on a role is ordinary Inconclusive; a second one
   in a row on that same role reads as a dead model or credential, not as
-  one more retryable attempt.
+  one more retryable attempt. One exception: when the dispatch resumed a
+  conversation `run-plan` resolved from its session store, the
+  post-failure probe (`agent_dispatch.probe_and_drop_session()`) is asked
+  first, and an `ABSENT` answer classifies the dispatch as
+  `RoleStatus.SESSION_LOST` -- one bounded fresh-session retry per role
+  per stage -- instead of a model-unavailable abort. A marker match (the
+  case above) is never second-guessed this way.
 
 **The model is never swapped on any of the three** — every attempt, and
 the eventual abort message, name the identical `agent:model:effort` spec
@@ -104,7 +110,12 @@ splits three ways:
   reads as `RoleStatus.ERROR`, and `cycle_gate.evaluate()` aborts the PR
   unit on that FIRST occurrence ("role/model unavailable -- hard blocker,
   never swap") -- unless a guard trip already overwrote it as described
-  above.
+  above, or unless the dispatch had resolved its session from the store
+  and a post-failure probe (`agent_dispatch.probe_and_drop_session()`)
+  confirms that stored conversation is gone: that reads as
+  `RoleStatus.SESSION_LOST` instead, and `cycle_gate.evaluate()` grants one
+  bounded retry per role per stage (a fresh session), aborting only on a
+  SECOND loss for the same role (docs/plans/09-session-liveness.md PR 3).
 - An **unreadable RESULT block** is the surprising one: `parse_text_contract`
   -- the default parser whenever the output carries no KV marker at all --
   has no failure path of its own and always returns `RoleStatus.COMPLETE`,

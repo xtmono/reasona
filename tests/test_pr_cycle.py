@@ -2,6 +2,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from reasona import pr_cycle, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
@@ -741,6 +743,226 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_review(tmp_path, 
     # them is not guaranteed), but nothing DOWNSTREAM of this one batch
     # (dev fix, next review cycle, scan) ever runs.
     assert set(calls) == {"reviewer", "reviewer_2"}
+
+
+# --- `run_pr_cycle()` retries a `SESSION_LOST` reviewer/scanner instead of --
+# aborting the run (docs/plans/09-session-liveness.md PR 3) --------------
+
+
+def test_run_pr_cycle_retries_review_on_a_session_lost_reviewer(tmp_path, rust_dev_prompts):
+    """A reviewer that loses its conversation gets a bounded retry -- a
+    fresh conversation, not the immediate hard abort `ERROR` earns -- and
+    the run continues normally once the retry comes back clean."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    script = [
+        lost,                              # review cycle 1: session lost
+        parse_text_contract(PASS_TEXT),    # review cycle 2: the retry, clean
+        parse_text_contract(PASS_TEXT),    # bugbot
+        parse_text_contract(PASS_TEXT),    # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 2  # the retry counted as its own cycle
+
+
+def test_run_pr_cycle_aborts_when_the_same_reviewer_loses_its_session_twice(tmp_path, rust_dev_prompts):
+    """Bounded exactly like a discard's retry -- the SAME role losing its
+    conversation a second time in one stage is a hard blocker, not a
+    second freebie."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=[lost, lost]),
+    )
+    assert result.verdict == "ABORT"
+    assert result.stage == "review"
+    assert "session" in result.reason
+    assert "role/model unavailable" not in result.reason
+
+
+def test_run_pr_cycle_session_retry_allowance_is_per_role(tmp_path, rust_dev_prompts):
+    """`reviewer` loses its own conversation once and retries; `reviewer_2`
+    loses ITS OWN, independent conversation once too, in a later cycle --
+    unaffected by `reviewer`'s already-spent allowance, because the bound
+    is per role, not per stage."""
+    resolved = dict(_RESOLVED)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    passing = parse_text_contract(PASS_TEXT)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        key = label or role
+        if key == "reviewer" and cycle == 1:
+            return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        if key == "reviewer_2" and cycle == 2:
+            return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=key, cycle=cycle, review_result=passing, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 3
+
+
+def test_run_pr_cycle_aborts_on_a_second_loss_mixed_into_a_fresh_ones_batch(tmp_path, rust_dev_prompts):
+    """`reviewer` loses its session, retries, then loses it AGAIN in the
+    SAME cycle `reviewer_2` loses its OWN session for the first time --
+    the retry must not be granted just because ONE role in the batch has
+    never retried: `reviewer` is out of retries on its own, and re-
+    dispatching the whole batch (a session retry always does) would give
+    it a THIRD attempt in this stage, riding `reviewer_2`'s fresh
+    allowance."""
+    resolved = dict(_RESOLVED)
+    resolved["review_all"] = [
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ]
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    passing = parse_text_contract(PASS_TEXT)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        key = label or role
+        if key == "reviewer" and cycle in (1, 2):
+            return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        if key == "reviewer_2" and cycle == 2:
+            return RoleRunResult(role=key, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=key, cycle=cycle, review_result=passing, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "ABORT"
+    assert result.stage == "review"
+    assert "session" in result.reason
+    assert result.review_cycles == 2
+
+
+def test_run_pr_cycle_session_retry_allowance_is_independent_across_review_and_recheck(
+    tmp_path, rust_dev_prompts,
+):
+    """The FULL review's first reviewer and a LATER BOUNDED recheck cycle's
+    first reviewer both dispatch under the bare label "reviewer", but they
+    resolve two independent sessions (`role="review"` vs `role="recheck"`).
+    A session loss retried in the FULL cycle must not spend the recheck's
+    OWN, never-yet-retried allowance -- this is the exact collision
+    docs/plans/09-session-liveness.md PR 3's `[key: session-retry-budget]`
+    requires the two to stay apart on."""
+    _init_repo(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs", cwd=tmp_path)
+
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "backend":
+            # the fix touches EXACTLY the finding's own file -> BOUNDED
+            (Path(workdir) / "src" / "a.rs").write_text("fixed\n")
+            _run("git", "add", "-A", cwd=workdir)
+            _run("git", "commit", "-q", "-m", "fix", cwd=workdir)
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=Path("/dev/null"),
+            )
+        if role != "reviewer":  # bugbot/compliance -- never touch the worktree
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if cycle == 1:
+            # FULL review cycle 1: the review-role session is lost -> retried
+            return RoleRunResult(role=label or role, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        if cycle == 2:
+            # FULL review cycle 2 (the retry): a real MUST_FIX -> spawns a fix
+            return RoleRunResult(
+                role=label or role, cycle=cycle,
+                review_result=parse_text_contract(MUST_FIX_TEXT), raw_output_path=Path("/dev/null"),
+            )
+        if cycle == 3:
+            # BOUNDED recheck cycle 1: the recheck-role session is lost too --
+            # its OWN first loss, even though the label "reviewer" already
+            # spent a retry back in cycle 1 under the review role.
+            return RoleRunResult(role=label or role, cycle=cycle, review_result=lost, raw_output_path=Path("/dev/null"))
+        # BOUNDED recheck cycle 2 (the retry): clean
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 4
+
+
+def test_run_pr_cycle_retries_scan_on_a_session_lost_scanner(tmp_path, rust_dev_prompts):
+    """The scan stage's own merge (`bugbot`+`compliance`) grants the same
+    retry -- `merge()`'s `SESSION_LOST` branch is not review-specific."""
+    script = [
+        parse_text_contract(PASS_TEXT),                          # review
+        ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[]),  # bugbot cycle 1: lost
+        parse_text_contract(PASS_TEXT),                          # compliance cycle 1
+        parse_text_contract(PASS_TEXT),                          # bugbot cycle 2: the retry, clean
+        parse_text_contract(PASS_TEXT),                          # compliance cycle 2
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 2
+
+
+def test_run_pr_cycle_scan_session_retry_allowance_is_per_store_role(tmp_path, rust_dev_prompts):
+    """`bugbot`'s DISPATCHED label ("bugbot") never changes, but its
+    session-store role can -- a `resolve_models_fn` swap between cycles
+    (e.g. a `dev-models:` edit mid-run). Each independent store role must
+    earn its own retry, keyed by `(model.role, r.role)` -- never collide on
+    the bare dispatched label alone, which is exactly what a bare `r.role`
+    key (the defect this test regresses) would do."""
+    lost = ReviewResult(role_status=RoleStatus.SESSION_LOST, findings=[])
+    passing = parse_text_contract(PASS_TEXT)
+    bugbot_calls = {"n": 0}
+
+    def _resolve_models():
+        resolved = dict(_RESOLVED)
+        # The FIRST bugbot dispatch (cycle 1) resolves store role "scan-a";
+        # every dispatch from the SECOND on (the retry, cycle 2) resolves a
+        # DIFFERENT store role, "scan-b" -- an independent conversation,
+        # never the one "scan-a" already spent its retry on.
+        store_role = "scan-a" if bugbot_calls["n"] < 1 else "scan-b"
+        resolved["bugbot"] = ResolvedModel(store_role, "m", "kilo", "high", "default")
+        return resolved
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "reviewer":
+            return RoleRunResult(role=label or role, cycle=cycle, review_result=passing, raw_output_path=Path("/dev/null"))
+        if role == "bugbot":
+            bugbot_calls["n"] += 1
+            # Cycle 1 and cycle 2 (the retry) both lose their OWN session;
+            # cycle 3 is clean.
+            result = lost if bugbot_calls["n"] <= 2 else passing
+            return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=passing, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, resolve_models_fn=_resolve_models,
+    )
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 3
 
 
 def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, rust_dev_prompts):
@@ -2408,6 +2630,417 @@ def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, m
     assert result.review_result.role_status is RoleStatus.ERROR
 
 
+# --- `run_role()` classifies `SESSION_LOST` through a post-failure probe --
+# (docs/plans/09-session-liveness.md PR 3) -- the first case below is not a
+# stub: it writes a REAL `claude` entry into a store under `tmp_path` and
+# runs the production provider probe against it, the same shape
+# `tests/agent/test_dispatch.py`'s own `probe_and_drop_session()` tests use.
+
+
+def _claude_entry(tmp_path, monkeypatch, *, repo_workdir, role="dev", index=1, phase="main"):
+    from reasona.agent.providers import claude as claude_provider
+
+    created_in = str(tmp_path / "unit")
+    config_root = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    project_dir = config_root / "projects" / claude_provider._encode_project_key(created_in)
+    project_dir.mkdir(parents=True)
+    id_file = project_dir / "sess-1.jsonl"
+    id_file.write_text("{}\n")
+    session_store.save_session(
+        repo_workdir, "plan", "pr-1", phase, role, index, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+    return id_file
+
+
+def test_run_role_classifies_session_lost_through_the_production_provider(tmp_path, monkeypatch):
+    """The conversation disappears DURING this dispatch -- present when
+    `resolve_session()` reused it (so the entry is not warmed fresh), gone
+    by the time this dispatch's own post-failure probe asks again."""
+    repo_workdir = tmp_path / "repo"
+    id_file = _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        assert session_id == "sess-1"  # reused, not warmed fresh
+        id_file.unlink()  # the conversation vanishes during this dispatch
+        log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir,
+    )
+
+    assert result.review_result.role_status is RoleStatus.SESSION_LOST
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+
+
+def test_run_role_provider_switch_does_not_misread_the_old_tools_entry(tmp_path, monkeypatch):
+    """A role switches provider (`muse` -> `claude`). `resolve_session()`'s
+    tool-mismatch path mints a fresh `claude` id locally without saving it
+    (`claude`'s `warmup_required = False`), so the store still holds the
+    OLD `muse` entry until `confirm_session()` replaces it. If the fresh
+    dispatch produces no usable result, the post-failure probe must not ask
+    `claude`'s provider about the stale `muse` id -- doing so would misread
+    a possibly still-live muse conversation as this dispatch's own claude
+    conversation being gone, and drop it besides. This is a REAL run
+    through `agent_dispatch.probe_and_drop_session()` (only `resolve_
+    session_fn` and the inner dispatch are stubbed), so the fix is proven
+    at the same seam the false ABSENT would have come from -- `created_in`
+    below names a REAL claude project directory that exists (so the
+    pre-fix code would have asked `claude`'s real provider about
+    `"muse-sess-1"`, found no such id file inside it, and answered ABSENT
+    -- a NOT_KNOWN from a merely-missing `CLAUDE_CONFIG_DIR` would prove
+    nothing)."""
+    from reasona.agent.providers import claude as claude_provider
+
+    repo_workdir = tmp_path / "repo"
+    created_in = str(tmp_path / "unit")
+    config_root = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    (config_root / "projects" / claude_provider._encode_project_key(created_in)).mkdir(parents=True)
+    session_store.save_session(
+        repo_workdir, "plan", "pr-1", "main", "dev", 1, "muse-sess-1",
+        tool="muse", model="muse:m:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None):
+        # The tool-mismatch path: a fresh id minted locally, never saved.
+        return agent_dispatch.SessionResolution(session_id="claude-fresh-id", new_session=True)
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        assert session_id == "claude-fresh-id"
+        log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir, resolve_session_fn=fake_resolve_session_fn,
+    )
+
+    assert result.review_result.role_status is RoleStatus.ERROR
+    # The stale muse entry is untouched -- it names a different
+    # conversation than the one this dispatch resolved, so it is neither
+    # confirmed nor dropped by the failed probe.
+    entry = session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1)
+    assert entry["session_id"] == "muse-sess-1"
+    assert entry["tool"] == "muse"
+
+
+def test_run_role_never_probes_a_caller_supplied_session_id(tmp_path, monkeypatch):
+    """`final_phase.run_final_audit()`'s shape: the caller owns the
+    conversation, so a failed dispatch on it must classify exactly as it
+    does today, whatever a probe would say -- confirmed here by never even
+    calling one."""
+    def _no_probe(**kw):
+        raise AssertionError("probe_and_drop_session() must not run for a caller-supplied session_id")
+
+    monkeypatch.setattr(agent_dispatch, "probe_and_drop_session", _no_probe)
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, session_id="caller-owned-session",
+    )
+    assert result.review_result.role_status is RoleStatus.ERROR
+
+
+def test_run_role_with_no_stored_entry_classifies_unchanged(tmp_path, monkeypatch):
+    """A locally minted id's first dispatch after PR 1 -- no entry exists
+    yet for the probe to find, so it answers NOT_KNOWN and classification
+    is unaffected."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=tmp_path / "repo",
+    )
+    assert result.review_result.role_status is RoleStatus.ERROR
+
+
+def test_run_role_session_still_present_classifies_unchanged(tmp_path, monkeypatch):
+    """The conversation is still there -- a failed dispatch on it is a
+    genuine, unrelated failure, and must classify exactly as it does
+    today rather than as a session loss."""
+    repo_workdir = tmp_path / "repo"
+    _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)  # id_file left in place -- PRESENT
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        log_path.write_text("crashed\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir,
+    )
+    assert result.review_result.role_status is RoleStatus.ERROR
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is not None
+
+
+def test_run_role_session_probe_not_known_classifies_unchanged(tmp_path, monkeypatch):
+    """The `NOT_KNOWN` half of the plan's "present or not known" negative
+    case, distinct from `test_run_role_with_no_stored_entry_classifies_
+    unchanged` above: a REAL, stored entry whose provider genuinely cannot
+    tell (here, no project directory at all for `created_in` to resolve
+    to), never one reached through `entry is None`."""
+    repo_workdir = tmp_path / "repo"
+    created_in = str(tmp_path / "unit")
+    config_root = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    # No `projects/<key>` directory created at all -- `claude`'s own probe
+    # answers NOT_KNOWN for a missing project directory, never ABSENT
+    # (ABSENT requires the directory to EXIST with the id file missing).
+    session_store.save_session(
+        repo_workdir, "plan", "pr-1", "main", "dev", 1, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        assert session_id == "sess-1"
+        log_path.write_text("crashed\n")
+        return agent_dispatch.DispatchResult(returncode=1, stderr_tail="boom")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=repo_workdir,
+    )
+    assert result.review_result.role_status is RoleStatus.ERROR
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is not None
+
+
+def test_run_role_with_no_session_id_at_all_classifies_unchanged(tmp_path, monkeypatch):
+    """`ocr`'s `supports_session=False` exemption: `resolve_session()`
+    never engages the store for it, so this dispatch carries no session id
+    at all even with `plan_name`/`stage_name` given -- classification must
+    stay exactly as it does today."""
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        assert session_id == ""
+        log_path.write_text("Error: resolve LLM endpoint\n=== REASONA-AGENT DONE 0 ===\n")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("review", "", "ocr", "high", "default")
+    result = run_role(
+        workdir=tmp_path / "unit", role="ocr_reviewer", index=1, title="t", prompt="p",
+        model=model, rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+        repo_workdir=tmp_path / "repo",
+    )
+    assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
+
+
+def test_run_role_retries_with_a_fresh_session_after_the_drop(tmp_path, monkeypatch):
+    """The positive claim checked directly, not just by the entry being
+    gone: the VERY NEXT resolution for this role mints a genuinely
+    different id, never the one this probe just confirmed gone."""
+    repo_workdir = tmp_path / "repo"
+    id_file = _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+
+    captured_session_ids = []
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        captured_session_ids.append(session_id)
+        if len(captured_session_ids) == 1:
+            id_file.unlink()  # the conversation vanishes during this first dispatch
+            log_path.write_text("substantive completed output, but no type:\"result\" event in it\n")
+            return agent_dispatch.DispatchResult(returncode=1, stderr_tail="")
+        write_result_log(log_path, PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+    )
+    first = run_role(cycle=1, **common)
+    second = run_role(cycle=2, **common)
+
+    assert first.review_result.role_status is RoleStatus.SESSION_LOST
+    assert captured_session_ids[0] == "sess-1"
+    assert captured_session_ids[1] not in ("", "sess-1")  # a genuinely fresh id
+    assert second.review_result.role_status is RoleStatus.COMPLETE
+
+
+
+def _empty_runner(*, rc=0, on_call=None):
+    """Stands in for `agent.runner.run` so the REAL `agent_dispatch.run_role()`
+    -- and its real `classify_dispatch()` against the caller's tracker --
+    runs, while the child itself writes nothing. `on_call(n)` runs inside
+    the n-th dispatch (from 1), after the resolve-time probe."""
+    from reasona.agent.runner import RunResult
+
+    calls = {"n": 0}
+
+    def _run(cmd, *, cwd, timeout, outfile, mode=None, merge_logs=False, env=None):
+        calls["n"] += 1
+        if on_call is not None:
+            on_call(calls["n"])
+        Path(outfile).write_text("")
+        return RunResult(rc=rc, timed_out=False)
+
+    return _run
+
+
+def test_run_role_markerless_empty_streak_on_a_lost_session_is_session_lost(tmp_path, monkeypatch):
+    """The streak path through the production classifier: a first empty
+    dispatch on a present conversation is TRANSIENT; the conversation then
+    disappears, and the retry's second empty dispatch on the SAME tracker
+    key classifies markerless MODEL_UNAVAILABLE. The probe decides before
+    the abort -- a lost conversation is `SESSION_LOST`, not a model outage."""
+    repo_workdir = tmp_path / "repo"
+    id_file = _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+
+    def _lose_on_retry(n):
+        if n == 2:
+            id_file.unlink()  # gone between the resolve-time check and the probe
+
+    monkeypatch.setattr(agent_dispatch, "run_process", _empty_runner(on_call=_lose_on_retry))
+
+    tracker = agent_dispatch.DispatchTracker()
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+        tracker=tracker,
+    )
+    first = run_role(cycle=1, **common)
+    assert first.review_result.role_status is RoleStatus.INCONCLUSIVE
+
+    second = run_role(cycle=2, **common)
+
+    assert second.review_result.role_status is RoleStatus.SESSION_LOST
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+
+
+def test_run_role_resets_the_empty_streak_after_a_session_lost_classification(tmp_path, monkeypatch):
+    """A conversation lost mid-streak must not carry its own empty
+    dispatches into the FRESH session the retry mints -- left standing, a
+    single empty dispatch on that fresh session would read as a second
+    consecutive empty (the OLD streak plus one) and abort the run as
+    model-unavailable instead of granting the ordinary first-offense
+    INCONCLUSIVE retry a truly fresh session earns."""
+    repo_workdir = tmp_path / "repo"
+    id_file = _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+
+    def _lose_on_retry(n):
+        if n == 2:
+            id_file.unlink()  # gone between the resolve-time check and the probe
+
+    monkeypatch.setattr(agent_dispatch, "run_process", _empty_runner(on_call=_lose_on_retry))
+
+    tracker = agent_dispatch.DispatchTracker()
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+        tracker=tracker,
+    )
+    first = run_role(cycle=1, **common)  # TRANSIENT (present session) -- streak -> 1
+    assert first.review_result.role_status is RoleStatus.INCONCLUSIVE
+
+    second = run_role(cycle=2, **common)  # streak trips markerless; probe confirms ABSENT
+    assert second.review_result.role_status is RoleStatus.SESSION_LOST
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is None
+
+    third = run_role(cycle=3, **common)  # the retry's fresh session, also empty once
+    assert third.review_result.role_status is RoleStatus.INCONCLUSIVE
+
+
+def test_run_role_markerless_empty_streak_on_a_present_session_still_aborts(tmp_path, monkeypatch):
+    """Negative: the conversation is still there, so the same streak keeps
+    the immediate model-unavailable abort and the entry stays."""
+    from reasona.pr_cycle import ModelUnavailableAbort
+
+    repo_workdir = tmp_path / "repo"
+    _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+    monkeypatch.setattr(agent_dispatch, "run_process", _empty_runner())
+
+    tracker = agent_dispatch.DispatchTracker()
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    common = dict(
+        workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+        rundir=tmp_path / "run", plan_name="plan", stage_name="pr-1", repo_workdir=repo_workdir,
+        tracker=tracker,
+    )
+    run_role(cycle=1, **common)
+    with pytest.raises(ModelUnavailableAbort) as excinfo:
+        run_role(cycle=2, **common)
+
+    assert "consecutive empty" in excinfo.value.reason
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is not None
+
+
+def test_run_role_marker_outage_aborts_without_asking_the_probe(tmp_path, monkeypatch):
+    """Negative: a marker is the tool's own outage text -- the abort stands
+    even when the stored conversation is gone, and the probe is never asked."""
+    from reasona.pr_cycle import ModelUnavailableAbort
+
+    repo_workdir = tmp_path / "repo"
+    id_file = _claude_entry(tmp_path, monkeypatch, repo_workdir=repo_workdir)
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        id_file.unlink()
+        log_path.write_text("usage limit\n")
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="usage limit",
+            ),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    real_probe = agent_dispatch.probe_and_drop_session
+    probes = []
+
+    def _counting_probe(**kw):
+        probes.append(kw)
+        return real_probe(**kw)
+
+    monkeypatch.setattr(agent_dispatch, "probe_and_drop_session", _counting_probe)
+
+    model = ResolvedModel("dev", "sonnet", "claude", "high", "default")
+    with pytest.raises(ModelUnavailableAbort) as excinfo:
+        run_role(
+            workdir=tmp_path / "unit", role="backend", title="t", prompt="p", model=model,
+            rundir=tmp_path / "run", cycle=1, plan_name="plan", stage_name="pr-1",
+            repo_workdir=repo_workdir,
+        )
+    assert "usage limit" in excinfo.value.reason
+    assert len(probes) == 1  # the resolve-time check only, never a post-failure probe
+    assert session_store.load_session(repo_workdir, "plan", "pr-1", "main", "dev", 1) is not None
+
 _OCR_JSON = (
     '{"status": "complete", "failed": [], "comments": '
     '[{"path": "src/a.rs", "start_line": 7, "content": "unchecked unwrap", "severity": "high"}]}'
@@ -2634,6 +3267,37 @@ def test_a_clean_exit_that_produced_nothing_is_still_inconclusive():
     """The pre-existing rule this change must not disturb."""
     status = pr_cycle._status_for_failed_dispatch(_dispatch(0))
     assert status is RoleStatus.INCONCLUSIVE
+
+
+# --- `session_lost` is a caller-supplied fact, never re-derived (PR 3) ----
+
+
+def test_session_lost_flag_wins_over_a_clean_exit():
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(0), session_lost=True)
+    assert status is RoleStatus.SESSION_LOST
+
+
+def test_session_lost_flag_wins_over_a_conclusive_nonzero_exit():
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(1), session_lost=True)
+    assert status is RoleStatus.SESSION_LOST
+
+
+def test_session_lost_flag_defaults_to_todays_behavior():
+    """Every caller before this parameter existed never passes it."""
+    assert pr_cycle._status_for_failed_dispatch(_dispatch(1)) is RoleStatus.ERROR
+    assert pr_cycle._status_for_failed_dispatch(_dispatch(0)) is RoleStatus.INCONCLUSIVE
+
+
+def test_session_lost_flag_wins_over_a_timed_out_dispatch():
+    """Deliberate, not an oversight: `session_lost` is checked ahead of the
+    `timed_out` branch too. A hang that was actually the CLI blocking on a
+    conversation the probe now confirms gone is exactly the case this probe
+    exists for, and naming the session is more useful than the generic
+    `INCONCLUSIVE` an ORDINARY timeout gets -- the negative case
+    (`test_a_timed_out_dispatch_is_inconclusive_not_a_verdict_on_the_model`)
+    covers that ordinary case, where `session_lost` is never `True`."""
+    status = pr_cycle._status_for_failed_dispatch(_dispatch(124, timed_out=True), session_lost=True)
+    assert status is RoleStatus.SESSION_LOST
 
 
 # --- a dev dispatch cut off mid-work resumes at dev, not at review --------

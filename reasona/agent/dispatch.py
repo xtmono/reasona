@@ -490,6 +490,7 @@ def probe_and_drop_session(
     stage_name: str,
     index: int = 1,
     half: str = "dev",
+    expected_session_id: str | None = None,
 ) -> SessionExistence:
     """The whole "is this stored conversation still there" step, owned here
     so nothing outside this function builds a `session_store` key, reads an
@@ -502,6 +503,22 @@ def probe_and_drop_session(
     already resolving this dispatch, and loads the entry itself rather than
     accepting one from the caller -- `resolve_session()` below already has
     it in hand, but a standalone caller (PR 3) never will.
+
+    `expected_session_id`, when given, is the session id the CALLER'S OWN
+    dispatch actually resolved and used -- required for a post-failure probe
+    (PR 3's `pr_cycle.run_role()`/`plan/orchestrate.py`'s `dispatch_role()`),
+    since a provider switch (`resolve_session()`'s tool-mismatch path) mints
+    a fresh id locally for `claude`/`muse` without saving it, leaving the
+    OLD tool's entry stored under the same key until `confirm_session()`
+    replaces it. A loaded entry whose `tool` or `session_id` does not match
+    both `model.adapter` and `expected_session_id` names a DIFFERENT
+    conversation than the one this call is asking about, so this answers
+    NOT_KNOWN without probing or dropping it -- asking the new tool's
+    provider about the old tool's id would misread the old (possibly still
+    live) conversation as the new one being gone. Omitted (every call before
+    this parameter existed, and `resolve_session()`'s own reuse call, which
+    already loaded a tool-matching `existing` entry before ever reaching
+    here), no such check runs and a matching entry is probed as before.
 
     No entry at all for the key answers NOT_KNOWN and reports nothing:
     nothing was checked, and there is no entry file to name -- the ordinary
@@ -526,6 +543,11 @@ def probe_and_drop_session(
     """
     entry = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
     if entry is None:
+        return SessionExistence.NOT_KNOWN
+
+    if expected_session_id is not None and (
+        entry.get("tool") != model.adapter or entry.get("session_id") != expected_session_id
+    ):
         return SessionExistence.NOT_KNOWN
 
     provider = registry.get(model.adapter)

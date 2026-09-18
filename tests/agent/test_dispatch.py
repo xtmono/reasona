@@ -1433,6 +1433,60 @@ def test_probe_and_drop_session_a_provider_with_no_probe_of_its_own_names_that_a
     assert "muse" in reports[0][1]
 
 
+def test_probe_and_drop_session_expected_session_id_mismatch_answers_not_known(tmp_path, monkeypatch):
+    """A post-failure probe (PR 3) names the id its OWN dispatch resolved.
+    A provider switch (`muse` -> `claude`) mints a fresh `claude` id locally
+    without saving it, leaving the OLD `muse` entry stored under this key
+    until `confirm_session()` replaces it. Asking `claude`'s provider about
+    the stale `muse` id would misread that (possibly still live) muse
+    conversation as this dispatch's fresh claude conversation being gone --
+    `expected_session_id` must stop that before the provider is even asked."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "muse-sess-1",
+        tool="muse", model="muse:m:high", warmed_at="2026-08-25T00:00:00Z", created_in=str(tmp_path),
+    )
+    reports = _reports(monkeypatch)
+
+    def _no_probe(self, session_id, *, created_in):
+        raise AssertionError("session_exists() must not run on a mismatched entry")
+
+    monkeypatch.setattr(claude_provider.ClaudeProvider, "session_exists", _no_probe)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", expected_session_id="claude-sess-fresh",
+    )
+
+    assert answer is SessionExistence.NOT_KNOWN
+    assert reports == []
+    # The mismatched (muse) entry is untouched -- it names a different
+    # conversation than the one this probe was asked about, so it is
+    # neither confirmed nor dropped.
+    entry = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert entry["session_id"] == "muse-sess-1"
+    assert entry["tool"] == "muse"
+
+
+def test_probe_and_drop_session_expected_session_id_match_still_probes(tmp_path, monkeypatch):
+    """`expected_session_id` narrows the check; it never widens it -- an
+    entry whose tool and id already agree with the caller's own resolution
+    is probed exactly as it would be with no `expected_session_id` at all."""
+    created_in = str(tmp_path / "unit-worktree")
+    _claude_project_dir(tmp_path, monkeypatch, created_in)  # no sess-1.jsonl -- ABSENT
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", expected_session_id="sess-1",
+    )
+
+    assert answer is SessionExistence.ABSENT
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+
+
 def test_resolve_session_absent_drops_the_stale_entry_and_warms_a_fresh_one(tmp_path, monkeypatch):
     """The positive `[key: probe-scope]` case: tool and model already
     match, but the provider says the conversation itself is gone. Treated

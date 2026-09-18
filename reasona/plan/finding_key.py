@@ -10,7 +10,13 @@ escalation policy A never fires => the loop oscillates to `max_cycles`).
 
 Scope resolution (in order):
   1. the finding cites a REPO path (not the plan file)  -> scope `repo`,
-     key = `<repo-relative path>:<line>` (stable across plan edits)
+     key = `<repo-relative path>:<symbol>` when the ref names one (stable
+     across plan edits AND across the line moving under an unrelated
+     merge -- a symbol survives both, a line number neither). A repo ref
+     that carries a LINE instead falls back to `<path>|<signature>`
+     (`covered_by_escalated`/`unstamp_key` treat it exactly like scope 4's
+     key -- see `make_key()`'s own docstring for why the fallback trades
+     away reword-resistance rather than edit-invariance)
   2. the finding cites a plan line INSIDE a `## PR <n>:` section -> scope
      `pr`, key = `PR-<n>|<signature>`
   3. the finding cites a plan line inside `## Open decisions (human)`
@@ -63,11 +69,37 @@ _STOP = {
     "하고", "하는", "한다", "된다", "있다", "없다", "것", "수", "및", "또는",
 }
 _CODE = re.compile(r"`[^`]*`")
-_PATH = re.compile(r"[\w./-]+\.(?:rs|md|ya?ml|toml|json|py|sh|jq)(?::\d+(?:-\d+)?)?")
+# The trailing `:<line>` OR `:<symbol>` a reviewer's prose citation carries
+# (`src/a.rs:142` or `src/a.rs:parse_header`) -- both must leave the
+# description the same way, or a repo key built on the symbol (`make_key()`
+# below) would still shift `plan-level|`/`PR-<n>|` signatures every time a
+# reviewer's own wording happens to spell the file+symbol out. The suffix is
+# `\S+`, the SAME symbol token `_REF` accepts, because anything narrower
+# splits the citation mid-symbol and leaves the tail behind as a token: a
+# dotted `Config.load` left `load`, and a Rust generic `foo::<Config>` left
+# `config`, so rewording one valid symbol form into another moved a
+# persisted signature. Whitespace is what ends it, so a colon followed by a
+# SPACE (ordinary sentence punctuation after a path) still consumes the
+# path alone and never reaches into the sentence after it.
+_PATH = re.compile(r"[\w./-]+\.(?:rs|md|ya?ml|toml|json|py|sh|jq)(?::\S+)?")
 _LINEREF = re.compile(r":\d+(?:-\d+)?")
 _NUM = re.compile(r"\d+")
 _PUNCT = re.compile(r"[^\w가-힣]+")
-_REF = re.compile(r"^(?P<path>[^\s:]+?)(?::(?P<line>\d+))?$")
+# `<path>:<line>` or `<path>:<symbol>` -- the FIRST CHARACTER after the
+# colon decides which, and nothing after it does: a digit opens a line
+# (`142`, the range `142-150` `_LINEREF` already spells, and a citation
+# that kept the punctuation it sat next to, `142,` / `142)`), anything
+# else opens a symbol (`parse_header`, a Rust `Type::method` whose
+# embedded `::` is itself non-whitespace, `L142`). Requiring the WHOLE
+# remainder to be digits instead is what let a range reach the `symbol`
+# branch and mint a repo key out of line numbers -- `<path>:142-150` --
+# with no `fallback` flag, so `append_cycle()` reported no substitution
+# and the next cycle's re-cite at `:150-158` recurred against nothing.
+# `int(m.group("line"))` reads the START line, which is what
+# `_pr_index_for_line()`/`_decision_keys_for_line()` want from a range.
+# A bare path with no colon at all matches with both groups `None`,
+# exactly as before this ref shape existed.
+_REF = re.compile(r"^(?P<path>[^\s:]+)(?::(?:(?P<line>\d+)\S*|(?P<symbol>\S+)))?$")
 
 # Korean josa / verb endings. Without stripping these, `섹션이` and `섹션은`
 # are different tokens and two identically-meant Korean findings score
@@ -166,20 +198,82 @@ def _pr_index_for_line(plan: str, line: int) -> str | None:
     return None
 
 
+#: The current key shape. Every store that persists a key across process
+#: lifetimes (a plan's `[sig: ...]` tag, `state.escalated_keys`, a
+#: `cycles.jsonl` record) stamps it with this value so a reader can tell a
+#: key THIS release built from one an earlier release did -- the two are
+#: strings this release can no longer produce (a repo key's `:line` ->
+#: `:symbol`, `tokens()`'s own `_PATH` extension), so comparing them by
+#: equality would silently match nothing while looking as though it still
+#: worked. Bump this whenever `make_key()`/`tokens()` change what string
+#: they produce for an existing input.
+KEY_SCHEMA = "k1"
+
+
+def stamp_key(key: str) -> str:
+    """Frame `key` for a store that outlives this process: two fields
+    separated by a single SPACE, `<KEY_SCHEMA> <key>`. The space is a total
+    split, never a guess -- no key this project builds can contain one (a
+    ref's path is matched by a whitespace-free character class, a signature
+    is `-`-joined tokens taken from a whitespace split), unlike a `|`
+    separator, which the repo-scope fallback below already uses INSIDE a
+    key (`<path>|<signature>`)."""
+    return f"{KEY_SCHEMA} {key}"
+
+
+def unstamp_key(value: str) -> str | None:
+    """The one reader of `stamp_key()`'s frame: split `value` once on the
+    FIRST space and return the second field when the first equals the
+    current `KEY_SCHEMA`, else `None` -- a foreign schema id, or a
+    single-field value with no space at all, which is what every key
+    written before this schema existed looks like. Splitting on the FIRST
+    space (not `KEY_SCHEMA`-length) leaves the rest of the key intact
+    however many `|` it carries of its own.
+
+    A stamp is exactly TWO whitespace-free fields, so an empty or
+    whitespace-carrying second field is malformed, not a valid key --
+    `stamp_key()` can never build one (a ref's path is whitespace-free by
+    construction, a signature is `-`-joined tokens taken from a whitespace
+    split), so it can never equal a key `make_key()` produces. Returning it
+    anyway looks usable to a caller that only checks `is not None`, which
+    silently drops the escalation the caller believes it inherited."""
+    schema, sep, key = (value or "").partition(" ")
+    if not sep or schema != KEY_SCHEMA:
+        return None
+    if not key or any(c.isspace() for c in key):
+        return None
+    return key
+
+
 def make_key(plan: str, ref: str | None, desc: str) -> dict:
+    """`{"scope", "key", "tokens", "pr_index"?, "fallback"?}`.
+
+    `fallback=True` marks a repo-scope key built WITHOUT a symbol -- the ref
+    carried a line instead (`<path>|<signature>`, scope 1's fallback). The
+    caller (`append_cycle()`) is the one that turns this into a warning: a
+    fallback key keeps findings in one file apart but loses edit-invariance,
+    the property scope 1 exists for, so it is worth flagging even though the
+    run is never blocked on it."""
     toks = tokens(desc)
     plan_abs = os.path.abspath(plan)
-    path, line = None, None
+    path, line, symbol = None, None, None
     if ref:
         m = _REF.match(ref.strip())
         if m:
             path = m.group("path")
             line = int(m.group("line")) if m.group("line") else None
+            symbol = m.group("symbol")
 
     if path:
         same_plan = os.path.abspath(path) == plan_abs or os.path.basename(path) == os.path.basename(plan_abs)
         if not same_plan:
-            key = f"{path}:{line}" if line else path
+            if symbol:
+                key = f"{path}:{symbol}"
+            elif line:
+                key = f"{path}|{signature(toks)}"
+                return {"scope": "repo", "key": key, "tokens": toks, "fallback": True}
+            else:
+                key = path
             return {"scope": "repo", "key": key, "tokens": toks}
 
     if line is not None:
@@ -201,12 +295,22 @@ def jaccard(a: list[str], b: list[str]) -> float:
     return len(sa & sb) / len(sa | sb)
 
 
+_PR_KEY = re.compile(r"^PR-\d+\|")
+
+
 def _scope_of(key: str) -> str:
+    """A LAST-RESORT reader for a `cycles.jsonl` blocking record with no
+    `scope` field of its own (a hand-assembled fixture, never one
+    `append_cycle()` wrote) -- `make_key()`'s scope is the one source of
+    truth everywhere else. The repo-scope fallback key (`<path>|<signature>`)
+    is not disjoint from `PR-<n>|<signature>` when `path` itself starts with
+    `PR-` (`PR-2.md|...`), so the `pr` prefix requires digits before the
+    `|`, never a bare `PR-` string match."""
     if key.startswith(_DECISION_PREFIX):
         return "decision"
     if key.startswith("plan-level|"):
         return "plan-level"
-    if key.startswith("PR-") and "|" in key:
+    if _PR_KEY.match(key):
         return "pr"
     return "repo"
 
@@ -245,12 +349,22 @@ def codedepth(cycles: str, min_share: float = 0.5, consecutive: int = 2) -> dict
     per_cycle, streak, boundary_cycle = [], 0, None
     for rec in recs:
         cyc = rec.get("cycle", 0)
-        bl = [b for b in (rec.get("blocking") or []) if b.get("key")]
-        repo_keys = [b["key"] for b in bl if _scope_of(b["key"]) == "repo"]
+        # A record from a foreign (or absent, pre-stamp) schema carries keys
+        # this release did not build -- a stale repo key can no longer equal
+        # a fresh one, so treating it as "seen" would silently under-count
+        # `new_repo` for a real drill. Dropping the record outright (instead
+        # of forcing it non-drilling) would let two CURRENT-schema cycles on
+        # either side of it look adjacent, falsely completing a streak the
+        # schema mismatch should have broken -- so it stays in the sequence
+        # as a STREAK BARRIER: never drilling itself, but never invisible
+        # either. `audit_cycles()` reports the count for an operator.
+        stale = rec.get("key_schema") != KEY_SCHEMA
+        bl = [] if stale else [b for b in (rec.get("blocking") or []) if b.get("key")]
+        repo_keys = [b["key"] for b in bl if (b.get("scope") or _scope_of(b["key"])) == "repo"]
         new_repo = [k for k in repo_keys if k not in seen_repo]
         share = (len(repo_keys) / len(bl)) if bl else 0.0
         mostly_new = bool(repo_keys) and (len(new_repo) / len(repo_keys)) >= 0.5
-        drilling = bool(bl) and cyc >= 1 and share >= min_share and mostly_new
+        drilling = (not stale) and bool(bl) and cyc >= 1 and share >= min_share and mostly_new
         streak = streak + 1 if drilling else 0
         if boundary_cycle is None and streak >= consecutive:
             boundary_cycle = cyc
@@ -258,6 +372,7 @@ def codedepth(cycles: str, min_share: float = 0.5, consecutive: int = 2) -> dict
             {
                 "cycle": cyc, "blocking": len(bl), "repo_blocking": len(repo_keys),
                 "new_repo": len(new_repo), "repo_share": round(share, 2), "drilling": drilling,
+                "stale_schema": stale,
             }
         )
         seen_repo.update(repo_keys)
@@ -296,11 +411,17 @@ def recur(
                 rec = json.loads(ln)
             except json.JSONDecodeError:
                 continue
+            # A record from a foreign (or absent) schema carries keys this
+            # release cannot reproduce -- comparing them by equality would
+            # never match, so the reset here is to make that record
+            # invisible rather than let it silently fail every comparison.
+            if rec.get("key_schema") != KEY_SCHEMA:
+                continue
             if current is not None and (rec.get("cycle"), rec.get("phase")) == current:
                 continue
             for b in rec.get("blocking") or []:
                 k = b.get("key", "")
-                if _scope_of(k) != cur["scope"]:
+                if (b.get("scope") or _scope_of(k)) != cur["scope"]:
                     continue
                 if cur["scope"] in ("repo", "decision"):
                     # Both identify a finding by something the reviewer
@@ -347,6 +468,7 @@ def append_cycle(
     hand-assembled records) don't have to pass a meaningless 1/1.
     """
     out = []
+    fallback_descs = []
     for f in findings:
         k = make_key(plan, f.get("ref"), f.get("desc", ""))
         rec = {"key": k["key"], "tokens": k["tokens"], "scope": k["scope"], "desc": f.get("desc", "")}
@@ -356,8 +478,10 @@ def append_cycle(
             if f.get(opt) is not None:
                 rec[opt] = f[opt]
         out.append(rec)
+        if k.get("fallback"):
+            fallback_descs.append(rec["desc"][:60])
 
-    line = {"cycle": cycle, "phase": phase, "verdict": verdict, "blocking": out}
+    line = {"cycle": cycle, "phase": phase, "verdict": verdict, "blocking": out, "key_schema": KEY_SCHEMA}
     if reviewers_answered is not None and reviewers_configured is not None:
         line["reviewers_answered"] = reviewers_answered
         line["reviewers_configured"] = reviewers_configured
@@ -367,18 +491,33 @@ def append_cycle(
 
     unkeyable = [r["desc"][:60] for r in out if not r["tokens"]]
     res = {"appended": len(out), "cycles": cycles, "keys": [r["key"] for r in out]}
+    # One channel for both substitutions this function can make on a
+    # finding's behalf -- `review_all()`/`final_review()`'s only two callers
+    # already extend their own `warnings` with whatever comes back here, and
+    # both flow into `run()`'s `run_warnings`, so either message reaches the
+    # operator as a `WARNING:` line in the converged-run report.
+    warnings = []
     if unkeyable:
         res["unkeyable"] = unkeyable
-        res["warning"] = (
+        warnings.append(
             "these findings tokenize to nothing and can never match in `recur` -- "
             "give each a longer, more specific desc so recurrence can fire"
         )
+    if fallback_descs:
+        res["repo_key_fallback"] = fallback_descs
+        warnings.append(
+            "these repo-scope findings carry a line instead of a symbol, so their key falls back to "
+            "`<path>|<signature>` and loses edit-invariance -- ask the reviewer to cite the symbol "
+            "instead: " + "; ".join(fallback_descs)
+        )
+    if warnings:
+        res["warnings"] = warnings
     return res
 
 
 def audit_cycles(cycles: str) -> dict:
     """Report records that cannot participate in recurrence matching."""
-    total = bad_json = 0
+    total = bad_json = stale_schema = 0
     missing_tokens: list[str] = []
     missing_key: list[str] = []
     try:
@@ -392,6 +531,12 @@ def audit_cycles(cycles: str) -> dict:
                 except ValueError:
                     bad_json += 1
                     continue
+                # A record `recur()`/`codedepth()` skip outright -- counted
+                # here rather than silently invisible, so an operator reading
+                # this report sees exactly how much recurrence history an
+                # in-place upgrade reset.
+                if d.get("key_schema") != KEY_SCHEMA:
+                    stale_schema += 1
                 for b in d.get("blocking") or []:
                     total += 1
                     if not isinstance(b, dict):
@@ -404,6 +549,6 @@ def audit_cycles(cycles: str) -> dict:
         return {"verdict": "SKIP", "reason": str(e)}
     return {
         "verdict": "CLEAN" if not (missing_tokens or missing_key or bad_json) else "DEGRADED",
-        "findings": total, "bad_json_lines": bad_json,
+        "findings": total, "bad_json_lines": bad_json, "stale_schema": stale_schema,
         "missing_key": missing_key, "missing_tokens": missing_tokens,
     }

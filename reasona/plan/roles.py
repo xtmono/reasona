@@ -28,7 +28,7 @@ from pathlib import Path
 from string import Template
 
 from reasona import role_preamble
-from reasona.plan import prompt_profile
+from reasona.plan import finding_key, prompt_profile
 
 _ROLE_INVARIANTS_FENCE = re.compile(
     r"<!-- BEGIN ROLE-INVARIANTS -->\n(.*?)\n<!-- END ROLE-INVARIANTS -->",
@@ -74,6 +74,7 @@ class Finding:
     fix: str = ""
     reviewer: int | None = None
     key: str | None = None
+    scope: str | None = None  # `finding_key.make_key()`'s own scope for `.key` -- never re-derived from the string
     tag: str | None = None  # "ESCALATE" | "REGRESSION" | "ADVISORY" | None
 
     def line(self) -> str:
@@ -85,7 +86,12 @@ class Finding:
         # matcher, and `dev` copies it verbatim into an escalated entry's
         # `[sig: ...]` tag. Rendering it under the NAME's tag would invite
         # exactly the mis-copy the two-tag split exists to prevent.
-        sig = f"  [sig: {self.key}]" if self.key else ""
+        #
+        # Stamped, never a bare key -- `finding_key.unstamp_key()` is the
+        # only reader that accepts this frame, and it rejects a bare value
+        # the same way it rejects a foreign one, so a key `dev` copies
+        # verbatim always round-trips.
+        sig = f"  [sig: {finding_key.stamp_key(self.key)}]" if self.key else ""
         return f"- {prefix}{tag}{ref}{self.desc}{fix}{sig}"
 
 

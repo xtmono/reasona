@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from reasona.plan.check_plan import check
+from reasona.plan.finding_key import stamp_key
 
 #: The plan whose own `[key: legacy-signature-keys]` entry quotes `escalated:`
 #: in prose -- the case that exposed the unanchored match.
@@ -323,7 +324,7 @@ def test_an_escalated_entrys_signature_is_collected_apart_from_the_others(tmp_pa
         "\n## Open decisions (human)\n\n"
         "- [key: stuck-finding] A stuck finding.\n"
         f"{prefix}escalated: recurred 2 cycles\n"
-        f"{prefix}[sig: plan-level|foo-bar]\n"
+        f"{prefix}[sig: {stamp_key('plan-level|foo-bar')}]\n"
         "- [key: plan-level|plain] An ordinary question.\n"
     )
     text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
@@ -331,7 +332,30 @@ def test_an_escalated_entrys_signature_is_collected_apart_from_the_others(tmp_pa
     p.write_text(text, encoding="utf-8")
     r = check(str(p))
     assert r["open_decisions"]["keys"] == ["[key: stuck-finding]", "[key: plan-level|plain]"]
-    assert r["open_decisions"]["escalated_keys"] == ["plan-level|foo-bar"]
+    # `check_plan` keeps the value FRAMED -- `orchestrate._plan_escalated_
+    # keys()` is the sole unstamper (see `[key: repo-key-anchor]`).
+    assert r["open_decisions"]["escalated_keys"] == [stamp_key("plan-level|foo-bar")]
+
+
+@pytest.mark.parametrize("bad_sig", ["k0 plan-level|foo-bar", "plan-level|foo-bar"])
+def test_an_escalated_entrys_foreign_or_unstamped_signature_is_an_advisory(tmp_path, bad_sig):
+    """A value under a schema this release did not write, or with no schema
+    at all (every signature written before this schema existed), is
+    UNUSABLE -- reported exactly like a missing `[sig: ...]` tag, never a
+    format violation, and the run continues."""
+    od = (
+        "\n## Open decisions (human)\n\n"
+        "- [key: stuck-finding] A stuck finding.\n"
+        "  - escalated: recurred 2 cycles\n"
+        f"  - [sig: {bad_sig}]\n"
+    )
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert r["open_decisions"]["escalated_keys"] == []
+    assert any("different key schema" in a for a in r["advisories"])
 
 
 @pytest.mark.parametrize("prefix", _TAG_PREFIXES)

@@ -48,7 +48,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    plan covers only a SLICE of the repo, and the actual code is reviewed for real later by reasona's
    per-PR reviewers, against the actual diff. You read code ONLY to check claims the PLAN MAKES. Exactly
    five checks are IN SCOPE and may be BLOCKING — for each, OPEN the file in $repo_root and cite the
-   exact `repo file:line` + symbol/signature you read (never assert "verified" without evidence):
+   exact `repo file:line` + symbol/signature you read (never assert "verified" without evidence). Put the
+   line in the finding's own text; the RESULT format below carries the symbol in the ref prefix, not the line:
    (a) the plan CITES a path or a SYMBOL that does not exist. A **line number** that has shifted is NOT
        this check — several plans may be in flight at once and every unrelated merge moves line numbers,
        so a stale coordinate is expected, not a defect. Judge by path + symbol only;
@@ -59,7 +60,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file);
    (e) a CROSS-PR PREMISES conflict (PLAN-FORMAT block above): a premise one PR states about shipped code
        that a PR merging before it removes, renames, or changes, or a deletion whose footprint its own PR
-       does not name. Cite both PR sections and the `repo file:line` + symbol of the premise.
+       does not name. Cite both PR sections and the `repo file:line` + symbol of the premise — the line in
+       your finding's own text, the symbol in the ref prefix below.
    **OUT OF SCOPE — never BLOCKING** (NON_BLOCKING at most, and prefer silence): pre-existing
    bugs/quality/design of code the plan does not claim to change; HOW the implementation should be
    written (that is reasona's job at implementation time); code outside the plan's declared
@@ -115,8 +117,10 @@ End with this exact RESULT format:
 === reasona-plan-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
-- <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>
-- ... (empty if none)
+- <plan file:line | repo file:symbol> — <what is wrong / missing> — <how to fix>
+- ... (empty if none) — a finding about the plan document names a LINE; a finding about the repository
+  names the SYMBOL you read, never a line (a shifted line number is expected, not a defect — item 5).
+  Cite any line you read as evidence inside the finding's own text, not in this prefix.
 NON_BLOCKING:
 - <file:line> — <suggestion>
 - ... (empty if none)

@@ -125,13 +125,18 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 - `## Open decisions (human)` is the LAST `##` section. Every entry is a column-0 `-` bullet carrying
   `[key: <key>]` — a short kebab-case slug naming the question, the same shape whether the entry is
   human-authored or escalated. On an `escalated: <reason>` entry, `[sig: ...]` carries the orchestrator's
-  key VERBATIM (`PR-3|retry-budget-cap`, `|` and all) — the matcher the orchestrator's escalation-drop
-  compares, never the name a human reads. `escalated: <reason>` and `[sig: ...]` each OPEN their own
-  continuation line (indentation required, an optional `-` bullet marker, then the tag) — an entry that only
-  QUOTES one of those words inside its prose is not an escalation. A missing `[sig: ...]` on an escalated
-  entry is REPORTED, never blocking. How `[key: <key>]` is spelled is never a format defect — only a
-  missing one is; rewriting the `[sig: ...]` VALUE, unlike the name beside it, breaks the match the
-  orchestrator makes on it. Continuation lines are indented two spaces and belong to the entry above; a
+  key VERBATIM — the matcher the orchestrator's escalation-drop compares, never the name a human reads.
+  `escalated: <reason>` and `[sig: ...]` each OPEN their own continuation line (indentation required, an
+  optional `-` bullet marker, then the tag) — an entry that only QUOTES one of those words inside its prose
+  is not an escalation. A missing `[sig: ...]` on an escalated entry is REPORTED, never blocking. How
+  `[key: <key>]` is spelled is never a format defect — only a missing one is; rewriting the `[sig: ...]`
+  VALUE, unlike the name beside it, breaks the match the orchestrator makes on it. That VALUE is a SCHEMA
+  FIELD and a KEY separated by a single space (`k1 PR-3|retry-budget-cap`) — copy the whole rendered
+  value, never just the part after the space. A value whose schema field is not the current one,
+  or that carries no space at all (every signature written before this schema existed), is REPORTED
+  exactly like a missing `[sig: ...]` — it is not a format defect either, and it is never something to
+  hand-repair: it clears itself the next time the finding re-escalates.
+  Continuation lines are indented two spaces and belong to the entry above; a
   column-0 line that is NOT a bullet ENDS the entry. A markdown table row is NOT an entry and goes
   uncounted — indent a table two spaces to make it one entry's continuation. Resolve an entry by adding
   `decided: <choice>` to it IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the

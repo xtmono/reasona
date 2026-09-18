@@ -70,7 +70,7 @@ RESULT: PASS|FAIL
 CHANGES: <one line: what you changed / which findings you resolved>
 CONFLICT: <mutually-exclusive finding pairs you escalated as `X ⊥ Y`, or "none">
 ESCALATED: <one `[sig: <signature>]` tag per entry you moved to Open decisions this cycle, tag included
-  (`[sig: PR-3|retry-budget-cap] [sig: plan-level|x]`), or "none">
+  (`[sig: k1 PR-3|retry-budget-cap] [sig: k1 plan-level|x]`), or "none">
 SCOPE: <mechanical|substantive — only when this cycle's BLOCKING came from the final review; otherwise "n/a">
 NON_BLOCKING_CLOSED: <one line naming which NON_BLOCKING items above you closed this pass, or "none">
 === END ===

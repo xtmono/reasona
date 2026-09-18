@@ -1,13 +1,19 @@
 import json
 
+import pytest
+
 from reasona.plan.finding_key import (
+    KEY_SCHEMA,
     append_cycle,
     audit_cycles,
     codedepth,
     covered_by_escalated,
     make_key,
     recur,
+    signature,
+    stamp_key,
     tokens,
+    unstamp_key,
 )
 
 PLAN = """---
@@ -39,9 +45,70 @@ def _write_plan(tmp_path):
 
 def test_a_repo_path_finding_gets_a_stable_repo_scoped_key(tmp_path):
     p = _write_plan(tmp_path)
-    k = make_key(str(p), "src/config.py:42", "missing null check")
+    k = make_key(str(p), "src/config.py:validate_config", "missing null check")
     assert k["scope"] == "repo"
-    assert k["key"] == "src/config.py:42"
+    assert k["key"] == "src/config.py:validate_config"
+    assert not k.get("fallback")
+
+
+def test_a_repo_ref_with_a_symbol_survives_a_line_move(tmp_path):
+    """The whole point of anchoring on the symbol: two cycles citing the
+    same symbol at different line numbers are the SAME finding."""
+    p = _write_plan(tmp_path)
+    a = make_key(str(p), "src/config.py:validate_config", "missing null check")
+    b = make_key(str(p), "src/config.py:validate_config", "the check on line 88 is missing")
+    assert a["key"] == b["key"] == "src/config.py:validate_config"
+
+
+def test_two_symbols_in_one_file_do_not_recur_as_each_other(tmp_path):
+    p = _write_plan(tmp_path)
+    a = make_key(str(p), "src/config.py:validate_config", "missing null check")
+    b = make_key(str(p), "src/config.py:load_config", "missing null check")
+    assert a["key"] != b["key"]
+
+
+#: Every spelling of a LINE a reviewer's ref field actually carries. The
+#: range is `_LINEREF`'s own shape, and the two punctuated forms are what a
+#: citation keeps when it sat next to prose -- all three are line
+#: coordinates, so all three must take the fallback rather than mint a repo
+#: key out of line numbers the next re-cite can never equal.
+_LINE_REF_SPELLINGS = ["src/config.py:42", "src/config.py:42-58", "src/config.py:42,", "src/config.py:42)"]
+
+
+@pytest.mark.parametrize("ref", _LINE_REF_SPELLINGS)
+def test_a_repo_ref_carrying_a_line_falls_back_to_path_and_signature(tmp_path, ref):
+    """No symbol given -- the ref falls back to option (ii)
+    (`[key: repo-key-anchor]`'s own rejected-but-fallback option), and the
+    substitution is reported through `append_cycle()`'s `warnings` channel."""
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), ref, "missing null check")
+    assert k["scope"] == "repo"
+    assert k["key"] == "src/config.py|" + signature(tokens("missing null check"))
+    assert k["fallback"] is True
+
+
+def test_a_symbol_that_merely_opens_with_a_letter_before_digits_stays_a_symbol(tmp_path):
+    """The first character after the colon decides, and only it: `L142` is
+    a symbol however numeric its tail, so widening the line branch to cover
+    a range did not swallow the symbols beside it."""
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), "src/config.py:L142", "missing null check")
+    assert k["key"] == "src/config.py:L142"
+    assert not k.get("fallback")
+
+
+def test_a_bare_repo_path_with_no_colon_behaves_as_it_does_today(tmp_path):
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), "src/config.py", "missing null check")
+    assert k["scope"] == "repo"
+    assert k["key"] == "src/config.py"
+    assert not k.get("fallback")
+
+
+def test_a_symbol_on_a_ref_naming_the_plan_file_does_not_become_a_repo_key(tmp_path):
+    p = _write_plan(tmp_path)
+    k = make_key(str(p), f"{p}:some_symbol", "a plan-level finding")
+    assert k["scope"] != "repo"
 
 
 def test_a_plan_line_inside_a_pr_section_gets_a_pr_scoped_key(tmp_path):
@@ -129,6 +196,88 @@ def test_append_cycle_always_records_tokens(tmp_path):
     assert line["blocking"][0]["tokens"]
 
 
+def test_append_cycle_stamps_every_line_with_the_current_schema(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "some finding"}])
+    line = json.loads(cycles.read_text(encoding="utf-8").splitlines()[0])
+    assert line["key_schema"] == KEY_SCHEMA
+
+
+def test_append_cycle_reports_a_repo_key_fallback_in_the_same_warnings_channel(tmp_path):
+    """One channel, both callers: the fallback warning lands in the same
+    `warnings` list `unkeyable` already uses, never a second field."""
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    res = append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"ref": "src/a.py:42", "desc": "missing null check"}])
+    assert res["warnings"]
+    assert any("falls back" in w for w in res["warnings"])
+
+
+#: Every SYMBOL form a reviewer writes in prose, beside the line form they
+#: all have to tokenize like. A suffix pattern narrower than the one `_REF`
+#: accepts splits the citation mid-symbol and leaves the tail behind as a
+#: token -- `Config.load` left `load`, `foo::<Config>` left `config` -- so
+#: rewording one valid form into another moved a persisted signature.
+_SYMBOL_CITATIONS = [
+    "src/a.rs:parse_header",
+    "src/a.rs:Config.load",
+    "src/a.rs:foo::<Config>",
+    "src/a.rs:Type::method",
+    "src/a.rs:142-150",
+]
+
+
+@pytest.mark.parametrize("citation", _SYMBOL_CITATIONS)
+def test_a_description_mentioning_a_symbol_ref_tokenizes_like_a_line_ref(citation):
+    a = tokens(f"the file {citation} handles this incorrectly")
+    b = tokens("the file src/a.rs:142 handles this incorrectly")
+    assert a == b
+
+
+def test_a_path_followed_by_sentence_punctuation_keeps_the_sentence_after_it():
+    """Whitespace is what ends the symbol token, so an ordinary `path:` at
+    the end of a clause consumes the path alone -- widening the suffix to
+    the whole symbol never reaches into the prose behind it."""
+    assert tokens("the fix touches src/a.rs: the guard is missing") == ["guard", "is", "missing", "touches"]
+
+
+def test_stamp_key_and_unstamp_key_round_trip():
+    assert unstamp_key(stamp_key("plan-level|foo-bar")) == "plan-level|foo-bar"
+
+
+def test_unstamp_key_rejects_a_bare_value_with_no_space():
+    assert unstamp_key("plan-level|foo-bar") is None
+
+
+def test_unstamp_key_rejects_a_foreign_schema():
+    assert unstamp_key("k0 plan-level|foo-bar") is None
+
+
+def test_unstamp_key_rejects_a_payload_with_an_embedded_space():
+    """`k1 plan-level|foo bar` splits cleanly on the FIRST space into a
+    current schema id and a non-empty second field, so a naive reader
+    accepts it -- but `stamp_key()` can never build a payload containing
+    its own whitespace (a signature is `-`-joined, a ref path is
+    whitespace-free), so the accepted value can never match a key
+    `make_key()` produces, and the escalation it named is silently lost."""
+    assert unstamp_key(f"{KEY_SCHEMA} plan-level|foo bar") is None
+
+
+def test_unstamp_key_rejects_an_empty_payload():
+    assert unstamp_key(f"{KEY_SCHEMA} ") is None
+
+
+def test_stamp_key_frame_is_disjoint_from_a_pipe_separated_repo_fallback_key():
+    """A repo path spelled exactly like the current schema id still
+    round-trips through the frame, while the SAME string presented
+    unframed (as a legacy value would be) is rejected rather than read as
+    a stamped key whose payload is the signature alone."""
+    key = f"{KEY_SCHEMA}|some-signature"
+    assert unstamp_key(stamp_key(key)) == key
+    assert unstamp_key(key) is None
+
+
 def test_append_cycle_records_the_reviewer_set_that_actually_answered(tmp_path):
     p = _write_plan(tmp_path)
     cycles = tmp_path / "cycles.jsonl"
@@ -166,6 +315,23 @@ def test_a_desc_that_tokenizes_to_nothing_is_reported_unkeyable(tmp_path):
     cycles = tmp_path / "cycles.jsonl"
     res = append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "a a a"}])
     assert res.get("unkeyable")
+
+
+def test_a_symbol_anchored_repo_key_round_trips_through_append_cycle_and_recur(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    ref = "src/config.py:validate_config"
+    desc = "missing null check"
+    res = append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"ref": ref, "desc": desc}])
+    # The fallback WARNING's own negative half: a symbol leaves the channel
+    # silent, not merely the `fallback` flag unset.
+    assert "repo_key_fallback" not in res
+    assert not res.get("warnings")
+    r = recur(str(p), str(cycles), ref, desc)
+    assert r["scope"] == "repo"
+    assert r["key"] == ref
+    assert r["recurrence"] >= 1
+    assert r["escalate_candidate"] is True
 
 
 def test_a_finding_re_raised_on_a_later_cycle_is_a_recurrence(tmp_path):
@@ -228,10 +394,52 @@ def test_audit_skips_a_missing_file_rather_than_raising(tmp_path):
     assert rep["verdict"] == "SKIP"
 
 
+def test_audit_counts_records_under_a_foreign_or_absent_schema(tmp_path):
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 0, "phase": "review", "key_schema": "k0", "blocking": []}) + "\n")
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "blocking": []}) + "\n")  # no key_schema at all
+    rep = audit_cycles(str(cycles))
+    assert rep["stale_schema"] == 2
+
+
+def test_audit_never_counts_a_record_written_by_this_release_as_stale(tmp_path):
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    append_cycle(str(p), str(cycles), 0, "review", "FAIL", [{"desc": "no open decisions section present"}])
+    rep = audit_cycles(str(cycles))
+    assert rep["stale_schema"] == 0
+
+
+#: The two stale shapes a `cycles.jsonl` record comes in, which are NOT the
+#: same test: a foreign id is a schema this reader knows it cannot read,
+#: while an ABSENT field is every record written before the stamp existed.
+#: A reader that compared ids without also rejecting the missing one would
+#: pass the first case and read the second as current.
+_STALE_SCHEMA_RECORDS = [{"key_schema": "k0"}, {}]
+
+
+@pytest.mark.parametrize("schema_field", _STALE_SCHEMA_RECORDS)
+def test_recur_skips_a_record_under_a_foreign_or_absent_schema(tmp_path, schema_field):
+    """A repo key cannot collide across schemas -- but this closes it at
+    the other end: a record this release cannot have written must never
+    contribute a recurrence either."""
+    p = _write_plan(tmp_path)
+    cycles = tmp_path / "cycles.jsonl"
+    desc = "no open decisions section present"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 0, "phase": "review", **schema_field, "blocking": [
+            {"key": "plan-level|" + "-".join(tokens(desc)), "tokens": tokens(desc), "desc": desc},
+        ]}) + "\n")
+    r = recur(str(p), str(cycles), None, desc)
+    assert r["recurrence"] == 0
+    assert r["escalate_candidate"] is False
+
+
 def test_codedepth_exempts_cycle_zero_from_the_drilling_streak(tmp_path):
     cycles = tmp_path / "cycles.jsonl"
     with cycles.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"cycle": 0, "phase": "review", "blocking": [{"key": "src/a.py:1"}, {"key": "src/b.py:1"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 0, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}, {"key": "src/b.py:two"}]}) + "\n")
     rep = codedepth(str(cycles))
     assert rep["boundary_reached"] is False
 
@@ -239,11 +447,66 @@ def test_codedepth_exempts_cycle_zero_from_the_drilling_streak(tmp_path):
 def test_codedepth_reaches_boundary_after_two_consecutive_fresh_repo_cycles(tmp_path):
     cycles = tmp_path / "cycles.jsonl"
     with cycles.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps({"cycle": 1, "phase": "review", "blocking": [{"key": "src/a.py:1"}]}) + "\n")
-        fh.write(json.dumps({"cycle": 2, "phase": "review", "blocking": [{"key": "src/b.py:1"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 2, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/b.py:two"}]}) + "\n")
     rep = codedepth(str(cycles))
     assert rep["boundary_reached"] is True
     assert rep["boundary_first_hit_cycle"] == 2
+
+
+def test_codedepth_re_citing_the_same_symbols_is_not_drilling(tmp_path):
+    """A reviewer re-raising the same code findings cannot drive the
+    boundary on stability alone -- cycle 2 re-cites cycle 1's own symbols,
+    so `mostly_new` never holds and the streak resets."""
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 2, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}]}) + "\n")
+    rep = codedepth(str(cycles))
+    assert rep["per_cycle"][1]["drilling"] is False
+    assert rep["boundary_reached"] is False
+
+
+def test_codedepth_treats_a_foreign_or_absent_schema_record_as_a_barrier(tmp_path):
+    """A record written by an earlier release carries keys this release can
+    no longer build -- it must not count toward the drilling streak, either
+    as seen or as new. It is still read (not dropped from the sequence),
+    marked `stale_schema`, and forced non-drilling, so it breaks any streak
+    straddling it instead of vanishing and letting the cycles on either
+    side of it look adjacent."""
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "key_schema": "k0", "blocking": [{"key": "src/a.py:1"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 2, "phase": "review", "blocking": [{"key": "src/b.py:1"}]}) + "\n")  # no key_schema at all
+    rep = codedepth(str(cycles))
+    assert [c["stale_schema"] for c in rep["per_cycle"]] == [True, True]
+    assert [c["drilling"] for c in rep["per_cycle"]] == [False, False]
+    assert rep["boundary_reached"] is False
+
+
+def test_codedepth_a_stale_schema_cycle_resets_the_streak_between_two_fresh_ones(tmp_path):
+    """The bug this regression pins: cycles 1 and 3 drill under the current
+    schema, separated by a cycle-2 record under a foreign schema. Filtering
+    the foreign record out entirely (rather than treating it as a barrier)
+    would remove it from the sequence and let cycles 1 and 3 look like a
+    two-cycle CONSECUTIVE streak, when a real reviewer's cycle 2 sits
+    between them unseen."""
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 2, "phase": "review", "key_schema": "k0", "blocking": [{"key": "src/z.py:9"}]}) + "\n")
+        fh.write(json.dumps({"cycle": 3, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/b.py:two"}]}) + "\n")
+    rep = codedepth(str(cycles))
+    assert rep["boundary_reached"] is False
+    assert rep["consecutive_drilling"] == 1
+
+
+def test_a_record_written_by_this_release_is_never_skipped_by_codedepth(tmp_path):
+    cycles = tmp_path / "cycles.jsonl"
+    with cycles.open("w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"cycle": 1, "phase": "review", "key_schema": KEY_SCHEMA, "blocking": [{"key": "src/a.py:one"}]}) + "\n")
+    rep = codedepth(str(cycles))
+    assert len(rep["per_cycle"]) == 1
 
 
 # --- decision-scoped findings ------------------------------------------------

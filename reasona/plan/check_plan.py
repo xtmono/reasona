@@ -32,6 +32,7 @@ from __future__ import annotations
 import itertools
 import re
 
+from reasona.plan import finding_key
 from reasona.plan.parse_plan import parse
 
 _SECTION_MARKERS = {
@@ -91,12 +92,22 @@ def _open_decisions(lines: list[str]) -> dict:
     that follow. A column-0 line that is NOT a bullet ends the entry and
     belongs to no entry.
 
-    `escalated_keys` holds the bare `[sig: ...]` VALUE of every entry that
-    is both anchored-`escalated:` and carries one -- the orchestrator's
-    matcher, never the entry's `[key: ...]` name. An anchored-`escalated:`
-    entry with no `[sig: ...]` contributes nothing here; it is reported
-    through `advisories` instead (never `violations` -- the run continues,
-    `dev` is the audience, see `orchestrate._advisory_findings()`).
+    `escalated_keys` holds the STAMPED `[sig: ...]` VALUE (schema field and
+    key, still framed) of every entry that is both anchored-`escalated:`
+    and carries a signature under the CURRENT schema
+    (`finding_key.unstamp_key()` -- read from `finding_key.KEY_SCHEMA`
+    rather than spelled a second time here) -- never the entry's
+    `[key: ...]` name. `orchestrate._plan_escalated_keys()` is the one that
+    actually unstamps these into the bare keys escalation drop compares;
+    this function only decides which values are USABLE. An anchored-
+    `escalated:` entry with no `[sig: ...]`, OR one whose value fails
+    `unstamp_key()` (a foreign schema, or no schema at all -- every
+    signature written before this schema existed), contributes nothing
+    here; both are reported through `advisories` instead (never
+    `violations` -- the run continues, `dev` is the audience, see
+    `orchestrate._advisory_findings()`), because a stale or missing
+    signature is not a plan-format defect, only something dev cannot fix by
+    editing prose -- it clears itself the next time the finding re-escalates.
     """
     start = None
     for i, ln in enumerate(lines):
@@ -160,13 +171,19 @@ def _open_decisions(lines: list[str]) -> dict:
             keys.append(m.group(0))
         if m and _ESCALATED.search(text):
             sig_m = _SIG_TAG.search(text)
-            if sig_m:
-                escalated_keys.append(sig_m.group(1).strip())
-            else:
+            if not sig_m:
                 adv.append(
                     f"Open decisions: escalated entry {blk[0].strip()[:48]!r} carries no "
                     "`[sig: ...]` tag -- its escalation drop is lost until one is added"
                 )
+            elif finding_key.unstamp_key(sig_m.group(1).strip()) is None:
+                adv.append(
+                    f"Open decisions: escalated entry {blk[0].strip()[:48]!r} carries a `[sig: ...]` "
+                    "tag written under a different key schema (or none at all) -- its escalation "
+                    "drop is lost until it re-escalates under the current schema"
+                )
+            else:
+                escalated_keys.append(sig_m.group(1).strip())
         if _DECIDED.search(text):
             decided += 1
         else:

@@ -44,6 +44,19 @@ class State:
     # escalated to `## Open decisions (human)` -- SKILL.md "Escalation drop
     # (A)": a re-raised escalated key demotes to NON_BLOCKING.
     escalated_keys: list[str] = field(default_factory=list)
+    # the `finding_key.KEY_SCHEMA` value `escalated_keys` above was recorded
+    # under. Defaults to "" rather than the current schema -- a value no
+    # `orchestrate.run()` write can ever equal `finding_key.KEY_SCHEMA` -- so
+    # a `state.json` written before this field existed loads with an
+    # unambiguously LEGACY schema, never a falsely-current one: a REQUIRED
+    # field would instead make `State(**data)` raise on that same file,
+    # which `state.load()` turns into "no state yet" and discards every
+    # OTHER resumable field along with it. `orchestrate._record_escalations()`
+    # is the only writer, and `run()` passes the current schema explicitly
+    # when it constructs a genuinely NEW `State` -- see that call's own
+    # comment for why "new run" must never be spelled the same way as
+    # "snapshot from before this field".
+    key_schema: str = ""
     # accumulated (never overwritten) across the WHOLE run -- SKILL.md
     # Report's "Unaddressed NON_BLOCKING (F)" lists everything never folded
     # in over the run's lifetime, not just the latest cycle's suggestions.

@@ -76,8 +76,10 @@ End with this exact RESULT format:
 === reasona-plan-review RESULT ===
 VERDICT: PASS|FAIL
 BLOCKING:
-- <plan-or-repo file:line> — <what is wrong / missing> — <how to fix>
-- ... (empty if none)
+- <plan file:line | repo file:symbol> — <what is wrong / missing> — <how to fix>
+- ... (empty if none) — a finding about the plan document names a LINE; a finding about the repository
+  names the SYMBOL you read, never a line (a shifted line number is expected, not a defect). Cite any
+  line you read as evidence inside the finding's own text, not in this prefix.
 NON_BLOCKING:
 - <file:line> — <suggestion>
 - ... (empty if none)

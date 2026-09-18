@@ -6792,6 +6792,10 @@ each profile's real language-specific content -- not consolidating them.
 
 ## 3.79 The reviewer RESULT template and `_parse_finding` are one contract
 
+**Partially superseded by §3.151.** The reasoning and the `_LINE_REF` fix below stay current; the RESULT
+template shape they restore (`file:line`) does not -- §3.151's follow-on re-splits the same prefix into
+`<plan file:line | repo file:symbol>`.
+
 3.78 also changed both reviewer RESULT templates from `<plan-or-repo file:line>` to
 `<plan-or-repo path + symbol (line optional)>`, on the reasoning that `plan-format.md`'s drift discipline
 bans `path:line`. **That reasoning was wrong, and the change was live for one release.**
@@ -6815,15 +6819,19 @@ findings as the same finding, convergence policy A reads that as recurrence and 
 escalation-drop string-matches a key nothing owns, and no `PR-<n>|signature` bucket is built because there
 is no line.
 
-Two fixes, one root cause each. The templates are restored to `file:line`. And `_LINE_REF` now requires
+Two fixes, one root cause each. The templates were restored to `file:line`; §3.151's follow-on re-splits
+the prefix into a plan line and a repo symbol. And `_LINE_REF` now requires
 whitespace on BOTH sides of the separator (`\s+[—-]\s+`), so a ref it cannot read falls through to
 `ref=None` -- plan-level, which is correct and harmless -- instead of to a fabricated path. The one input
 this gives up is an unspaced separator (`foo.py:1—desc`), which no template shows and which is genuinely
 ambiguous against a path containing a dash.
 
 **Why 1952 tests passed over it:** nothing bound the prompt templates to the parser that reads their
-output. `tests/plan/test_roles.py` now asserts both halves -- that each RESULT template still asks for
-`file:line`, and that a ref carrying an internal space yields `ref is None` rather than a truncated one.
+output. `tests/plan/test_roles.py` now asserts both halves -- that each RESULT template asks for the
+plan-line/repo-symbol prefix (`test_result_template_asks_for_the_ref_shape_the_parser_reads`), and that a
+ref carrying an internal space yields `ref is None` rather than a truncated one; a third test,
+`test_reconcile_rules_still_demand_a_line_plus_symbol_citation`, pins the evidence-citation half of
+`[key: repo-key-anchor]` -- that a reviewer must still cite the line, in prose, alongside the symbol.
 
 ## 3.80 `_LINE_REF` accepts every separator a reviewer plausibly writes
 
@@ -10174,12 +10182,16 @@ shipped PR body's undecided-key list) and `report` all read `[key: ...]` as the 
 this PR since that is what it already was for a non-escalated entry and now is uniformly. Only the
 MATCHER's readers change: `check_plan._open_decisions()` parses `[sig: ...]` beside `[key: ...]` and
 reports both (a valid `[key: ...]` is still required for either); `orchestrate._plan_escalated_keys()`
-reads the plan file's own `[sig: ...]` values, already extracted to bare signatures by `check_plan`,
-into the durable half of `_effective_escalated_keys()`; `orchestrate._record_escalations()` parses the
-run-state half out of the dev's `ESCALATED:` RESULT field the same way, scanning for `[sig: ...]` instead
-of `[key: ...]`. `_effective_escalated_keys()`, `finding_key.covered_by_escalated()` and
-`review_all()`'s drop are unchanged beyond that: all three still compare signatures, which is what they
-always compared -- only where a signature now lives changed.
+reads the plan file's own `[sig: ...]` values into the durable half of `_effective_escalated_keys()`;
+`orchestrate._record_escalations()` parses the run-state half out of the dev's `ESCALATED:` RESULT
+field the same way, scanning for `[sig: ...]` instead of `[key: ...]`. What each of those two readers
+does with the VALUE it finds -- `check_plan` keeps it framed and only judges it usable,
+`_plan_escalated_keys()` unstamps it, `_record_escalations()` unstamps on the way in, and
+`_effective_escalated_keys()` admits `state.escalated_keys` only under the current schema -- is the
+follow-on schema stamp's own subject, defined once below rather than twice here.
+`finding_key.covered_by_escalated()` and `review_all()`'s drop are unchanged by either PR: both still
+compare bare signatures, which is what they always compared -- only where a signature lives, and what
+frames it in that store, changed.
 
 **A missing `[sig: ...]` warns, it never blocks.** An anchored-`escalated:` entry with no `[sig: ...]`
 goes into `check_plan.check()`'s `advisories` list, delivered to `dev` as an `ADVISORY` finding
@@ -10213,3 +10225,102 @@ human-authored entries, none of the escalated ones a reviewer actually re-raises
 entry's `[key: ...]` is a slug like every other entry's, a citation of it gets the `decision` scope and
 its subset match (`finding_key.covered_by_escalated()`), rather than a `plan-level` token signature a
 rewording moves.
+
+**A follow-on PR anchors the `repo` scope on the same principle: a symbol, not a line.** A repo-scope key
+used to be `<path>:<line>`, matched by equality -- stable within one run, but a line number is not a name:
+every unrelated merge above it moves it, so the SAME defect re-cited next cycle produces a different key
+and never recurs. `[key: repo-key-anchor]` replaces it with `<path>:<symbol>` when the reviewer's ref
+carries one: `make_key()`'s `_REF` pattern reads `<path>:<line>` or `<path>:<symbol>` off the SAME ref
+string, and the FIRST CHARACTER after the colon decides which -- a digit opens a line, whatever follows
+it (`142`, the range `142-150`, a citation that kept its trailing `,` or `)`), and anything else opens a
+symbol (`parse_header`, `Type::method`, `L142`). Requiring the whole remainder to be digits instead read
+a range as a symbol and built a repo key out of line numbers with no substitution reported, which is the
+defect this anchor exists to remove. §3.79 rejected a ref prefix of this same shape once already -- the
+space-separated `<plan-or-repo path + symbol (line optional)>`, whose `_LINE_REF` `\S+` backtracked onto a
+hyphen inside the path. This anchor differs where it matters: `<path>:<symbol>` is a single whitespace-free
+token joined by the same colon `_LINE_REF` already reads for a line, never a space, so it never enters the
+backtracking path §3.79 closed. A symbol keeps both properties the
+line alone and a token signature each keep only one of: it survives an unrelated edit above it (a path
+does too, a line does not), and the reviewer cannot reword it (a token signature can be). When the ref
+carries a line instead, the key falls back to `<path>|<signature>` -- option (ii) from that decision,
+never option (i)'s bare `<path>` alone, which would collapse every finding in one file onto the false
+recurrence `_STOP`'s own comment warns about. The fallback is reported, once per finding, through the
+`warnings` list `finding_key.append_cycle()` already returns for a finding that tokenizes to nothing --
+`review_all()`/`final_review()` extend their own `warnings` with it, which `run()` already threads into
+the converged-run report's `WARNING:` lines, so no new channel opens for it.
+
+**The ref prefix names identity; the finding's own text still carries evidence.** `_parse_finding()`
+reads only the FIRST token of a RESULT line as the ref, so a finding can be IDENTIFIED by `repo
+file:symbol` while its own text still CITES an exact `repo file:line` for a human to jump to -- `review.md`
+and `final_review.md`'s RESULT template spells this split directly: `<plan file:line | repo file:symbol>`.
+A finding about the PLAN document is identified by the line it sits on, because the plan is the one
+artifact this loop itself edits every cycle and a line inside it is meaningful for exactly this run. A
+finding about the REPOSITORY is identified by the symbol the reviewer read, because the repository is
+reconciled against a live tree several plans may be moving at once -- `review.md` already told the
+reviewer this in prose ("a shifted line number is expected, not a defect"); the ref field now agrees with
+the instruction above it. `tokens()`'s own `_PATH` pattern absorbs a `:<symbol>` suffix the same way it
+already absorbed a `:<line>` one, so a reviewer who spells a repo citation out in prose
+(`src/a.rs:parse_header`) does not leak the symbol into a `plan-level`/`PR-<n>` signature and shift it
+there instead. That suffix is the SAME whitespace-bounded token `_REF` accepts, not a narrower character
+class: a narrower one splits the citation mid-symbol and leaves the tail behind as a token, so a dotted
+`Config.load` left `load` and a generic `foo::<Config>` left `config` -- and rewording one valid symbol
+form into another then moved a signature that had already shipped in a plan.
+
+**Every key this and the two related PRs (the tokenizer fix, the repo-scope change here) touch is
+STAMPED with the schema that built it, because a stale one is silently PRESENT, not missing.**
+`finding_key.KEY_SCHEMA` (`k1` as of this PR) names the current shape; `finding_key.stamp_key()`/
+`unstamp_key()` are the one writer and the one reader of the frame `<KEY_SCHEMA> <key>` -- a single SPACE,
+never a `|` (a key this project builds can contain one of those, in the very fallback two paragraphs up),
+so the split is total rather than a guess. Three stores hold a key across this process's own lifetime, and
+each answers "what happens to a stale one" differently, because each has a different way of finding out it
+is stale:
+- The plan document's `[sig: ...]` tag (durable, PR 1's own store) is unstamped exactly once, by
+  `orchestrate._plan_escalated_keys()` -- `check_plan._open_decisions()` only DECIDES whether a value is
+  usable (`unstamp_key()` returns something), keeping the framed value in its own `escalated_keys`
+  output; a foreign or absent stamp is UNUSABLE and takes the same path `[key: legacy-signature-keys]`
+  already decided for a missing signature -- an advisory naming the entry, never a violation, and the
+  finding behind it simply raises again and re-escalates.
+- `state.escalated_keys` carries the schema OUT of the key, on a new `state.State.key_schema` field
+  beside it, because `state.json` has fields of its own to hold it in. `orchestrate._record_escalations()`
+  is this store's one unstamper: every value `dev` reports goes through `unstamp_key()` on the way in, a
+  list inherited under a foreign or absent schema is CLEARED before anything new is recorded (the gate
+  runs before the recorder within one cycle, so without the clear the first post-upgrade escalation
+  would re-stamp a state whose list still held pre-upgrade keys), and the field defaults to `""` rather
+  than the current schema -- a value nothing this release writes can ever equal, so a `state.json` from
+  before the field existed reads as unambiguously legacy rather than falsely current. `run()` passes the
+  current schema explicitly on a genuinely NEW `State`, so "new run" is never spelled the same way as
+  "snapshot from before this field". Either drop -- a foreign value from `dev`, or a whole inherited
+  snapshot -- is `dev`-unfixable, so it is reported through `run()`'s own `WARNING:` channel, never a
+  `check_plan` advisory (that channel reaches `dev`, who cannot repair run state). `escalated_keys` is
+  not this snapshot's only stale key, and the other one cannot be dropped: `pending_dev_findings` is a
+  checkpointed cycle's dev-fix INPUT, so `run()` RECOMPUTES each entry's `key` from the `ref`/`desc`
+  it still carries (`_restamp_pending_findings()`) before either resumed branch renders it. Left alone
+  it would reach `roles.Finding.line()`, which stamps what it is given as current -- certifying a
+  string this release cannot produce for `dev` to copy verbatim into a `[sig: ...]` tag. Recomputing
+  is what lets the rest of the checkpoint (phase, reviewer context, `ESCALATE` tag, fix text) survive,
+  which is the whole reason the field is optional rather than required.
+- `cycles.jsonl`, the recurrence substrate `finding_key.recur()`/`codedepth()` read, gets the schema on every LINE instead
+  (`finding_key.append_cycle()` writes it unconditionally). `recur()` skips a record whose `key_schema`
+  does not equal the current one, absent included -- skipping IS the reset there, because a stale repo
+  key is a string this release can no longer build and comparing it by equality would silently match
+  nothing while looking as though recurrence still worked. `codedepth()` cannot skip the same way: it
+  measures a CONSECUTIVE streak across cycle numbers, so dropping a stale-schema record out of the
+  sequence would let the current-schema cycles on either side of it look adjacent, falsely completing a
+  streak the schema mismatch should have broken. It instead reads every review-phase record regardless
+  of schema and treats a foreign-or-absent one as a STREAK BARRIER -- marked `stale_schema`, forced
+  non-drilling, contributing nothing to `seen_repo` -- so it resets a straddling streak to zero rather
+  than vanishing from the cycle sequence. The cost is bounded and stated rather than hidden either way:
+  an in-place upgrade restarts both the recurrence and code-detail-treadmill histories at the upgrade
+  cycle, and `finding_key.audit_cycles()` records the count for an operator who runs it -- nothing under
+  `reasona/` calls it today; only the test suite does. Unlike the other two stores, this one does not
+  self-reset on a REVERT -- its schema is additive per line, so a reverted `recur()`/`codedepth()` that
+  has never heard of the field simply reads every record, stale schema and all, which is safe only
+  because a `:symbol` repo key and a `:line` one can never collide.
+
+**Why a line number cannot be part of a name that ships with the plan.** A `[sig: ...]` value is written
+into the plan document and lives as long as the plan does -- often across several make-plan runs and the
+per-PR implementation after it. A line number is stable only within the one run that computed it: the very
+next cycle's edit, by this run or another plan sharing the tree, invalidates it. A key built from one would
+therefore drift out from under the plan the moment it was written, which is exactly the defect `[key:
+repo-key-anchor]` exists to close for the repo scope specifically -- the schema stamp closes the same
+class of drift one level up, for the key SHAPE itself rather than any one key's content.

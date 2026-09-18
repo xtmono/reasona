@@ -1,7 +1,10 @@
+import re
 from importlib import resources
 
 import pytest
 
+from reasona.plan import finding_key
+from reasona.plan.finding_key import stamp_key
 from reasona.plan.roles import (
     Finding,
     ReviewResult,
@@ -68,7 +71,7 @@ def test_dev_fix_prompt_from_final_review_asks_for_a_scope_classification(tmp_pa
 def test_a_finding_with_a_key_renders_the_sig_tag_so_the_dev_can_escalate_it(tmp_path):
     findings = [Finding(ref=None, desc="a recurring nit", key="plan-level|recurring-nit", tag="ESCALATE")]
     p = dev_fix_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=2, blocking=findings, result_path="/x/r.txt", workdir=tmp_path)
-    assert "[sig: plan-level|recurring-nit]" in p
+    assert f"[sig: {stamp_key('plan-level|recurring-nit')}]" in p
     assert "ESCALATE:" in p
 
 
@@ -156,6 +159,35 @@ def test_the_prompts_agree_on_the_post_split_key_and_signature_contract(tmp_path
     assert "may be re-spelled freely" in review
     assert "`[sig: ...]` VALUE" in review
     assert "breaks the match the orchestrator makes on it" in review
+
+
+#: A signature EXAMPLE as a role is shown one -- a key whose left half is a
+#: scope prefix the orchestrator actually builds. Matched by shape rather
+#: than by the example's own wording, so it keeps finding them after the
+#: example is reworded, and it never catches the alternation spans the same
+#: files are full of (`feat|fix|docs`, `PASS|FAIL`, `exit0|exit_nonzero`).
+_SIGNATURE_EXAMPLE = re.compile(r"(?:PR-[\w.-]+|plan-level|decision)\|[^\s`\]]+")
+
+#: The two texts a ROLE is shown a stamped value in and copies from. Both
+#: hard-code the schema id, and `finding_key.KEY_SCHEMA`'s own docstring
+#: tells the next author to bump that constant -- so a bump has to fail
+#: here rather than leave a stale example behind, since a stale example is
+#: what a dev copies.
+_STAMPED_EXAMPLE_SOURCES = [
+    ("reasona.plan.reference.prompts", ("rust-plan", "dev_fix.md")),
+    ("reasona.plan.reference", ("plan-format.md",)),
+]
+
+
+@pytest.mark.parametrize("package,parts", _STAMPED_EXAMPLE_SOURCES)
+def test_every_signature_example_a_role_is_shown_carries_the_current_schema(package, parts):
+    text = resources.files(package).joinpath(*parts).read_text(encoding="utf-8")
+    examples = list(_SIGNATURE_EXAMPLE.finditer(text))
+    assert examples, f"{parts[-1]} shows no signature example to check"
+    for m in examples:
+        assert text[: m.start()].endswith(f"{finding_key.KEY_SCHEMA} "), (
+            f"{parts[-1]} shows an unstamped or stale-schema signature: {text[max(0, m.start() - 40):m.end()]!r}"
+        )
 
 
 def test_final_review_prompt_does_not_re_raise_codedepth_escalated_entries():
@@ -404,13 +436,39 @@ _RESULT_TEMPLATE_PROMPTS = ["review.md", "final_review.md"]
 
 @pytest.mark.parametrize("template", _RESULT_TEMPLATE_PROMPTS)
 def test_result_template_asks_for_the_ref_shape_the_parser_reads(template):
+    """The RESULT template's BLOCKING prefix: a plan finding is identified
+    by LINE, a repo finding by the SYMBOL the reviewer read -- `_parse_
+    finding()` reads this same prefix verbatim (`orchestrate._LINE_REF`).
+    NON_BLOCKING is not part of this contract (`finding_key.append_cycle()`
+    never logs it), so its `<file:line>` shape is untouched."""
     text = (
         resources.files("reasona.plan.reference.prompts")
         .joinpath("rust-plan", template)
         .read_text(encoding="utf-8")
     )
-    assert "<plan-or-repo file:line>" in text
+    assert "<plan file:line | repo file:symbol>" in text
     assert "<file:line>" in text
+
+
+def test_reconcile_rules_still_demand_a_line_plus_symbol_citation():
+    """Only the RESULT ref prefix moved to the symbol -- the evidence rules
+    that make a reviewer actually OPEN the file and read it still demand
+    both a line (as evidence, inside the finding's own text) and a symbol
+    (`[key: repo-key-anchor]`'s own "the ref prefix and the evidence
+    citation are two different things" item)."""
+    review = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", "review.md")
+        .read_text(encoding="utf-8")
+    )
+    assert review.count("file:line` + symbol") >= 2  # RECONCILE preamble and CROSS-PR PREMISES
+
+    final_confirm = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", "final_confirm_regression.md")
+        .read_text(encoding="utf-8")
+    )
+    assert "file:line` + symbol" in final_confirm
 
 
 def test_a_ref_with_an_internal_space_yields_no_ref_not_a_truncated_one():
@@ -435,6 +493,17 @@ def test_every_plausible_separator_still_yields_the_ref(sep):
     f = _parse_finding(f"crates/target-audit/src/lib.rs:142 {sep} X {sep} fix", 0)
     assert f.ref == "crates/target-audit/src/lib.rs:142"
     assert f.desc == f"X {sep} fix"
+
+
+def test_a_symbol_ref_parses_whole_while_a_line_cited_in_prose_stays_in_the_description():
+    """The ref prefix names IDENTITY (the symbol); the finding's own text
+    still carries the EVIDENCE (the line) -- `[key: repo-key-anchor]`'s own
+    "two different things" item. Neither is dropped by the split."""
+    from reasona.plan.orchestrate import _parse_finding
+
+    f = _parse_finding("crates/target-audit/src/lib.rs:ReasonVolumeAxis — line 142 contradicts this — fix", 0)
+    assert f.ref == "crates/target-audit/src/lib.rs:ReasonVolumeAxis"
+    assert f.desc == "line 142 contradicts this — fix"
 
 
 def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):

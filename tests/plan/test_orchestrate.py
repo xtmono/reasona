@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import pathlib
 import subprocess
@@ -454,7 +455,7 @@ def test_an_escalated_key_is_dropped_on_the_next_review_cycle(tmp_path, monkeypa
 RESULT: PASS
 CHANGES: escalated the recurring nit
 CONFLICT: none
-ESCALATED: [sig: {key}]
+ESCALATED: [sig: {finding_key.stamp_key(key)}]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS
@@ -474,7 +475,7 @@ def test_escalation_drop_reads_the_plan_files_own_open_decisions_keys_even_witho
 
 - [key: recurring-format-nit] A stuck finding.
   - escalated: recurred 2 cycles
-  - [sig: {key}]
+  - [sig: {finding_key.stamp_key(key)}]
 """
     plan.write_text(text, encoding="utf-8")
     paths = orchestrate.paths_for(str(plan), tmp_path)
@@ -486,12 +487,12 @@ def test_escalation_drop_reads_the_plan_files_own_open_decisions_keys_even_witho
 
 def test_plan_escalated_keys_reads_the_sig_tag_not_the_key_tag(tmp_path):
     plan = tmp_path / "plan.md"
-    text = VALID_PLAN + """
+    text = VALID_PLAN + f"""
 ## Open decisions (human)
 
 - [key: stuck-finding] A stuck finding.
   - escalated: recurred 2 cycles
-  - [sig: plan-level|foo-bar]
+  - [sig: {finding_key.stamp_key('plan-level|foo-bar')}]
 """
     plan.write_text(text, encoding="utf-8")
     paths = orchestrate.paths_for(str(plan), tmp_path)
@@ -510,7 +511,7 @@ def test_a_plan_entrys_signature_alone_drops_the_finding(tmp_path, monkeypatch):
 
 - [key: recurring-format-nit] A stuck finding.
   - escalated: recurred 2 cycles
-  - [sig: {key}]
+  - [sig: {finding_key.stamp_key(key)}]
 """, encoding="utf-8")
     _no_lint(monkeypatch)
     dev_fixes = []
@@ -535,12 +536,12 @@ def test_an_entrys_slug_never_drops_a_finding_its_signature_does_not_name(tmp_pa
     entry's own slug (`decision|stuck-finding`) is still raised when the
     entry's `[sig: ...]` is a different signature."""
     plan = tmp_path / "plan.md"
-    text = VALID_PLAN + """
+    text = VALID_PLAN + f"""
 ## Open decisions (human)
 
 - [key: stuck-finding] A stuck finding.
   - escalated: recurred 2 cycles
-  - [sig: plan-level|some-other-signature]
+  - [sig: {finding_key.stamp_key('plan-level|some-other-signature')}]
 """
     plan.write_text(text, encoding="utf-8")
     line = next(i for i, ln in enumerate(text.splitlines(), 1) if "[key: stuck-finding]" in ln)
@@ -566,8 +567,38 @@ def test_plan_escalated_keys_contributes_nothing_when_the_signature_is_missing(t
 
 def test_record_escalations_reads_the_sig_tag():
     st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
-    orchestrate._record_escalations(st, "[sig: plan-level|foo-bar]")
+    orchestrate._record_escalations(st, f"[sig: {finding_key.stamp_key('plan-level|foo-bar')}]")
     assert st.escalated_keys == ["plan-level|foo-bar"]
+    assert st.key_schema == finding_key.KEY_SCHEMA
+
+
+def test_record_escalations_drops_a_foreign_schema_value_and_warns():
+    st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
+    warnings = orchestrate._record_escalations(st, "[sig: k0 plan-level|foo-bar]")
+    assert st.escalated_keys == []
+    assert st.key_schema == finding_key.KEY_SCHEMA
+    assert any("foreign or missing key schema" in w for w in warnings)
+
+
+#: The two ways a state snapshot's `key_schema` is NOT the current one, and
+#: they are not the same case: `""` is every snapshot written before the
+#: field existed (the upgrade path), while a recorded FOREIGN id is a run
+#: under another release of this field -- a downgrade, or two releases
+#: sharing a run directory. A reader that compared ids without also
+#: rejecting the empty one, or vice versa, would pass one and fail the
+#: other, so both go through every stale-state rule below.
+_STALE_STATE_SCHEMAS = ["", "k0"]
+
+
+@pytest.mark.parametrize("stale_schema", _STALE_STATE_SCHEMAS)
+def test_record_escalations_clears_a_list_inherited_under_a_stale_schema(stale_schema):
+    st = orchestrate.state_mod.State(
+        plan_file="p", repo_root="r", plan_name="n", max_cycles=1,
+        escalated_keys=["src/a.py:1"], key_schema=stale_schema,
+    )
+    orchestrate._record_escalations(st, "none")
+    assert st.escalated_keys == []
+    assert st.key_schema == finding_key.KEY_SCHEMA
 
 
 def test_record_escalations_ignores_a_bare_key_tag():
@@ -638,6 +669,352 @@ def test_final_review_logs_findings_with_their_repo_ref_so_oscillation_can_be_de
     rec = finding_key.recur(str(paths.plan_file), str(paths.cycles_path), ref, desc)
     assert rec["scope"] == "repo"
     assert rec["recurrence"] >= 1
+
+
+def test_a_symbol_anchored_repo_finding_recurs_across_a_line_move(tmp_path, monkeypatch):
+    """`[key: repo-key-anchor]`'s own point: the ref names the same SYMBOL
+    both cycles, but the line the finding's own text cites moves (an
+    unrelated merge) -- the key still matches, so `_tag_recurrence()` tags
+    the second citation ESCALATE."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    ref = "crates/target-core/src/verdict.rs:parse_header"
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        line = 88 if cycle == 0 else 142  # the line moved; the symbol did not
+        return review_fail(f"missing null check (line {line})", ref=ref)
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    review1 = orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=1, prior=None, escalated_keys=set(), dev_changes=None)
+    # cycle >= 1 code-scope demotion moves a repo-scoped finding out of
+    # `.blocking` into `.demoted` -- `run()` feeds both back into
+    # `_tag_recurrence()` when the codedepth boundary fires; this test only
+    # needs the key, which `review_all()` already computed either way.
+    tagged = orchestrate._tag_recurrence(paths, review1.blocking + review1.demoted, set(), cycle=1, phase="review")
+    assert tagged[0].key == ref
+    assert tagged[0].tag == "ESCALATE"
+
+
+def test_two_symbols_in_one_file_do_not_recur_as_each_other_end_to_end(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        ref = "crates/target-core/src/verdict.rs:parse_header" if cycle == 0 else "crates/target-core/src/verdict.rs:load_config"
+        return review_fail("missing null check", ref=ref)
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    review1 = orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=1, prior=None, escalated_keys=set(), dev_changes=None)
+    tagged = orchestrate._tag_recurrence(paths, review1.blocking + review1.demoted, set(), cycle=1, phase="review")
+    assert tagged[0].tag != "ESCALATE"
+
+
+def test_a_repo_ref_carrying_a_line_falls_back_and_warns_through_run(tmp_path, monkeypatch):
+    """The fallback warning `review_all()` raises reaches `run()`'s own
+    `warnings` -- the one channel `finding_key.append_cycle()` already uses
+    for an unkeyable finding, now carrying this substitution too."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            if cycle == 0:
+                return review_fail("missing null check", ref="src/config.py:42")  # a LINE, no symbol
+            return REVIEW_PASS
+        if role == "plan_reviewer" and label == "final":
+            return REVIEW_PASS
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert any("falls back" in w for w in result.warnings)
+
+
+def test_final_reviews_repo_key_fallback_warning_also_reaches_run_warnings(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return REVIEW_PASS
+        if role == "plan_reviewer" and label == "final":
+            if cycle == 1:
+                return review_fail("missing null check", ref="src/config.py:42")  # a LINE, no symbol
+            return REVIEW_PASS
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert any("falls back" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("stale_schema", _STALE_STATE_SCHEMAS)
+def test_effective_escalated_keys_excludes_state_keys_recorded_under_a_stale_schema(tmp_path, stale_schema):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    st = orchestrate.state_mod.State(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name,
+        max_cycles=8, escalated_keys=["src/a.py:1"], key_schema=stale_schema,
+    )
+    assert orchestrate._effective_escalated_keys(paths, st) == set()
+
+
+def test_effective_escalated_keys_includes_state_keys_recorded_under_the_current_schema(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    st = orchestrate.state_mod.State(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name,
+        max_cycles=8, escalated_keys=["src/a.py:foo"], key_schema=finding_key.KEY_SCHEMA,
+    )
+    assert "src/a.py:foo" in orchestrate._effective_escalated_keys(paths, st)
+
+
+#: A `state.json` exactly as every release BEFORE the `key_schema` field
+#: wrote one: the field is absent, not empty. Written as a literal dict
+#: rather than through `state_mod.save()`, which would add the very key
+#: these two tests exist to prove is optional.
+def _pre_field_snapshot(paths, **overrides) -> dict:
+    snapshot = {
+        "plan_file": str(paths.plan_file), "repo_root": str(paths.repo_root),
+        "plan_name": paths.plan_name, "max_cycles": 8,
+        "cycle": 1, "phase": "review", "consolidated": True,
+        "reviewer_prior": [{"verdict": "FAIL", "blocking": ["an earlier finding"]}],
+        "dev_pending": True, "pending_dev_findings": [],
+    }
+    snapshot.update(overrides)
+    return snapshot
+
+
+def test_a_state_json_written_before_the_key_schema_field_loads_intact(tmp_path):
+    """The half the `key_schema: str = ""` default exists for. A REQUIRED
+    field would make `State(**data)` raise on this exact file, which
+    `state.load()` turns into "no state yet" -- losing the phase, the
+    reviewer context and the checkpointed fix along with the one stale
+    field. Every other field must survive, and the schema must read as
+    legacy rather than as current."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    pending = [{"ref": "src/config.py:validate_config", "desc": "missing null check",
+                "fix": "", "reviewer": 0, "key": "src/config.py:42", "tag": "ESCALATE"}]
+    paths.state_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.state_path.write_text(
+        json.dumps(_pre_field_snapshot(paths, pending_dev_findings=pending)), encoding="utf-8",
+    )
+
+    st = orchestrate.state_mod.load(paths.state_path)
+    assert st is not None, "a pre-field snapshot must load, never read as `no state yet`"
+    assert st.key_schema == ""
+    assert st.key_schema != finding_key.KEY_SCHEMA
+    assert st.cycle == 1
+    assert st.phase == "review"
+    assert st.reviewer_prior == [{"verdict": "FAIL", "blocking": ["an earlier finding"]}]
+    assert st.dev_pending is True
+    assert st.pending_dev_findings == pending
+
+
+def test_a_resumed_pre_field_snapshots_pending_key_is_recomputed_before_dev_sees_it(tmp_path, monkeypatch):
+    """The checkpointed finding carries the key its own release built. Left
+    alone it reaches `roles.Finding.line()`, which stamps it as current --
+    certifying a string this release cannot produce, for `dev` to copy
+    verbatim into a `[sig: ...]` tag. The rest of the checkpoint still has
+    to survive: the resumed cycle jumps straight to dev_fix rather than
+    re-dispatching the reviewer that already ran."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    desc = "a recurring format nit that never actually gets fixed"
+    stale_key = "src/config.py:42"  # a repo key carrying a LINE -- this release builds no such shape
+    fresh_key = finding_key.make_key(str(plan), "src/config.py:validate_config", desc)["key"]
+    paths.state_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.state_path.write_text(json.dumps(_pre_field_snapshot(paths, pending_dev_findings=[
+        {"ref": "src/config.py:validate_config", "desc": desc, "fix": "",
+         "reviewer": 0, "key": stale_key, "tag": "ESCALATE"},
+    ])), encoding="utf-8")
+
+    dispatched, dev_prompts = [], []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        dispatched.append((label, cycle))
+        if label == "dev":
+            dev_prompts.append(prompt)
+            return DEV_PASS
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+
+    assert ("review-0", 1) not in dispatched, "the checkpointed review must not be re-dispatched"
+    assert dev_prompts, "the resumed cycle still owes its dev fix"
+    assert stale_key not in dev_prompts[0]
+    assert f"[sig: {finding_key.stamp_key(fresh_key)}]" in dev_prompts[0]
+    assert "ESCALATE:" in dev_prompts[0]  # the checkpoint's own tag survives the recompute
+    # ... and a symbol-carrying ref recomputes with no substitution to report
+    assert not any("loses edit-invariance" in w for w in result.warnings)
+
+
+def test_a_recomputed_key_that_lands_on_the_fallback_is_named_in_the_same_warning(tmp_path, monkeypatch):
+    """`append_cycle()` is the channel that normally reports a repo-scope
+    fallback, and a `dev_pending` resume gives it no second chance -- the
+    review that raised the finding ran and was logged last run. The
+    recompute names the substitution in its OWN warning rather than leaving
+    the operator a generic "N recomputed" line, and rather than opening a
+    second channel for it."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    desc = "the guard this claim rests on is missing"
+    paths.state_path.parent.mkdir(parents=True, exist_ok=True)
+    paths.state_path.write_text(json.dumps(_pre_field_snapshot(paths, pending_dev_findings=[
+        {"ref": "src/config.py:42", "desc": desc, "fix": "",  # a LINE, not a symbol
+         "reviewer": 0, "key": "src/config.py:42", "tag": None},
+    ])), encoding="utf-8")
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        return DEV_PASS if label == "dev" else REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+
+    named = [w for w in result.warnings if "loses edit-invariance" in w]
+    assert len(named) == 1, "one channel, not a second warning beside the recompute's own"
+    assert desc[:60] in named[0]
+    assert "recomputed against the current one" in named[0]
+
+
+def _disjoint_key(plan) -> str:
+    """The key a repo path spelled exactly like the current schema id
+    produces -- `k1|<signature>`, the one string a prefix rule could not
+    tell from a stamped value, which is why the frame is a SPACE."""
+    key = finding_key.make_key(str(plan), f"{finding_key.KEY_SCHEMA}:42", "missing null check")["key"]
+    assert key.startswith(f"{finding_key.KEY_SCHEMA}|")
+    return key
+
+
+def test_a_key_shaped_like_the_schema_id_round_trips_through_the_plan_reader(tmp_path):
+    plan = tmp_path / "plan.md"
+    key = _disjoint_key(plan)
+    plan.write_text(VALID_PLAN + f"""
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: {finding_key.stamp_key(key)}]
+""", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    assert orchestrate._plan_escalated_keys(paths) == {key}
+
+
+def test_a_key_shaped_like_the_schema_id_round_trips_through_the_state_reader(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    key = _disjoint_key(plan)
+    st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
+    orchestrate._record_escalations(st, f"[sig: {finding_key.stamp_key(key)}]")
+    assert st.escalated_keys == [key]
+
+
+def test_the_same_disjoint_key_presented_unframed_is_rejected_by_both_readers(tmp_path):
+    """A legacy value that happens to equal `<KEY_SCHEMA>|<signature>` must
+    be REJECTED, never read as a stamped key whose payload is the signature
+    alone -- the split is on the first SPACE, and this value carries none."""
+    plan = tmp_path / "plan.md"
+    key = _disjoint_key(plan)
+    plan.write_text(VALID_PLAN + f"""
+## Open decisions (human)
+
+- [key: stuck-finding] A stuck finding.
+  - escalated: recurred 2 cycles
+  - [sig: {key}]
+""", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    assert orchestrate._plan_escalated_keys(paths) == set()
+
+    st = orchestrate.state_mod.State(plan_file="p", repo_root="r", plan_name="n", max_cycles=1)
+    warnings = orchestrate._record_escalations(st, f"[sig: {key}]")
+    assert st.escalated_keys == []
+    assert warnings
+
+
+def test_a_framed_plan_value_matches_no_bare_key_for_a_reader_without_the_frame(tmp_path):
+    """Revert direction, half one: the reverted release reads a `[sig: ...]`
+    value WHOLE and compares it against the keys it builds. A framed value
+    equals none of them, so the entry behind it re-escalates once -- no
+    operator step, and no chance of a wrong match."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    key = finding_key.make_key(str(plan), None, "a recurring format nit")["key"]
+    framed = finding_key.stamp_key(key)
+    assert framed != key
+    assert not finding_key.covered_by_escalated(key, {framed})
+
+
+def test_a_state_json_written_under_this_schema_is_no_state_yet_to_a_reverted_loader(tmp_path):
+    """Revert direction, half two: the reverted `state.load()` builds
+    `State(**data)` from a field set with no `key_schema`, so the persisted
+    field makes that call raise `TypeError` -- which that loader already
+    turns into "no state yet", discarding the snapshot rather than keeping
+    a stale escalated key. Stated as the LIMIT it is, not as a safety."""
+    paths = orchestrate.paths_for(str(tmp_path / "plan.md"), tmp_path)
+    st = orchestrate.state_mod.State(
+        plan_file="p", repo_root="r", plan_name="n", max_cycles=8, key_schema=finding_key.KEY_SCHEMA,
+    )
+    orchestrate.state_mod.save(st, paths.state_path)
+    data = json.loads(paths.state_path.read_text(encoding="utf-8"))
+    assert "key_schema" in data
+
+    reverted = dataclasses.make_dataclass(
+        "RevertedState",
+        [(f.name, object, dataclasses.field(default=None))
+         for f in dataclasses.fields(orchestrate.state_mod.State) if f.name != "key_schema"],
+    )
+    with pytest.raises(TypeError):
+        reverted(**data)
+
+    # ... and that raise is what the loader already reads as "no state yet",
+    # which is the behaviour the limit above rests on.
+    unknown = dict(data, a_field_no_release_defines=1)
+    paths.state_path.write_text(json.dumps(unknown), encoding="utf-8")
+    assert orchestrate.state_mod.load(paths.state_path) is None
+
+
+@pytest.mark.parametrize("stale_schema", _STALE_STATE_SCHEMAS)
+def test_run_warns_once_when_resumed_state_escalated_keys_are_under_a_stale_schema(tmp_path, monkeypatch, stale_schema):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    st = orchestrate.state_mod.State(
+        plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name,
+        max_cycles=8, consolidated=True, escalated_keys=["src/a.py:1"], key_schema=stale_schema,
+    )
+    orchestrate.state_mod.save(st, paths.state_path)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        return REVIEW_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+    assert result.outcome == "CONVERGED"
+    assert sum("recorded under key schema" in w for w in result.warnings) == 1
 
 
 def test_review_all_logs_demoted_repo_scope_findings_so_codedepth_can_reach_the_boundary(tmp_path, monkeypatch):
@@ -3434,11 +3811,11 @@ def test_a_reworded_escalated_decision_finding_is_dropped(tmp_path, monkeypatch)
         if role == "plan_reviewer" and label == "final":
             return REVIEW_PASS
         if role == "dev" and label == "dev" and cycle == 0:
-            return """=== reasona-plan-dev RESULT ===
+            return f"""=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: recorded the operator choice as an escalation
 CONFLICT: none
-ESCALATED: [sig: decision|sandbox-cli-gate]
+ESCALATED: [sig: {finding_key.stamp_key('decision|sandbox-cli-gate')}]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS
@@ -3465,11 +3842,11 @@ def test_a_finding_about_another_decision_is_not_dropped(tmp_path, monkeypatch):
         if role == "plan_reviewer" and label == "final":
             return REVIEW_PASS
         if role == "dev" and label == "dev" and cycle == 0:
-            return """=== reasona-plan-dev RESULT ===
+            return f"""=== reasona-plan-dev RESULT ===
 RESULT: PASS
 CHANGES: recorded one operator choice as an escalation
 CONFLICT: none
-ESCALATED: [sig: decision|sandbox-cli-gate]
+ESCALATED: [sig: {finding_key.stamp_key('decision|sandbox-cli-gate')}]
 SCOPE: n/a
 === END ==="""
         return DEV_PASS

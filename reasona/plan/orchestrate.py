@@ -1169,6 +1169,7 @@ def review_all(
     for f in raw:
         k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
         f.key = k["key"]
+        f.scope = k["scope"]
         if finding_key.covered_by_escalated(f.key, escalated_keys) or f.key in seen_keys:
             continue
         seen_keys.add(f.key)
@@ -1183,7 +1184,7 @@ def review_all(
     kept: list[Finding] = []
     demoted: list[Finding] = []
     for f in after_drop:
-        if cycle >= 1 and f.key and finding_key._scope_of(f.key) == "repo" and f.tag != "REGRESSION":
+        if cycle >= 1 and f.key and f.scope == "repo" and f.tag != "REGRESSION":
             demoted.append(f)
         else:
             kept.append(f)
@@ -1194,8 +1195,7 @@ def review_all(
         [{"ref": f.ref, "desc": f.desc, "reviewer": f.reviewer} for f in after_drop],
         reviewers_answered=len(answered), reviewers_configured=len(reviewers),
     )
-    if log_res.get("unkeyable"):
-        warnings.append(log_res["warning"])
+    warnings.extend(log_res.get("warnings", []))
     cd = finding_key.codedepth(str(paths.cycles_path))
     return ReviewAllResult(
         verdict=verdict, blocking=kept, demoted=demoted, reviewer_results=results, codedepth=cd,
@@ -1271,8 +1271,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         [{"ref": f.ref, "desc": f.desc} for f in findings],
         reviewers_answered=1, reviewers_configured=1,  # single-dispatch -- always the full set when it succeeds
     )
-    if log_res.get("unkeyable"):
-        warnings.append(log_res["warning"])
+    warnings.extend(log_res.get("warnings", []))
     return r, warnings
 
 
@@ -1296,13 +1295,27 @@ def _plan_escalated_keys(paths: RunPaths) -> set[str]:
     `[sig: ...]` is the orchestrator's own matcher, never `[key: ...]` (the
     entry's human-readable name) -- `check_plan._open_decisions()` already
     does the extraction, scoped to `escalated: ... [sig: ...]` entries only,
-    so `escalated_keys` here is already the bare signature set."""
+    and to values usable under the CURRENT key schema (a foreign or absent
+    one is reported as an advisory there, never returned here). This
+    function is the SOLE unstamper of this store: it puts every value
+    through `finding_key.unstamp_key()` and contributes only what comes
+    back, so `_effective_escalated_keys()` and every caller past it compare
+    bare keys, never a still-framed one."""
     rep = check_plan.check(str(paths.plan_file))
-    return set((rep.get("open_decisions") or {}).get("escalated_keys", []))
+    raw = (rep.get("open_decisions") or {}).get("escalated_keys", [])
+    return {k for v in raw if (k := finding_key.unstamp_key(v)) is not None}
 
 
 def _effective_escalated_keys(paths: RunPaths, st: state_mod.State) -> set[str]:
-    return set(st.escalated_keys) | _plan_escalated_keys(paths)
+    """`state.escalated_keys` contributes only when it was recorded under
+    the CURRENT key schema -- `st.key_schema` defaults to `""` for a
+    `state.json` written before that field existed, which can never equal
+    `finding_key.KEY_SCHEMA`, so a legacy snapshot's escalated keys (a shape
+    this release can no longer build) are excluded here rather than
+    silently mis-compared. `run()` reports the exclusion once, at load
+    time -- see its own comment beside `state_mod.load()`."""
+    escalated = set(st.escalated_keys) if st.key_schema == finding_key.KEY_SCHEMA else set()
+    return escalated | _plan_escalated_keys(paths)
 
 
 def _tag_recurrence(
@@ -1320,6 +1333,7 @@ def _tag_recurrence(
     for f in findings:
         k = finding_key.make_key(str(paths.plan_file), f.ref, f.desc)
         f.key = k["key"]
+        f.scope = k["scope"]
         if finding_key.covered_by_escalated(f.key, escalated_keys) or f.tag:
             continue
         rec = finding_key.recur(
@@ -1333,7 +1347,7 @@ def _tag_recurrence(
 def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
     """SKILL.md: at `boundary_reached`, collapse ALL remaining repo-scoped
     BLOCKING into ONE deferral entry instead of fixing each individually."""
-    repo_findings = [f for f in findings if f.key and finding_key._scope_of(f.key) == "repo"]
+    repo_findings = [f for f in findings if f.key and f.scope == "repo"]
     if not repo_findings:
         return findings
     other = [f for f in findings if f not in repo_findings]
@@ -1345,17 +1359,98 @@ def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
     return other
 
 
-def _record_escalations(st: state_mod.State, escalated_field: str) -> None:
+def _record_escalations(st: state_mod.State, escalated_field: str) -> list[str]:
     """The run-state half of `_effective_escalated_keys()`: parses the
     signature out of the dev's `ESCALATED:` RESULT field. `[sig: ...]`, not
     `[key: ...]` -- the dev copies the orchestrator's rendered signature
     (`roles.Finding.line()`) verbatim under its own tag, so a value still
     reported as `[key: ...]` is a stale habit this must not silently accept
-    as a signature."""
+    as a signature.
+
+    The SOLE unstamper of this store: every value goes through
+    `finding_key.unstamp_key()` on the way IN, so `st.escalated_keys` always
+    holds bare keys. A list this state inherited under a foreign or absent
+    schema is CLEARED first, before anything new is recorded -- the gate
+    (`_effective_escalated_keys()`) already runs before this recorder within
+    a cycle, so without the clear, the first post-upgrade escalation would
+    re-stamp a state whose list still held pre-upgrade (line-keyed) repo
+    keys, and every cycle after would pass the whole list, stale part
+    included. Nothing correct is lost: a stale repo key is a shape this
+    release can no longer build, and a stale `plan-level`/`PR-<n>` key
+    survives in the plan document's own `[sig: ...]` half regardless, which
+    `_plan_escalated_keys()` reads fresh every cycle. Returns one warning
+    per dev-reported value that fails to unstamp -- `dev` cannot repair run
+    state, so this is the operator `WARNING:` channel, never a `check_plan`
+    advisory."""
+    warnings: list[str] = []
+    if st.key_schema != finding_key.KEY_SCHEMA:
+        st.escalated_keys = []
     for m in _SIG_TAG.finditer(escalated_field or ""):
-        key = m.group(1).strip()
+        raw = m.group(1).strip()
+        key = finding_key.unstamp_key(raw)
+        if key is None:
+            warnings.append(
+                f"dev reported an ESCALATED signature under a foreign or missing key schema ({raw!r}) "
+                "-- dropped from run state; the finding behind it will simply re-raise and re-escalate"
+            )
+            continue
         if key not in st.escalated_keys:
             st.escalated_keys.append(key)
+    st.key_schema = finding_key.KEY_SCHEMA
+    return warnings
+
+
+def _restamp_pending_findings(paths: RunPaths, st: state_mod.State) -> list[str]:
+    """Recompute every CHECKPOINTED finding's `key` from the `ref`/`desc` it
+    still carries -- the other half of loading a snapshot recorded under a
+    foreign or absent key schema.
+
+    `st.pending_dev_findings` is a resumed cycle's dev-fix input, and each
+    entry carries the key the release that checkpointed it built. Dropping
+    `st.escalated_keys` alone leaves that key untouched, and either resumed
+    branch below hands it straight to `roles.Finding.line()`, which STAMPS
+    it as current -- certifying a string this release can no longer produce,
+    which `dev` then copies verbatim into an entry's `[sig: ...]` tag and
+    `check_plan` later reads back as a good signature. Recomputing is the
+    repair that leaves the rest of the checkpoint intact -- the phase, the
+    reviewer context, the `ESCALATE` tag, the fix text, every field the
+    `key_schema: str = ""` default exists to preserve -- rather than
+    discarding the snapshot to be rid of one stale field.
+
+    A finding checkpointed with NO key keeps none: `_collapse_codedepth()`'s
+    own deferral entry is keyless by construction, and minting one for it
+    here would render a `[sig: ...]` tag the original cycle never showed.
+
+    A recompute that lands on the repo-scope FALLBACK (`<path>|<signature>`,
+    for a checkpointed ref carrying a line rather than a symbol) is named in
+    this same warning. `append_cycle()` is the channel that normally reports
+    that substitution, and on a `dev_pending` resume it gets no second
+    chance to: the review that raised the finding already ran and was
+    logged last run. Reporting it here keeps the ONE channel the substitution
+    is owed rather than opening a second -- and a generic "N recomputed"
+    line would otherwise be the operator's only notice that one of them gave
+    up edit-invariance.
+    """
+    stale = [f for f in st.pending_dev_findings if f.get("key")]
+    if not stale:
+        return []
+    fallbacks = []
+    for f in stale:
+        k = finding_key.make_key(str(paths.plan_file), f.get("ref"), f.get("desc", ""))
+        f["key"] = k["key"]
+        f["scope"] = k["scope"]
+        if k.get("fallback"):
+            fallbacks.append(f.get("desc", "")[:60])
+    warning = (
+        f"{len(stale)} checkpointed dev-fix finding(s) carried a key from an earlier key schema -- "
+        "recomputed against the current one; every other resumed field is unchanged"
+    )
+    if fallbacks:
+        warning += (
+            f" -- {len(fallbacks)} of them cite a line instead of a symbol, so their key falls back to "
+            "`<path>|<signature>` and loses edit-invariance: " + "; ".join(fallbacks)
+        )
+    return [warning]
 
 
 def _load_nb_closed_log(paths: RunPaths) -> list[str]:
@@ -1628,8 +1723,13 @@ def run(
         f"worktree={paths.worktree}, pid={os.getpid()}, max_cycles={cap}",
     )
 
+    # `key_schema` passed explicitly on a genuinely NEW `State` -- this run
+    # never wrote `escalated_keys` under any other schema, so "new run under
+    # this release" must never be spelled the same way `state_mod.load()`
+    # spells "snapshot from before this field" (the `""` default).
     st = state_mod.load(paths.state_path) or state_mod.State(
         plan_file=str(paths.plan_file), repo_root=str(paths.repo_root), plan_name=paths.plan_name, max_cycles=cap,
+        key_schema=finding_key.KEY_SCHEMA,
     )
     # Whatever a prior invocation persisted is never authoritative: this
     # call's own `--max-cycles`, or `make_plan.cycles` as it reads RIGHT NOW,
@@ -1638,6 +1738,20 @@ def run(
     if not st.reviewer_prior:
         st.reviewer_prior = [None] * len(reviewers)
     run_warnings = list(resolved["warnings"]) + clear_warnings + setup_warnings
+    if st.key_schema != finding_key.KEY_SCHEMA:
+        # Both consequences of a resumed snapshot from another schema, read
+        # ONCE here rather than per cycle: `_record_escalations()` clears and
+        # re-stamps `st.key_schema` on the very first dev fix this run makes,
+        # so the mismatch can only ever be true before that -- and the
+        # recompute below has to land before EITHER resumed dev-fix branch
+        # renders a checkpointed finding.
+        if st.escalated_keys:
+            run_warnings.append(
+                f"state.json's escalated_keys were recorded under key schema {st.key_schema or '(none)'!r}, "
+                f"not the current {finding_key.KEY_SCHEMA!r} -- dropped; the finding(s) behind them will "
+                "simply re-raise and re-escalate"
+            )
+        run_warnings += _restamp_pending_findings(paths, st)
     nb_closed_log = _load_nb_closed_log(paths)
 
     try:
@@ -1745,7 +1859,7 @@ def run(
                 blocking_with_advisories = blocking + _advisory_findings(paths)
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (cycle {st.cycle})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, non_blocking=sorted(reviewer_non_blocking))
-                _record_escalations(st, dr.escalated)
+                run_warnings.extend(_record_escalations(st, dr.escalated))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
@@ -1796,7 +1910,7 @@ def run(
                     paths, dev_model, st.cycle, blocking_with_advisories,
                     from_final_review=True, pass_number=st.final_pass,
                 )
-                _record_escalations(st, dr.escalated)
+                run_warnings.extend(_record_escalations(st, dr.escalated))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1

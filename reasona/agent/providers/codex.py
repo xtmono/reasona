@@ -20,12 +20,52 @@ one's).
 from __future__ import annotations
 
 import json
+import os
+import stat
+from pathlib import Path
 
 from reasona.agent.runner import Mode
 
-from .base import ExecSpec, Provider, redact_json_lines
+from .base import STORAGE_CHANGED_GAP, ExecSpec, Provider, SessionExistence, redact_json_lines
 
 BINARY = "codex"
+
+
+def _config_root() -> Path:
+    """`$CODEX_HOME` when set, `~/.codex` otherwise -- the one place this
+    project derives `codex`'s own config root, per
+    docs/plans/09-session-liveness.md's "Whether a conversation can be
+    checked for"."""
+    override = os.environ.get("CODEX_HOME")
+    return Path(override) if override else Path.home() / ".codex"
+
+
+def _tree_identity(path: Path) -> tuple[int, int] | None:
+    """`path`'s (device, inode) when it is a directory, `None` when it is
+    missing, not a directory, or cannot be stat'ed -- `os.stat()` rather
+    than `Path.is_dir()`, which swallows a permission error as `False`."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+
+def _dir_gap(path: Path, label: str) -> str:
+    """Why `path` is not a usable directory -- "" when it is. A missing path
+    and a denied one get different reasons, like `claude`'s own probe."""
+    try:
+        mode = os.stat(path).st_mode
+    except FileNotFoundError:
+        return f"{label} {path} is not there"
+    except OSError:
+        return f"{label} {path} could not be read"
+    if not stat.S_ISDIR(mode):
+        return f"{label} {path} is not there"
+    return ""
 
 #: `item` types whose payload the ROLE authored or pulled in: its own
 #: message, its reasoning, the commands it ran and their output, the patches
@@ -137,3 +177,66 @@ class CodexProvider(Provider):
 
     def diagnostic_text(self, raw_output: str) -> str:
         return redact_json_lines(raw_output, _redact_event)
+
+    def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
+        return self._probe(session_id, created_in)[0]
+
+    def session_gap(self, session_id: str, *, created_in: str | None) -> str:
+        return self._probe(session_id, created_in)[1] or STORAGE_CHANGED_GAP
+
+    def _probe(self, session_id: str, created_in: str | None) -> tuple[SessionExistence, str]:
+        """A search for `rollout-*-<session_id>.jsonl` at any depth under
+        `<config root>/sessions` -- the layout is date-partitioned, so the
+        id alone (never `created_in`, which this override ignores) is what
+        narrows the search. A missing config root and a missing sessions
+        tree each answer "not known", under their own reason.
+        `session_index.jsonl` sits beside it and would answer in one read,
+        but its format is undocumented; this walk depends on less.
+
+        Never raises. Walked with `os.walk(..., onerror=...)` rather than
+        `Path.rglob()`, which silently skips a directory it cannot list and
+        yields no match from that branch -- indistinguishable from a genuine
+        absence. ABSENT additionally requires the sessions tree to still be
+        the same directory after the walk as before it (`_tree_identity()`),
+        so a tree relocated mid-walk answers "not known" instead.
+
+        The stored `session_id` is compared LITERALLY, never as a glob
+        pattern: entry content is untrusted, and a corrupt id containing a
+        glob metacharacter (`*`, `?`, `[...]`) must not be mistaken for a
+        wildcard that matches an unrelated rollout file.
+
+        `prefix` and `suffix` share the separator either side of the
+        `*` in `rollout-*-<id>.jsonl` -- a name too short to fit both
+        matches without them overlapping (e.g. `rollout-<id>.jsonl`, with
+        no timestamp segment between the two) satisfies `startswith()` and
+        `endswith()` on the same `-` and must not be mistaken for a real
+        rollout file.
+        """
+        root = _config_root()
+        gap = _dir_gap(root, "config root")
+        if gap:
+            return (SessionExistence.NOT_KNOWN, gap)
+        sessions_root = root / "sessions"
+        gap = _dir_gap(sessions_root, "sessions tree")
+        if gap:
+            return (SessionExistence.NOT_KNOWN, gap)
+        before = _tree_identity(sessions_root)
+
+        prefix, suffix = "rollout-", f"-{session_id}.jsonl"
+        incomplete = False
+
+        def _on_error(exc: OSError) -> None:
+            nonlocal incomplete
+            incomplete = True
+
+        for _dirpath, _dirnames, filenames in os.walk(sessions_root, onerror=_on_error):
+            if any(
+                len(name) > len(prefix) + len(suffix) and name.startswith(prefix) and name.endswith(suffix)
+                for name in filenames
+            ):
+                return (SessionExistence.PRESENT, "")
+        if incomplete:
+            return (SessionExistence.NOT_KNOWN, f"part of sessions tree {sessions_root} could not be read")
+        if _tree_identity(sessions_root) != before:
+            return (SessionExistence.NOT_KNOWN, f"sessions tree {sessions_root} moved during the probe")
+        return (SessionExistence.ABSENT, "")

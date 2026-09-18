@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from reasona import session_store
+from reasona import console, session_store
 from reasona.agent import dispatch, warmup
 from reasona.agent.env import filtered_env
+from reasona.agent.providers import claude as claude_provider
+from reasona.agent.providers.base import SessionExistence
 from reasona.agent.runner import DONE_MARKER_PREFIX, Mode, RunResult
 from reasona.model_config import ResolvedModel
 
@@ -1294,6 +1296,369 @@ def test_resolve_session_final_audit_never_reads_or_writes_the_store(tmp_path):
     )
     assert result.session_id == ""
     assert result.new_session is False
+
+
+# ---- probe_and_drop_session() / resolve_session()'s liveness check --------
+# (docs/plans/09-session-liveness.md PR 2)
+
+
+def _reports(monkeypatch):
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: calls.append((stage, msg)))
+    return calls
+
+
+def _claude_project_dir(tmp_path, monkeypatch, created_in: str) -> Path:
+    config_root = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    project_dir = config_root / "projects" / claude_provider._encode_project_key(created_in)
+    project_dir.mkdir(parents=True)
+    return project_dir
+
+
+def test_probe_and_drop_session_with_no_entry_answers_not_known_and_reports_nothing(tmp_path, monkeypatch):
+    reports = _reports(monkeypatch)
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+    assert answer is SessionExistence.NOT_KNOWN
+    assert reports == []
+
+
+def test_probe_and_drop_session_present_leaves_the_entry_and_reports_nothing(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+    reports = _reports(monkeypatch)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.PRESENT
+    assert reports == []
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+
+
+def test_probe_and_drop_session_asks_for_a_gap_only_after_not_known(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    def _no_gap(self, session_id, *, created_in):
+        raise AssertionError("session_gap() must not run on a PRESENT answer")
+
+    monkeypatch.setattr(claude_provider.ClaudeProvider, "session_gap", _no_gap)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.PRESENT
+
+
+def test_probe_and_drop_session_absent_drops_the_entry_and_reports_once_naming_the_path(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    _claude_project_dir(tmp_path, monkeypatch, created_in)  # no sess-1.jsonl inside -- ABSENT
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+    entry_path = session_store.session_entry_path(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    reports = _reports(monkeypatch)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.ABSENT
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+    assert len(reports) == 1
+    stage, message = reports[0]
+    assert stage == "reviewer"
+    assert str(entry_path) in message
+
+
+def test_probe_and_drop_session_not_known_resumes_and_reports_once_with_the_reason(tmp_path, monkeypatch):
+    """An entry with no `created_in` is the shape `[key: probe-unknown-default]`
+    itself names -- the `claude` probe cannot derive a project key from
+    nothing, so it answers NOT_KNOWN rather than treating a missing value as
+    absence."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    reports = _reports(monkeypatch)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.NOT_KNOWN
+    # Not known changes no resolution and drops no entry.
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+    assert len(reports) == 1
+    stage, message = reports[0]
+    assert stage == "reviewer"
+    assert "created_in" in message
+
+
+def test_probe_and_drop_session_a_provider_with_no_probe_of_its_own_names_that_as_the_reason(tmp_path, monkeypatch):
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="muse", model="muse:m:high", warmed_at="2026-08-25T00:00:00Z", created_in=str(tmp_path),
+    )
+    reports = _reports(monkeypatch)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="muse", model="m", effort="high"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.NOT_KNOWN
+    assert len(reports) == 1
+    assert "muse" in reports[0][1]
+
+
+def test_resolve_session_absent_drops_the_stale_entry_and_warms_a_fresh_one(tmp_path, monkeypatch):
+    """The positive `[key: probe-scope]` case: tool and model already
+    match, but the provider says the conversation itself is gone. Treated
+    exactly like a missing entry -- warmed fresh, `new_session=True`."""
+    created_in = str(tmp_path / "unit-worktree")
+    _claude_project_dir(tmp_path, monkeypatch, created_in)  # no sess-old.jsonl -- ABSENT
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-old",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+    reports = _reports(monkeypatch)
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+
+    assert result.new_session is True
+    assert result.session_id != "sess-old"
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1) is None
+    assert len(reports) == 1
+
+
+def test_resolve_session_present_resumes_and_leaves_the_entry_untouched(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    def _poisoned_warm(**kwargs):
+        raise AssertionError("warm_fn must not be called on a PRESENT probe answer")
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=_poisoned_warm,
+    )
+
+    assert result.session_id == "sess-1"
+    assert result.new_session is False
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)
+    assert stored["session_id"] == "sess-1"
+    assert stored["warmed_at"] == "2026-08-25T00:00:00Z"
+
+
+def test_resolve_session_not_known_resumes_without_dropping_the_entry(tmp_path, monkeypatch):
+    """No `created_in` on the entry -- the `claude` probe cannot judge it,
+    so today's behaviour stands: resume, unchanged."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+
+    def _poisoned_warm(**kwargs):
+        raise AssertionError("warm_fn must not be called on a NOT_KNOWN probe answer")
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=_poisoned_warm,
+    )
+
+    assert result.session_id == "sess-1"
+    assert result.new_session is False
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+
+
+def test_resolve_session_a_tool_mismatch_still_warms_fresh_without_the_probe_being_consulted(tmp_path, monkeypatch):
+    """A stored `codex` entry read against a `claude` resolution never
+    reaches the tool-matching `if`, so the probe is never asked -- pinned
+    here by making the probe itself explode if it were ever reached."""
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-codex",
+        tool="codex", model="codex:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    monkeypatch.setattr(
+        claude_provider.ClaudeProvider, "session_exists",
+        lambda self, session_id, *, created_in: (_ for _ in ()).throw(AssertionError("probe must not run")),
+    )
+    warm = _warm_stub([_outcome(tool="claude", session_id="sess-claude")])
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=warm,
+    )
+
+    assert result.session_id == "sess-claude"
+
+
+def test_resolve_session_swappable_repoint_asks_the_probe_and_repoints_on_present(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    project_dir = _claude_project_dir(tmp_path, monkeypatch, created_in)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "dev", 1, "sess-1",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+
+    assert result.session_id == "sess-1"
+    assert result.new_session is False
+    stored = session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1)
+    assert stored["model"] == "claude:opus:high"
+    assert stored["created_in"] == created_in
+
+
+def test_resolve_session_swappable_repoint_warms_fresh_instead_when_the_probe_says_absent(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    _claude_project_dir(tmp_path, monkeypatch, created_in)  # no sess-old.jsonl -- ABSENT
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "dev", 1, "sess-old",
+        tool="claude", model="claude:sonnet:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude", model="opus", effort="high"), role="dev", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log",
+    )
+
+    assert result.new_session is True
+    assert result.session_id != "sess-old"
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "dev", 1) is None
+
+
+def _cli_option_strings(parser) -> list[str]:
+    import argparse
+
+    options: list[str] = []
+    for action in parser._actions:
+        options.extend(action.option_strings)
+        if isinstance(action, argparse._SubParsersAction):
+            for sub in action.choices.values():
+                options.extend(_cli_option_strings(sub))
+    return options
+
+
+def test_no_cli_option_exposes_a_session_drop():
+    """`[key: session-drop-flag]`: `session_store.drop()` is internal only --
+    no option on any `reasona` subcommand reaches it."""
+    from reasona.cli import build_parser
+
+    options = _cli_option_strings(build_parser())
+    assert options  # the walk really reached the parser's options
+    assert [o for o in options if "drop" in o or "session" in o] == []
+
+
+def test_probe_and_drop_session_reports_a_codex_gap_without_blaming_created_in(tmp_path, monkeypatch):
+    """A `codex` entry comes from the warmup route and never carries
+    `created_in`; `codex` never reads it either. A missing sessions tree is
+    the real cause and the one the report names."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    (tmp_path / "codex-home").mkdir()
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="codex", model="codex:opus:high", warmed_at="2026-08-25T00:00:00Z",
+    )
+    reports = _reports(monkeypatch)
+
+    answer = dispatch.probe_and_drop_session(
+        model=_model(adapter="codex"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    assert answer is SessionExistence.NOT_KNOWN
+    assert len(reports) == 1
+    message = reports[0][1]
+    assert "codex" in message
+    assert "sessions tree" in message
+    assert "created_in" not in message
+
+
+def test_probe_and_drop_session_reports_claude_missing_root_and_missing_project_dir_differently(tmp_path, monkeypatch):
+    created_in = str(tmp_path / "unit-worktree")
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z", created_in=created_in,
+    )
+    reports = _reports(monkeypatch)
+    probe_kwargs = dict(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1",
+    )
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "no-such-root"))
+    dispatch.probe_and_drop_session(**probe_kwargs)
+    config_root = tmp_path / "claude-config"
+    (config_root / "projects").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    dispatch.probe_and_drop_session(**probe_kwargs)
+
+    assert len(reports) == 2
+    assert "config root" in reports[0][1]
+    assert "project directory" in reports[1][1]
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
+
+
+@pytest.mark.parametrize("layout", ["no config root", "no project directory"])
+def test_resolve_session_resumes_when_claude_storage_cannot_be_located(tmp_path, monkeypatch, layout):
+    """A bad project-key derivation looks exactly like a missing directory,
+    so neither case may ever present as absence: both resume unchanged."""
+    config_root = tmp_path / "claude-config"
+    if layout == "no project directory":
+        (config_root / "projects").mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    session_store.save_session(
+        tmp_path, "plan", "pr-1", "main", "reviewer", 1, "sess-1",
+        tool="claude", model="claude:opus:high", warmed_at="2026-08-25T00:00:00Z",
+        created_in=str(tmp_path / "unit-worktree"),
+    )
+
+    def _poisoned_warm(**kwargs):
+        raise AssertionError("warm_fn must not be called on a NOT_KNOWN probe answer")
+
+    result = dispatch.resolve_session(
+        model=_model(adapter="claude"), role="reviewer", phase="main", workdir=tmp_path,
+        plan_name="plan", stage_name="pr-1", log_path=tmp_path / "warmup.log", warm_fn=_poisoned_warm,
+    )
+
+    assert result.session_id == "sess-1"
+    assert result.new_session is False
+    assert session_store.load_session(tmp_path, "plan", "pr-1", "main", "reviewer", 1)["session_id"] == "sess-1"
 
 
 # ---- resolve_session(): negative paths ----------------------------------------

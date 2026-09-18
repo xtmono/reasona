@@ -29,7 +29,7 @@ from reasona import console, role_preamble, session_store
 from reasona.agent import env as env_mod
 from reasona.agent import warmup
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import UnknownProviderError
+from reasona.agent.providers.base import SessionExistence, UnknownProviderError
 from reasona.agent.runner import run as run_process
 from reasona.model_config import ResolvedModel
 
@@ -480,6 +480,76 @@ def _spec(model: ResolvedModel) -> str:
     return f"{model.adapter}:{model.model}:{model.effort}"
 
 
+def probe_and_drop_session(
+    *,
+    model: ResolvedModel,
+    role: str,
+    phase: str,
+    workdir: Path,
+    plan_name: str,
+    stage_name: str,
+    index: int = 1,
+    half: str = "dev",
+) -> SessionExistence:
+    """The whole "is this stored conversation still there" step, owned here
+    so nothing outside this function builds a `session_store` key, reads an
+    entry's `created_in`, or decides what a `SessionExistence` answer means
+    -- which is what lets PR 3 (docs/plans/09-session-liveness.md) ask this
+    same question after a failed dispatch without a second copy of any of
+    it, and is why `created_in` never has to ride on `SessionResolution`.
+
+    Takes the same key `session_store` is keyed by, plus the `ResolvedModel`
+    already resolving this dispatch, and loads the entry itself rather than
+    accepting one from the caller -- `resolve_session()` below already has
+    it in hand, but a standalone caller (PR 3) never will.
+
+    No entry at all for the key answers NOT_KNOWN and reports nothing:
+    nothing was checked, and there is no entry file to name -- the ordinary
+    state of a locally minted id's first dispatch after PR 1
+    (docs/plans/09-session-liveness.md).
+
+    An entry is asked of its own provider, `provider.session_exists()`,
+    with the entry's own `created_in` -- never the caller's, since the
+    entry may have been written by an earlier dispatch under a different
+    directory than this one is resolving in. PRESENT changes nothing.
+    ABSENT drops the entry (`session_store.drop()`) so nothing later
+    resumes a conversation this call just confirmed is gone. Both ABSENT
+    and NOT_KNOWN are reported through `console.report()`, once per call,
+    naming the entry file's path (and, on NOT_KNOWN, the provider and the
+    reason the provider itself gives -- `provider.session_gap()`, asked
+    only after a NOT_KNOWN answer, since only the provider knows which of
+    its own layout's gaps it hit) -- the operator's remaining way to act on
+    a conversation the probe still calls present but that has become
+    useless (`[key: session-drop-flag]`). PRESENT is reported as nothing:
+    changing nothing needs no line, and a report on every ordinary resume
+    would bury the two cases that actually need attention.
+    """
+    entry = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
+    if entry is None:
+        return SessionExistence.NOT_KNOWN
+
+    provider = registry.get(model.adapter)
+    created_in = entry.get("created_in")
+    answer = provider.session_exists(entry["session_id"], created_in=created_in)
+    entry_path = session_store.session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half)
+
+    if answer is SessionExistence.ABSENT:
+        session_store.drop(workdir, plan_name, stage_name, phase, role, index, half=half)
+        console.report(
+            role,
+            f"{model.adapter} no longer has the conversation in {entry_path} -- "
+            "discarded; the next dispatch creates a new one",
+        )
+    elif answer is SessionExistence.NOT_KNOWN:
+        console.report(
+            role,
+            f"{model.adapter} cannot say whether the conversation in {entry_path} "
+            f"still exists ({provider.session_gap(entry['session_id'], created_in=created_in)}) "
+            "-- resuming it unchecked",
+        )
+    return answer
+
+
 def resolve_session(
     *,
     model: ResolvedModel,
@@ -554,6 +624,16 @@ def resolve_session(
     replace) -- either way, nothing here ever hands the stale id back to
     the new tool's `build_command`.
 
+    **The tool matching is one check; the conversation still existing is
+    the other.** A tool match alone does not prove the conversation is
+    still there -- its file can be removed, its config root can move, or
+    the tool itself can prune it, independently of anything this project
+    did. `probe_and_drop_session()` is the second check, run once tool (and,
+    on a swappable provider, model) already agree: an ABSENT answer drops
+    the stale entry and falls through to warm fresh exactly as a tool
+    mismatch does; PRESENT and NOT_KNOWN both resume, as before this check
+    existed (docs/plans/09-session-liveness.md PR 2, `[key: probe-scope]`).
+
     **The model may change, on a provider that says so.** Same tool,
     different `_spec(model)` (an escalation `dev` -> `dev_escalation`, or a
     config edit a live-tunable run picked up between rounds) resumes the
@@ -603,29 +683,44 @@ def resolve_session(
     existing = session_store.load_session(workdir, plan_name, stage_name, phase, role, index, half=half)
     if existing is not None and existing.get("tool") == model.adapter:
         stored_spec = existing.get("model")
-        if stored_spec == _spec(model):
-            return SessionResolution(session_id=existing["session_id"], new_session=False)
-        if provider.session_model_swappable:
-            # Re-point the entry at the model now running on it. Left at the
-            # old spec it would read as a warmup that never happened, and the
-            # comparison above would keep firing against a model no dispatch
-            # is using. The conversation itself is untouched, so `session_id`,
-            # `warmed_at` (when it was CREATED) and `created_in` (where it was
-            # created) all stay exactly as they were -- `created_in` forwarded
-            # from `existing` rather than dropped, since this is the entry a
-            # `dev` -> `dev_escalation` escalation re-points, and dropping it
-            # here would silently disable PR 2's `claude` probe for the one
-            # role it exists to serve. `existing.get("created_in")` is `None`
-            # for an entry that never had the field (any warmup-route entry,
-            # or one written before this field existed), and `save_session()`
-            # then omits it exactly as it would for a fresh warmup-route
-            # entry -- re-pointing never ADDS a field the entry never had.
-            session_store.save_session(
-                workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
-                tool=existing["tool"], model=_spec(model),
-                warmed_at=existing.get("warmed_at", ""), created_in=existing.get("created_in"), half=half,
+        model_matches = stored_spec == _spec(model)
+        if model_matches or provider.session_model_swappable:
+            # Tool and model already agree (or the provider allows a
+            # re-point) -- before actually reusing, ask the provider whether
+            # the conversation itself is still there. `probe_and_drop_session()`
+            # loads this same entry again on its own (see its own docstring
+            # for why) and, on ABSENT, has already dropped it -- so falling
+            # through below is exactly the missing/mismatched-entry path.
+            answer = probe_and_drop_session(
+                model=model, role=role, phase=phase, workdir=workdir,
+                plan_name=plan_name, stage_name=stage_name, index=index, half=half,
             )
-            return SessionResolution(session_id=existing["session_id"], new_session=False)
+            if answer is not SessionExistence.ABSENT:
+                if model_matches:
+                    return SessionResolution(session_id=existing["session_id"], new_session=False)
+                # Re-point the entry at the model now running on it. Left at
+                # the old spec it would read as a warmup that never
+                # happened, and the comparison above would keep firing
+                # against a model no dispatch is using. The conversation
+                # itself is untouched, so `session_id`, `warmed_at` (when it
+                # was CREATED) and `created_in` (where it was created) all
+                # stay exactly as they were -- `created_in` forwarded from
+                # `existing` rather than dropped, since this is the entry a
+                # `dev` -> `dev_escalation` escalation re-points, and
+                # dropping it here would silently disable PR 2's `claude`
+                # probe for the one role it exists to serve.
+                # `existing.get("created_in")` is `None` for an entry that
+                # never had the field (any warmup-route entry, or one
+                # written before this field existed), and `save_session()`
+                # then omits it exactly as it would for a fresh warmup-route
+                # entry -- re-pointing never ADDS a field the entry never had.
+                session_store.save_session(
+                    workdir, plan_name, stage_name, phase, role, index, existing["session_id"],
+                    tool=existing["tool"], model=_spec(model),
+                    warmed_at=existing.get("warmed_at", ""), created_in=existing.get("created_in"), half=half,
+                )
+                return SessionResolution(session_id=existing["session_id"], new_session=False)
+            # ABSENT: fall through and warm fresh, same as a missing entry.
 
     warm = warm_fn or warmup.warm
     outcome = warm(model=model, workdir=warm_cwd if warm_cwd is not None else workdir, log_path=log_path)

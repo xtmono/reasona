@@ -124,6 +124,15 @@ the restart exists to discard. It takes a list of stage names for the
 same reason `ledger.clear()` does: `cli.py`'s restart path already calls
 `ledger.clear(workdir, plan_name, [u.stage_name for u in units])` once
 per run, and this is meant to sit right next to it.
+
+**`drop()` exists for one entry, not a whole unit.**
+`dispatch.probe_and_drop_session()` (docs/plans/09-session-liveness.md
+PR 2) is its only caller, on a `Provider.session_exists()` answer of
+"absent" -- a conversation the entry names that the provider itself no
+longer has. `clear()` is untouched by this: it stays the operator's own
+`--restart` reset, removing whole units by stage name, with its own
+callers. `drop()` is internal only -- no CLI flag reaches it
+(`[key: session-drop-flag]`).
 """
 
 from __future__ import annotations
@@ -314,3 +323,19 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str], *, half: 
             shutil.rmtree(session_dir(workdir, plan_name, name, half=half))
         except FileNotFoundError:
             pass
+
+
+def drop(
+    workdir: str | Path, plan_name: str, stage_name: str, phase: str, role: str, index: int,
+    *, half: str = "dev",
+) -> None:
+    """Remove one entry by its key -- what
+    `dispatch.probe_and_drop_session()` calls on a `Provider.session_exists()`
+    answer of "absent", so a conversation the provider says is gone is
+    never resumed again. A key with no entry is a no-op, the same
+    tolerance `_read_entry()` already gives a missing file -- there is
+    nothing left to remove, not a failure to report. Every sibling entry
+    under the same unit (a different `phase`/`role`/`index`) is untouched,
+    since each key already owns its own file (see this module's own
+    docstring on why)."""
+    session_entry_path(workdir, plan_name, stage_name, phase, role, index, half=half).unlink(missing_ok=True)

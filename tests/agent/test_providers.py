@@ -1,9 +1,10 @@
 import json
+import os
 
 import pytest
 
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import SessionNotSupportedError, UnknownProviderError
+from reasona.agent.providers.base import Provider, SessionExistence, SessionNotSupportedError, UnknownProviderError
 
 
 # ---- registry -----------------------------------------------------------
@@ -718,3 +719,346 @@ def test_claude_ocr_and_muse_have_no_warmup_dispatch(name):
     # dispatch.
     with pytest.raises(NotImplementedError):
         registry.get(name).build_warmup_command(prompt="warmup")
+
+
+# ---- session_exists(): base default and the providers with no probe -------
+# (docs/plans/09-session-liveness.md PR 2)
+
+
+def test_base_provider_answers_not_known_and_never_raises():
+    assert Provider().session_exists("sess-1", created_in="/some/dir") is SessionExistence.NOT_KNOWN
+
+
+def test_base_provider_gap_names_the_missing_probe():
+    assert "no session probe implemented" in Provider().session_gap("sess-1", created_in="/some/dir")
+
+
+def test_session_supporting_providers_other_than_claude_and_codex_are_exactly_the_named_five():
+    """Post-condition first, per docs/plans/09-session-liveness.md's "Session
+    layouts for the remaining providers": the set derived from the registry
+    must equal that paragraph's own enumeration before the second assertion
+    (that each one answers "not known") means anything -- a provider
+    registered later, and not yet named there, must fail HERE rather than
+    silently pass the second check by inheriting the base default."""
+    base_answer_providers = {
+        name for name in registry.names()
+        if registry.get(name).supports_session and name not in ("claude", "codex")
+    }
+    assert base_answer_providers == {"agy", "cursor", "muse", "omp", "opencode"}
+
+
+def test_ocr_is_excluded_one_step_before_any_probe_is_reached():
+    assert registry.get("ocr").supports_session is False
+
+
+@pytest.mark.parametrize("name", ["agy", "cursor", "muse", "omp", "opencode"])
+def test_each_provider_with_no_probe_of_its_own_answers_not_known(name):
+    assert registry.get(name).session_exists("sess-1", created_in="/some/dir") is SessionExistence.NOT_KNOWN
+
+
+# ---- session_exists(): claude ----------------------------------------------
+
+
+_PROJECT_KEY_TABLE = [
+    # (cwd, expected project key) -- docs/plans/09-session-liveness.md's own
+    # "The `claude` project key" table, `<user>` filled in as `alice`.
+    (
+        "/Users/alice/repository/reasona/.worktrees/04-ship-plan/worktree/pr-1",
+        "-Users-alice-repository-reasona--worktrees-04-ship-plan-worktree-pr-1",
+    ),
+    (
+        "/Users/alice/repository/reasona/.reasona/log/plan/07-contract-gate/review-worktrees/review-1",
+        "-Users-alice-repository-reasona--reasona-log-plan-07-contract-gate-review-worktrees-review-1",
+    ),
+    (
+        "/Users/alice/repository/reasona/.worktrees/09-session-liveness/_run",
+        "-Users-alice-repository-reasona--worktrees-09-session-liveness--run",
+    ),
+]
+
+
+@pytest.mark.parametrize("cwd, expected_key", _PROJECT_KEY_TABLE)
+def test_claude_session_exists_reports_present_under_the_tabulated_project_key(tmp_path, monkeypatch, cwd, expected_key):
+    """Asserted against the EXACT project key the plan tabulates, not just
+    "some directory" -- a slash-only transform (missing the dot/underscore
+    rewrite) would derive a different directory, find nothing there, and
+    silently read as a missing conversation instead of failing this test."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    project_dir = tmp_path / "projects" / expected_key
+    project_dir.mkdir(parents=True)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.PRESENT
+
+
+def test_claude_session_exists_reports_absent_when_the_project_directory_exists_but_the_file_does_not(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    (tmp_path / "projects" / expected_key).mkdir(parents=True)
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.ABSENT
+
+
+def test_claude_session_exists_reports_not_known_when_created_in_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert registry.get("claude").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_when_the_config_root_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "does-not-exist"))
+    assert registry.get("claude").session_exists("sess-1", created_in="/some/dir") is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_when_the_project_directory_is_missing(tmp_path, monkeypatch):
+    """A project key that names no directory is not evidence of absence --
+    a bad derivation and a conversation that was never created both leave
+    no directory, so this must never present as ABSENT."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "projects").mkdir()
+
+    assert registry.get("claude").session_exists("sess-1", created_in="/some/dir") is SessionExistence.NOT_KNOWN
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the directory mode this test relies on")
+def test_claude_session_exists_answers_not_known_rather_than_raising_on_an_unreadable_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    project_dir = tmp_path / "projects" / expected_key
+    project_dir.mkdir(parents=True)
+    project_dir.chmod(0o000)
+    try:
+        assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.NOT_KNOWN
+    finally:
+        project_dir.chmod(0o700)
+
+
+def test_claude_session_exists_names_a_missing_config_root_and_a_missing_project_directory_apart(tmp_path, monkeypatch):
+    """Two distinct reasons the plan lists separately -- a report that merged
+    them would not tell the operator which directory to look for."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "does-not-exist"))
+    no_root = registry.get("claude").session_gap("sess-1", created_in="/some/dir")
+
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "projects").mkdir()
+    no_project = registry.get("claude").session_gap("sess-1", created_in="/some/dir")
+
+    assert "config root" in no_root
+    assert "project directory" in no_project
+    assert no_root != no_project
+
+
+def test_claude_session_exists_names_a_missing_created_in_as_the_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    assert "created_in" in registry.get("claude").session_gap("sess-1", created_in=None)
+
+
+def _rename_root_after_project_dir_opens(monkeypatch, config_root, moved_root):
+    """`os.open` that renames `config_root` right after the probe opens its
+    project directory -- the window between the parent and child checks."""
+    real_open = os.open
+    renamed = []
+
+    def _open(path, flags, *args, **kwargs):
+        fd = real_open(path, flags, *args, **kwargs)
+        if not renamed and str(path).startswith(str(config_root / "projects")):
+            renamed.append(True)
+            config_root.rename(moved_root)
+        return fd
+
+    monkeypatch.setattr(os, "open", _open)
+
+
+def test_claude_session_exists_finds_a_live_file_when_the_config_root_is_renamed_mid_probe(tmp_path, monkeypatch):
+    """The file is looked up through the directory already opened, so the
+    rename cannot make a live conversation read as missing."""
+    config_root = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    project_dir = config_root / "projects" / expected_key
+    project_dir.mkdir(parents=True)
+    (project_dir / "sess-1.jsonl").write_text("{}\n")
+    _rename_root_after_project_dir_opens(monkeypatch, config_root, tmp_path / "cfg.moved")
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.PRESENT
+
+
+def test_claude_session_exists_answers_not_known_when_the_config_root_is_renamed_before_absent(tmp_path, monkeypatch):
+    """No file in the opened directory, but the configured path no longer
+    names that directory -- the parent was lost mid-probe, so there is no
+    positive evidence left to call it ABSENT."""
+    config_root = tmp_path / "cfg"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config_root))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    (config_root / "projects" / expected_key).mkdir(parents=True)
+    _rename_root_after_project_dir_opens(monkeypatch, config_root, tmp_path / "cfg.moved")
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_on_a_path_traversal_session_id(tmp_path, monkeypatch):
+    """A stored `session_id` of `../victim` must never let the probe stat a
+    file outside the project directory it is confined to."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    (tmp_path / "projects" / expected_key).mkdir(parents=True)
+    (tmp_path / "projects" / "victim.jsonl").write_text("{}\n")
+
+    assert registry.get("claude").session_exists("../victim", created_in=cwd) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_on_a_nul_byte_session_id(tmp_path, monkeypatch):
+    """A NUL byte reaching `os.stat()` raises `ValueError`, not `OSError` --
+    this must be caught before the stat, not after."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    (tmp_path / "projects" / expected_key).mkdir(parents=True)
+
+    assert registry.get("claude").session_exists("\x00", created_in=cwd) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_on_a_nul_byte_created_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert registry.get("claude").session_exists("sess-1", created_in="/some/\x00dir") is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_on_a_non_string_created_in(tmp_path, monkeypatch):
+    """A malformed stored entry's `created_in` need not be a string at all
+    (e.g. a JSON number) -- `"\\x00" in created_in` must not be reached with
+    a value `in` cannot be asked of."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+    assert registry.get("claude").session_exists("sess-1", created_in=42) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_reports_not_known_on_a_non_string_session_id(tmp_path, monkeypatch):
+    """A malformed stored entry's `session_id` need not be a string either --
+    `_is_safe_filename()` must reject it before any membership or encoding
+    operation runs on it."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, expected_key = _PROJECT_KEY_TABLE[0]
+    (tmp_path / "projects" / expected_key).mkdir(parents=True)
+
+    assert registry.get("claude").session_exists(42, created_in=cwd) is SessionExistence.NOT_KNOWN
+
+
+def test_claude_session_exists_writes_nothing_anywhere(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    cwd, _ = _PROJECT_KEY_TABLE[0]
+
+    registry.get("claude").session_exists("sess-1", created_in=cwd)
+
+    assert list(tmp_path.rglob("*")) == []
+
+
+# ---- session_exists(): codex ------------------------------------------------
+
+
+def test_codex_session_exists_reports_present_at_any_depth_under_sessions(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    day_dir = tmp_path / "sessions" / "2026" / "09" / "18"
+    day_dir.mkdir(parents=True)
+    (day_dir / "rollout-2026-09-18T00-00-00-sess-1.jsonl").write_text("{}\n")
+
+    assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.PRESENT
+
+
+def test_codex_session_exists_reports_absent_when_the_tree_exists_without_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "sessions" / "2026" / "09" / "18").mkdir(parents=True)
+
+    assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.ABSENT
+
+
+def test_codex_session_exists_treats_a_glob_metacharacter_session_id_literally(tmp_path, monkeypatch):
+    """A corrupt `session_id` of `*` must not be read as a wildcard that
+    matches every rollout file in the tree -- it names a conversation whose
+    literal id does not exist."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    day_dir = tmp_path / "sessions" / "2026" / "09" / "18"
+    day_dir.mkdir(parents=True)
+    (day_dir / "rollout-2026-09-18T00-00-00-some-other-session.jsonl").write_text("{}\n")
+
+    assert registry.get("codex").session_exists("*", created_in=None) is SessionExistence.ABSENT
+
+
+def test_codex_session_exists_rejects_a_prefix_suffix_overlap_near_match(tmp_path, monkeypatch):
+    """`rollout-sess-1.jsonl` starts with `rollout-` and ends with
+    `-sess-1.jsonl`, but the two matches share the same `-` and leave no
+    room for the documented timestamp segment -- it is not a real
+    `rollout-*-sess-1.jsonl` file and must not report PRESENT."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    day_dir = tmp_path / "sessions" / "2026" / "09" / "18"
+    day_dir.mkdir(parents=True)
+    (day_dir / "rollout-sess-1.jsonl").write_text("{}\n")
+
+    assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.ABSENT
+
+
+def test_codex_session_exists_reports_not_known_when_the_sessions_tree_is_missing(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN
+
+
+def test_codex_not_known_reasons_name_the_missing_directory_and_never_created_in(tmp_path, monkeypatch):
+    """`codex` never reads `created_in`, and its warmup-route entries never
+    carry one -- a reason naming it would point the operator at the wrong
+    thing entirely."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "does-not-exist"))
+    no_root = registry.get("codex").session_gap("sess-1", created_in=None)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    no_tree = registry.get("codex").session_gap("sess-1", created_in=None)
+
+    assert "config root" in no_root
+    assert "sessions tree" in no_tree
+    assert "created_in" not in no_root + no_tree
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the directory mode this test relies on")
+def test_codex_gap_tells_a_denied_sessions_tree_apart_from_a_missing_one(tmp_path, monkeypatch):
+    locked = tmp_path / "locked"
+    (locked / "codex-home" / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("CODEX_HOME", str(locked / "codex-home"))
+    (locked / "codex-home").chmod(0o000)
+    try:
+        gap = registry.get("codex").session_gap("sess-1", created_in=None)
+    finally:
+        (locked / "codex-home").chmod(0o700)
+
+    assert "could not be read" in gap
+
+
+def test_every_provider_returns_the_enum_itself():
+    """The plan's API: `session_exists()` returns a `SessionExistence`
+    member, never a wrapper around one."""
+    for name in registry.names():
+        answer = registry.get(name).session_exists("sess-1", created_in=None)
+        assert isinstance(answer, SessionExistence)
+
+
+def test_codex_session_exists_answers_not_known_when_the_tree_is_replaced_mid_walk(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    real_walk = os.walk
+
+    def _walk(top, **kwargs):
+        yield from real_walk(top, **kwargs)
+        sessions_root.rename(tmp_path / "sessions.moved")
+        sessions_root.mkdir()
+
+    monkeypatch.setattr(os, "walk", _walk)
+
+    assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the directory mode this test relies on")
+def test_codex_session_exists_answers_not_known_rather_than_raising_on_an_unreadable_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    sessions_root = tmp_path / "sessions"
+    sessions_root.mkdir()
+    sessions_root.chmod(0o000)
+    try:
+        assert registry.get("codex").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN
+    finally:
+        sessions_root.chmod(0o700)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from enum import Enum
 
 from reasona.agent.runner import DONE_MARKER_PREFIX, Mode
 
@@ -91,6 +92,25 @@ def redact_json_lines(raw_output: str, redact) -> str:
         # rewritten into a `\uXXXX` form the raw log never contained.
         kept.append(json.dumps(redacted, separators=(",", ":"), ensure_ascii=False))
     return "\n".join(kept)
+
+
+class SessionExistence(str, Enum):
+    """`Provider.session_exists()`'s answer -- three-valued, never a bool.
+    "The provider cannot tell" (`NOT_KNOWN`) and "it is gone" (`ABSENT`) call
+    for opposite responses from `dispatch.probe_and_drop_session()`:
+    collapsing them into one falsy value would make a probe that simply
+    cannot judge its own storage indistinguishable from one that checked and
+    found nothing, discarding a live conversation on the strength of a stub.
+    """
+
+    PRESENT = "present"
+    ABSENT = "absent"
+    NOT_KNOWN = "not_known"
+
+
+#: `Provider.session_gap()`'s answer when a re-check no longer lands on
+#: NOT_KNOWN -- the storage changed between `session_exists()` and the report.
+STORAGE_CHANGED_GAP = "its session storage changed during the probe"
 
 
 class UnknownProviderError(LookupError):
@@ -227,3 +247,37 @@ class Provider:
         `extract_result` must not.
         """
         return raw_output
+
+    def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
+        """Whether `session_id`'s conversation is still on this tool's own
+        disk -- `dispatch.probe_and_drop_session()`'s one question, asked
+        from `resolve_session()`'s reuse branch before a stored id is handed
+        back to `build_command` for another `--resume`.
+
+        Follows `extract_result`/`diagnostic_text`'s convention, not
+        `build_command`/`build_warmup_command`'s: bad or unresolvable input
+        here is a missing answer, not a caller error, because a provider
+        with no established on-disk layout (every session-supporting
+        provider but `claude`/`codex`) is an ordinary case this gets called
+        against on every resume, not a mistake. The default therefore
+        returns `SessionExistence.NOT_KNOWN` and never raises; `claude` and
+        `codex` override it with their own on-disk layouts, and must keep
+        that same never-raise, NOT_KNOWN-on-the-unresolvable contract for
+        every input they cannot resolve to a definite answer.
+
+        `created_in`, when the caller's stored entry has one, is the
+        directory the conversation was created in -- `claude`'s override
+        needs it to derive the on-disk project key; `codex` finds its file
+        by id alone and ignores it.
+        """
+        return SessionExistence.NOT_KNOWN
+
+    def session_gap(self, session_id: str, *, created_in: str | None) -> str:
+        """Why `session_exists()` answered NOT_KNOWN for these same inputs --
+        the report line's reason, asked by `dispatch.probe_and_drop_session()`
+        only after that answer. The provider names it because only the
+        provider knows its own layout: `claude` can tell a missing config
+        root from a missing project directory, and `codex` never reads
+        `created_in` at all. Reads only; never writes, never raises.
+        """
+        return f"no session probe implemented for '{self.name}'"

@@ -116,6 +116,25 @@ def _no_leaked_limit_flag_pins():
     config_file.clear_flag_pins()
 
 
+@pytest.fixture(autouse=True)
+def _isolated_provider_config_roots(monkeypatch, tmp_path_factory):
+    """`ClaudeProvider`/`CodexProvider.session_exists()`
+    (docs/plans/09-session-liveness.md PR 2) read `$CLAUDE_CONFIG_DIR`/
+    `$CODEX_HOME` to find a tool's own local conversation store. Left
+    unset, both fall back to this MACHINE's real `~/.claude`/`~/.codex` --
+    so a test with no opinion about the probe at all (most of
+    `resolve_session()`'s own suite) could still have it walk the
+    developer's actual conversation history and answer PRESENT/ABSENT off
+    whatever happens to be on disk, rather than NOT_KNOWN (no config root
+    for this test), the one answer a hermetic test with no session files
+    of its own must always get. Pointed at a fresh empty directory per
+    test instead; a test that wants a real layout sets these itself, ON
+    TOP of this fixture, since `monkeypatch.setenv()` from a later fixture
+    or the test body overrides what this one set first."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path_factory.mktemp("claude-config-root")))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-config-root")))
+
+
 @pytest.fixture
 def no_global_gitignore(monkeypatch, tmp_path_factory):
     """Hide this machine's own git config and global excludes. A developer

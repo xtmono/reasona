@@ -198,6 +198,24 @@ def test_clear_that_removes_nothing_raises_rather_than_reporting_success(tmp_pat
         sessions.chmod(0o700)
 
 
+def test_drop_removes_one_entry(tmp_path):
+    _save(tmp_path, role="review", index=1, session_id="sess-1")
+    session_store.drop(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1) is None
+
+
+def test_drop_leaves_its_siblings_in_the_same_unit_untouched(tmp_path):
+    _save(tmp_path, role="review", index=1, session_id="sess-review")
+    _save(tmp_path, role="dev", index=1, session_id="sess-dev")
+    session_store.drop(tmp_path, PLAN, "pr-1", "main", "review", 1)
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1) is None
+    assert session_store.load_session(tmp_path, PLAN, "pr-1", "main", "dev", 1)["session_id"] == "sess-dev"
+
+
+def test_drop_on_a_key_with_no_entry_does_not_raise(tmp_path):
+    session_store.drop(tmp_path, PLAN, "pr-1", "main", "review", 1)  # never written -- must not raise
+
+
 def test_a_missing_store_reads_as_absent(tmp_path):
     assert session_store.load_session(tmp_path, PLAN, "pr-1", "main", "review", 1) is None
 

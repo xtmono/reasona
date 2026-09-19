@@ -55,8 +55,13 @@ rule with exceptions:
   - A **provider-structured verdict**: a field of the CLI's own events
     that reports the account exhausted or rejected. For `claude` it is
     `rate_limit_info.status=rejected`, read from a `rate_limit_event`
-    (`allowed` and `allowed_warning` are not verdicts). The run quotes the
-    field and its value in that form. It is read before the text scan.
+    (`allowed` and `allowed_warning` are not verdicts). For `codex` it is
+    the phrase `out of credits` in the CLI's own error report: an `error`
+    event's `message`, a `turn.failed` event's `error.message`, or an
+    `error` item's `message`, quoted as `message=...`, `error.message=...`
+    or `item.message=...`. A role's own words that quote the phrase are not
+    read. The run quotes the field and its value in that form. It is read
+    before the text scan.
   - A **literal text marker** (`out_of_credits`, "usage limit",
     "rate limit", "quota", or an HTTP 401/403 in real auth context) found
     in the provider's diagnostic view of the log. The run quotes the

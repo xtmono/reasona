@@ -10848,8 +10848,21 @@ lose the signal:
   reach such a log only when a role quotes them, which is the false positive the structured read exists to
   remove.
 
-The marker scan stays for every provider. `codex` reports failures as free text with no code, and a
-plain-transcript provider has no structure to read.
+`codex` has one structured read as well, for a measured miss. Fifteen `codex` logs carry `Your workspace is out
+of credits` and all were classified `COMPLETED`: the list's marker is `out_of_credits`, and none of `usage
+limit`, `rate limit` or `quota` appears in the message. One reviewer role was re-dispatched six times in a row
+against an exhausted workspace. `CodexProvider.structured_marker()` reads `out of credits`, case-insensitively,
+from the CLI's own error fields in the raw log and returns the first in log order as `<field>=<text>`: an
+`error` event's `message`, a `turn.failed` event's `error.message`, or an `error` item's `item.message` inside
+one of `_ITEM_EVENTS`, the item-carrying event types of §3.162. An item event type absent from that table is
+skipped, as are any other event or item type, a line that does not decode and a non-string field.
+
+The phrase stays out of `_MARKER_PATTERNS`, which also scans the whole log of every provider without a
+`diagnostic_text()` override, `muse` included, where a role quoting it would become a hard blocker. `out_of_credits`
+stays in the list: it is `worker.md`'s own spelling, and `claude`'s failed results use it.
+
+The marker scan stays for every provider. `codex` reports the rest of its failures as free text with no code,
+and a plain-transcript provider has no structure to read.
 
 ## 3.162 `claude`'s and `codex`'s diagnostic text keep named keys, not everything but the role's words
 

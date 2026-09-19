@@ -1017,6 +1017,73 @@ def test_classify_a_codex_error_event_keeps_its_message_and_drops_its_other_keys
     assert failed.marker == "usage limit"
 
 
+_CREDITS_TEXT = "Your workspace is out of credits. Add credits to continue."
+
+
+def _codex_credit_log(tmp_path, event):
+    return _write_stream(tmp_path / "codex-c0.log", [
+        {"type": "thread.started", "thread_id": "t1"},
+        event,
+    ], rc=1)
+
+
+@pytest.mark.parametrize(("event", "field"), [
+    pytest.param({"type": "error", "message": _CREDITS_TEXT}, "message", id="error"),
+    pytest.param({"type": "turn.failed", "error": {"message": _CREDITS_TEXT}}, "error.message", id="turn.failed"),
+    *[
+        pytest.param(
+            {"type": event_type, "item": {"type": "error", "message": _CREDITS_TEXT}},
+            "item.message",
+            id=f"{event_type}/error",
+        )
+        for event_type in codex_provider._ITEM_EVENTS
+    ],
+])
+def test_classify_a_codex_out_of_credits_report_as_model_unavailable(tmp_path, event, field):
+    classification = dispatch.classify_dispatch(
+        role="reviewer", log_path=_codex_credit_log(tmp_path, event), adapter="codex",
+    )
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == f"{field}={_CREDITS_TEXT}"
+
+
+@pytest.mark.parametrize("event", [
+    pytest.param({"type": "item.retried", "item": {"type": "error", "message": _CREDITS_TEXT}}, id="unnamed-event"),
+    pytest.param({"type": "item.completed", "item": {"type": "agent_message", "text": _CREDITS_TEXT}}, id="agent_message"),
+    pytest.param({"type": "error", "message": "Selected model is at capacity"}, id="at-capacity"),
+    pytest.param({"type": "error", "message": "no credits left, see the credits page"}, id="credits-alone"),
+    pytest.param({"type": "error", "message": 401}, id="not-a-string"),
+])
+def test_classify_a_codex_log_without_the_cli_own_credits_report_as_completed(tmp_path, event):
+    log_path = _codex_credit_log(tmp_path, event)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize("adapter", ["agy", "cursor", "ocr", "omp", "opencode"])
+def test_classify_a_plain_transcript_quoting_out_of_credits_as_completed(tmp_path, adapter):
+    log_path = tmp_path / f"{adapter}-c0.log"
+    log_path.write_text(f"{_HEALTHY_LOG}note: the user's account was out of credits last week\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_a_muse_log_quoting_out_of_credits_as_completed(tmp_path):
+    log_path = _write_stream(tmp_path / "muse-c0.log", [
+        {"type": "message", "text": f"The reviewer quoted a log line: {_CREDITS_TEXT}"},
+        {"type": "error", "message": _CREDITS_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="muse")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_out_of_credits_is_not_a_shared_marker():
+    assert not any(pattern.search("out of credits") for pattern in dispatch._MARKER_PATTERNS)
+
+
 def test_classify_with_an_unknown_adapter_falls_back_to_the_whole_log(tmp_path):
     log_path = tmp_path / "r-c0.log"
     log_path.write_text(f"tool error: out_of_credits, aborting\n{DONE_MARKER_PREFIX} 1 ===\n")

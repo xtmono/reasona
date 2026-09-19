@@ -26,7 +26,14 @@ from pathlib import Path
 
 from reasona.agent.runner import Mode
 
-from .base import STORAGE_CHANGED_GAP, ExecSpec, Provider, SessionExistence, redact_json_lines
+from .base import (
+    STORAGE_CHANGED_GAP,
+    ExecSpec,
+    Provider,
+    SessionExistence,
+    iter_json_lines,
+    redact_json_lines,
+)
 
 BINARY = "codex"
 
@@ -106,6 +113,13 @@ _ITEM_DIAGNOSTIC_KEYS: dict[str, tuple[str, ...]] = {
 #: What an event type `_DIAGNOSTIC_KEYS` does not name keeps.
 _UNNAMED_EVENT_KEYS = ("type", "subtype", "error", "errors")
 
+_ERROR_TYPE = "error"
+_TURN_FAILED_EVENT = "turn.failed"
+
+#: What the CLI writes, in its own error fields, when the workspace has no
+#: credits left. Matched case-insensitively.
+_OUT_OF_CREDITS = "out of credits"
+
 
 def _pick(source: dict, paths: tuple[str, ...]) -> dict:
     """`source` reduced to `paths`, each a key or a `key.subkey` pair."""
@@ -141,6 +155,29 @@ def _redact_event(event: dict) -> dict | None:
         keys += item_keys
 
     return _pick(event, keys)
+
+
+def _error_field(event: dict) -> tuple[str, object] | None:
+    """The CLI's own error text in `event` as (field, value), or `None` when
+    `event` is not one of the three shapes it reports a failure in. An item
+    counts only inside an `_ITEM_EVENTS` type, so an item event type the
+    event table does not name admits nothing.
+    """
+    event_type = event.get("type")
+    if event_type == _ERROR_TYPE:
+        return ("message", event.get("message"))
+
+    if event_type == _TURN_FAILED_EVENT:
+        error = event.get("error")
+        return ("error.message", error.get("message") if isinstance(error, dict) else None)
+
+    if event_type not in _ITEM_EVENTS:
+        return None
+
+    item = event.get("item")
+    if not isinstance(item, dict) or item.get("type") != _ERROR_TYPE:
+        return None
+    return ("item.message", item.get("message"))
 
 
 class CodexProvider(Provider):
@@ -204,6 +241,19 @@ class CodexProvider(Provider):
 
     def diagnostic_text(self, raw_output: str) -> str:
         return redact_json_lines(raw_output, _redact_event)
+
+    def structured_marker(self, raw_output: str) -> str | None:
+        # Read from the raw log, not `diagnostic_text()`, and only from the
+        # CLI's own error fields: a role quoting the phrase in an
+        # `agent_message` or a command's output never reaches it.
+        for event in iter_json_lines(raw_output):
+            found = _error_field(event)
+            if found is None:
+                continue
+            field, text = found
+            if isinstance(text, str) and _OUT_OF_CREDITS in text.lower():
+                return f"{field}={text}"
+        return None
 
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         return self._probe(session_id, created_in)[0]

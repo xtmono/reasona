@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from reasona.agent.providers import registry
+from reasona.agent.providers import codex, registry
 from reasona.agent.providers.base import (
     Provider,
     SessionExistence,
@@ -774,6 +774,120 @@ def test_claude_structured_marker_skips_every_other_status(status):
 )
 def test_claude_structured_marker_is_none_and_never_raises_on_unusable_input(raw):
     assert registry.get("claude").structured_marker(raw) is None
+
+
+_CREDITS_TEXT = "Your workspace is out of credits. Add credits to continue."
+
+#: The two top-level shapes `codex` reports an exhausted workspace in, as the
+#: field `structured_marker()` names and the event carrying it. The third, an
+#: `error` item, reads once per event type in `codex._ITEM_EVENTS`.
+_CODEX_CREDIT_FIELDS = [
+    pytest.param("message", {"type": "error", "message": _CREDITS_TEXT}, id="error"),
+    pytest.param(
+        "error.message", {"type": "turn.failed", "error": {"message": _CREDITS_TEXT}}, id="turn.failed",
+    ),
+]
+
+
+def _codex_error_item_event(event_type, message=_CREDITS_TEXT):
+    return {"type": event_type, "item": {"id": "i1", "type": "error", "message": message}}
+
+
+@pytest.mark.parametrize(("field", "event"), _CODEX_CREDIT_FIELDS)
+def test_codex_structured_marker_names_the_field_and_quotes_the_text(field, event):
+    assert registry.get("codex").structured_marker(json.dumps(event)) == f"{field}={_CREDITS_TEXT}"
+
+
+@pytest.mark.parametrize("event_type", codex._ITEM_EVENTS)
+def test_codex_structured_marker_reads_an_error_item_in_every_item_event(event_type):
+    raw = json.dumps(_codex_error_item_event(event_type))
+    assert registry.get("codex").structured_marker(raw) == f"item.message={_CREDITS_TEXT}"
+
+
+def test_codex_item_events_are_rows_of_the_event_table():
+    assert set(codex._ITEM_EVENTS) <= set(codex._DIAGNOSTIC_KEYS)
+
+
+@pytest.mark.parametrize("text", ["OUT OF CREDITS", "Out Of Credits."])
+def test_codex_structured_marker_matches_the_phrase_case_insensitively(text):
+    raw = json.dumps({"type": "error", "message": text})
+    assert registry.get("codex").structured_marker(raw) == f"message={text}"
+
+
+def test_codex_structured_marker_returns_the_first_field_in_log_order():
+    raw = "\n".join([
+        json.dumps({"type": "error", "message": "Under-development features enabled"}),
+        json.dumps({"type": "turn.failed", "error": {"message": _CREDITS_TEXT}}),
+        json.dumps({"type": "error", "message": "out of credits, again"}),
+    ])
+    assert registry.get("codex").structured_marker(raw) == f"error.message={_CREDITS_TEXT}"
+
+
+def test_codex_structured_marker_skips_an_error_item_in_an_unnamed_event_type():
+    assert "item.retried" not in codex._DIAGNOSTIC_KEYS
+    raw = json.dumps(_codex_error_item_event("item.retried"))
+    assert registry.get("codex").structured_marker(raw) is None
+
+
+@pytest.mark.parametrize("item_type", ["agent_message", "command_execution", "mcp_tool_call", "collab_tool_call"])
+def test_codex_structured_marker_skips_an_item_that_is_not_an_error(item_type):
+    event = {"type": "item.completed", "item": {
+        "type": item_type, "text": _CREDITS_TEXT, "message": _CREDITS_TEXT,
+        "aggregated_output": _CREDITS_TEXT, "error": {"message": _CREDITS_TEXT},
+    }}
+    assert registry.get("codex").structured_marker(json.dumps(event)) is None
+
+
+@pytest.mark.parametrize("event_type", ["thread.started", "turn.started", "turn.completed", "turn.retried"])
+def test_codex_structured_marker_skips_every_other_event_type(event_type):
+    event = {"type": event_type, "message": _CREDITS_TEXT, "error": {"message": _CREDITS_TEXT}}
+    assert registry.get("codex").structured_marker(json.dumps(event)) is None
+
+
+@pytest.mark.parametrize("value", [401, ["out of credits"], None, {"text": "out of credits"}, True])
+def test_codex_structured_marker_skips_a_field_that_is_not_a_string(value):
+    events = [
+        {"type": "error", "message": value},
+        {"type": "turn.failed", "error": {"message": value}},
+        _codex_error_item_event("item.completed", message=value),
+    ]
+    assert registry.get("codex").structured_marker("\n".join(json.dumps(e) for e in events)) is None
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "turn.failed"},
+    {"type": "turn.failed", "error": _CREDITS_TEXT},
+    {"type": "turn.failed", "error": ["out of credits"]},
+    {"type": "item.completed"},
+    {"type": "item.completed", "item": _CREDITS_TEXT},
+    {"type": "item.completed", "item": {"type": ["error"], "message": _CREDITS_TEXT}},
+    {"type": ["error"], "message": _CREDITS_TEXT},
+], ids=[
+    "no-error", "error-is-text", "error-is-a-list", "no-item", "item-is-text", "item-type-is-a-list",
+    "event-type-is-a-list",
+])
+def test_codex_structured_marker_skips_a_shape_that_is_not_the_cli_own_report(event):
+    assert registry.get("codex").structured_marker(json.dumps(event)) is None
+
+
+@pytest.mark.parametrize("message", ["credits", "Selected model is at capacity"])
+def test_codex_structured_marker_does_not_match_a_neighbouring_text(message):
+    raw = json.dumps({"type": "error", "message": message})
+    assert registry.get("codex").structured_marker(raw) is None
+
+
+@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"error","message":"out of cred'])
+def test_codex_structured_marker_is_none_and_never_raises_on_unusable_input(raw):
+    assert registry.get("codex").structured_marker(raw) is None
+
+
+@pytest.mark.parametrize("name", [n for n in registry.names() if n != "codex"])
+def test_structured_marker_ignores_a_codex_shaped_report_for_every_provider_but_codex(name):
+    raw = "\n".join(json.dumps(e) for e in [
+        {"type": "error", "message": _CREDITS_TEXT},
+        _codex_error_item_event("item.completed"),
+    ])
+    assert registry.get(name).structured_marker(raw) is None
 
 
 # ---- session support declaration -------------------------------------------

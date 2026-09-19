@@ -175,6 +175,20 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     that does not exist; a runtime-semantics claim the named code contradicts; uncovered scope; an
     unresolved decision; a premise a PR states that a PR merging before it falsifies (CROSS-PR PREMISES).
     Those are contract statements, not snapshots.
+- ITEMS ARE THE MERGE CONTRACT — during `run-plan`, a unit whose own branch changes the TEXT of one of its
+  Items is held for a human before it merges; edits to Design, Tests or Rollback, and a newly added Item, are
+  only reported. A review finding fixed during implementation routinely changes HOW a PR works, so any HOW
+  written into an Item turns an ordinary fix into a held merge. Test: could a correct fix for a reviewer's
+  finding force this sentence to change while the requirement stays the same? If yes, it moves to
+  **Design / cross-PR notes**.
+  * Items keep WHAT must hold when the PR merges: the behavior and its boundary (which input, which
+    outcome), the names other PRs and `acceptance` rely on, the contract the PR leaves behind.
+  * Design keeps HOW: how many call sites or branches a change threads through, the shape of an internal
+    key or record, which helper, regex, flag or parameter path implements it, the order of internal checks.
+  * An Item that states only its requirement and points to Design for the mechanism satisfies both; Design
+    never restates the requirement (SINGLE AUTHORITY).
+  * An Item that pins HOW is NON_BLOCKING: name the sentence and the Design note it moves to. It never
+    blocks, and the detail moves rather than being deleted.
 - CROSS-PR PREMISES — a PR is written against the tree the PRs merging before it leave behind, not against
   today's tree. Those PRs are its depends_on ancestors and every PR with no ordering against it (it may run
   in parallel and merge first). Unlike the unrelated merges DRIFT DISCIPLINE absorbs, they belong to this

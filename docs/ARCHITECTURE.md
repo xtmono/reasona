@@ -10770,3 +10770,23 @@ without `ci.full` leaves nothing local before the PR's GitHub CI; run-plan warns
 a repository's GitHub CI matches its `ci.full` is the operator's call; reasona cannot see it.
 Nothing here touches the ship gate's acceptance criteria, which are the plan's own and not a CI
 check.
+
+## 3.159 An Item states what must hold, not how -- the plan-contract hold, seen from the author's side
+
+The plan-contract gate (plan 07) holds a unit whose own branch changes the text of one of its Items, and
+only reports edits to Design, Tests or Rollback. Over two days it held three merges, all for the same
+reason: a correct fix for a review finding changed how the PR worked, and the Item had spelled out how.
+Plan 08 PR 1's Item described the indentation its regex accepted; plan 09 PR 3's Items named "its three
+call sites" and the shape of a retry key, and a reviewer found a fourth call site and a key collision.
+Each fix had to rewrite the Item to stay true, and each rewrite waited for an operator.
+
+The gate itself is issue #54's subject. This section covers the other half: `plan-format.md`'s
+ROLE-INVARIANTS fence gains ITEMS ARE THE MERGE CONTRACT, so the make-plan dev writes an Item as the
+requirement and puts the mechanism in Design, and every make-plan reviewer checks it. Its test is the
+gate's own condition turned into a question: could a correct fix for a reviewer's finding force this
+sentence to change while the requirement stays the same?
+
+It is NON_BLOCKING. An Item that pins HOW is not a wrong plan -- it is one likely to stop an unattended
+run -- and blocking on it would spend make-plan cycles on wording. `dev_fix` receives NON_BLOCKING
+findings and may close them. The rule lives only in the fence, the single path into all four role
+prompts (§3.78); `tests/plan/test_roles.py`'s `_FENCED_RULES` pins that no role prompt restates it.

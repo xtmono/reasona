@@ -368,6 +368,9 @@ _FENCED_RULES = [
     ("CROSS-PR PREMISES", "what the deletion leaves unused", "leaves unused"),
     # dev_fix.md once restated the name's shape beside the action it asks for.
     ("Open decisions (human)", "a short kebab-case slug naming the question", "kebab-case slug"),
+    # Born inside the fence: the marker is what a copy would carry to restate
+    # why an implementation detail leaves Items.
+    ("ITEMS ARE THE MERGE CONTRACT", "Design keeps HOW", "held for a human"),
 ]
 
 _ROLE_PROMPTS = ["review.md", "consolidate.md", "dev_fix.md", "final_review.md", "reformat.md"]

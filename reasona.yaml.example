@@ -50,7 +50,7 @@ dev-profile: python-dev            # which prompt profile the roles get (default
 
 ci:
   fast: "uv run python -m compileall -q reasona"   # after every dev fix
-  full: "uv run pytest -q"                             # once, before the PR opens
+  full: "uv run --extra test pytest -q"                # once, before the PR opens
   doc: "npx --yes markdownlint-cli2 '**/*.md'"         # replaces both for a markdown-only unit
   format: "ruff format reasona tests"                  # NOT a gate -- run before `fast`, folded into the fix commit
   # Which local gates run. GitHub CI and the merge wait run under every value.

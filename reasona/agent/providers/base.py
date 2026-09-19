@@ -268,7 +268,9 @@ class Provider:
         (`agy`/`cursor`/`opencode`/`omp`/`ocr`): there is no structure in
         such a log to tell the two apart, and losing a genuine marker is the
         worse of the two failures. `claude`/`codex` override it -- their logs
-        are JSON lines that mark each event's origin explicitly.
+        are JSON lines that mark each event's origin explicitly. `claude`
+        keeps only its CLI's named diagnostic keys (docs/ARCHITECTURE.md
+        §3.162); every other key, the role's words included, is dropped.
 
         Must never raise on empty or malformed input, for the same reason
         `extract_result` must not.

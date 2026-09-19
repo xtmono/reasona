@@ -14,11 +14,10 @@ orchestrators can parse JSON directly. reasona's driver is Python, so
 plain `json.loads`, with no subprocess or `jq` dependency added for it.
 
 Those same JSON events are what makes `diagnostic_text` possible here and
-not in a plain-transcript provider: every event names its own origin, so the
-role's own words (its `assistant` text, its tool calls' arguments, the tool
-results fed back to it, and the terminal `result` echo of its final answer)
-can be excluded from PR 4's marker scan STRUCTURALLY, leaving the CLI's own
-`system` and error events for the scan to read.
+not in a plain-transcript provider: every event names its own type, so only
+the CLI's named diagnostic keys (`_DIAGNOSTIC_KEYS`) are kept for PR 4's
+marker scan, and every other key is dropped, including the role's own words
+and any key the CLI adds later.
 
 `claude` is the one provider whose session id this project generates itself
 (`docs/plans/01-2-session-reuse.md` PR 1/2) rather than reading it out of a
@@ -113,138 +112,44 @@ def _same_dir(dir_fd: int, path: Path) -> bool:
     return (now.st_dev, now.st_ino) == (opened.st_dev, opened.st_ino)
 
 
-#: Event types whose payload the ROLE authored or pulled in: an `assistant`
-#: event carries the role's own text and its tool calls, a `user` event
-#: carries the tool results fed back to it. Everything else in the stream
-#: (`system` init/error events, and any line that is not JSON at all) is the
-#: CLI's own, and stays in the marker scan's view -- less the data a `system`
-#: event carries (`_SYSTEM_PAYLOAD_KEYS`).
-_ROLE_EVENT_TYPES = ("assistant", "user")
+_RESULT_EVENT = "result"
 
-#: Content-block keys carrying that role-authored payload. `text` is an
-#: assistant text block; `input` is a tool call's arguments, which is where a
-#: `Write`'s entire file body lives when a review writes its findings through
-#: a tool rather than saying them in the final answer; `content` is a tool
-#: result's returned body, which is where a `Read`/`Grep`'s file text lives
-#: and can quote a marker word out of ordinary source code; `thinking` is an
-#: extended-thinking block.
-_ROLE_AUTHORED_BLOCK_KEYS = ("text", "input", "content", "thinking")
+#: The keys `_redact_event()` keeps per event type, and nothing else. An
+#: empty entry drops the event whole. `result` keeps two more keys, but only
+#: when it reports a failure (`_FAILED_RESULT_KEYS`).
+#: docs/ARCHITECTURE.md §3.162 gives the reason each entry is what it is.
+_DIAGNOSTIC_KEYS: dict[str, tuple[str, ...]] = {
+    "system": ("type", "subtype", "error", "error_status"),
+    "assistant": ("type", "error", "is_api_error_message"),
+    "user": (),
+    _RESULT_EVENT: ("type", "subtype", "is_error", "api_error_status", "terminal_reason"),
+    "rate_limit_event": (),
+}
 
-#: Keys some emitters nest the two tool halves under instead of putting
-#: `input`/`content` directly on the block.
-_TOOL_WRAPPER_KEYS = ("tool_use", "tool_result")
+#: A failed `result`'s own text (how a real usage-limit abort reports
+#: itself) and its `errors` list. On a successful one `result` is the role's
+#: final answer, so it is not kept.
+_FAILED_RESULT_KEYS = ("result", "errors")
 
-#: `system` event keys carrying data rather than the CLI's diagnostics: the
-#: installed command/skill catalog (`init`, `commands_changed`), the role's
-#: own task text (`task_started`, `task_notification`,
-#: `background_tasks_changed`), and a hook's output (`hook_response`).
-_SYSTEM_PAYLOAD_KEYS = (
-    "commands", "slash_commands", "terminal_slash_commands", "skills", "agents",
-    "plugins", "tools", "mcp_servers", "description", "summary", "tasks",
-    "output", "stdout", "stderr",
-)
-
-
-def _redact_block(block: object) -> object | None:
-    """One content block with every role-authored field removed, or `None`
-    when the block is nothing but such a field (a bare string block).
-    """
-    if not isinstance(block, dict):
-        return None
-    kept = {k: v for k, v in block.items() if k not in _ROLE_AUTHORED_BLOCK_KEYS}
-    for wrapper in _TOOL_WRAPPER_KEYS:
-        if wrapper not in kept:
-            continue
-        nested = kept[wrapper]
-        kept[wrapper] = (
-            {k: v for k, v in nested.items() if k not in _ROLE_AUTHORED_BLOCK_KEYS}
-            if isinstance(nested, dict)
-            else None
-        )
-    return kept
-
-
-def _redact_content(container: object) -> object:
-    """`container` with its `content` blocks redacted, leaving every other
-    key (`model`, `stop_reason`, `usage`, ...) in place.
-    """
-    if not isinstance(container, dict) or "content" not in container:
-        return container
-    kept = dict(container)
-    content = kept["content"]
-    kept["content"] = (
-        [b for b in (_redact_block(x) for x in content) if b is not None]
-        if isinstance(content, list)
-        else []
-    )
-    return kept
+#: What an event type `_DIAGNOSTIC_KEYS` does not name keeps.
+_UNNAMED_EVENT_KEYS = ("type", "subtype", "error", "errors")
 
 
 def _redact_event(event: dict) -> dict | None:
-    """One stream event with the role's own words removed and the tool's own
-    left intact, or `None` when the whole event is not diagnostic text.
+    """One stream event reduced to its named diagnostic keys, or `None` when
+    its type keeps none.
     """
     event_type = event.get("type")
-    if event_type in _ROLE_EVENT_TYPES:
-        kept = _redact_content(event)
-        if isinstance(kept.get("message"), dict):
-            kept = dict(kept)
-            kept["message"] = _redact_content(kept["message"])
-        if "tool_use_result" in kept:
-            # The CLI attaches this as a TOP-LEVEL sibling of `message` on a
-            # `user` event for an Edit/Write/Read tool call -- a second,
-            # unredacted copy of the same tool-result data `content` already
-            # carries (and here already stripped above), holding fields
-            # `_redact_content`'s walk over `message.content` never reaches:
-            # `originalFile`/`oldString`/`newString`/`structuredPatch` for an
-            # Edit, the full body for a Write, etc. Observed live: a dev
-            # role's `Edit` on this project's OWN `tests/plan/
-            # test_orchestrate.py` carried that file's full prior content in
-            # `originalFile` -- including a pre-existing test fixture's
-            # `marker="out_of_credits"` literal -- and a dispatch that
-            # finished with a clean `RESULT: PASS` was classified
-            # MODEL_UNAVAILABLE anyway because that literal reached the scan
-            # through this untouched field. Dropped outright, same as
-            # `content`/`input`: nothing in it is CLI-level diagnostic text.
-            kept = dict(kept)
-            kept.pop("tool_use_result", None)
-        if "wire_tool_inputs" in kept:
-            # The CLI attaches this as a TOP-LEVEL sibling of `message` on
-            # an `assistant` event for a tool call -- a second, unredacted
-            # copy of the same tool-call arguments `message.content[].
-            # input` already carries (and here already stripped above),
-            # keyed by tool-use id rather than nested in a content block.
-            # Observed live: a dev role's `Edit` on this project's OWN
-            # `tests/test_gh_pr.py`, writing a mock fixture whose string
-            # literal was `"rate limited"`, carried that literal straight
-            # into the scan through this field even though the dispatch
-            # itself finished with a clean `RESULT: PASS`. Dropped
-            # outright, same as `tool_use_result`.
-            kept = dict(kept)
-            kept.pop("wire_tool_inputs", None)
-        return kept
-    if event_type == "result" and not event.get("is_error"):
-        # The terminal event echoes the final answer a SECOND time, so
-        # dropping only the `assistant` copy above would leave the same text
-        # in the scan's view. Excluded only when the run succeeded: on
-        # `is_error`, `result` holds the CLI's OWN failure text (this is how
-        # a real usage-limit abort reports itself), which is precisely what
-        # the scan exists to catch.
-        kept = dict(event)
-        kept.pop("result", None)
-        return kept
-    if event_type == "rate_limit_event":
-        # Account telemetry the CLI writes on every session, not a failure
-        # report. Its `status` is read by `structured_marker()`; nothing
-        # else in it is diagnostic text, so the whole line is dropped.
+    keys = _UNNAMED_EVENT_KEYS
+    if isinstance(event_type, str) and event_type in _DIAGNOSTIC_KEYS:
+        keys = _DIAGNOSTIC_KEYS[event_type]
+
+    if event_type == _RESULT_EVENT and event.get("is_error") is True:
+        keys += _FAILED_RESULT_KEYS
+
+    if not keys:
         return None
-    if event_type == "system":
-        # Observed live: a compliance role that ended `VERDICT: PASS` was
-        # classified MODEL_UNAVAILABLE because a mid-session
-        # `commands_changed` listed a skill whose description reads "rate
-        # limits". `subtype`, `error` and the rest stay for the scan.
-        return {k: v for k, v in event.items() if k not in _SYSTEM_PAYLOAD_KEYS}
-    return event
+    return {k: v for k, v in event.items() if k in keys}
 
 
 class ClaudeProvider(Provider):

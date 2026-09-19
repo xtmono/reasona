@@ -762,13 +762,14 @@ def dispatch_role(
             # The session id ITSELF appearing in the log is real evidence:
             # `claude --output-format stream-json`'s leading
             # `{"type":"system","subtype":"init",...}` event echoes the
-            # session id verbatim, `"system"` is not in `_ROLE_EVENT_TYPES`
-            # (providers/claude.py), so nothing here strips it before it
-            # reaches `log_path`, and no other source could have written
-            # this exact locally-generated uuid into the log. Every retry
-            # left in this call must RESUME that conversation, never
-            # re-create it -- an unparseable-but-real attempt 1 must not
-            # turn attempt 2 into a second, colliding `--session-id`.
+            # session id verbatim. The log at `log_path` is the CLI's own
+            # output, and `diagnostic_text()` filters only the classifier's
+            # view of it, never the file, so nothing strips the id, and no
+            # other source could have written this exact locally-generated
+            # uuid into the log. Every retry left in this call must RESUME
+            # that conversation, never re-create it -- an unparseable-but-real
+            # attempt 1 must not turn attempt 2 into a second, colliding
+            # `--session-id`.
             new_session = False
         if dr.classification is not None and dr.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE:
             detail = dr.classification.marker or f"{dr.classification.consecutive_empty} consecutive empty/garbled dispatches"

@@ -437,7 +437,8 @@ def test_classify_401_with_real_http_auth_context_as_model_unavailable(tmp_path,
         # claude/codex's own `usage` field, surfaced verbatim to a
         # plain-transcript provider's scan (or surviving JSON-provider
         # redaction, which drops role-authored TEXT, never numeric
-        # metadata) -- a dispatch that happened to use exactly 401 output
+        # metadata, except for `claude`, whose allowlist drops `usage`
+        # too) -- a dispatch that happened to use exactly 401 output
         # tokens or 403 input tokens must never be misread as an auth
         # failure.
         '"usage":{"input_tokens":12,"output_tokens":401}',
@@ -824,6 +825,50 @@ def test_classify_a_lost_conversation_without_a_rejected_event_is_not_model_unav
     classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
     assert classification.kind != dispatch.DispatchKind.MODEL_UNAVAILABLE
     assert classification.marker is None
+
+
+def test_classify_an_overloaded_failed_result_is_not_model_unavailable(tmp_path):
+    # `is_error` is also true for a transient overload, which is not an
+    # exhausted account.
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "system", "subtype": "init"},
+        {"type": "result", "subtype": "error_during_execution", "is_error": True,
+         "result": "API Error: 529 Overloaded"},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind != dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker is None
+
+
+#: An event of each type, whose only marker text sits under a key the
+#: allowlist does not name -- an unseen field must default to not scanned.
+@pytest.mark.parametrize("event", [
+    {"type": "system", "subtype": "init", "some_future_field": "rate limit"},
+    {"type": "assistant", "message": {"content": []}, "some_future_field": "rate limit"},
+    {"type": "user", "some_future_field": "rate limit"},
+    {"type": "result", "subtype": "success", "is_error": False, "some_future_field": "rate limit"},
+    {"type": "result", "subtype": "success", "is_error": False, "result": "rate limit"},
+    {"type": "rate_limit_event", "some_future_field": "rate limit"},
+    {"type": "stream_event", "event": {"delta": "rate limit"}, "some_future_field": "rate limit"},
+], ids=lambda e: "-".join(str(k) for k in e if k != "type") or e["type"])
+def test_classify_a_marker_under_an_unnamed_key_as_completed(tmp_path, event):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "init"},
+        event,
+        {"type": "result", "subtype": "success", "is_error": False, "result": "VERDICT: PASS"},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+def test_classify_a_marker_in_an_unnamed_event_types_error_as_model_unavailable(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "stream_event", "error": "usage limit reached for this account"},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "usage limit"
 
 
 #: The two strings this plan retires from `_MARKER_PATTERNS`, each as the

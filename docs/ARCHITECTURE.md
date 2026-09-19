@@ -3718,7 +3718,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 | Module | Role |
 |---|---|
 | `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout and after a normal exit (§3.114). |
-| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log. `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
+| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log; `claude` alone keeps only its CLI's named diagnostic keys (§3.162). `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
 | `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
 | `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
 | `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death §3.6-adjacent incidents trace to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
@@ -10850,3 +10850,51 @@ lose the signal:
 
 The marker scan stays for every provider. `codex` reports failures as free text with no code, and a
 plain-transcript provider has no structure to read.
+
+## 3.162 `claude`'s diagnostic text keeps named keys, not everything but the role's words
+
+`claude._redact_event()` decided what the marker scan may read by listing what to remove: the role's
+`assistant` and `user` events, their content blocks' `text`, `input`, `content` and `thinking`, the
+`system` events' payload keys, a successful `result`'s echo. Each entry was added after a healthy run
+was classified `MODEL_UNAVAILABLE` on a phrase the role or the environment carried, and each named only the
+field that incident used:
+
+- A `result` event echoes the final answer a second time, so dropping the `assistant` copy left the same
+  text in view.
+- A compliance role that ended `VERDICT: PASS` was blocked because a mid-session `commands_changed` listed a
+  skill whose description reads "rate limits". The `system` payload keys (the command and skill catalog, a
+  task's text, a hook's output) came from this.
+- A dev role's `Edit` on `tests/plan/test_orchestrate.py` finished with `RESULT: PASS` and was blocked
+  anyway: the `user` event's top-level `tool_use_result.originalFile` held the whole prior file, including a
+  fixture's `marker="out_of_credits"`.
+- A dev role's `Edit` on `tests/test_gh_pr.py` writing a `"rate limited"` mock fixture was blocked through the
+  `assistant` event's top-level `wire_tool_inputs`.
+
+The blocklist's default for a field it had not seen was "scanned", so the next field to carry role text
+would have blocked the next healthy run. `_DIAGNOSTIC_KEYS` inverts the default: it names, per event type,
+the keys kept, and every other key is dropped.
+
+| Event type | Keys kept |
+|---|---|
+| `system` | `type`, `subtype`, `error`, `error_status` |
+| `assistant` | `type`, `error`, `is_api_error_message` |
+| `user` | (dropped whole) |
+| `result` | `type`, `subtype`, `is_error`, `api_error_status`, `terminal_reason`; plus `result` and `errors` only when `is_error` is true |
+| `rate_limit_event` | (dropped whole, §3.161) |
+
+The table is built from the keys every measured genuine signal used: `system.error` (an `error` or
+`api_retry` event), `assistant.error`, and a failed `result`'s own text and `errors`. On a successful
+`result`, `result` is the role's final answer and is not kept. An event type the table does not name keeps
+`type`, `subtype` and any top-level `error` or `errors`, and drops the rest: that is the one key shape every
+measured signal used, and the payload keys that caused every incident above are not in it. A line that does
+not decode, the done marker included, is kept verbatim as before. The log file is the CLI's own output and
+is never filtered; only the classifier's view of it is.
+
+`usage` and every other unnamed numeric field are now dropped for `claude`, so a token count can no longer
+reach the scan as a bare `401` or `403`. `dispatch._http_status_pattern()` still requires HTTP context,
+for the plain-transcript providers and `codex`.
+
+**The cost.** A diagnostic the CLI adds under a new key is not scanned until someone adds it to the table,
+and that is found after a missed signal rather than after a blocked healthy run. The fix is one table entry
+and a case in `test_claude_diagnostic_keys_*`, the same cost the blocklist paid. That test has one case per
+row and one for an unnamed event type, so a row without a case, or a case without a row, fails.

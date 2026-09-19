@@ -265,37 +265,127 @@ def test_muse_uses_the_default_diagnostic_text_pass_through():
     assert registry.get("muse").diagnostic_text(raw) == raw
 
 
-def test_claude_diagnostic_text_drops_role_content_and_keeps_system_events():
+#: An event type `_DIAGNOSTIC_KEYS` does not name.
+_UNNAMED_EVENT_TYPE = "stream_event"
+
+#: One case per `_DIAGNOSTIC_KEYS` row plus one for an unnamed event type:
+#: an event carrying every key its row keeps and a `rate limit` under keys
+#: no row names, and the exact key set that must come out.
+_KEY_CASES = [
+    ("system", {
+        "type": "system", "subtype": "api_retry", "error": "rate limit exceeded", "error_status": 429,
+        "cwd": "/repo", "commands": ["rate limit"], "some_future_field": "rate limit",
+    }, {"type", "subtype", "error", "error_status"}),
+    ("assistant", {
+        "type": "assistant", "error": "rate_limit", "is_api_error_message": True,
+        "message": {"content": [{"type": "text", "text": "rate limit"}]},
+        "wire_tool_inputs": {"t1": {"new_string": "rate limit"}}, "some_future_field": "rate limit",
+    }, {"type", "error", "is_api_error_message"}),
+    ("user", {
+        "type": "user", "message": {"content": [{"type": "tool_result", "content": "rate limit"}]},
+        "tool_use_result": {"originalFile": "rate limit"},
+    }, set()),
+    ("result_succeeded", {
+        "type": "result", "subtype": "success", "is_error": False, "api_error_status": None,
+        "terminal_reason": "completed", "result": "rate limit", "errors": ["rate limit"],
+        "usage": {"output_tokens": 401}, "some_future_field": "rate limit",
+    }, {"type", "subtype", "is_error", "api_error_status", "terminal_reason"}),
+    ("result_failed", {
+        "type": "result", "subtype": "error_during_execution", "is_error": True, "api_error_status": 429,
+        "terminal_reason": "aborted", "result": "usage limit", "errors": ["usage limit"],
+        "usage": {"output_tokens": 401}, "some_future_field": "rate limit",
+    }, {"type", "subtype", "is_error", "api_error_status", "terminal_reason", "result", "errors"}),
+    ("rate_limit_event", {
+        "type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}, "some_future_field": "rate limit",
+    }, set()),
+    ("unnamed_event_type", {
+        "type": _UNNAMED_EVENT_TYPE, "subtype": "x", "error": "boom", "errors": ["boom"],
+        "event": {"delta": "rate limit"}, "some_future_field": "rate limit",
+    }, {"type", "subtype", "error", "errors"}),
+]
+
+
+def _output_keys(event):
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    return {key for line in out.splitlines() for key in json.loads(line)}
+
+
+@pytest.mark.parametrize(("event", "kept"), [pytest.param(e, k, id=i) for i, e, k in _KEY_CASES])
+def test_claude_diagnostic_keys_are_exactly_the_rows_kept_set(event, kept):
+    assert _output_keys(event) == kept
+
+
+def test_claude_diagnostic_keys_have_a_case_per_row_and_no_other():
+    from reasona.agent.providers import claude
+
+    assert _UNNAMED_EVENT_TYPE not in claude._DIAGNOSTIC_KEYS
+    assert {e["type"] for _, e, _ in _KEY_CASES} - {_UNNAMED_EVENT_TYPE} == set(claude._DIAGNOSTIC_KEYS)
+
+
+def test_claude_diagnostic_keys_keep_an_api_retrys_error_and_status():
+    event = {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 429,
+             "error": "rate limit exceeded"}
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert json.loads(out) == {"type": "system", "subtype": "api_retry", "error_status": 429,
+                               "error": "rate limit exceeded"}
+
+
+def test_claude_diagnostic_keys_keep_a_failed_results_text_and_errors():
+    event = {"type": "result", "subtype": "error_during_execution", "is_error": True,
+             "result": "Claude AI usage limit reached", "errors": ["No conversation found"]}
+    out = json.loads(registry.get("claude").diagnostic_text(json.dumps(event)))
+    assert out["result"] == "Claude AI usage limit reached"
+    assert out["errors"] == ["No conversation found"]
+
+
+def test_claude_diagnostic_keys_drop_a_successful_results_text():
+    event = {"type": "result", "subtype": "success", "is_error": False, "result": "out_of_credits"}
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert "out_of_credits" not in out
+
+
+@pytest.mark.parametrize("is_error", ["false", "true", 1])
+def test_claude_diagnostic_keys_drop_a_results_text_unless_is_error_is_true(is_error):
+    # Only a JSON `true` marks a failed `result`; any other truthy value
+    # leaves `result` as the role's answer.
+    event = {"type": "result", "subtype": "success", "is_error": is_error, "result": "out_of_credits"}
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert "out_of_credits" not in out
+
+
+def test_claude_diagnostic_keys_keep_an_unnamed_types_error_and_drop_its_other_keys():
+    event = {"type": _UNNAMED_EVENT_TYPE, "error": "quota exceeded", "event": "rate limit"}
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert "quota exceeded" in out
+    assert "rate limit" not in out
+
+
+def test_claude_diagnostic_keys_drop_a_user_event_whole():
+    event = {"type": "user", "message": {"content": [{"type": "tool_result", "content": "usage limit"}]}}
+    assert registry.get("claude").diagnostic_text(json.dumps(event)) == ""
+
+
+def test_claude_diagnostic_keys_keep_the_done_marker_and_a_non_json_line_verbatim():
     raw = "\n".join([
-        json.dumps({"type": "system", "subtype": "init", "cwd": "/repo"}),
-        json.dumps({"type": "assistant", "message": {
-            "model": "opus", "stop_reason": "tool_use",
-            "content": [
-                {"type": "text", "text": "quota looks unbounded here"},
-                {"type": "tool_use", "id": "t1", "name": "Write",
-                 "input": {"content": "rate limit missing"}},
-            ],
-        }}),
-        json.dumps({"type": "user", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "t1", "content": "usage limit"},
-        ]}}),
-        json.dumps({"type": "result", "subtype": "success", "result": "out_of_credits"}),
+        "fatal: something went wrong",
+        json.dumps({"type": "user", "message": {"content": "rate limit"}}),
         "=== REASONA-AGENT DONE 0 ===",
     ])
     out = registry.get("claude").diagnostic_text(raw)
-    for role_authored in ("quota", "rate limit", "usage limit", "out_of_credits"):
-        assert role_authored not in out
-    # The scaffolding around them survives -- this is not a blanket drop.
-    assert "system" in out and "/repo" in out
-    assert "Write" in out and "stop_reason" in out
-    assert "=== REASONA-AGENT DONE 0 ===" in out
+    assert out == "fatal: something went wrong\n=== REASONA-AGENT DONE 0 ==="
+
+
+def test_claude_diagnostic_keys_survive_a_type_that_is_not_a_string():
+    event = {"type": ["assistant"], "error": "boom", "message": "rate limit"}
+    out = registry.get("claude").diagnostic_text(json.dumps(event))
+    assert json.loads(out) == {"type": ["assistant"], "error": "boom"}
 
 
 def test_claude_diagnostic_text_drops_an_edit_tool_use_results_original_file():
     # The false positive this closes, observed live: a dev role's `Edit`
     # tool call attaches the edited file's FULL PRIOR CONTENT as
-    # `tool_use_result.originalFile`, a top-level sibling of `message` that
-    # `_redact_content`'s walk over `message.content` never reaches. A dev
+    # `tool_use_result.originalFile`, a top-level sibling of `message`. The
+    # allowlist drops the `user` event whole, so no key of it is scanned. A dev
     # role editing this project's OWN test suite -- which quotes every
     # exhaustion marker verbatim as fixture data -- carried
     # `marker="out_of_credits"` straight into the scan through this field,

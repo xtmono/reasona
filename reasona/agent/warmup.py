@@ -27,7 +27,7 @@ from pathlib import Path
 from reasona import console
 from reasona.agent import env as env_mod
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import strip_done_marker
+from reasona.agent.providers.base import iter_json_lines, strip_done_marker
 from reasona.agent.runner import run as run_process
 from reasona.model_config import ResolvedModel
 
@@ -85,30 +85,10 @@ def _spec(model: ResolvedModel) -> str:
     return f"{model.adapter}:{model.model}:{model.effort}"
 
 
-def _iter_json_lines(raw_output: str):
-    """Yield each line of `raw_output` decoded as a JSON object, skipping
-    any line that is not one (the done-marker line, a stray non-JSON
-    write, a truncated final line) -- the same tolerance
-    `extract_result`/`diagnostic_text` already apply to a JSONL provider's
-    log, and for the identical reason: a malformed line is evidence to
-    skip, never a crash.
-    """
-    for line in raw_output.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if isinstance(event, dict):
-            yield event
-
-
 def _extract_codex(raw_output: str) -> str:
     """`thread_id` from the `{"type":"thread.started","thread_id":"..."}`
     line codex's warmup dispatch emits."""
-    for event in _iter_json_lines(raw_output):
+    for event in iter_json_lines(raw_output):
         if event.get("type") == "thread.started":
             thread_id = event.get("thread_id")
             if thread_id:
@@ -119,7 +99,7 @@ def _extract_codex(raw_output: str) -> str:
 def _extract_agy(raw_output: str) -> str:
     """`conversation_id` from the `{"event":"init","conversation_id":"..."}`
     line agy's `--output-format stream-json` warmup dispatch emits."""
-    for event in _iter_json_lines(raw_output):
+    for event in iter_json_lines(raw_output):
         if event.get("event") == "init":
             conversation_id = event.get("conversation_id")
             if conversation_id:
@@ -145,7 +125,7 @@ def _extract_opencode(raw_output: str) -> str:
 def _extract_omp(raw_output: str) -> str:
     """`id` from the LEADING `{"type":"session",...}` event `omp --mode
     json`'s warmup dispatch emits -- only the first non-blank line is
-    read, unlike `_iter_json_lines`'s tolerant skip-and-continue: a
+    read, unlike `iter_json_lines`'s tolerant skip-and-continue: a
     malformed or otherwise-shaped leading line fails outright rather than
     letting a session event further down the log stand in for "leading".
     """

@@ -1,12 +1,14 @@
 """Shared shape every CLI provider implements.
 
-A provider knows three things only -- how to build the child's argv, how to
-pull the answer out of whatever it wrote, and which part of that output is
-tool-level diagnostic surface rather than the role's own words -- and nothing
-about process lifetime, timeouts, or log paths. That split is deliberate:
-PR 1's `runner` owns the process, PR 4 owns the log-path convention, and
-keeping providers to pure functions means every one of them is testable
-without ever spawning the real CLI.
+A provider knows one CLI tool's own conventions -- its argv, where it puts
+its answer, which part of its output is tool-level diagnostic surface rather
+than the role's own words, what verdict its events carry in a typed field,
+and where its sessions live on disk; `Provider` lists the methods -- and
+nothing about process lifetime, timeouts, or log paths. No method spawns the
+CLI or writes; the session probes read the tool's on-disk store. That split
+is deliberate: PR 1's `runner` owns the process, PR 4 owns the log-path
+convention, and keeping providers free of both means every one of them is
+testable without ever spawning the real CLI.
 """
 from __future__ import annotations
 
@@ -47,6 +49,26 @@ def strip_done_marker(text: str) -> str:
     ).strip()
 
 
+def iter_json_lines(raw_output: str):
+    """Yield each line of `raw_output` decoded as a JSON object, skipping
+    any line that is not one (the done-marker line, a stray non-JSON
+    write, a truncated final line) -- the same tolerance
+    `extract_result`/`diagnostic_text` apply to a JSONL provider's log, and
+    for the identical reason: a malformed line is evidence to skip, never a
+    crash.
+    """
+    for line in raw_output.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
 def redact_json_lines(raw_output: str, redact) -> str:
     """`raw_output` re-rendered line by line with `redact` applied to each
     decoded JSON object, for the two providers whose logs are JSON lines.
@@ -84,10 +106,8 @@ def redact_json_lines(raw_output: str, redact) -> str:
         # Compact separators, matching what a real CLI actually emits
         # (Node's `JSON.stringify`, Rust's `serde_json`) -- `json.dumps`'s
         # default `(", ", ": ")` separators insert a space after every
-        # colon, which silently rewrites `"overageStatus":"rejected"` (one
-        # of `worker.md`'s own verbatim markers, scanned for byte-for-byte)
-        # into `"overageStatus": "rejected"`, a string the marker scan no
-        # longer matches. `ensure_ascii=False` for the same reason: a
+        # colon, so a quoted `marker` would read differently from the log
+        # it came from. `ensure_ascii=False` for the same reason: a
         # non-ASCII marker or role text must round-trip unescaped, not get
         # rewritten into a `\uXXXX` form the raw log never contained.
         kept.append(json.dumps(redacted, separators=(",", ":"), ensure_ascii=False))
@@ -126,7 +146,14 @@ class SessionNotSupportedError(ValueError):
 
 
 class Provider:
-    """One CLI agent tool. Every method here is a pure function."""
+    """One CLI agent tool. No method spawns the CLI or writes anything; the
+    session probes (`session_exists()`, `session_gap()`) read the tool's
+    on-disk store. `build_command()` and `build_warmup_command()` construct
+    argv, `extract_result()` pulls the answer out of a log,
+    `diagnostic_text()` and `structured_marker()` are the two views
+    `dispatch.classify_dispatch()` reads, and the two session probes ask
+    where a conversation lives.
+    """
 
     #: Registry key, e.g. "claude". Set on each concrete subclass.
     name: str = ""
@@ -247,6 +274,22 @@ class Provider:
         `extract_result` must not.
         """
         return raw_output
+
+    def structured_marker(self, raw_output: str) -> str | None:
+        """Evidence that this account is exhausted or rejected, read from a
+        typed field of the CLI's own events, or `None`.
+
+        `dispatch._classify_log_text()` asks this before it scans
+        `diagnostic_text()` for markers. A non-`None` answer names the field
+        and the value the CLI wrote (`claude`:
+        `rate_limit_info.status=rejected`) rather than quoting a matched
+        phrase. The default returns `None`: a provider whose log carries no
+        such field is classified by the marker scan alone.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        return None
 
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         """Whether `session_id`'s conversation is still on this tool's own

@@ -29,7 +29,7 @@ from reasona import console, role_preamble, session_store
 from reasona.agent import env as env_mod
 from reasona.agent import warmup
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import SessionExistence, UnknownProviderError
+from reasona.agent.providers.base import Provider, SessionExistence, UnknownProviderError
 from reasona.agent.runner import run as run_process
 from reasona.model_config import ResolvedModel
 
@@ -116,8 +116,10 @@ class DispatchKind(str, Enum):
       RESULT-block parse, PR 5/PR 6, decides pass/fail from here);
     - a missing or essentially-empty log, the first time on this role --
       one-off, `role_status: INCONCLUSIVE`'s own trigger, never a finding;
-    - an exhaustion/auth marker (immediate, independent of the streak
-      below), OR a second consecutive missing/essentially-empty dispatch
+    - an exhaustion/auth verdict (immediate, independent of the streak
+      below) -- either the provider's own structured answer
+      (`Provider.structured_marker()`) or a literal text marker from the
+      scan -- OR a second consecutive missing/essentially-empty dispatch
       on the same role -- the source's HARD BLOCKER: never routes through
       retry/escalation.
 
@@ -159,21 +161,20 @@ def _http_status_pattern(code: str) -> re.Pattern[str]:
     )
 
 
-#: The exhaustion/auth markers `worker.md` names, verbatim, scanned
-#: case-insensitively against the raw log `run_role()` already writes.
-#: That log carries the role's own words too -- its report artifact is a
-#: separate file this module has no path to, but the transcript of the
-#: role writing it is right here -- so the scan runs against
-#: `_scan_target()`'s provider-narrowed view of the log rather than the
-#: whole of it. `401`/`403` require actual HTTP/auth context (see
+#: The exhaustion/auth markers `worker.md` names, verbatim, less the two
+#: `claude` overage-field strings that `Provider.structured_marker()` now
+#: covers (`docs/ARCHITECTURE.md` §3.161), scanned case-insensitively
+#: against the raw log `run_role()` already writes. That log carries the
+#: role's own words too -- its report artifact is a separate file this
+#: module has no path to, but the transcript of the role writing it is
+#: right here -- so the scan runs against `_scan_target()`'s
+#: provider-narrowed view of the log rather than the whole of it. `401`/`403` require actual HTTP/auth context (see
 #: `_http_status_pattern()`) so a bare integer -- a token count, a line
 #: number, a diff hunk boundary -- never false-positives.
 _MARKER_PATTERNS = [
     re.compile(re.escape(marker), re.IGNORECASE)
     for marker in (
         "out_of_credits",
-        '"overageStatus":"rejected"',
-        "overageDisabledReason",
         "usage limit",
         "rate limit",
     )
@@ -245,11 +246,13 @@ class DispatchClassification:
     """What kind of outcome one dispatch was, plus the evidence for it."""
 
     kind: DispatchKind
-    #: The exhaustion/auth marker's own matched text, verbatim, only when
-    #: `kind` is `MODEL_UNAVAILABLE` via the marker scan -- `worker.md`
-    #: requires the surfaced error to be the tool's own words. `None` for
-    #: every other trigger (missing output, an essentially-empty log,
-    #: two consecutive empties): there is no literal text to quote there.
+    #: The evidence for `MODEL_UNAVAILABLE` via either path, and `None` for
+    #: every other trigger (missing output, an essentially-empty log, two
+    #: consecutive empties): there is nothing to quote there. Via the marker
+    #: scan it is the matched text, verbatim -- `worker.md` requires the
+    #: surfaced error to be the tool's own words. Via
+    #: `Provider.structured_marker()` it names the field and the value the
+    #: CLI wrote (`rate_limit_info.status=rejected`), not a matched phrase.
     marker: str | None = None
     #: `role`'s consecutive-empty count AFTER this dispatch, from the
     #: tracker this classification was computed against. 0 for a
@@ -265,7 +268,20 @@ def _scan_markers(log_text: str) -> str | None:
     return None
 
 
-def _scan_target(log_text: str, adapter: str | None) -> str:
+def _provider_for(adapter: str | None) -> Provider | None:
+    """The registered provider for `adapter`, or `None` for a bare
+    `classify_dispatch()` call with no provider context and for an unknown
+    adapter name -- the one place that fallback lives.
+    """
+    if adapter is None:
+        return None
+    try:
+        return registry.get(adapter)
+    except UnknownProviderError:
+        return None
+
+
+def _scan_target(log_text: str, provider: Provider | None) -> str:
     """The part of `log_text` the marker scan may read, per its provider.
 
     The claude adapter's `--output-format stream-json` (and every other
@@ -284,15 +300,14 @@ def _scan_target(log_text: str, adapter: str | None) -> str:
     JSON-line provider it is only ONE of the several places the role's
     own words appear.
 
-    `adapter` is `None` for a bare `classify_dispatch()` call with no
-    provider context; that and an unknown adapter name both fall back to
-    scanning the untouched log, never raising.
+    This is the scan path only. A provider's typed verdict is the other
+    path, `Provider.structured_marker()`, asked before this one.
+
+    `provider` is `None` when there is no provider context or the adapter
+    name is unknown (`_provider_for()`); either scans the untouched log,
+    never raising.
     """
-    if adapter is None:
-        return log_text
-    try:
-        provider = registry.get(adapter)
-    except UnknownProviderError:
+    if provider is None:
         return log_text
     return provider.diagnostic_text(log_text)
 
@@ -314,13 +329,17 @@ def _classify_log_text(
     `run_role()` reuses the read it already did for the log tail rather
     than opening the same file twice.
     """
-    marker = _scan_markers(_scan_target(log_text, adapter))
+    provider = _provider_for(adapter)
+    marker = provider.structured_marker(log_text) if provider is not None else None
+    if marker is None:
+        marker = _scan_markers(_scan_target(log_text, provider))
     if marker is not None:
-        # An exhaustion/auth marker is its own immediate, independent
-        # signal (`worker.md`'s credit/quota/auth row) -- distinct from
-        # the empty/unparseable streak below, so it neither advances nor
-        # resets that counter. A log carrying a marker also has real
-        # content, so it was never "empty" in that row's own sense.
+        # An exhaustion/auth marker, structured or matched text, is its own
+        # immediate, independent signal (`worker.md`'s credit/quota/auth
+        # row) -- distinct from the empty/unparseable streak below, so it
+        # neither advances nor resets that counter. A log carrying a marker
+        # also has real content, so it was never "empty" in that row's own
+        # sense.
         return DispatchClassification(DispatchKind.MODEL_UNAVAILABLE, marker=marker)
 
     if len(log_text.strip().encode("utf-8")) <= ESSENTIALLY_EMPTY_LOG_BYTES:
@@ -345,8 +364,10 @@ def classify_dispatch(
     this log).
 
     `adapter`, when given (the resolved model's `adapter` string, e.g.
-    `"claude"`), excludes the role's own extracted answer from the
-    marker scan; see `_scan_target()`. `tracker` carries the per-role
+    `"claude"`), selects the provider whose structured verdict is asked
+    first (`Provider.structured_marker()`) and whose view of the log the
+    marker scan then reads, the role's own answer excluded; see
+    `_scan_target()`. `tracker` carries the per-role
     consecutive-empty streak across calls; omitting it (the default)
     scopes the streak to this one call, so every missing/empty dispatch
     reads as a first offense. `tracker_key`, when given, is what the

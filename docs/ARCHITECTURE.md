@@ -3718,7 +3718,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 | Module | Role |
 |---|---|
 | `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout and after a normal exit (§3.114). |
-| `providers/` | One module per CLI tool (`claude`/`codex`/`agy`/`cursor`/`opencode`/`omp`/`ocr`) -- pure `build_command()`/`extract_result()`/`diagnostic_text()` functions, no process spawned. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log. `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
+| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log. `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
 | `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
 | `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
 | `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death §3.6-adjacent incidents trace to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
@@ -10809,3 +10809,44 @@ A fast-forward writes only the paths `HEAD..base` changes, so an untracked file 
 its way and is not work the new base could misplace. `_drop_untouched_untracked()` removes those entries
 before the existing checks run. An untracked file at a path the incoming commits add, with other bytes,
 still refuses -- the fast-forward would overwrite it -- and a tracked edit still refuses as before.
+
+## 3.161 A provider's typed verdict is read as a field, not matched as text
+
+`classify_dispatch()` decided that an account was exhausted by searching the dispatch log for literal
+phrases. For `claude`, two of those phrases were the serialized text of a typed field:
+`"overageStatus":"rejected"` and `overageDisabledReason`, both keys of `rate_limit_event`'s
+`rate_limit_info`. They describe the account's overage setting, not the request's outcome, so an org with
+paid overage disabled carried them on every dispatch, `status: "allowed"` included (`a2cc2cc`). The event's
+own verdict is `rate_limit_info.status`. An exhaustion on an account with overage enabled carries a
+different overage value and was not caught.
+
+`Provider.structured_marker(raw_output)` returns the evidence for an exhausted or rejected account that a
+provider reads from a field of the CLI's own events, or `None`; the base implementation returns `None`.
+`_classify_log_text()` asks it before `_scan_markers()`, and a non-`None` answer classifies
+`MODEL_UNAVAILABLE` with the answer as `marker`. Like a marker match, it neither advances nor resets the
+empty streak. For `claude` the answer is `rate_limit_info.status=rejected`, returned when any
+`rate_limit_event` in the log carries that status. `allowed`, `allowed_warning`, a line that does not
+decode and an event without `rate_limit_info` are skipped. `claude`'s diagnostic text no longer holds a
+`rate_limit_event` line, because nothing else in it is diagnostic.
+
+Only `rate_limit_info.status` is read. `result.is_error` is also `true` for `API Error: 529 Overloaded`
+and for the lost conversation §3.154 handles, so it cannot mean "unavailable" by itself. `api_error_status:
+429` and `assistant.error: "rate_limit"` occurred only in the two logs that also carried a `rejected`
+status, so they add no measured case. Both stay in the scan's view; nothing classifies on them.
+
+**A departure from `worker.md`'s verbatim marker list.** `"overageStatus":"rejected"` and
+`overageDisabledReason` are removed from `_MARKER_PATTERNS`, and `worker.md` still lists them. In a `claude`
+log their measured occurrences sit only in `rate_limit_event`, which the scan no longer sees. Two shapes
+lose the signal:
+
+- A `claude` log that nests either string elsewhere, such as in a `system` event's `error`, still reaches
+  the scan and no longer matches. A billing block reported that way is classified `COMPLETED`. The only such
+  shape on record is a hand-built test fixture; reading it structurally would add a second structured field
+  with no measured case, the reason `api_error_status` is not read either.
+- Every provider that keeps the default `diagnostic_text()` is scanned over its whole log, and the two
+  strings no longer match there. No occurrence has been measured. They are `claude` field names, so they
+  reach such a log only when a role quotes them, which is the false positive the structured read exists to
+  remove.
+
+The marker scan stays for every provider. `codex` reports failures as free text with no code, and a
+plain-transcript provider has no structure to read.

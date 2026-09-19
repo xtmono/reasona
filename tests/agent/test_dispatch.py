@@ -380,8 +380,6 @@ _HEALTHY_LOG = (
 
 _MARKER_TEXTS = [
     "out_of_credits",
-    '"overageStatus":"rejected"',
-    "overageDisabledReason",
     "usage limit",
     "rate limit",
     "quota",
@@ -734,14 +732,11 @@ def test_classify_still_catches_a_marker_in_a_failed_result_event(tmp_path):
 
 
 def test_classify_an_allowed_dispatch_as_completed_despite_overage_disabled(tmp_path):
-    # The false positive this closes, observed live on a real run: an org
-    # with paid overage disabled carries `overageStatus: "rejected"` on
-    # EVERY `rate_limit_event` (routine per-session telemetry, not a
+    # An org with paid overage disabled carries `overageStatus: "rejected"`
+    # on EVERY `rate_limit_event` (routine per-session telemetry, not a
     # failure report), including one whose own `status` reads "allowed"
-    # and whose dispatch went on to write a complete review. Before this
-    # fix, `"overageStatus":"rejected"` -- worker.md's own verbatim
-    # exhaustion marker -- matched unconditionally and blocked the unit
-    # outright even though nothing was actually rejected.
+    # and whose dispatch went on to write a complete review. Only `status`
+    # is read, so the overage fields decide nothing.
     log_path = _write_stream(tmp_path / "r-c1.log", [
         {"type": "system", "subtype": "init"},
         {"type": "rate_limit_event", "rate_limit_info": {
@@ -757,18 +752,113 @@ def test_classify_an_allowed_dispatch_as_completed_despite_overage_disabled(tmp_
     assert classification.marker is None
 
 
-def test_classify_still_catches_a_rejected_rate_limit_event(tmp_path):
-    # A `rate_limit_event` whose own `status` is NOT "allowed" is a
-    # genuine block -- the exclusion above must not swallow this one.
+def test_classify_an_allowed_warning_dispatch_as_completed(tmp_path):
     log_path = _write_stream(tmp_path / "r-c1.log", [
         {"type": "rate_limit_event", "rate_limit_info": {
-            "status": "rejected", "overageStatus": "rejected",
+            "status": "allowed_warning", "rateLimitType": "five_hour", "utilization": 0.93,
         }},
+        {"type": "result", "subtype": "success", "is_error": False, "result": _REPORT_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize(
+    "overage",
+    [{"overageStatus": "rejected"}, {"overageStatus": "allowed"}, {}],
+    ids=["overage-rejected", "overage-allowed", "no-overage-field"],
+)
+def test_classify_still_catches_a_rejected_rate_limit_event(tmp_path, overage):
+    # The verdict is `rate_limit_info.status` alone: whatever the account's
+    # overage setting says, including nothing at all, a `rejected` status is
+    # a genuine block.
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", **overage}},
         {"type": "result", "subtype": "success", "result": "never reached"},
     ], rc=1)
     classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
     assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
-    assert classification.marker == '"overageStatus":"rejected"'
+    assert classification.marker == "rate_limit_info.status=rejected"
+
+
+def test_classify_a_rejected_event_after_allowed_ones_as_model_unavailable(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}},
+        {"type": "result", "subtype": "success", "result": "never reached"},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "rate_limit_info.status=rejected"
+
+
+def test_classify_a_structured_answer_neither_advances_nor_resets_the_empty_streak(tmp_path):
+    tracker = dispatch.DispatchTracker()
+    dispatch.classify_dispatch(role="reviewer", log_path=tmp_path / "missing.log", tracker=tracker)
+    assert tracker.consecutive_empty == {"reviewer": 1}
+
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}},
+        {"type": "result", "subtype": "success", "result": "never reached"},
+    ], rc=1)
+    blocked = dispatch.classify_dispatch(
+        role="reviewer", log_path=log_path, adapter="claude", tracker=tracker,
+    )
+    assert blocked.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert blocked.consecutive_empty == 0
+    assert tracker.consecutive_empty == {"reviewer": 1}
+
+
+def test_classify_a_lost_conversation_without_a_rejected_event_is_not_model_unavailable(tmp_path):
+    # `09-session-liveness` handles this failure; classifying it as an
+    # unavailable model would turn every lost conversation into a hard abort.
+    log_path = _write_stream(tmp_path / "r-c1.log", [
+        {"type": "system", "subtype": "init", "session_id": "s1"},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+        {"type": "result", "subtype": "error_during_execution", "is_error": True,
+         "errors": ["No conversation found with session ID: 6f1c0d5e-0000-4000-8000-000000000000"]},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind != dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker is None
+
+
+#: The two strings this plan retires from `_MARKER_PATTERNS`, each as the
+#: (key, value) pair a `claude` event would nest and the text a plain
+#: transcript would quote.
+_RETIRED_MARKERS = [
+    pytest.param({"overageStatus": "rejected"}, '"overageStatus":"rejected"', id="overageStatus"),
+    pytest.param(
+        {"overageDisabledReason": "org_level_disabled"}, "overageDisabledReason", id="overageDisabledReason",
+    ),
+]
+
+
+@pytest.mark.parametrize(("nested", "text"), _RETIRED_MARKERS)
+def test_classify_a_plain_transcript_quoting_a_retired_marker_as_completed(tmp_path, nested, text):
+    log_path = tmp_path / "agy-c0.log"
+    log_path.write_text(f"{_HEALTHY_LOG}note: the account config reads {text}\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="agy")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize(("nested", "text"), _RETIRED_MARKERS)
+def test_classify_a_claude_system_error_holding_a_retired_marker_as_completed(tmp_path, nested, text):
+    # The shape this plan gives up deliberately: the retired strings nested
+    # in a `system` event's `error`, which the scan still reads but no
+    # longer matches. The allowed-event test above cannot stand in for it,
+    # because the whole `rate_limit_event` is dropped before the scan.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "error", "error": {**nested, "code": "billing_blocked"}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": _REPORT_TEXT},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
 
 
 def test_classify_a_clean_edit_dispatch_as_completed_despite_a_fixture_marker(tmp_path):

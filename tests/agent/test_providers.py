@@ -4,7 +4,13 @@ import os
 import pytest
 
 from reasona.agent.providers import registry
-from reasona.agent.providers.base import Provider, SessionExistence, SessionNotSupportedError, UnknownProviderError
+from reasona.agent.providers.base import (
+    Provider,
+    SessionExistence,
+    SessionNotSupportedError,
+    UnknownProviderError,
+    redact_json_lines,
+)
 
 
 # ---- registry -----------------------------------------------------------
@@ -350,37 +356,24 @@ def test_claude_diagnostic_text_keeps_a_failed_results_own_reason():
     assert "usage limit" in registry.get("claude").diagnostic_text(raw)
 
 
-def test_claude_diagnostic_text_drops_an_allowed_rate_limit_events_overage_fields():
-    # The false positive this closes, observed live: an org with paid
-    # overage disabled carries `overageStatus: "rejected"` on this routine
-    # per-session telemetry event REGARDLESS of whether the request itself
-    # was allowed -- a dispatch whose own `status` here reads "allowed",
-    # and whose transcript went on to a complete review with a real
-    # VERDICT, was still classified MODEL_UNAVAILABLE and blocked outright
-    # because `overageStatus":"rejected"` is one of worker.md's own
-    # verbatim exhaustion markers.
-    raw = json.dumps({
-        "type": "rate_limit_event",
-        "rate_limit_info": {
-            "status": "allowed", "resetsAt": 1787634600, "rateLimitType": "five_hour",
-            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
-            "isUsingOverage": False,
-        },
-    })
+@pytest.mark.parametrize("status", ["allowed", "allowed_warning", "rejected"])
+def test_claude_diagnostic_text_holds_no_rate_limit_event_line(status):
+    # Account telemetry, whatever its status: the verdict is read from the
+    # field by `structured_marker()`, and every other key is not diagnostic.
+    raw = "\n".join([
+        json.dumps({"type": "system", "subtype": "error", "error": "upstream failed"}),
+        json.dumps({
+            "type": "rate_limit_event",
+            "rate_limit_info": {
+                "status": status, "resetsAt": 1787634600, "rateLimitType": "five_hour",
+                "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            },
+        }),
+    ])
     out = registry.get("claude").diagnostic_text(raw)
-    assert '"overageStatus":"rejected"' not in out
-    assert "overageDisabledReason" not in out
-    assert '"status":"allowed"' in out
-
-
-def test_claude_diagnostic_text_keeps_a_rejected_rate_limit_events_markers():
-    # The gate's own verdict is `rate_limit_info.status` -- a status other
-    # than "allowed" is a genuine block, and stays visible to the scan.
-    raw = json.dumps({
-        "type": "rate_limit_event",
-        "rate_limit_info": {"status": "rejected", "overageStatus": "rejected"},
-    })
-    assert '"overageStatus":"rejected"' in registry.get("claude").diagnostic_text(raw)
+    assert "rate_limit_event" not in out
+    assert "overage" not in out
+    assert "upstream failed" in out  # the CLI's own diagnostics stay
 
 
 #: `system` events carrying data rather than the CLI's diagnostics: the
@@ -503,32 +496,85 @@ def test_opencode_extract_result_on_broken_json_falls_back_to_the_raw_text():
 # ---- regression: the diagnostic rewrite must not mangle compact JSON ------
 
 
-def test_redact_json_lines_preserves_compact_json_markers(tmp_path):
+def test_redact_json_lines_preserves_compact_json_markers():
     # `redact_json_lines()` re-renders a kept event via `json.dumps()` --
-    # its DEFAULT separators insert a space after every colon, which a real
-    # CLI (Node's `JSON.stringify`, Rust's `serde_json`) never emits.
-    # `"overageStatus":"rejected"`, one of `worker.md`'s own verbatim
-    # markers, is exactly the kind of string that space silently destroys.
-    # These lines are hand-written COMPACT JSON, not built via `json.dumps`
-    # (which would already insert the same space and hide the regression).
-    from reasona.agent import dispatch
-    from reasona.agent.runner import DONE_MARKER_PREFIX
-
-    marker = '"overageStatus":"rejected"'
+    # its DEFAULT separators insert a space after every colon and comma,
+    # and `ensure_ascii` rewrites non-ASCII into `\uXXXX`, neither of which
+    # a real CLI (Node's `JSON.stringify`, Rust's `serde_json`) does. A
+    # quoted `marker` must read exactly as the log does. These lines are
+    # hand-written COMPACT JSON, not built via `json.dumps` (which would
+    # already insert the same space and hide the regression).
     lines = {
-        # A claude "system" event keeps its `error` field -- still kept,
-        # still re-serialized.
-        "claude": '{"type":"system","subtype":"error","error":{"overageStatus":"rejected","code":"billing_blocked"}}',
+        # A claude "system" event keeps its `error` field.
+        "claude": '{"type":"system","subtype":"error","error":{"message":"사용 한도 초과: rate limit","code":"billing_blocked"}}',
         # "error" is not in codex's `_ROLE_ITEM_TYPES`, so the whole event
         # is kept unchanged.
-        "codex": '{"type":"item.completed","item":{"type":"error","overageStatus":"rejected"}}',
+        "codex": '{"type":"item.completed","item":{"type":"error","message":"사용 한도 초과: rate limit"}}',
     }
     for adapter, line in lines.items():
-        log_path = tmp_path / f"{adapter}.log"
-        log_path.write_text(f"{line}\n{DONE_MARKER_PREFIX} 1 ===\n")
-        classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
-        assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE, adapter
-        assert classification.marker == marker, adapter
+        assert redact_json_lines(line, lambda event: event) == line, adapter
+        assert registry.get(adapter).diagnostic_text(line) == line, adapter
+
+
+# ---- structured verdict -------------------------------------------------------
+
+
+def _rate_limit_event(status, **info):
+    return json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": status, **info}})
+
+
+def test_base_provider_structured_marker_is_none_for_any_input():
+    provider = Provider()
+    assert provider.structured_marker("") is None
+    assert provider.structured_marker("{not json") is None
+    assert provider.structured_marker(_rate_limit_event("rejected")) is None
+
+
+@pytest.mark.parametrize("name", [n for n in registry.names() if n != "claude"])
+def test_structured_marker_is_none_for_every_provider_but_claude(name):
+    assert registry.get(name).structured_marker(_rate_limit_event("rejected")) is None
+
+
+@pytest.mark.parametrize("overage", [{"overageStatus": "rejected"}, {"overageStatus": "allowed"}, {}])
+def test_claude_structured_marker_names_the_rejected_field_and_value(overage):
+    raw = _rate_limit_event("rejected", **overage)
+    assert registry.get("claude").structured_marker(raw) == "rate_limit_info.status=rejected"
+
+
+def test_claude_structured_marker_finds_a_rejected_event_wherever_it_sits():
+    raw = "\n".join([
+        _rate_limit_event("allowed"),
+        json.dumps({"type": "system", "subtype": "init"}),
+        "{not json",
+        _rate_limit_event("allowed_warning"),
+        json.dumps({"type": "rate_limit_event"}),
+        _rate_limit_event("rejected"),
+        json.dumps({"type": "result", "subtype": "success", "result": "done"}),
+    ])
+    assert registry.get("claude").structured_marker(raw) == "rate_limit_info.status=rejected"
+
+
+@pytest.mark.parametrize("status", ["allowed", "allowed_warning"])
+def test_claude_structured_marker_skips_every_other_status(status):
+    raw = _rate_limit_event(status, overageStatus="rejected", overageDisabledReason="org_level_disabled")
+    assert registry.get("claude").structured_marker(raw) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "{not json at all",
+        json.dumps({"type": "rate_limit_event"}),
+        json.dumps({"type": "rate_limit_event", "rate_limit_info": "rejected"}),
+        json.dumps({"type": "rate_limit_event", "rate_limit_info": {}}),
+        json.dumps({"type": "result", "rate_limit_info": {"status": "rejected"}}),
+        json.dumps(["rate_limit_event"]),
+    ],
+    ids=["empty", "malformed", "no-info", "info-not-a-dict", "no-status", "other-event-type", "not-an-object"],
+)
+def test_claude_structured_marker_is_none_and_never_raises_on_unusable_input(raw):
+    assert registry.get("claude").structured_marker(raw) is None
 
 
 # ---- session support declaration -------------------------------------------

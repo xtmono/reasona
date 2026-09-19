@@ -42,9 +42,23 @@ from pathlib import Path
 
 from reasona.agent.runner import Mode
 
-from .base import STORAGE_CHANGED_GAP, ExecSpec, Provider, SessionExistence, redact_json_lines
+from .base import (
+    STORAGE_CHANGED_GAP,
+    ExecSpec,
+    Provider,
+    SessionExistence,
+    iter_json_lines,
+    redact_json_lines,
+)
 
 BINARY = "claude"
+
+#: `rate_limit_info.status` value the CLI writes when the request itself was
+#: refused. `allowed` and `allowed_warning` are the other two measured values.
+_REJECTED_STATUS = "rejected"
+
+#: What `structured_marker()` reports: the field and the value the CLI wrote.
+_REJECTED_MARKER = f"rate_limit_info.status={_REJECTED_STATUS}"
 
 #: Every character outside this set is rewritten to `-`, one replacement per
 #: source character, when a cwd becomes the directory name `claude` files a
@@ -166,9 +180,9 @@ def _redact_content(container: object) -> object:
     return kept
 
 
-def _redact_event(event: dict) -> dict:
+def _redact_event(event: dict) -> dict | None:
     """One stream event with the role's own words removed and the tool's own
-    left intact.
+    left intact, or `None` when the whole event is not diagnostic text.
     """
     event_type = event.get("type")
     if event_type in _ROLE_EVENT_TYPES:
@@ -220,25 +234,10 @@ def _redact_event(event: dict) -> dict:
         kept.pop("result", None)
         return kept
     if event_type == "rate_limit_event":
-        # A routine telemetry line the CLI writes on every session, not a
-        # failure report -- `rate_limit_info.overageStatus`/
-        # `overageDisabledReason` describe the ACCOUNT'S static plan config
-        # (whether paid overage is enabled at all), not this request's
-        # outcome, and `overageStatus":"rejected"` is worker.md's own
-        # verbatim exhaustion marker (`dispatch._MARKER_PATTERNS`). An org
-        # with overage purchasing turned off carries `overageStatus:
-        # "rejected"` on EVERY dispatch that ever reaches this event,
-        # `status: "allowed"` included -- observed live: a review dispatch
-        # whose `rate_limit_info` read exactly this, and whose own raw
-        # transcript held a complete `VERDICT: FAIL` review, was still
-        # classified MODEL_UNAVAILABLE and blocked the unit outright. The
-        # gate's own verdict is `rate_limit_info.status`; only an event
-        # reporting something other than "allowed" is a genuine signal,
-        # so only that shape is left for the marker scan to read.
-        info = event.get("rate_limit_info")
-        if isinstance(info, dict) and info.get("status") == "allowed":
-            return {"type": event_type, "rate_limit_info": {"status": "allowed"}}
-        return event
+        # Account telemetry the CLI writes on every session, not a failure
+        # report. Its `status` is read by `structured_marker()`; nothing
+        # else in it is diagnostic text, so the whole line is dropped.
+        return None
     if event_type == "system":
         # Observed live: a compliance role that ended `VERDICT: PASS` was
         # classified MODEL_UNAVAILABLE because a mid-session
@@ -301,6 +300,17 @@ class ClaudeProvider(Provider):
 
     def diagnostic_text(self, raw_output: str) -> str:
         return redact_json_lines(raw_output, _redact_event)
+
+    def structured_marker(self, raw_output: str) -> str | None:
+        # Any rejected event counts, wherever it sits among the others: an
+        # earlier `allowed` one does not cancel a later `rejected` one.
+        for event in iter_json_lines(raw_output):
+            if event.get("type") != "rate_limit_event":
+                continue
+            info = event.get("rate_limit_info")
+            if isinstance(info, dict) and info.get("status") == _REJECTED_STATUS:
+                return _REJECTED_MARKER
+        return None
 
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         return self._probe(session_id, created_in)[0]

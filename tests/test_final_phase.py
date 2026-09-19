@@ -1,5 +1,6 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,18 @@ from reasona.final_phase import (
     sync_head_to_remote,
     sync_main,
 )
-from reasona import ledger
+from reasona import ledger, orchestrate, plan_contract
 from reasona.model_config import ResolvedModel
-from reasona.plan_compile import PRUnit
-from reasona.plan_contract import PlanChangeResolution, build_hold_record, diff_contract
+from reasona.plan_compile import PlanError, PRUnit
+from reasona.plan_contract import (
+    BODY_LIMIT,
+    FIXED_TEXT_LIMIT,
+    ContractChange,
+    PlanChangeResolution,
+    build_hold_record,
+    change_entry,
+    diff_contract,
+)
 from reasona.pr_cycle import UNCOMMITTED_FIX_LEAD, RoleRunResult
 from reasona.ship_gate import GateOutcome, ShipDecision
 
@@ -6804,3 +6813,430 @@ def test_plan_contract_reported_only_without_a_verified_head_still_merges(tmp_pa
 
     assert r.status == MERGED
     assert "reported:\n  - PR 1 Items: entry added" in r.reason
+
+
+# --- docs/plans/11-plan-self-correction.md PR 1: a hold's body is one comment --
+
+def _delta(count: int, tier: str, *, prefix: str = "entry", width: int = 60) -> list[ContractChange]:
+    """`count` distinct plan-contract entries, `width` characters of
+    description each -- a delta no plan document has to produce for real."""
+    return [
+        ContractChange(
+            category="unit-item-changed", tier=tier, location=f"unit:1:{prefix}:{tier}#{i}",
+            description=f"{prefix} {i:05d} " + "x" * width, base_digest=f"b{i}", head_digest=f"h{i}",
+        )
+        for i in range(count)
+    ]
+
+
+def _fixed_delta(monkeypatch, blocking: list[ContractChange], reported: list[ContractChange]) -> None:
+    """The plan-contract check finds exactly this delta, over a real git
+    history that carries an ordinary plan edit."""
+    monkeypatch.setattr(plan_contract, "diff_contract", lambda base, head, unit_index: (blocking, reported))
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _recording_post(posted: list[dict]):
+    return lambda w, **kw: posted.append(kw)
+
+
+def _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported):
+    head = _BASE_PLAN.replace("Add subtract().", "Add subtract(), differently.")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    _fixed_delta(monkeypatch, blocking, reported)
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+    return posted
+
+
+_LISTING_FILE = ".reasona/log/dev/plan/pr-1/ledger.json"
+
+
+def test_a_many_entry_hold_posts_a_bounded_comment_and_records_every_entry(tmp_path, monkeypatch):
+    blocking, reported = _delta(1500, "blocking"), _delta(1500, "reported")
+    assert sum(_size(c.description) for c in blocking + reported) > BODY_LIMIT
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    assert len(posted) == 1
+    comment = posted[0]["body"]
+    assert _size(comment) <= BODY_LIMIT
+    assert comment.startswith(posted[0]["marker"])
+    assert "Two ways out" in comment
+    assert comment.splitlines()[-1].startswith("entries not listed: ")
+    assert f"the `contract_listing` record of {_LISTING_FILE}" in comment
+    assert comment.endswith(r.reason[r.reason.index("entries not listed"):])  # the reason is the same body
+
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "hold"
+    assert listing["head_sha"] == final_phase._head_sha(tmp_path)
+    assert listing["blocking"] == [change_entry(c) for c in blocking]
+    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is not None  # the hold itself is unchanged
+
+
+def test_a_small_hold_lists_every_entry_and_names_no_listing_in_its_comment(tmp_path, monkeypatch):
+    blocking, reported = _delta(2, "blocking"), _delta(2, "reported")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    assert "not listed" not in posted[0]["body"] and "not listed" not in r.reason
+    assert all(c.description in r.reason for c in blocking + reported)
+    # The record is written for every body that carries entries, small ones too.
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["blocking"] == [change_entry(c) for c in blocking]
+
+
+def test_a_hold_without_a_verified_head_bounds_its_reason(tmp_path, monkeypatch):
+    blocking = _delta(2500, "blocking")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, blocking, [])
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(final_phase, "_run", _no_push_run())
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    assert posted == []
+    assert _size(r.reason) <= BODY_LIMIT
+    assert "the head sha could not be read" in r.reason
+    assert r.reason.splitlines()[-1].startswith("entries not listed: ")
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert len(listing["blocking"]) == 2500
+    assert listing["head_sha"] is None  # `HEAD` is the ref that was read, not a revision that stays put
+
+
+def test_a_worst_case_stale_acceptance_posts_one_bounded_comment(tmp_path, monkeypatch):
+    """The fresh delta and the withdrawn list would each render near the
+    limit on their own; the comment joins them and is bounded as a whole."""
+    accepted = _delta(700, "blocking", prefix="gone")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=accepted, reported=[],
+    ))
+    fresh = _delta(700, "blocking", prefix="fresh")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, fresh, [])
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    assert len(posted) == 1
+    comment = posted[0]["body"]
+    assert "plan-contract-stale-acceptance" in posted[0]["marker"]
+    assert comment.startswith(posted[0]["marker"])
+    assert _size(comment) <= BODY_LIMIT
+    assert "was accepted via --accept-plan-change 1 earlier" in comment
+    assert "Two ways out" in comment
+    assert "withdrawn since the acceptance:" in comment
+    count = comment.splitlines()[-1]
+    assert "withdrawn" in count and "blocking" in count and _LISTING_FILE in count
+    assert _size(r.reason) <= BODY_LIMIT
+
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "stale_acceptance"
+    assert listing["blocking"] == [change_entry(c) for c in fresh]
+    assert listing["withdrawn"] == [change_entry(c) for c in accepted]  # the unlisted ones included
+
+
+def test_a_small_stale_acceptance_lists_every_entry_and_no_count_line(tmp_path, monkeypatch):
+    accepted = _delta(2, "blocking", prefix="gone")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=accepted, reported=[],
+    ))
+    fresh = _delta(2, "blocking", prefix="fresh")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, fresh, [])
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    assert all(c.description in posted[0]["body"] for c in accepted + fresh)
+    assert "not listed" not in posted[0]["body"]
+
+
+def test_a_large_accepted_delta_posts_a_bounded_acceptance_and_keeps_its_listing(tmp_path, monkeypatch):
+    blocking, reported = _delta(1500, "blocking"), _delta(1500, "reported")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=blocking, reported=reported,
+    ))
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == MERGED
+    assert len(posted) == 1
+    comment = posted[0]["body"]
+    assert posted[0]["marker"].startswith("<!-- reasona:plan-contract-accepted:")
+    assert _size(comment) <= BODY_LIMIT
+    assert "accepted this change via --accept-plan-change 1" in comment
+    assert "Two ways out" not in comment
+    assert comment.splitlines()[-1].startswith("entries not listed: ") and _LISTING_FILE in comment.splitlines()[-1]
+    assert _size(r.reason.split("\n", 1)[1]) <= BODY_LIMIT  # the run summary line is the same body
+
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None  # the merge cleared it
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "acceptance"
+    assert listing["blocking"] == [change_entry(c) for c in blocking]
+    assert listing["reported"] == [change_entry(c) for c in reported]
+
+
+def test_a_still_held_rerun_bounds_its_recorded_list(tmp_path, monkeypatch):
+    """A stale acceptance whose fresh delta is reported-only leaves a hold
+    whose entries a plain re-run reads back from the ledger."""
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN.replace("Add subtract().", "Add it."))
+    head_sha = final_phase._head_sha(tmp_path)
+    reported = _delta(2500, "reported")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=[], reported=reported,
+    ))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    _fixed_delta(monkeypatch, [], [])
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("a re-run posts nothing"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    assert "still held" in r.reason
+    assert _size(r.reason) <= BODY_LIMIT
+    assert "recorded:" in r.reason
+    assert "Two ways out" in r.reason
+    assert r.reason.splitlines()[-1].startswith("entries not listed: ") and "reported" in r.reason.splitlines()[-1]
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "still_held"
+    assert listing["recorded"] == [change_entry(c) for c in reported]
+
+
+def test_a_still_held_rerun_with_no_recorded_entries_keeps_the_earlier_listing(tmp_path, monkeypatch):
+    """An acceptance withdrawn to an empty delta: the stale-acceptance body
+    listed what was withdrawn, and the re-run's body has no entries of its
+    own -- it must not replace that listing with an empty one."""
+    accepted = _delta(3, "blocking", prefix="gone")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=accepted, reported=[],
+    ))
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, [], [])
+    first = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+    assert first.status == BLOCKED and len(posted) == 1
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["withdrawn"] == [change_entry(c) for c in accepted]
+
+    rerun = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert rerun.status == BLOCKED and "still held" in rerun.reason
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1") == listing
+
+
+def test_a_merged_reason_with_no_verified_head_stays_within_the_limit(tmp_path, monkeypatch):
+    """No verified head means no marker to reserve room for, and the merge's
+    own line leads the reason: the whole `TailResult.reason` is the bounded
+    body."""
+    reported = _delta(12000, "reported", width=0)  # one-line entries leave the composer under 14 bytes of slack
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+    monkeypatch.setattr(final_phase, "_run", _no_push_run())
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert posted == []
+    assert r.reason.startswith("squash-merged\n")
+    assert _size(r.reason) <= BODY_LIMIT
+    assert r.reason.splitlines()[-1].startswith("entries not listed: ")
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert listing["head_sha"] is None
+
+
+def test_an_oversized_merge_reason_is_clipped_and_the_reason_stays_within_the_limit(tmp_path, monkeypatch):
+    reported = _delta(2500, "reported")
+    _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (True, "merged: " + "y" * 90_000))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert r.reason.startswith("merged: yyy")
+    assert "[clipped]" in r.reason
+    assert _size(r.reason) <= BODY_LIMIT
+    assert r.reason.splitlines()[-1].startswith("entries not listed: ")
+
+
+def test_a_small_merge_reason_is_kept_whole(tmp_path, monkeypatch):
+    _bounded_plan_repo(tmp_path, monkeypatch, [], _delta(3, "reported"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (True, "squash-merged"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert r.reason.startswith("squash-merged\n")
+    assert "[clipped]" not in r.reason
+
+
+def test_an_oversized_reported_only_delta_never_holds_the_unit(tmp_path, monkeypatch):
+    reported = _delta(2500, "reported")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (False, "merge refused"))
+
+    first = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert first.status == BLOCKED and first.reason == "merge refused"
+    assert len(posted) == 1
+    assert _size(posted[0]["body"]) <= BODY_LIMIT
+    assert posted[0]["body"].splitlines()[-1].startswith("entries not listed: ")
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None  # information only
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "reported"
+    assert listing["blocking"] == []
+    assert listing["reported"] == [change_entry(c) for c in reported]
+
+    # Neither flag reads the listing: with no `contract_hold`, both refuse.
+    units = orchestrate.resolve_plan_units(_BASE_PLAN, tmp_path)
+    for accept, reject in ((["1"], None), (None, ["1"])):
+        with pytest.raises(PlanError, match="no hold record"):
+            orchestrate._resolve_plan_change_flags(
+                workdir=tmp_path, plan_name="plan", units=units, accept=accept, reject=reject,
+                until_pr_closure=None,
+            )
+
+    # The merge failed and the unit is re-run: it is not held, and the
+    # listing still names every reported entry.
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (True, "squash-merged"))
+    second = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert second.status == MERGED
+    assert "still held" not in second.reason
+    assert _size(second.reason.split("\n", 1)[1]) <= BODY_LIMIT
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["reported"] == [change_entry(c) for c in reported]
+
+
+def test_the_no_merge_reason_is_bounded_and_records_the_listing(tmp_path, monkeypatch):
+    blocking, reported = _delta(1500, "blocking"), _delta(1500, "reported")
+    _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")  # merge=False
+
+    assert r.status == PR_OPEN
+    assert "merge not requested" in r.reason
+    assert _size(r.reason) <= BODY_LIMIT
+    assert r.reason.splitlines()[-1].startswith("entries not listed: ")
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert listing["body"] == "no_merge"
+    assert listing["head_sha"] == final_phase._head_sha(tmp_path)
+    assert listing["blocking"] == [change_entry(c) for c in blocking]
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
+
+
+def test_an_oversized_gh_reason_is_clipped_and_the_no_merge_note_stays_whole(tmp_path, monkeypatch):
+    blocking, reported = _delta(2, "blocking"), _delta(2, "reported")
+    _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"), gh_pr_reason="r" * (FIXED_TEXT_LIMIT * 2))
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")  # merge=False
+
+    assert r.status == PR_OPEN
+    assert "[clipped]; merge not requested (pass merge=True to squash-merge)" in r.reason
+    assert "r" * FIXED_TEXT_LIMIT not in r.reason
+    assert _size(r.reason) <= BODY_LIMIT
+
+
+def test_a_small_gh_reason_is_kept_whole_before_the_no_merge_note(tmp_path, monkeypatch):
+    blocking, reported = _delta(2, "blocking"), _delta(2, "reported")
+    _bounded_plan_repo(tmp_path, monkeypatch, blocking, reported)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"), gh_pr_reason="PR created")
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.reason.startswith("PR created; merge not requested (pass merge=True to squash-merge)")
+    assert "[clipped]" not in r.reason
+
+
+def test_the_no_merge_listing_names_the_head_the_check_read(tmp_path, monkeypatch):
+    """HEAD moving after the check read it must not relabel the listing."""
+    blocking = _delta(2, "blocking")
+    _bounded_plan_repo(tmp_path, monkeypatch, blocking, [])
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+    read_sha = final_phase._head_sha(tmp_path)
+    real_head_sha, real_read_blob = final_phase._head_sha, final_phase._read_plan_blob
+    state = {"read": False}
+
+    def _read_blob(workdir, rev, path):
+        state["read"] = True
+        return real_read_blob(workdir, rev, path)
+
+    monkeypatch.setattr(final_phase, "_read_plan_blob", _read_blob)
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: "moved-sha" if state["read"] else real_head_sha(w))
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")  # merge=False
+
+    assert r.status == PR_OPEN
+    assert state["read"]
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["head_sha"] == read_sha
+
+
+@pytest.mark.parametrize("merge", [False, True])
+def test_an_unverified_head_is_read_once_and_the_listing_records_null(tmp_path, monkeypatch, merge):
+    """The caller's captured head read returns `None`; a retry from inside
+    the check would succeed. The check must not retry, so it renders the
+    symbolic `HEAD` and the listing's `null` matches what was rendered."""
+    reported = _delta(2, "reported")
+    _bounded_plan_repo(tmp_path, monkeypatch, [], reported)
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+    monkeypatch.setattr(final_phase, "_run", _no_push_run())
+    real_head_sha, real_read_blob = final_phase._head_sha, final_phase._read_plan_blob
+    retries = []
+
+    def _head(w):
+        if sys._getframe(1).f_code.co_name == "_plan_contract_diff":
+            retries.append(1)
+            return real_head_sha(w)
+        return None
+
+    head_revs = []
+
+    def _read_blob(workdir, rev, path):
+        head_revs.append(rev)
+        return real_read_blob(workdir, rev, path)
+
+    monkeypatch.setattr(final_phase, "_head_sha", _head)
+    monkeypatch.setattr(final_phase, "_read_plan_blob", _read_blob)
+
+    _tail(tmp_path, merge=merge, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert retries == []
+    assert head_revs and head_revs[-1] == "HEAD"
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["head_sha"] is None
+
+
+def test_a_delta_with_no_entries_writes_no_listing(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1") is None

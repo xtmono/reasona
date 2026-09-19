@@ -33,6 +33,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -1337,22 +1338,278 @@ class WaysOut(Enum):
     OMIT = "omit"
 
 
+def _entry_line(description: str) -> str:
+    return f"  - {description}"
+
+
 def render_reason(
     unit_index: str, blocking: list[ContractChange], reported: list[ContractChange],
-    *, ways_out: WaysOut = WaysOut.INCLUDE,
+    *, ways_out: WaysOut = WaysOut.INCLUDE, kept: tuple[int, int] | None = None,
 ) -> str:
     """A human-readable rendering of both tiers, for the merge-blocked
     reason and the PR comment alike -- the two ways out are appended only
     when `blocking` is non-empty, so the same text works for a hold
     (`_blocked()`'s reason) and for a report-only PR comment.
+
+    One part of `compose_body()`, and unbounded on its own: it lists every
+    entry unless `kept` -- how many `blocking` and `reported` entries to
+    list -- says fewer. The header's counts and the ways out always describe
+    the whole delta, so a shortened listing never reads as a smaller change.
     """
+    kept_blocking, kept_reported = (len(blocking), len(reported)) if kept is None else kept
     lines = [f"PR {unit_index} rewrote the plan contract ({summarize(blocking, reported)}):"]
-    if blocking:
+    if kept_blocking:
         lines.append("blocking:")
-        lines += [f"  - {c.description}" for c in blocking]
-    if reported:
+        lines += [_entry_line(c.description) for c in blocking[:kept_blocking]]
+    if kept_reported:
         lines.append("reported:")
-        lines += [f"  - {c.description}" for c in reported]
+        lines += [_entry_line(c.description) for c in reported[:kept_reported]]
     if blocking and ways_out is WaysOut.INCLUDE:
         lines.append(_WAYS_OUT)
     return "\n".join(lines)
+
+
+def render_recorded(label: str, entries: list[dict], kept: int | None = None) -> str:
+    """Recorded entries -- `change_entry()` dicts read back from the ledger
+    rather than a fresh diff -- under `label`, for both ledger listings
+    (a still-held reason's `recorded:` and a stale acceptance's `withdrawn
+    since the acceptance:`). Empty when nothing is listed. Unbounded on its
+    own, like `render_reason()`: `kept` is how many to list."""
+    shown = entries if kept is None else entries[:kept]
+    if not shown:
+        return ""
+    return "\n".join([label, *(_entry_line(e.get("description", "")) for e in shown)])
+
+
+# --- PR 1: the bound on a composed body (docs/plans/11-plan-self-correction.md) ---
+#
+# Every body that carries plan-contract entries -- a PR comment or a reason
+# `final_phase.run_final_stage()` returns -- is composed here, once, from
+# fixed parts (a header, explanatory text, the ways out, the marker) and
+# entry lists, and is bounded as a whole. `diff_contract()` returns one
+# entry per changed location with no upper size, and a stale acceptance
+# joins two lists and fixed text into one comment, so a bound per rendering
+# would still let the composed body exceed GitHub's limit -- and a comment
+# GitHub refuses is a hold nobody sees.
+
+#: GitHub refuses an issue comment past 65536 characters. Measured in UTF-8
+#: bytes: a byte count is never below the character count, so the bound holds
+#: under either, and one `gh api -f body=` argument stays below the operating
+#: system's per-argument limit whatever the script of the entries.
+BODY_LIMIT = 60_000
+
+#: What a caller may pass as one fixed part that it does not author -- a
+#: `gh` or merge reason. `bounded_text()` clips to it, so the fixed parts of
+#: a body cannot alone reach `BODY_LIMIT`.
+FIXED_TEXT_LIMIT = 8_000
+
+_CLIPPED = " ... [clipped]"
+
+
+class FixedPartsTooLarge(ValueError):
+    """The fixed parts of a body (marker, header, explanatory text, ways
+    out, count line) alone exceed `BODY_LIMIT`. A body is never cut inside
+    its fixed parts, so `compose_body()` returns none rather than one past
+    the limit."""
+
+
+class RecordedKind(Enum):
+    """What a `Recorded` list's entries are counted as when left out:
+    `WITHDRAWN` ones as withdrawn, `RECORDED` ones under the tier they carry."""
+
+    WITHDRAWN = "withdrawn"
+    RECORDED = "recorded"
+
+
+_COUNT_ORDER = (BLOCKING, REPORTED, RecordedKind.WITHDRAWN.value)
+
+_MARKER_SEP = "\n\n"
+_LINE_SEP = "\n"
+
+
+def with_marker(marker: str, body: str) -> str:
+    """The PR comment for `body`: `marker` above it. The shape
+    `compose_body()` reserves room for when it is given a `marker`."""
+    return f"{marker}{_MARKER_SEP}{body}"
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """One entry list a body may shorten: its label line, one line per entry,
+    and the kind each entry is counted under when it is left out."""
+
+    label: str
+    lines: list[str]
+    kinds: list[str]
+
+
+@dataclass(frozen=True)
+class Reason:
+    """A part of a body: `render_reason()`'s header, both tiers and ways out."""
+
+    unit_index: str
+    blocking: list[ContractChange]
+    reported: list[ContractChange]
+    ways_out: WaysOut = WaysOut.INCLUDE
+
+    def slots(self) -> list[_Slot]:
+        return [
+            _Slot("blocking:", [_entry_line(c.description) for c in self.blocking], [BLOCKING] * len(self.blocking)),
+            _Slot("reported:", [_entry_line(c.description) for c in self.reported], [REPORTED] * len(self.reported)),
+        ]
+
+    def render(self, kept: list[int]) -> str:
+        return render_reason(
+            self.unit_index, self.blocking, self.reported, ways_out=self.ways_out, kept=(kept[0], kept[1]),
+        )
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """A part of a body: `render_recorded()`'s list of ledger entries."""
+
+    label: str
+    entries: list[dict]
+    kind: RecordedKind
+
+    def slots(self) -> list[_Slot]:
+        kinds = [
+            RecordedKind.WITHDRAWN.value if self.kind is RecordedKind.WITHDRAWN
+            else (REPORTED if e.get("tier") == REPORTED else BLOCKING)
+            for e in self.entries
+        ]
+        return [_Slot(self.label, [_entry_line(e.get("description", "")) for e in self.entries], kinds)]
+
+    def render(self, kept: list[int]) -> str:
+        return render_recorded(self.label, self.entries, kept[0])
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def bounded_text(text: str, limit: int = FIXED_TEXT_LIMIT) -> str:
+    """`text` clipped to `limit` UTF-8 bytes, for a fixed part the caller does
+    not author (a `gh` or merge reason). Whole characters only; a clipped
+    text ends in `_CLIPPED`. Raises `ValueError` when `limit` cannot hold
+    `_CLIPPED`: the result would exceed it."""
+    if limit < _size(_CLIPPED):
+        raise ValueError(f"limit {limit} is below the {_size(_CLIPPED)}-byte clipping suffix")
+    if _size(text) <= limit:
+        return text
+    head = text.encode("utf-8")[: limit - _size(_CLIPPED)]
+    return head.decode("utf-8", errors="ignore") + _CLIPPED
+
+
+def _count_line(unlisted: Counter, listing_location: str | None) -> str:
+    counts = ", ".join(f"{unlisted[kind]} {kind}" for kind in _COUNT_ORDER if unlisted[kind])
+    line = f"entries not listed: {counts}"
+    if listing_location:
+        line += f"; the full lists are in {listing_location}"
+    return line
+
+
+def _fit(slots: list[list[_Slot]], room: int) -> list[list[int]]:
+    """How many entries of each list fit in `room` bytes. The lists take
+    turns, one entry each, so a long first list cannot starve the others; a
+    list stops at the first entry that no longer fits, so what it shows is
+    always a prefix. A list's label costs its first entry extra."""
+    kept = [[0] * len(part) for part in slots]
+    slot_ids = [(i, j) for i, part in enumerate(slots) for j in range(len(part))]
+    grew = True
+    while grew:
+        grew = False
+        for i, j in slot_ids:
+            slot, n = slots[i][j], kept[i][j]
+            if n == len(slot.lines):
+                continue
+            cost = _size(slot.lines[n]) + len(_LINE_SEP)
+            if n == 0:
+                cost += _size(slot.label) + len(_LINE_SEP)
+            if cost > room:
+                continue
+            room -= cost
+            kept[i][j] += 1
+            grew = True
+    return kept
+
+
+def compose_body(
+    parts: Sequence[str | Reason | Recorded], *, listing_location: str | None, marker: str = "",
+) -> str:
+    """The one body a hold, a stale acceptance, an acceptance, a reported-only
+    comment or a still-held reason is -- `parts` in order, one per line,
+    within `BODY_LIMIT` as a whole. A `str` part is fixed text and is always
+    kept whole; `Reason` and `Recorded` parts hold the entry lists, which
+    share what the fixed text leaves.
+
+    `marker`, for a PR comment, is counted against the bound (`with_marker()`
+    puts it in front); a reason returned without one passes none.
+
+    When every entry fits, the body is exactly the parts. When some do not,
+    the entries past what fits are replaced by one closing line: how many
+    `blocking`, `reported` and `withdrawn` entries were not listed, and
+    `listing_location` -- where `build_listing_record()`'s dict, the complete
+    lists, is kept. A body always has fixed text: entries are added to it.
+
+    Raises `FixedPartsTooLarge` when the fixed parts, the marker and the
+    count line alone exceed `BODY_LIMIT`: no body within the bound can hold
+    them whole, and a comment past the bound is one GitHub refuses. Callers
+    clip the fixed text they do not author with `bounded_text()`.
+    """
+    slots = [[] if isinstance(part, str) else part.slots() for part in parts]
+
+    def render(kept: list[list[int]]) -> str:
+        texts = [part if isinstance(part, str) else part.render(k) for part, k in zip(parts, kept)]
+        return _LINE_SEP.join(text for text in texts if text)
+
+    reserve = _size(with_marker(marker, "")) if marker else 0
+    everything = render([[len(slot.lines) for slot in part] for part in slots])
+    if _size(everything) + reserve <= BODY_LIMIT:
+        return everything
+
+    nothing = [[0] * len(part) for part in slots]
+    total = Counter(kind for part in slots for slot in part for kind in slot.kinds)
+    room = (
+        BODY_LIMIT - reserve - _size(render(nothing))
+        - len(_LINE_SEP) - _size(_count_line(total, listing_location))
+    )
+    if room < 0:
+        raise FixedPartsTooLarge(f"fixed parts need {BODY_LIMIT - room} bytes; the limit is {BODY_LIMIT}")
+    kept = _fit(slots, room)
+    unlisted = Counter(
+        kind for part, counts in zip(slots, kept)
+        for slot, n in zip(part, counts) for kind in slot.kinds[n:]
+    )
+    return f"{render(kept)}{_LINE_SEP}{_count_line(unlisted, listing_location)}"
+
+
+class ListingBody(Enum):
+    """Which body a `build_listing_record()` dict belongs to."""
+
+    HOLD = "hold"
+    STALE_ACCEPTANCE = "stale_acceptance"
+    ACCEPTANCE = "acceptance"
+    REPORTED = "reported"
+    NO_MERGE = "no_merge"
+    STILL_HELD = "still_held"
+
+
+def build_listing_record(
+    *, head_sha: str | None, body: ListingBody,
+    blocking: list[ContractChange], reported: list[ContractChange],
+    withdrawn: list[dict] | None = None, recorded: list[dict] | None = None,
+) -> dict:
+    """The complete entry lists of one composed body, for the ledger's
+    `contract_listing` record: the head it was composed at, which body it
+    belongs to, and every list that body composes, unshortened. `withdrawn`
+    and `recorded` are `change_entry()` dicts already read from the ledger.
+    Information only -- not `contract_hold`, and nothing that decides whether
+    a unit is held, accepted or rejected reads it."""
+    return {
+        "head_sha": head_sha, "body": body.value,
+        "blocking": [change_entry(c) for c in blocking],
+        "reported": [change_entry(c) for c in reported],
+        "withdrawn": list(withdrawn or []),
+        "recorded": list(recorded or []),
+    }

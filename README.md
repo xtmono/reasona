@@ -498,6 +498,19 @@ comment listing both — posted once per head, so a re-run at the same head
 adds nothing a second time; the head sha could not be verified, or listing
 the PR's existing comments failed, skips the comment instead (a
 reported-only delta still merges either way; a blocking one is still held).
+The comment is bounded as a whole, marker included, at 60000 bytes
+(`plan_contract.BODY_LIMIT`), below GitHub's 65536-character limit; the
+reasons a unit returns (held, stale acceptance, still held, the
+`--no-merge` summary) are bounded the same way. Its fixed text — the
+header, the explanation, the ways out — is always kept whole, and the
+entry lists share what remains. When some entries do not fit, the last
+line gives how many blocking, reported and withdrawn entries were not
+listed and names where the full lists are kept: the `contract_listing`
+record of the unit's ledger file, `.reasona/log/dev/<plan>/<stage>/ledger.json`
+under the log workdir. Every comment that lists entries writes that record
+— an acceptance's and a reported-only delta's too, and it survives the
+merge. It is information only: it is not the hold, and neither flag below
+reads it.
 There is no switch to turn this off; `--no-merge`
 already stops every unit at an open PR for review by hand, and the check
 still runs there too (both lists reach the run summary, no comment is

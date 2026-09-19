@@ -3,18 +3,33 @@ import pytest
 from reasona.plan_contract import (
     _TOMBSTONE,
     BLOCKING,
+    BODY_LIMIT,
+    FIXED_TEXT_LIMIT,
     REPORTED,
+    ContractChange,
+    FixedPartsTooLarge,
+    ListingBody,
     PlanChangeResolution,
+    Reason,
+    Recorded,
+    RecordedKind,
+    WaysOut,
     accepted_delta_matches,
+    bounded_text,
     build_hold_record,
+    build_listing_record,
     change_entry,
+    compose_body,
     diff_contract,
     entry_identity,
     parses_cleanly,
     render_reason,
+    render_recorded,
     summarize,
     unreadable_change,
+    ways_out_text,
     whole_document_change,
+    with_marker,
 )
 
 BASE = """\
@@ -1361,3 +1376,277 @@ def test_parses_cleanly_on_a_valid_document():
 
 def test_parses_cleanly_names_the_reason_for_a_broken_document():
     assert parses_cleanly("not a plan at all") is not None
+
+
+# --- PR 1: the bound on a composed body (docs/plans/11-plan-self-correction.md) --
+
+_LOCATION = "the `contract_listing` record of .reasona/log/dev/plan/pr-1/ledger.json"
+_MARKER = "<!-- reasona:plan-contract:0123456789abcdef -->"
+
+
+def _many(count: int, tier: str, *, prefix: str = "entry", width: int = 90) -> list[ContractChange]:
+    """`count` distinct entries whose description lines are `width` wide."""
+    return [
+        ContractChange(
+            category="unit-item-changed", tier=tier, location=f"unit:1:{tier}#{i}",
+            description=f"{prefix} {i:05d} " + "x" * width, base_digest=f"b{i}", head_digest=f"h{i}",
+        )
+        for i in range(count)
+    ]
+
+
+def _entries(changes: list[ContractChange]) -> list[dict]:
+    return [change_entry(c) for c in changes]
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _listed(text: str) -> int:
+    return sum(1 for line in text.splitlines() if line.startswith("  - "))
+
+
+def test_a_small_hold_lists_every_entry_and_no_count_line():
+    blocking, reported = _many(3, BLOCKING), _many(2, REPORTED)
+    body = compose_body([Reason("1", blocking, reported)], listing_location=_LOCATION, marker=_MARKER)
+    assert body == render_reason("1", blocking, reported)
+    assert _listed(body) == 5
+    assert "not listed" not in body
+
+
+def test_a_small_stale_acceptance_lists_every_entry_and_no_count_line():
+    fresh, withdrawn = _many(2, BLOCKING), _entries(_many(2, BLOCKING, prefix="gone"))
+    body = compose_body(
+        [Reason("1", fresh, []), Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN), "explained."],
+        listing_location=_LOCATION, marker=_MARKER,
+    )
+    assert _listed(body) == 4
+    assert "withdrawn since the acceptance:" in body
+    assert body.endswith("explained.")
+    assert "not listed" not in body
+
+
+def test_a_many_entry_hold_renders_within_the_limit_and_counts_the_rest():
+    blocking, reported = _many(1200, BLOCKING), _many(1200, REPORTED)
+    body = compose_body([Reason("1", blocking, reported)], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert "(1200 blocking, 1200 reported)" in body  # the header still describes the whole delta
+    assert ways_out_text() in body
+    last = body.splitlines()[-1]
+    listed_blocking = body.split("reported:")[0].count("  - ")
+    listed_reported = _listed(body) - listed_blocking
+    assert last == (
+        f"entries not listed: {1200 - listed_blocking} blocking, {1200 - listed_reported} reported; "
+        f"the full lists are in {_LOCATION}"
+    )
+    assert 0 < listed_blocking < 1200 and 0 < listed_reported < 1200
+
+
+def test_the_lists_share_the_room_and_each_shows_a_prefix():
+    blocking, reported = _many(1200, BLOCKING), _many(1200, REPORTED)
+    body = compose_body([Reason("1", blocking, reported)], listing_location=_LOCATION)
+    blocking_lines = [ln for ln in body.split("reported:")[0].splitlines() if ln.startswith("  - ")]
+    reported_lines = [ln for ln in body.split("reported:")[1].splitlines() if ln.startswith("  - ")]
+    assert abs(len(blocking_lines) - len(reported_lines)) <= 1
+    assert blocking_lines == [f"  - {c.description}" for c in blocking[:len(blocking_lines)]]
+    assert reported_lines == [f"  - {c.description}" for c in reported[:len(reported_lines)]]
+
+
+def test_a_stale_acceptance_of_two_near_limit_lists_composes_within_the_limit():
+    """Each rendering alone is near `BODY_LIMIT`; only the composed body is
+    bounded, with its explanatory text and the ways out whole."""
+    fresh = _many(700, BLOCKING)
+    withdrawn = _entries(_many(700, BLOCKING, prefix="gone"))
+    assert _size(render_reason("1", fresh, [])) > BODY_LIMIT - 4_000
+    assert _size(render_recorded("withdrawn since the acceptance:", withdrawn)) > BODY_LIMIT - 4_000
+    explained = "PR 1 was accepted earlier, but the plan contract changed again since."
+
+    body = compose_body(
+        [Reason("1", fresh, []), Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN), explained],
+        listing_location=_LOCATION, marker=_MARKER,
+    )
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert explained in body
+    assert ways_out_text() in body
+    assert "withdrawn since the acceptance:" in body
+    counts = body.splitlines()[-1]
+    assert "withdrawn" in counts and "blocking" in counts and _LOCATION in counts
+
+
+def test_an_acceptance_body_is_bounded_and_carries_its_note():
+    accepted = _many(1500, BLOCKING) + _many(1500, REPORTED)
+    note = "plan contract: the operator accepted this change via --accept-plan-change 1"
+    body = compose_body(
+        [Reason("1", accepted[:1500], accepted[1500:], ways_out=WaysOut.OMIT), note],
+        listing_location=_LOCATION, marker=_MARKER,
+    )
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert note in body
+    assert ways_out_text() not in body
+
+
+def test_a_still_held_reason_bounds_its_recorded_list():
+    recorded = _entries(_many(1500, BLOCKING)) + _entries(_many(1500, REPORTED))
+    head = "PR 1 is still held at abc."
+    body = compose_body(
+        [head, Recorded("recorded:", recorded, RecordedKind.RECORDED), ways_out_text()], listing_location=_LOCATION,
+    )
+    assert _size(body) <= BODY_LIMIT
+    assert body.startswith(head + "\nrecorded:\n")
+    assert ways_out_text() in body
+    # Recorded entries count under the tier they carry.
+    assert "blocking" in body.splitlines()[-1] and "reported" in body.splitlines()[-1]
+    assert "withdrawn" not in body.splitlines()[-1]
+
+
+def test_the_marker_is_counted_against_the_bound():
+    entries = _many(1200, REPORTED)
+    with_reserve = compose_body([Reason("1", [], entries)], listing_location=_LOCATION, marker="<!-- m -->" * 400)
+    without = compose_body([Reason("1", [], entries)], listing_location=_LOCATION)
+    assert _listed(with_reserve) < _listed(without)
+    assert _size(with_marker("<!-- m -->" * 400, with_reserve)) <= BODY_LIMIT
+
+
+def test_a_body_is_never_cut_inside_its_fixed_parts():
+    fixed = "fixed text " * 2_000  # fits alone; the entries do not fit beside it
+    body = compose_body(
+        [fixed, Reason("1", _many(5, BLOCKING, width=20_000), []), "closing text."],
+        listing_location=_LOCATION, marker=_MARKER,
+    )
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert fixed in body
+    assert ways_out_text() in body
+    assert "closing text." in body
+    assert body.splitlines()[-1].startswith("entries not listed: ")
+
+
+def test_fixed_parts_past_the_limit_are_rejected_not_returned():
+    huge = "fixed text " * 8_000  # alone past the bound
+    with pytest.raises(FixedPartsTooLarge):
+        compose_body(
+            [huge, Reason("1", _many(5, BLOCKING), []), "closing text."], listing_location=_LOCATION, marker=_MARKER,
+        )
+
+
+def test_fixed_parts_and_marker_together_past_the_limit_are_rejected():
+    fixed = "x" * (BODY_LIMIT - 100)
+    with pytest.raises(FixedPartsTooLarge):
+        compose_body([fixed, Reason("1", _many(3, BLOCKING), [])], listing_location=_LOCATION, marker=_MARKER)
+
+
+def test_bounded_text_keeps_small_text_and_clips_large_text_to_the_limit():
+    assert bounded_text("short") == "short"
+    clipped = bounded_text("한글" * 10_000)
+    assert _size(clipped) <= FIXED_TEXT_LIMIT
+    assert clipped.endswith(" ... [clipped]")
+    body = compose_body([clipped, Reason("1", _many(5, BLOCKING), [])], listing_location=_LOCATION, marker=_MARKER)
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+
+
+def test_bounded_text_never_exceeds_a_limit_it_accepts():
+    suffix_size = _size(" ... [clipped]")
+    text = "x" * 100
+    for limit in (suffix_size, suffix_size + 1, 50, 99):
+        clipped = bounded_text(text, limit)
+        assert _size(clipped) <= limit
+        assert clipped.endswith(" ... [clipped]")
+    assert bounded_text(text, suffix_size) == " ... [clipped]"
+    assert bounded_text(text, 100) == text  # fits whole: not clipped
+
+
+def test_bounded_text_rejects_a_limit_below_the_clipping_suffix():
+    suffix_size = _size(" ... [clipped]")
+    for limit in (-1, 0, 1, suffix_size - 1):
+        with pytest.raises(ValueError):
+            bounded_text("x" * 100, limit)
+    # The limit is judged on its own, not on whether this text needs clipping.
+    with pytest.raises(ValueError):
+        bounded_text("short", suffix_size - 1)
+
+
+def test_the_bound_is_measured_in_bytes():
+    korean = [
+        ContractChange(
+            category="c", tier=REPORTED, location=f"l{i}", description=f"항목 {i} " + "변경" * 40,
+            base_digest="b", head_digest="h",
+        )
+        for i in range(2000)
+    ]
+    body = compose_body([Reason("1", [], korean)], listing_location=_LOCATION, marker=_MARKER)
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert 0 < _listed(body) < 2000
+
+
+def test_without_a_ledger_the_count_line_names_no_location():
+    body = compose_body([Reason("1", [], _many(1200, REPORTED))], listing_location=None)
+    assert body.splitlines()[-1].startswith("entries not listed: ")
+    assert "contract_listing" not in body
+
+
+def test_an_entrys_identity_survives_the_composer_and_the_record():
+    blocking = _many(1200, BLOCKING)
+    before = [c.identity for c in blocking]
+    compose_body([Reason("1", blocking, [])], listing_location=_LOCATION)
+    assert [c.identity for c in blocking] == before
+
+    record = build_listing_record(head_sha="h", body=ListingBody.HOLD, blocking=blocking, reported=[])
+    assert [entry_identity(e) for e in record["blocking"]] == before
+
+
+def test_render_reason_kept_shortens_the_listing_not_the_header():
+    blocking, reported = _many(4, BLOCKING), _many(3, REPORTED)
+    text = render_reason("1", blocking, reported, kept=(1, 0))
+    assert "(4 blocking, 3 reported)" in text
+    assert _listed(text) == 1
+    assert "reported:" not in text
+    assert ways_out_text() in text
+
+
+def test_render_recorded_lists_entries_under_its_label():
+    entries = _entries(_many(3, BLOCKING))
+    assert render_recorded("recorded:", entries).splitlines()[0] == "recorded:"
+    assert _listed(render_recorded("recorded:", entries)) == 3
+    assert _listed(render_recorded("recorded:", entries, 2)) == 2
+    assert render_recorded("recorded:", []) == ""
+    assert render_recorded("recorded:", entries, 0) == ""
+
+
+def test_build_listing_record_carries_every_list_whole():
+    blocking, reported = _many(3, BLOCKING), _many(2, REPORTED)
+    gone = _entries(_many(2, BLOCKING, prefix="gone"))
+    record = build_listing_record(
+        head_sha="head", body=ListingBody.STALE_ACCEPTANCE, blocking=blocking, reported=reported, withdrawn=gone,
+    )
+    assert record["head_sha"] == "head"
+    assert record["body"] == "stale_acceptance"
+    assert record["blocking"] == _entries(blocking)
+    assert record["reported"] == _entries(reported)
+    assert record["withdrawn"] == gone
+    assert record["recorded"] == []
+
+
+def test_a_listing_record_is_not_a_hold_record():
+    record = build_listing_record(head_sha="h", body=ListingBody.REPORTED, blocking=[], reported=_many(1, REPORTED))
+    assert "entries" not in record and "base_blob" not in record
+
+
+def test_accepted_delta_matches_is_the_same_with_and_without_a_listing_record():
+    head = BASE.replace(*_CHANGED_ITEM)
+    blocking, reported = _diff(head)
+    hold = build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=blocking, reported=reported,
+    )
+    listing = build_listing_record(head_sha="h", body=ListingBody.HOLD, blocking=blocking, reported=reported)
+    other_blocking, other_reported = _diff(BASE.replace("Do the first thing.", "Do it differently."))
+
+    for kwargs in (
+        {"base_blob": "different", "head_blob": "different", "blocking": blocking, "reported": reported},
+        {"base_blob": "bb", "head_blob": "hh", "blocking": other_blocking, "reported": other_reported},
+        {"base_blob": "x", "head_blob": "y", "blocking": other_blocking, "reported": other_reported},
+    ):
+        assert accepted_delta_matches({**hold, "contract_listing": listing}, **kwargs) == (
+            accepted_delta_matches(hold, **kwargs)
+        )

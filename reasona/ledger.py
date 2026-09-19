@@ -286,6 +286,39 @@ def clear_contract_hold(workdir: str | Path, plan_name: str, stage_name: str) ->
         _write(path, data)
 
 
+# --- unit-level: plan-contract entry listing (docs/plans/11-plan-self-correction.md PR 1) --
+
+_CONTRACT_LISTING_KEY = "contract_listing"
+
+
+def contract_listing_location(plan_name: str, stage_name: str) -> str:
+    """Where a bounded plan-contract body sends its reader for the entries it
+    left out -- the record's key and this unit's ledger file, the latter
+    relative to the log workdir (`unit_dir()`'s own root)."""
+    return f"the `{_CONTRACT_LISTING_KEY}` record of {_unit_ledger_path('.', plan_name, stage_name)}"
+
+
+def save_contract_listing(workdir: str | Path, plan_name: str, stage_name: str, record: dict) -> None:
+    """Persist the complete entry lists of the last plan-contract body --
+    `reasona.plan_contract.build_listing_record()` builds `record`; this
+    module does not interpret its shape. Its own top-level key, never a field
+    of `contract_hold`: a reported-only delta and an acceptance have no hold,
+    and nothing that decides held/accepted/rejected reads this. A later body
+    REPLACES the record; `clear_contract_hold()` leaves it alone, so what a
+    merged body left out stays recoverable."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_CONTRACT_LISTING_KEY] = record
+    _write(path, data)
+    console.report(stage_name, "plan contract: entry listing recorded")
+
+
+def read_contract_listing(workdir: str | Path, plan_name: str, stage_name: str) -> dict | None:
+    """The unit's last plan-contract entry listing, or `None` when no body
+    that carried entries was ever composed."""
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_CONTRACT_LISTING_KEY)
+
+
 # --- clearing (--restart) ----------------------------------------------------
 
 #: The `progress` keys that BOUND a unit rather than locate it -- the shared

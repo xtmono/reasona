@@ -409,3 +409,68 @@ def test_contract_hold_is_per_unit(tmp_path):
 def test_contract_hold_is_plan_scoped(tmp_path):
     ledger.save_contract_hold(tmp_path, "plan-a", "pr-1", _RECORD)
     assert ledger.read_contract_hold(tmp_path, "plan-b", "pr-1") is None
+
+
+# --- plan-contract entry listing (docs/plans/11-plan-self-correction.md PR 1) --
+
+_LISTING = {
+    "head_sha": "bbb222", "body": "hold",
+    "blocking": _RECORD["entries"], "reported": [], "withdrawn": [], "recorded": [],
+}
+
+
+def test_contract_listing_is_none_by_default(tmp_path):
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") is None
+
+
+def test_contract_listing_roundtrips_whole(tmp_path):
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") == _LISTING
+
+
+def test_contract_listing_reports_progress(tmp_path, capsys):
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    err = capsys.readouterr().err
+    assert "[pr-1]" in err and "listing" in err
+
+
+def test_a_later_listing_replaces_the_record(tmp_path):
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    second = {**_LISTING, "head_sha": "ccc333", "blocking": []}
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", second)
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") == second
+
+
+def test_contract_listing_is_not_the_contract_hold(tmp_path):
+    """Writing a listing never makes a unit held: `contract_hold` is a
+    separate key, and its presence alone is what holds."""
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") is None
+
+
+def test_clear_contract_hold_leaves_the_listing_alone(tmp_path):
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    ledger.clear_contract_hold(tmp_path, PLAN, "pr-1")
+    assert ledger.read_contract_hold(tmp_path, PLAN, "pr-1") is None
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") == _LISTING
+
+
+def test_saving_a_hold_leaves_the_listing_alone(tmp_path):
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    ledger.save_contract_hold(tmp_path, PLAN, "pr-1", _RECORD)
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") == _LISTING
+
+
+def test_restart_clear_removes_the_listing_with_the_file(tmp_path):
+    ledger.save_contract_listing(tmp_path, PLAN, "pr-1", _LISTING)
+    ledger.clear(tmp_path, PLAN, ["pr-1"])
+    assert ledger.read_contract_listing(tmp_path, PLAN, "pr-1") is None
+
+
+def test_contract_listing_location_names_the_ledger_file_relative_to_the_workdir(tmp_path):
+    location = ledger.contract_listing_location(PLAN, "pr-1")
+    relative = ledger.unit_dir(tmp_path, PLAN, "pr-1").relative_to(tmp_path) / "ledger.json"
+    assert "`contract_listing`" in location
+    assert str(relative) in location
+    assert str(tmp_path) not in location

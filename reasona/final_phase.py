@@ -3184,6 +3184,18 @@ def run_final_phase(
 
 # --- composition ------------------------------------------------------------
 
+#: Closes a plan-contract reason whose head sha could not be read: no marker,
+#: so no PR comment (docs/plans/07-contract-gate.md PR 3).
+_NO_HEAD_NOTE = (
+    "plan contract: the head sha could not be read -- no PR comment posted "
+    "(docs/plans/07-contract-gate.md PR 3)"
+)
+
+
+#: Closes the reason of a run stopped at the open PR because `merge` was not asked for.
+_NO_MERGE_NOTE = "; merge not requested (pass merge=True to squash-merge)"
+
+
 class _PlanBlob(Enum):
     """What `_read_plan_blob()` found at one revision."""
 
@@ -3322,7 +3334,7 @@ def run_final_stage(
     rundir = Path(rundir)
 
     def _plan_contract_diff(
-        head_sha: str | None = None,
+        head_sha: str | None,
     ) -> tuple[
         list[plan_contract.ContractChange], list[plan_contract.ContractChange], str | None, str | None,
     ] | None:
@@ -3333,7 +3345,9 @@ def run_final_stage(
         Design note). `None` when there is no
         plan path to check at all. Only a confirmed absence on BOTH sides
         skips the check; a failed read is a blocking change, never a skip.
-        `head_sha`, when given, is the head to read instead of `HEAD`.
+        `head_sha` is the caller's one verified head read; `None` reads the
+        symbolic `HEAD` without verifying again, so the caller's record of
+        that head (`None`) never disagrees with what was rendered.
         Returns `(blocking, reported, base_rev, head_rev)` -- the last two
         are the revisions actually compared, so a caller recording or
         checking a hold (`ledger.save_contract_hold()`, `plan_contract.
@@ -3342,7 +3356,7 @@ def run_final_stage(
         """
         if not plan_path:
             return None
-        head_rev = head_sha or _head_sha(workdir) or "HEAD"
+        head_rev = head_sha or "HEAD"
         code, out, err = _run(["git", "merge-base", "HEAD", base], workdir, timeout=30)
         if code != 0:
             reason = f"git merge-base HEAD {base} failed: {(err or out).strip()[:200]}"
@@ -3398,6 +3412,30 @@ def run_final_stage(
             base_sha=base_rev or "", base_blob=_plan_blob_sha(workdir, base_rev, plan_path) if base_rev else None,
             head_sha=head_rev, head_blob=_plan_blob_sha(workdir, head_rev, plan_path),
             blocking=blocking, reported=reported,
+        ))
+
+    def _listing_location() -> str | None:
+        return ledger.contract_listing_location(plan_name, stage_name) if plan_name else None
+
+    def _save_contract_listing(
+        body: plan_contract.ListingBody, blocking: list[plan_contract.ContractChange],
+        reported: list[plan_contract.ContractChange], *, head_sha: str | None,
+        withdrawn: list[dict] | None = None, recorded: list[dict] | None = None,
+    ) -> None:
+        """docs/plans/11-plan-self-correction.md PR 1: keep the complete
+        lists of a body `plan_contract.compose_body()` may have shortened.
+        Information only -- never `_save_contract_hold()`. A body carrying
+        no entries writes nothing, so it cannot replace a listing that does
+        (a still-held re-run over a withdrawal hold has none of its own).
+        `head_sha` is the verified revision the body was composed at, or
+        `None`: not `_plan_contract_diff()`'s read ref, which falls back to
+        the symbolic `HEAD` and stops naming that revision once `HEAD`
+        moves."""
+        if not plan_name or not (blocking or reported or withdrawn or recorded):
+            return
+        ledger.save_contract_listing(log_workdir, plan_name, stage_name, plan_contract.build_listing_record(
+            head_sha=head_sha, body=body, blocking=blocking, reported=reported,
+            withdrawn=withdrawn, recorded=recorded,
         ))
 
     def _blocked(reason: str, **kw) -> TailResult:
@@ -3595,12 +3633,26 @@ def run_final_stage(
             # is held, since the run is already stopping at the open PR
             # that `no_merge` rests on; an operator inspecting before
             # merging by hand is exactly who both lists are for.
+            # Read once: the listing names the same verified head the check read.
+            no_merge_sha = _head_sha(workdir)
             no_merge_blocking, no_merge_reported, _no_merge_base_rev, _no_merge_head_rev = (
-                _plan_contract_diff() or ([], [], None, None)
+                _plan_contract_diff(no_merge_sha) or ([], [], None, None)
             )
-            reason = f"{gh_pr_result.reason}; merge not requested (pass merge=True to squash-merge)"
+            reason = f"{gh_pr_result.reason}{_NO_MERGE_NOTE}"
             if no_merge_blocking or no_merge_reported:
-                reason += "\n" + plan_contract.render_reason(unit.index, no_merge_blocking, no_merge_reported)
+                # Only the `gh` reason is clipped: the note that says why the
+                # run stopped and how to merge is authored, so it stays whole.
+                reason = plan_contract.compose_body(
+                    [
+                        f"{plan_contract.bounded_text(gh_pr_result.reason)}{_NO_MERGE_NOTE}",
+                        plan_contract.Reason(unit.index, no_merge_blocking, no_merge_reported),
+                    ],
+                    listing_location=_listing_location(),
+                )
+                _save_contract_listing(
+                    plan_contract.ListingBody.NO_MERGE, no_merge_blocking, no_merge_reported,
+                    head_sha=no_merge_sha,
+                )
             return TailResult(
                 stage_name=stage_name, status=PR_OPEN,
                 reason=reason,
@@ -3701,7 +3753,7 @@ def run_final_stage(
         contract_blocking, contract_reported, contract_base_rev, contract_head_rev = (
             _plan_contract_diff(local_sha) or ([], [], None, None)
         )
-        contract_summary = ""
+        contract_summary_parts: list[str | plan_contract.Reason | plan_contract.Recorded] = []
         if plan_change_resolution is plan_contract.PlanChangeResolution.ACCEPT and plan_path:
             # docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`
             # merges only when the fresh delta still matches what the
@@ -3726,30 +3778,34 @@ def run_final_stage(
             if matches:
                 accepted_note = f"plan contract: the operator accepted this change via --accept-plan-change {unit.index}"
                 console.report(stage_name, accepted_note)
-                accepted_body = accepted_note
+                # Its own marker, so a re-run at the same head posts
+                # no second acceptance comment and the hold comment's
+                # marker for that head never suppresses this one.
+                marker = f"<!-- reasona:plan-contract-accepted:{local_sha} -->" if local_sha is not None else ""
+                accepted_parts: list[str | plan_contract.Reason | plan_contract.Recorded] = [accepted_note]
                 if contract_blocking or contract_reported:
-                    accepted_body = (
-                        plan_contract.render_reason(
-                            unit.index, contract_blocking, contract_reported, ways_out=plan_contract.WaysOut.OMIT,
-                        )
-                        + "\n" + accepted_note
+                    accepted_parts.insert(0, plan_contract.Reason(
+                        unit.index, contract_blocking, contract_reported, ways_out=plan_contract.WaysOut.OMIT,
+                    ))
+                    _save_contract_listing(
+                        plan_contract.ListingBody.ACCEPTANCE, contract_blocking, contract_reported,
+                        head_sha=local_sha,
                     )
+                accepted_body = plan_contract.compose_body(
+                    accepted_parts, listing_location=_listing_location(), marker=marker,
+                )
                 if local_sha is not None:
-                    # Its own marker, so a re-run at the same head posts
-                    # no second acceptance comment and the hold comment's
-                    # marker for that head never suppresses this one.
-                    marker = f"<!-- reasona:plan-contract-accepted:{local_sha} -->"
                     owner_repo = gh_review_mod.owner_repo_from_pr_url(url)
                     if owner_repo is not None:
                         gh_review_mod.post_comment(
                             workdir, owner_repo=owner_repo, pr_num=gh_pr_result.pr_num,
-                            body=f"{marker}\n\n{accepted_body}", marker=marker,
+                            body=plan_contract.with_marker(marker, accepted_body), marker=marker,
                         )
                 else:
                     console.report(
                         stage_name, "plan contract: the head sha could not be read -- no acceptance comment posted",
                     )
-                contract_summary = "\n" + accepted_body
+                contract_summary_parts = accepted_parts
                 contract_blocking, contract_reported = [], []
             else:
                 # The accepted delta changed since it was read -- held
@@ -3764,33 +3820,39 @@ def run_final_stage(
                     e for e in (record or {}).get("entries", [])
                     if plan_contract.entry_identity(e) not in fresh_ids
                 ]
+                stale_parts: list[str | plan_contract.Reason | plan_contract.Recorded] = []
                 if contract_blocking or contract_reported:
-                    listing = plan_contract.render_reason(unit.index, contract_blocking, contract_reported)
+                    stale_parts.append(plan_contract.Reason(unit.index, contract_blocking, contract_reported))
                 else:
-                    listing = (
+                    stale_parts.append(
                         f"PR {unit.index}: HEAD no longer carries the plan-contract change accepted via "
                         f"--accept-plan-change {unit.index} (the fresh delta is empty)."
                     )
-                if withdrawn:
-                    listing += "\nwithdrawn since the acceptance:\n" + "\n".join(
-                        f"  - {e.get('description', '')}" for e in withdrawn
-                    )
-                comment_body = (
-                    listing
-                    + f"\nPR {unit.index} was accepted via --accept-plan-change {unit.index} earlier, but "
-                    "the plan contract changed again since that acceptance was read -- holding on the "
-                    f"fresh delta instead. Re-run with --accept-plan-change {unit.index} to accept this "
-                    f"new delta, or --reject-plan-change {unit.index} to restore the base text."
-                )
+                stale_parts += [
+                    plan_contract.Recorded(
+                        "withdrawn since the acceptance:", withdrawn, plan_contract.RecordedKind.WITHDRAWN,
+                    ),
+                    (
+                        f"PR {unit.index} was accepted via --accept-plan-change {unit.index} earlier, but "
+                        "the plan contract changed again since that acceptance was read -- holding on the "
+                        f"fresh delta instead. Re-run with --accept-plan-change {unit.index} to accept this "
+                        f"new delta, or --reject-plan-change {unit.index} to restore the base text."
+                    ),
+                ]
                 _save_contract_hold(
                     contract_blocking, contract_reported, base_rev=contract_base_rev, head_rev=contract_head_rev,
+                )
+                _save_contract_listing(
+                    plan_contract.ListingBody.STALE_ACCEPTANCE, contract_blocking, contract_reported,
+                    head_sha=local_sha, withdrawn=withdrawn,
                 )
                 if local_sha is None:
                     # No verified head, no marker -- the same PR 3 rule the
                     # ordinary path below keeps.
                     return _blocked(
-                        f"{comment_body}\nplan contract: the head sha could not be read -- no PR comment "
-                        "posted (docs/plans/07-contract-gate.md PR 3)",
+                        plan_contract.compose_body(
+                            [*stale_parts, _NO_HEAD_NOTE], listing_location=_listing_location(),
+                        ),
                         pr_url=url, squash_message=msg, final_audit=audit,
                         role_results=dispatches, ship_decision=decision,
                     )
@@ -3799,11 +3861,14 @@ def run_final_stage(
                 # an acceptance gone stale over a moved base alone keeps
                 # that head -- a shared marker would suppress this comment.
                 marker = f"<!-- reasona:plan-contract-stale-acceptance:{contract_base_rev}:{local_sha} -->"
+                comment_body = plan_contract.compose_body(
+                    stale_parts, listing_location=_listing_location(), marker=marker,
+                )
                 owner_repo = gh_review_mod.owner_repo_from_pr_url(url)
                 if owner_repo is not None:
                     gh_review_mod.post_comment(
                         workdir, owner_repo=owner_repo, pr_num=gh_pr_result.pr_num,
-                        body=f"{marker}\n\n{comment_body}", marker=marker,
+                        body=plan_contract.with_marker(marker, comment_body), marker=marker,
                     )
                 return _blocked(
                     comment_body, pr_url=url, squash_message=msg, final_audit=audit,
@@ -3822,20 +3887,43 @@ def run_final_stage(
             # block on. No acceptance is read back from the ledger; a
             # later commit (a by-hand restore) moves the head and is
             # judged afresh.
-            recorded = "\n".join(f"  - {e.get('description', '')}" for e in held.get("entries", []))
-            reason = (
-                f"PR {unit.index} is still held at {local_sha}: the plan-contract hold recorded for this "
-                "head was never resolved, and a plain re-run reads no acceptance back from the ledger."
-                + (f"\nrecorded:\n{recorded}" if recorded else "")
-                + "\n" + plan_contract.ways_out_text()
+            recorded = held.get("entries", [])
+            reason = plan_contract.compose_body(
+                [
+                    (
+                        f"PR {unit.index} is still held at {local_sha}: the plan-contract hold recorded for "
+                        "this head was never resolved, and a plain re-run reads no acceptance back from the "
+                        "ledger."
+                    ),
+                    plan_contract.Recorded("recorded:", recorded, plan_contract.RecordedKind.RECORDED),
+                    plan_contract.ways_out_text(),
+                ],
+                listing_location=_listing_location(),
+            )
+            _save_contract_listing(
+                plan_contract.ListingBody.STILL_HELD, [], [], head_sha=local_sha, recorded=recorded,
             )
             return _blocked(
                 reason, pr_url=url, squash_message=msg, final_audit=audit,
                 role_results=dispatches, ship_decision=decision,
             )
         elif contract_blocking or contract_reported:
-            comment_body = plan_contract.render_reason(unit.index, contract_blocking, contract_reported)
-            if local_sha is None and contract_blocking:
+            # Marked with the head sha, so a re-run at the same head finds
+            # its own marker and posts no second comment.
+            marker = f"<!-- reasona:plan-contract:{local_sha} -->" if local_sha is not None else ""
+            held_without_head = local_sha is None and bool(contract_blocking)
+            comment_body = plan_contract.compose_body(
+                [
+                    plan_contract.Reason(unit.index, contract_blocking, contract_reported),
+                    *([_NO_HEAD_NOTE] if held_without_head else []),
+                ],
+                listing_location=_listing_location(), marker=marker,
+            )
+            _save_contract_listing(
+                plan_contract.ListingBody.HOLD if contract_blocking else plan_contract.ListingBody.REPORTED,
+                contract_blocking, contract_reported, head_sha=local_sha,
+            )
+            if held_without_head:
                 # No verified head, no marker -- and an unmarked comment
                 # would be posted again on every re-run at this head. With
                 # only `reported` changes the merge proceeds regardless
@@ -3845,20 +3933,15 @@ def run_final_stage(
                     contract_blocking, contract_reported, base_rev=contract_base_rev, head_rev=contract_head_rev,
                 )
                 return _blocked(
-                    f"{comment_body}\nplan contract: the head sha could not be read -- no PR comment "
-                    "posted (docs/plans/07-contract-gate.md PR 3)",
-                    pr_url=url, squash_message=msg, final_audit=audit,
+                    comment_body, pr_url=url, squash_message=msg, final_audit=audit,
                     role_results=dispatches, ship_decision=decision,
                 )
             if local_sha is not None:
-                # Marked with the head sha, so a re-run at the same head finds
-                # its own marker and posts no second comment.
-                marker = f"<!-- reasona:plan-contract:{local_sha} -->"
                 owner_repo = gh_review_mod.owner_repo_from_pr_url(url)
                 if owner_repo is not None:
                     gh_review_mod.post_comment(
                         workdir, owner_repo=owner_repo, pr_num=gh_pr_result.pr_num,
-                        body=f"{marker}\n\n{comment_body}", marker=marker,
+                        body=plan_contract.with_marker(marker, comment_body), marker=marker,
                     )
                 if contract_blocking:
                     # docs/plans/07-contract-gate.md PR 4: every hold PR 3
@@ -3885,7 +3968,7 @@ def run_final_stage(
                 )
             # Listed, not counted: the run summary prints `tail.reason`
             # under the unit's own line (`orchestrate.PlanRunResult.render()`).
-            contract_summary = "\n" + plan_contract.render_reason(unit.index, [], contract_reported)
+            contract_summary_parts = [plan_contract.Reason(unit.index, [], contract_reported)]
 
         # The LAST stop point in a unit, and the only one that guards an
         # irreversible step. Every other check in this file sits on a
@@ -3987,7 +4070,15 @@ def run_final_stage(
             return _blocked(merge_reason, pr_url=url, squash_message=msg,
                             final_audit=audit, role_results=dispatches, ship_decision=decision)
 
-        merge_reason += contract_summary
+        if contract_summary_parts:
+            # The merge's own line is a fixed part of the reason returned,
+            # so the whole `TailResult.reason` -- not only what follows it --
+            # is within `BODY_LIMIT`; a merge reason past `FIXED_TEXT_LIMIT`
+            # is clipped, not left to break that bound.
+            merge_reason = plan_contract.compose_body(
+                [plan_contract.bounded_text(merge_reason), *contract_summary_parts],
+                listing_location=_listing_location(),
+            )
         # docs/plans/07-contract-gate.md PR 4: "a later hold replaces the
         # record; a merge clears it" -- every write happens at hold time
         # (`_save_contract_hold()` above); this is the one place that

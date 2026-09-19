@@ -10951,3 +10951,101 @@ carry no code to read (§3.161).
 **The cost** is the one stated above. The test is `test_codex_diagnostic_keys_*`, with one case per row of
 each table, one for an unnamed event type and one for an unnamed item type, so a row without a case, or a case
 without a row, fails.
+
+## 3.163 A plan-contract body is bounded as a whole -- the count line and the `contract_listing` record
+
+`plan_contract.diff_contract()` returns one entry per changed location and a delta has no upper size.
+`final_phase.run_final_stage()` renders that delta into a PR comment and into the reason it returns, and a
+stale acceptance joins two entry lists and fixed text into one comment. GitHub refuses an issue comment past
+65536 characters, and a comment it refuses is a hold nobody sees (`gh_review.post_comment()` is
+best-effort). This section bounds every such body before `docs/plans/11-plan-self-correction.md` PR 2 adds
+excerpts to the entries. What it does not change is stated once, in that plan's introduction: whether a unit
+is held, every tier, every identity and every hold record's comparison stay as §3.149 and §3.150
+left them.
+
+**One composer.** `plan_contract.compose_body(parts, *, listing_location, marker="")` composes the hold
+comment, the stale-acceptance comment, the acceptance comment, a reported-only comment and its run summary
+line, the `PR_OPEN` reason under `no_merge`, the still-held reason, and the two reasons that name a head sha
+that could not be read. A part is fixed text (a `str`), a `Reason` (`render_reason()`'s header, both tiers
+and ways out) or a `Recorded` (`render_recorded()`'s list of ledger entries, the still-held reason's
+`recorded:` and the stale acceptance's `withdrawn since the acceptance:`). `render_reason()` and
+`render_recorded()` stay unbounded on their own; the composer is the only bound, and it applies to the whole
+body, never to one rendering, because two renderings each under the limit can compose past it.
+
+**The limit and how it is measured.** `BODY_LIMIT` is 60000 UTF-8 bytes, below GitHub's 65536 characters. A
+byte count is never below the character count, so the bound holds under either, and one `gh api -f body=`
+argument stays below the operating system's per-argument limit whatever the script of the entries. The
+marker counts against it: `compose_body()` reserves room for `with_marker(marker, body)`, and the caller
+posts exactly that.
+
+Fixed parts are the one input the bound cannot shorten. When the marker, the fixed parts and the count line
+alone exceed `BODY_LIMIT`, `compose_body()` raises `FixedPartsTooLarge` instead of returning a body past
+the limit. The fixed parts a caller authors are short constants; the ones it does not author (the `gh`
+reason under `no_merge`, `squash_merge()`'s reason) pass through `plan_contract.bounded_text()`, which clips
+them to `FIXED_TEXT_LIMIT` (8000 UTF-8 bytes) and ends a clipped text in ` ... [clipped]`. Only that text is
+clipped: the authored note after the `gh` reason (`merge not requested (pass merge=True ...)`) is appended
+after the clip and stays whole. A `limit` below the clipping suffix raises `ValueError`, since the result
+could not stay within it.
+
+**Fixed parts first, entry lists share the rest.** The marker, the header line, the explanatory text, the
+ways-out text and any closing note are never cut. They are measured first. Each entry list (fresh blocking,
+fresh reported, withdrawn or recorded) then takes turns, one entry each, so a long first list cannot starve
+the others. A list stops at its first entry that no longer fits, so what it shows is a prefix, and its label
+line costs its first entry extra. The header's counts and the ways out always describe the whole delta:
+`render_reason(..., kept=(blocking, reported))` shortens the listing, not the header.
+
+| Body | Fixed parts | Entry lists |
+|---|---|---|
+| hold, reported-only comment, `no_merge` reason | header, ways out (when blocking), a leading or closing note | blocking, reported |
+| acceptance | header, the operator-accepted note | blocking, reported |
+| stale acceptance | header or the empty-delta line, ways out, the explanation | blocking, reported, withdrawn |
+| still held | the still-held line, ways out | recorded |
+
+**The count line.** When every entry fits, the body is exactly its parts. When some do not, the body ends
+with one line: `entries not listed: <n> blocking, <n> reported, <n> withdrawn; the full lists are in the
+`contract_listing` record of <path>`, counting only the kinds that have entries left out. Recorded entries
+count under the tier they carry. The path is the unit's ledger file relative to the log workdir
+(`ledger.contract_listing_location()`, `.reasona/log/dev/<plan>/<stage>/ledger.json`): a PR comment is read
+on GitHub while the ledger lives where reasona ran, but the ledger is the only durable store the
+orchestrator owns, and the path is what an operator on that machine opens. A unit with no `plan_name` has no
+ledger, so its count line names no location.
+
+**The listing record.** `ledger.save_contract_listing()`/`read_contract_listing()` store the dict
+`plan_contract.build_listing_record()` builds under their own top-level key of the unit's `ledger.json`,
+beside `contract_hold`, shaped like `save_contract_hold()`/`read_contract_hold()` and storing the dict whole:
+the verified head sha it was composed at (`null` when none could be verified, never the symbolic `HEAD`
+the check read), which body it belongs to (`ListingBody`), and the fresh blocking, fresh
+reported, withdrawn and recorded entries, each in `change_entry()`'s shape.
+
+It is a separate key rather than more fields on `contract_hold` because a reported-only delta and an
+acceptance have no hold record to carry it, and creating one would hold the unit: the still-held branch of
+`run_final_stage()` and `orchestrate._resolve_plan_change_flags()` treat the mere presence of
+`contract_hold` as a hold. Neither reads the listing, and neither does `accepted_delta_matches()`, so
+`--accept-plan-change` and `--reject-plan-change` still refuse a unit that has no `contract_hold`, and a
+reported-only delta stays reported-only.
+
+Every body that carries entries writes it, whole, with every list the body composes, whether or not
+anything was left out. A body with no entries writes nothing, so a still-held re-run over a withdrawal hold
+does not replace the stale-acceptance listing that names what was withdrawn. A later body replaces the
+record. The merge's `clear_contract_hold()` and `--reject-plan-change`'s restore leave it alone, so what an
+acceptance comment or a reported-only comment left out stays recoverable after the merge; `--restart`'s
+`ledger.clear()` removes it with the file.
+
+**The merged reason.** The run summary line of a merged unit is `squash_merge()`'s own reason followed by
+the reported-only or acceptance body. That body is composed a second time after the merge, with the merge's
+line as its first fixed part, so the whole `TailResult.reason` -- not only what follows the merge line -- is
+within `BODY_LIMIT`. The comment posted before the merge is composed separately, with the marker reserved.
+A single entry longer than the room left is not shortened: it is counted as not listed, because the bound
+replaces whole entries and does not edit one.
+
+**Verification.** `tests/test_plan_contract.py` calls the composer directly (small bodies list everything
+with no count line; a many-entry delta, a worst-case stale acceptance, an acceptance and a still-held list
+each stay within the limit with their fixed parts whole; the lists share the room; the bound is in bytes;
+an entry's identity is unchanged; fixed parts past the limit are rejected, and `bounded_text()` clips to
+its limit). `tests/test_ledger.py` covers the pair on a temporary log workdir, and
+`tests/test_final_phase.py` drives `run_final_stage()` with `gh` and git stubbed, including a merged reason
+with no verified head, and an oversized reported-only delta whose merge fails: the re-run is not held, and
+`--accept-plan-change` and `--reject-plan-change` still refuse it for want of a hold record.
+
+**Rollback.** Revert the commit. Hold bodies are composed unbounded again, as §3.149 left them. A listing
+record left in a ledger file is not read.

@@ -3223,6 +3223,57 @@ def _read_plan_blob(workdir: Path, rev: str, path: str) -> tuple[_PlanBlob, str]
     return _PlanBlob.PRESENT, text
 
 
+#: A unit whose plan document changed in more commits than this is not
+#: attributed: it is the unit a human should read in full, and the walk reads
+#: the document at two revisions per commit.
+PLAN_STEP_LIMIT = 20
+
+
+class _AttributionSkipped(Exception):
+    """The commits behind a plan-contract delta could not be walked. The
+    message names the cause, for the console line."""
+
+
+def _plan_steps(workdir: Path, base_rev: str, head_rev: str, path: str) -> list[plan_contract.PlanStep]:
+    """The commits on this unit's own line of history that changed `path`
+    between `base_rev` and `head_rev`, oldest first (docs/plans/
+    11-plan-self-correction.md PR 3).
+
+    `--first-parent` keeps a `sync_main()` merge commit as a step for the
+    plan change it makes itself and drops the commits of main it brings in.
+    Each step's predecessor is its own first parent, not the previous step: a
+    unit commit made before a sync sits on the older branch point, and the
+    merge base's text would reverse everything main changed since.
+
+    Raises `_AttributionSkipped` when the listing fails, when there are more
+    than `PLAN_STEP_LIMIT` commits, or when the document is not read as
+    present at a step or its predecessor -- absent at an intermediate commit
+    (a delete and re-add) or unreadable there."""
+    code, out, err = _run(
+        ["git", "rev-list", "--reverse", "--first-parent", f"{base_rev}..{head_rev}", "--", path],
+        workdir, timeout=30,
+    )
+    if code != 0:
+        raise _AttributionSkipped(f"git rev-list {base_rev}..{head_rev} failed: {(err or out).strip()[:200]}")
+    shas = out.split()
+    if len(shas) > PLAN_STEP_LIMIT:
+        raise _AttributionSkipped(f"{len(shas)} commits changed {path}, more than the limit of {PLAN_STEP_LIMIT}")
+
+    steps = []
+    for sha in shas:
+        code, subject, err = _run(["git", "log", "-1", "--format=%s", sha], workdir, timeout=15)
+        if code != 0:
+            raise _AttributionSkipped(f"git log {sha} failed: {(err or subject).strip()[:200]}")
+        texts = []
+        for rev in (sha, f"{sha}^1"):
+            state, text = _read_plan_blob(workdir, rev, path)
+            if state is not _PlanBlob.PRESENT:
+                raise _AttributionSkipped(f"{path} not read as present at {_side_state(rev, state, text)}")
+            texts.append(text)
+        steps.append(plan_contract.PlanStep(sha=sha, subject=subject.strip(), text=texts[0], parent_text=texts[1]))
+    return steps
+
+
 def _plan_blob_sha(workdir: Path, rev: str, path: str) -> str | None:
     """The blob hash of `path` at `rev`, or `None` when absent or
     unreadable -- `git rev-parse` resolves `<rev>:<path>` straight to the
@@ -3333,6 +3384,39 @@ def run_final_stage(
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
 
+    def _marked(
+        blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
+        commits: list[plan_contract.PlanStep | None],
+    ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]]:
+        marked = plan_contract.with_provenance(blocking + reported, commits)
+        return marked[: len(blocking)], marked[len(blocking):]
+
+    def _unattributed(
+        blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
+    ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]]:
+        return _marked(blocking, reported, [None] * (len(blocking) + len(reported)))
+
+    def _attributed(
+        blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
+        base_rev: str, head_rev: str,
+    ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]]:
+        """`_plan_contract_diff()`'s delta with each entry's provenance:
+        never fails the gate, never changes a tier."""
+        delta = blocking + reported
+        if not delta:
+            return blocking, reported
+        try:
+            steps = _plan_steps(workdir, base_rev, head_rev, plan_path)
+            commits = plan_contract.attribute_changes(steps, delta, unit_index=unit.index)
+        except _AttributionSkipped as exc:
+            cause = str(exc)
+        except Exception as exc:
+            cause = f"{type(exc).__name__}: {exc}"
+        else:
+            return _marked(blocking, reported, commits)
+        console.report(stage_name, f"plan contract: attribution skipped -- {cause}")
+        return _unattributed(blocking, reported)
+
     def _plan_contract_diff(
         head_sha: str | None,
     ) -> tuple[
@@ -3353,6 +3437,16 @@ def run_final_stage(
         checking a hold (`ledger.save_contract_hold()`, `plan_contract.
         accepted_delta_matches()`, docs/plans/07-contract-gate.md PR 4)
         reads the SAME two revisions this check itself used.
+
+        A non-empty delta's entries each carry the commit that made them
+        (docs/plans/11-plan-self-correction.md PR 3): the commits of this
+        unit's own line of history that changed the plan between the two
+        revisions (`_plan_steps()`), each judged against its own first
+        parent. Attribution is information only -- no tier, hold or
+        identity reads it. When it cannot be made (too many commits, the
+        listing failing, the document not read as present at a step, any
+        exception) a console line names the cause and every entry is
+        unattributed; an empty delta lists no commits at all.
         """
         if not plan_path:
             return None
@@ -3361,9 +3455,10 @@ def run_final_stage(
         if code != 0:
             reason = f"git merge-base HEAD {base} failed: {(err or out).strip()[:200]}"
             console.report(stage_name, f"plan contract: {reason} -- holding")
-            return [plan_contract.unreadable_change(
+            blocking, reported = _unattributed([plan_contract.unreadable_change(
                 reason, f"{base} unreadable: {reason}", f"{head_rev} {_PlanBlob.UNREADABLE.value}",
-            )], [], None, head_rev
+            )], [])
+            return blocking, reported, None, head_rev
         base_rev = out.strip()
 
         (base_state, base_text), (head_state, head_text) = (
@@ -3374,9 +3469,10 @@ def run_final_stage(
         if unreadable:
             reason = "; ".join(unreadable)
             console.report(stage_name, f"plan contract: {reason} -- holding")
-            return [plan_contract.unreadable_change(
+            blocking, reported = _unattributed([plan_contract.unreadable_change(
                 reason, _side_state(base_rev, base_state, base_text), _side_state(head_rev, head_state, head_text),
-            )], [], base_rev, head_rev
+            )], [])
+            return blocking, reported, base_rev, head_rev
         if base_state is _PlanBlob.ABSENT and head_state is _PlanBlob.ABSENT:
             # The ordinary shape of a plan still local to the operator's
             # checkout -- `orchestrate.plan_upstream_warning()` already
@@ -3389,11 +3485,14 @@ def run_final_stage(
             # there is. Not enumerated as its own row in
             # `docs/plans/07-contract-gate.md` PR 3's table because a
             # `diff_contract()` row assumes both sides parse.
-            return [plan_contract.whole_document_change(
+            blocking, reported = _unattributed([plan_contract.whole_document_change(
                 base_text if base_state is _PlanBlob.PRESENT else None,
                 head_text if head_state is _PlanBlob.PRESENT else None,
-            )], [], base_rev, head_rev
-        blocking, reported = plan_contract.diff_contract(base_text, head_text, unit.index)
+            )], [])
+            return blocking, reported, base_rev, head_rev
+        blocking, reported = _attributed(
+            *plan_contract.diff_contract(base_text, head_text, unit.index), base_rev, head_rev,
+        )
         return blocking, reported, base_rev, head_rev
 
     def _save_contract_hold(

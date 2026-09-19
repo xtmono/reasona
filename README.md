@@ -518,6 +518,29 @@ so plan text cannot hide the entries or the ways out below it. A hold
 record carries the same excerpt, so a still-held re-run and a stale
 acceptance's withdrawn list show it too; a record written before excerpts
 existed shows its descriptions alone.
+Each entry also names its commit, on the line under its description: the
+commit's short sha and subject (`commit: 1a2b3c4 Fix the parser Item`).
+The commits are those on the unit's own line of history that changed the
+plan document between the merge base and the head compared, each judged
+against its own parent, so a `sync_main()` merge commit is named only for a
+plan change it made itself (a conflict resolution), never for what main
+brought in. One commit that inserts an Item and edits a later one is named
+for both. An entry the walk cannot tie to one commit reads
+`commit: unattributed`: an Item edited by a commit after an earlier commit
+of the unit had moved its position, two Items changed to the same text by
+different commits after main inserted an Item before them, and any
+fine-grained change made by a commit whose plan text does not parse. The
+document-level `unparseable` entry is the exception: it is named for the
+commit that broke the plan. Every entry also reads `commit: unattributed`
+when the walk is skipped: more than 20 commits changed the plan document
+(`final_phase.PLAN_STEP_LIMIT`), listing them failed, or the document is
+absent or unreadable at one of them. A console line names the cause; what
+is held never depends on it. An Item that main's insertion moved is still
+named for the unit's own commit, never for the merge. The subject is capped at 80 characters
+(`plan_contract.SUBJECT_LIMIT`) and escaped like an excerpt. A hold record
+carries the line beside the excerpt, so a still-held re-run and a stale
+acceptance's withdrawn list show it; a record written before it existed
+shows no such line.
 The comment is bounded as a whole, marker included, at 60000 bytes
 (`plan_contract.BODY_LIMIT`), below GitHub's 65536-character limit; the
 reasons a unit returns (held, stale acceptance, still held, the
@@ -525,8 +548,9 @@ reasons a unit returns (held, stale acceptance, still held, the
 header, the explanation, the ways out — is always kept whole, and the
 entry lists share what remains. Excerpts are given up first, from the
 last entry of the body backwards, so a stale acceptance's withdrawn list
-loses its excerpts before the fresh delta does. Only when the descriptions
-alone do not fit, the last line gives how many blocking, reported and
+loses its excerpts before the fresh delta does. An entry's commit line
+stays with its description line. Only when the descriptions alone do not
+fit, the last line gives how many blocking, reported and
 withdrawn entries were not listed and names where the full lists are
 kept: the `contract_listing` record of the unit's ledger file,
 `.reasona/log/dev/<plan>/<stage>/ledger.json` under the log workdir.

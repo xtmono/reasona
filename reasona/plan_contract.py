@@ -20,7 +20,8 @@ any later edit of the same location would reproduce.
 
 A change also keeps the two normalized values its digests are computed
 from, outside the identity, so `change_excerpt()` can show a human the text
-that changed rather than only where.
+that changed rather than only where, and the `provenance` line naming the
+commit that made it (`attribute_changes()`).
 
 This module reads no git object itself -- `base_text`/`head_text` are
 supplied by the caller (`final_phase.run_final_stage()`), which is what
@@ -38,7 +39,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 import yaml
@@ -80,6 +81,15 @@ class ContractChange:
     computed from, `None` for an absent side. They are what
     `change_excerpt()` shows a human, and stay outside `identity` and
     equality: a change is the same change whatever text it is shown with.
+
+    `provenance` is the line naming the commit that made the change, or
+    saying none is known (`provenance_text()`); `None` for a change nobody
+    attributed. Outside `identity` and equality for the same reason.
+
+    `shift` is set on an Item entry only: how many Items the entries before
+    it net added (`j1 - i1` of its block), so `attribute_changes()` can tell
+    a position moved by an Item main inserted from one moved by the unit's
+    own earlier commit. Outside `identity` and equality for the same reason.
     """
 
     category: str
@@ -90,6 +100,8 @@ class ContractChange:
     head_digest: str
     base_value: str | None = field(default=None, compare=False, repr=False)
     head_value: str | None = field(default=None, compare=False, repr=False)
+    provenance: str | None = field(default=None, compare=False, repr=False)
+    shift: int | None = field(default=None, compare=False, repr=False)
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -119,12 +131,12 @@ def _digest(value: str | None) -> str:
 
 def _change(
     category: str, tier: str, location: str, description: str,
-    base_value: str | None, head_value: str | None,
+    base_value: str | None, head_value: str | None, shift: int | None = None,
 ) -> ContractChange:
     return ContractChange(
         category=category, tier=tier, location=location, description=description,
         base_digest=_digest(base_value), head_digest=_digest(head_value),
-        base_value=base_value, head_value=head_value,
+        base_value=base_value, head_value=head_value, shift=shift,
     )
 
 
@@ -649,20 +661,21 @@ def _item_changes(unit_index: str, base_items: list[str], head_items: list[str])
             continue
         b_block, h_block = base_items[i1:i2], head_items[j1:j2]
         paired = min(len(b_block), len(h_block))
+        shift = j1 - i1
         for k in range(paired):
             changes.append(_change(
                 "unit-item-changed", BLOCKING, f"unit:{unit_index}:items#{i1 + k}",
-                f"PR {unit_index} Items: entry changed", b_block[k], h_block[k],
+                f"PR {unit_index} Items: entry changed", b_block[k], h_block[k], shift,
             ))
         for k in range(paired, len(b_block)):
             changes.append(_change(
                 "unit-item-changed", BLOCKING, f"unit:{unit_index}:items#{i1 + k}",
-                f"PR {unit_index} Items: entry removed", b_block[k], None,
+                f"PR {unit_index} Items: entry removed", b_block[k], None, shift,
             ))
         for k in range(paired, len(h_block)):
             changes.append(_change(
                 "unit-item-added", REPORTED, f"unit:{unit_index}:items#new@{j1 + k}",
-                f"PR {unit_index} Items: entry added", None, h_block[k],
+                f"PR {unit_index} Items: entry added", None, h_block[k], shift,
             ))
     return changes
 
@@ -1458,6 +1471,128 @@ def _recorded_excerpt(entry: dict) -> list[str]:
     return [line for line in raw if isinstance(line, str)] if isinstance(raw, list) else []
 
 
+# --- PR 3: the commit behind a change (docs/plans/11-plan-self-correction.md) ---
+#
+# An excerpt shows what changed; the provenance line says which commit of the
+# unit's own history made it. `attribute_changes()` is a pure function of the
+# plan text at each commit, so this module still reads no git object.
+
+#: A commit's sha is shown this many characters long.
+SHORT_SHA_LENGTH = 7
+
+#: A commit subject is shown at most this many characters long, counted before
+#: `_inert()` escapes it.
+SUBJECT_LIMIT = 80
+
+_UNATTRIBUTED = "commit: unattributed"
+_SUBJECT_CUT = "…"
+
+
+@dataclass(frozen=True)
+class PlanStep:
+    """One commit that changed the plan document: its `sha` and `subject`,
+    the plan text it left (`text`) and the plan text of its own first parent
+    (`parent_text`), so that `diff_contract()` over the two isolates the edit
+    the commit itself made."""
+
+    sha: str
+    subject: str
+    text: str
+    parent_text: str
+
+
+def _match_keys(change: ContractChange) -> list[tuple]:
+    """What ties a change to the step that made it: category, location and
+    head digest. An Item also has a key that leaves its position out, for
+    a position main's insertion moved: category, head digest (the base
+    digest for a removal, whose head is empty) and `shift`. Two commits of
+    the unit that moved the position between them differ in `shift`. That
+    key is shared by every Item changed to the same text, which
+    `attribute_changes()` resolves."""
+    keys: list[tuple] = [(change.category, change.location, change.head_digest)]
+    if change.shift is not None:
+        removed = change.base_digest if change.head_value is None else None
+        keys.append((change.category, change.head_digest, removed, change.shift))
+    return keys
+
+
+def attribute_changes(
+    steps: Sequence[PlanStep], changes: Sequence[ContractChange], *, unit_index: str,
+) -> list[PlanStep | None]:
+    """For each of `changes`, the last of `steps` (oldest first) whose own
+    `diff_contract()` carries an entry with the same category, location and
+    head digest, or `None` when no step does.
+
+    The head digest is what says a step produced the value the delta ends
+    with, so a location changed twice goes to the commit that made its final
+    value. An Item whose position differs between the step and the delta
+    still matches when the Items before it netted the same shift in both --
+    an Item main inserted before it moves it in the delta, which is read
+    against main's tip, but not in the unit commit's own diff. An Item moved
+    by the unit's own earlier commit matches nothing, and a step that does
+    not parse diffs as the single `unparseable` entry and produces nothing
+    else: the changes they would have made stay unattributed.
+
+    Two Items changed to the same text match one another's entries through
+    the position-free key, and main's shift cannot be told apart from the
+    unit's own. So when the matching entries of more than one step sit at
+    more than one location, the change is unattributed rather than named
+    for a commit that may have changed the other Item. Matching entries at
+    one location are one Item changed again, and go to the last step."""
+    produced = []
+    for step in steps:
+        blocking, reported = diff_contract(step.parent_text, step.text, unit_index)
+        locations: dict[tuple, set[str]] = {}
+        for c in blocking + reported:
+            for key in _match_keys(c):
+                locations.setdefault(key, set()).add(c.location)
+        produced.append(locations)
+
+    def commit_of(change: ContractChange) -> PlanStep | None:
+        matched: list[PlanStep] = []
+        where: set[str] = set()
+        for step, locations in zip(steps, produced):
+            found = set().union(*(locations.get(key, ()) for key in _match_keys(change)))
+            if not found:
+                continue
+
+            matched.append(step)
+            where |= found
+
+        if len(where) > 1 and len(matched) > 1:
+            return None
+
+        return matched[-1] if matched else None
+
+    return [commit_of(c) for c in changes]
+
+
+def provenance_text(step: PlanStep | None) -> str:
+    """The provenance line for the commit `attribute_changes()` found, or
+    for none: its short sha and its subject, capped at `SUBJECT_LIMIT`."""
+    if step is None:
+        return _UNATTRIBUTED
+    subject = _normalize_ws(step.subject)
+    if len(subject) > SUBJECT_LIMIT:
+        subject = subject[: SUBJECT_LIMIT - len(_SUBJECT_CUT)] + _SUBJECT_CUT
+    return f"commit: {step.sha[:SHORT_SHA_LENGTH]} {subject}"
+
+
+def with_provenance(
+    changes: Sequence[ContractChange], commits: Sequence[PlanStep | None],
+) -> list[ContractChange]:
+    """`changes`, each carrying the provenance line of the commit at the same
+    position of `commits`."""
+    return [replace(c, provenance=provenance_text(step)) for c, step in zip(changes, commits)]
+
+
+def _recorded_provenance(entry: dict) -> str | None:
+    """A recorded entry's provenance line -- none for a record written before
+    provenance existed."""
+    raw = entry.get("provenance")
+    return raw if isinstance(raw, str) else None
+
+
 # --- rendering --------------------------------------------------------------
 
 _WAYS_OUT = (
@@ -1516,13 +1651,14 @@ def change_entry(c: ContractChange) -> dict:
 
     `excerpt` is `change_excerpt()`'s lines, so a still-held re-run and a
     stale acceptance can show the changed text without the two plan
-    versions. It sits outside the identity: `entry_identity()` never reads
-    it, and a record written without it still compares and renders its
-    description alone."""
+    versions. `provenance` is the line naming the commit that made the
+    change, or none (`ContractChange.provenance`). Both sit outside the
+    identity: `entry_identity()` never reads them, and a record written
+    without either still compares and renders its description alone."""
     return {
         "category": c.category, "tier": c.tier, "location": c.location,
         "description": c.description, "base_digest": c.base_digest, "head_digest": c.head_digest,
-        "excerpt": change_excerpt(c),
+        "excerpt": change_excerpt(c), "provenance": c.provenance,
     }
 
 
@@ -1588,8 +1724,13 @@ class WaysOut(Enum):
     OMIT = "omit"
 
 
-def _entry_line(description: str) -> str:
-    return f"  - {description}"
+def _entry_line(description: str, provenance: str | None = None) -> str:
+    """One entry's description line, its provenance line beneath when it has
+    one, rendered inertly. A body keeps the two together: the provenance is
+    what an operator finds the change in `git log` by."""
+    if provenance is None:
+        return f"  - {description}"
+    return f"  - {description}\n{_EXCERPT_INDENT}{_inert(provenance)}"
 
 
 def _change_lines(changes: list[ContractChange], excerpted: int) -> list[str]:
@@ -1597,7 +1738,7 @@ def _change_lines(changes: list[ContractChange], excerpted: int) -> list[str]:
     beneath."""
     lines: list[str] = []
     for i, c in enumerate(changes):
-        lines.append(_entry_line(c.description))
+        lines.append(_entry_line(c.description, c.provenance))
         if i < excerpted:
             lines += _excerpt_lines(change_excerpt(c))
     return lines
@@ -1613,8 +1754,9 @@ def render_reason(
     when `blocking` is non-empty, so the same text works for a hold
     (`_blocked()`'s reason) and for a report-only PR comment.
 
-    Each entry's line is followed by its `change_excerpt()`, indented and
-    rendered inertly (`_inert()`): no text of the plan changes how the
+    Each entry's line is followed by its provenance line, when it has one,
+    and by its `change_excerpt()`, indented and rendered inertly
+    (`_inert()`): no text of the plan or of a commit subject changes how the
     entries or the ways out after it render.
 
     One part of `compose_body()`, and unbounded on its own: it lists every
@@ -1642,7 +1784,7 @@ def render_reason(
 def _recorded_lines(entries: list[dict], excerpted: int) -> list[str]:
     lines: list[str] = []
     for i, e in enumerate(entries):
-        lines.append(_entry_line(e.get("description", "")))
+        lines.append(_entry_line(e.get("description", ""), _recorded_provenance(e)))
         if i < excerpted:
             lines += _excerpt_lines(_recorded_excerpt(e))
     return lines
@@ -1655,8 +1797,9 @@ def render_recorded(
     rather than a fresh diff -- under `label`, for both ledger listings
     (a still-held reason's `recorded:` and a stale acceptance's `withdrawn
     since the acceptance:`). Empty when nothing is listed. Each entry shows
-    the excerpt its record carries, as `render_reason()` does; one written
-    before excerpts existed shows its description alone. Unbounded on its
+    the provenance line and the excerpt its record carries, as
+    `render_reason()` does; one written before either existed shows without
+    it. Unbounded on its
     own, like `render_reason()`: `kept` is how many to list and `excerpted`
     how many of those keep their excerpt."""
     shown = entries if kept is None else entries[:kept]
@@ -1719,9 +1862,10 @@ def with_marker(marker: str, body: str) -> str:
 
 @dataclass(frozen=True)
 class _Slot:
-    """One entry list a body may shorten: its label line, one line per entry,
-    the kind each entry is counted under when it is left out, and the
-    excerpt lines a body may give up before any of those lines."""
+    """One entry list a body may shorten: its label line, one line per entry
+    (its description and provenance lines), the kind each entry is counted
+    under when it is left out, and the excerpt lines a body may give up
+    before any of those lines."""
 
     label: str
     lines: list[str]
@@ -1741,7 +1885,7 @@ class Reason:
     def slots(self) -> list[_Slot]:
         return [
             _Slot(
-                label, [_entry_line(c.description) for c in changes], [tier] * len(changes),
+                label, [_entry_line(c.description, c.provenance) for c in changes], [tier] * len(changes),
                 [_excerpt_lines(change_excerpt(c)) for c in changes],
             )
             for label, tier, changes in (
@@ -1771,7 +1915,8 @@ class Recorded:
             for e in self.entries
         ]
         return [_Slot(
-            self.label, [_entry_line(e.get("description", "")) for e in self.entries], kinds,
+            self.label, [_entry_line(e.get("description", ""), _recorded_provenance(e)) for e in self.entries],
+            kinds,
             [_excerpt_lines(_recorded_excerpt(e)) for e in self.entries],
         )]
 
@@ -1860,13 +2005,13 @@ def compose_body(
 
     When every entry fits, the body is exactly the parts. When they do not,
     excerpts go first: they are dropped from the last entry of the body
-    backwards until the body fits, so no description line is lost and no
-    count line is added while the descriptions alone fit. Only once every
-    excerpt is gone, the entries past what fits are replaced by one closing
-    line: how many `blocking`, `reported` and `withdrawn` entries were not
-    listed, and `listing_location` -- where `build_listing_record()`'s dict,
-    the complete lists, is kept. A body always has fixed text: entries are
-    added to it.
+    backwards until the body fits, so no description line or provenance line
+    is lost and no count line is added while those alone fit. Only once every
+    excerpt is gone, the entries past what fits, each with its provenance
+    line, are replaced by one closing line: how many `blocking`, `reported`
+    and `withdrawn` entries were not listed, and `listing_location` -- where
+    `build_listing_record()`'s dict, the complete lists, is kept. A body
+    always has fixed text: entries are added to it.
 
     Raises `FixedPartsTooLarge` when the fixed parts, the marker and the
     count line alone exceed `BODY_LIMIT`: no body within the bound can hold

@@ -18,11 +18,15 @@ from reasona.plan_contract import (
     FixedPartsTooLarge,
     ListingBody,
     PlanChangeResolution,
+    PlanStep,
     Reason,
     Recorded,
     RecordedKind,
+    SHORT_SHA_LENGTH,
+    SUBJECT_LIMIT,
     WaysOut,
     accepted_delta_matches,
+    attribute_changes,
     bounded_text,
     build_hold_record,
     build_listing_record,
@@ -32,6 +36,7 @@ from reasona.plan_contract import (
     diff_contract,
     entry_identity,
     parses_cleanly,
+    provenance_text,
     render_reason,
     render_recorded,
     summarize,
@@ -39,6 +44,7 @@ from reasona.plan_contract import (
     ways_out_text,
     whole_document_change,
     with_marker,
+    with_provenance,
 )
 
 BASE = """\
@@ -2077,3 +2083,338 @@ def test_a_prose_marker_counts_characters_when_only_a_fragment_of_a_word_is_left
     assert marker is not None and marker.group(2) == "characters"
     shown = base_line.count("x")
     assert int(marker.group(1)) == 1000 - shown
+
+
+# --- PR 3: the commit behind a change (docs/plans/11-plan-self-correction.md) ---
+
+_FIRST_ITEM = "Do the first thing."
+_SECOND_ITEM = "Do the second thing."
+_BROKEN = BASE.replace("plan: sample", "plan: [unclosed")
+
+
+def _step(index: int, parent: str, text: str, subject: str | None = None) -> PlanStep:
+    return PlanStep(
+        sha=f"{index:x}".ljust(40, "0"), subject=subject or f"commit {index}", text=text, parent_text=parent,
+    )
+
+
+def _chain(*texts: str) -> list[PlanStep]:
+    """One step per consecutive pair of `texts`, oldest first."""
+    return [_step(i + 1, parent, text) for i, (parent, text) in enumerate(zip(texts, texts[1:]))]
+
+
+def _attributed(base: str, head: str, steps: list[PlanStep]) -> dict[str, str | None]:
+    """Each entry of the delta `base` -> `head`, by location, with the sha it is attributed to."""
+    blocking, reported = diff_contract(base, head, "1")
+    delta = blocking + reported
+    return {
+        c.location: None if step is None else step.sha
+        for c, step in zip(delta, attribute_changes(steps, delta, unit_index="1"))
+    }
+
+
+def test_a_change_made_in_the_second_of_three_commits_is_attributed_to_it():
+    t1 = BASE.replace("Some background text.", "Some background text, revised.")
+    t2 = t1.replace(_FIRST_ITEM, "Do the first thing, revised.")
+    t3 = t2.replace("some design text", "some design text, revised")
+    steps = _chain(BASE, t1, t2, t3)
+
+    attributed = _attributed(BASE, t3, steps)
+
+    assert attributed["unit:1:items#0"] == steps[1].sha
+    assert set(attributed.values()) == {step.sha for step in steps}  # each commit owns its own change
+
+
+def test_a_location_changed_twice_is_attributed_to_the_commit_that_produced_its_head_value():
+    t1 = BASE.replace(_FIRST_ITEM, "Do the first thing, once.")
+    t2 = t1.replace("once", "twice")
+    steps = _chain(BASE, t1, t2)
+
+    assert _attributed(BASE, t2, steps) == {"unit:1:items#0": steps[1].sha}
+
+
+def test_a_location_changed_and_changed_back_is_attributed_to_the_last_commit_to_make_the_value():
+    t1 = BASE.replace(_FIRST_ITEM, "Do the first thing, once.")
+    t2 = t1.replace(", once", "")
+    t3 = t2.replace(_SECOND_ITEM, "Do the second thing, revised.")
+    steps = _chain(BASE, t1, t2, t3)
+
+    assert _attributed(BASE, t3, steps) == {"unit:1:items#1": steps[2].sha}
+
+
+def _main_appends_an_item(text: str) -> str:
+    return text.replace(f"- [ ] {_SECOND_ITEM}\n", f"- [ ] {_SECOND_ITEM}\n- [ ] Main appended this.\n")
+
+
+def _main_prepends_an_item(text: str) -> str:
+    return text.replace("**Items**:\n\n", "**Items**:\n\n- [ ] Main prepended this.\n", 1)
+
+
+def test_a_change_made_before_a_sync_merge_is_attributed_to_its_own_commit_not_to_the_merge():
+    """The delta is read against main's new tip, so it holds only what the
+    unit did; the merge's own diff against the unit's previous state holds
+    what main brought in, and matches nothing of the delta."""
+    unit = BASE.replace(_FIRST_ITEM, "Do the first thing, revised.")
+    main_tip = _main_appends_an_item(BASE)
+    merged = _main_appends_an_item(unit)
+    steps = [_step(1, BASE, unit), _step(2, unit, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {"unit:1:items#0": steps[0].sha}
+
+
+def test_a_change_the_merge_makes_itself_is_attributed_to_the_merge():
+    """A conflict resolution: main and the unit both rewrote the Item, and
+    the merge commit wrote a third text."""
+    unit = BASE.replace(_FIRST_ITEM, "Do the first thing, the unit's way.")
+    main_tip = BASE.replace(_FIRST_ITEM, "Do the first thing, main's way.")
+    resolved = BASE.replace(_FIRST_ITEM, "Do the first thing, resolved.")
+    steps = [_step(1, BASE, unit), _step(2, unit, resolved, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, resolved, steps) == {"unit:1:items#0": steps[1].sha}
+
+
+def test_an_item_main_inserted_before_the_change_is_attributed_to_its_own_commit_never_the_merges():
+    """Main's insertion moves the unit's edit from position 1 to position 2
+    in the delta, which is read against main's tip, but not in the unit
+    commit's own diff. The merge, whose diff shows only the insertion, is
+    not named for it."""
+    unit = BASE.replace(_SECOND_ITEM, "Do the second thing, revised.")
+    main_tip = _main_prepends_an_item(BASE)
+    merged = _main_prepends_an_item(unit)
+    steps = [_step(1, BASE, unit), _step(2, unit, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {"unit:1:items#2": steps[0].sha}
+
+
+def test_an_item_the_unit_added_after_main_inserted_one_before_is_attributed_to_its_own_commit():
+    unit = BASE.replace(f"- [ ] {_SECOND_ITEM}\n", f"- [ ] {_SECOND_ITEM}\n- [ ] The unit added this.\n")
+    main_tip = _main_prepends_an_item(BASE)
+    merged = _main_prepends_an_item(unit)
+    steps = [_step(1, BASE, unit), _step(2, unit, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {"unit:1:items#new@3": steps[0].sha}
+
+
+def test_an_item_the_unit_removed_after_main_inserted_one_before_is_attributed_to_its_own_commit():
+    unit = BASE.replace(f"- [ ] {_SECOND_ITEM}\n", "")
+    main_tip = _main_prepends_an_item(BASE)
+    merged = _main_prepends_an_item(unit)
+    steps = [_step(1, BASE, unit), _step(2, unit, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {"unit:1:items#2": steps[0].sha}
+
+
+def test_two_items_the_unit_removed_in_different_commits_keep_their_own_commits_after_main_inserted_one():
+    first = BASE.replace(f"- [ ] {_FIRST_ITEM}\n", "")
+    both = first.replace(f"- [ ] {_SECOND_ITEM}\n", "")
+    main_tip = _main_prepends_an_item(BASE)
+    merged = both.replace("**Items**:\n\n", "**Items**:\n\n- [ ] Main prepended this.\n", 1)
+    steps = [_step(1, BASE, first), _step(2, first, both), _step(3, both, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {
+        "unit:1:items#1": steps[0].sha, "unit:1:items#2": steps[1].sha,
+    }
+
+
+def test_two_items_changed_to_the_same_text_in_two_commits_after_main_inserted_one_are_unattributed():
+    """The position-free key of each Item's entry matches both commits, and
+    the shifted position of the first equals the second commit's own
+    position: naming the second commit for both would be wrong for one."""
+    same = "Do the same thing."
+    first = BASE.replace(_FIRST_ITEM, same)
+    both = first.replace(_SECOND_ITEM, same)
+    main_tip = _main_prepends_an_item(BASE)
+    merged = _main_prepends_an_item(both)
+    steps = [_step(1, BASE, first), _step(2, first, both), _step(3, both, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {"unit:1:items#1": None, "unit:1:items#2": None}
+
+
+def test_two_items_changed_to_the_same_text_in_one_commit_after_main_inserted_one_keep_that_commit():
+    same = "Do the same thing."
+    both = BASE.replace(_FIRST_ITEM, same).replace(_SECOND_ITEM, same)
+    main_tip = _main_prepends_an_item(BASE)
+    merged = _main_prepends_an_item(both)
+    steps = [_step(1, BASE, both), _step(2, both, merged, subject="Merge origin/main")]
+
+    assert _attributed(main_tip, merged, steps) == {
+        "unit:1:items#1": steps[0].sha, "unit:1:items#2": steps[0].sha,
+    }
+
+
+def test_an_item_whose_position_shifted_within_a_step_is_unattributed():
+    inserted = BASE.replace(f"- [ ] {_FIRST_ITEM}\n", f"- [ ] Added at the front.\n- [ ] {_FIRST_ITEM}\n")
+    edited = inserted.replace(_SECOND_ITEM, "Do the second thing, revised.")
+    steps = _chain(BASE, inserted, edited)
+
+    attributed = _attributed(BASE, edited, steps)
+
+    assert attributed["unit:1:items#1"] is None  # the edit is at #2 in its own step
+    assert attributed["unit:1:items#new@0"] == steps[0].sha
+
+
+def test_a_step_that_does_not_parse_leaves_the_changes_it_would_have_produced_unattributed():
+    broken = _BROKEN.replace(_FIRST_ITEM, "Do the first thing, revised.")
+    repaired = BASE.replace(_FIRST_ITEM, "Do the first thing, revised.")
+    steps = _chain(BASE, broken, repaired)
+
+    assert _attributed(BASE, repaired, steps) == {"unit:1:items#0": None}
+
+
+def test_an_unparseable_head_is_attributed_to_the_commit_that_broke_the_document():
+    steps = _chain(BASE, BASE.replace(_FIRST_ITEM, "Do the first thing, revised."), _BROKEN)
+
+    assert _attributed(BASE, _BROKEN, steps) == {"document": steps[1].sha}
+
+
+def test_no_steps_leave_every_change_unattributed():
+    blocking, reported = _diff(BASE.replace(_FIRST_ITEM, "Do the first thing, revised."))
+
+    assert attribute_changes([], blocking + reported, unit_index="1") == [None]
+
+
+def test_a_change_no_step_produced_is_unattributed_beside_one_that_was():
+    t1 = BASE.replace(_FIRST_ITEM, "Do the first thing, revised.")
+    steps = _chain(BASE, t1)
+    head = t1.replace(_SECOND_ITEM, "Do the second thing, but not in a commit.")
+
+    assert _attributed(BASE, head, steps) == {"unit:1:items#0": steps[0].sha, "unit:1:items#1": None}
+
+
+def test_the_provenance_line_names_the_short_sha_and_the_subject():
+    step = _step(0xABCDEF, BASE, BASE, subject="fix:  the   grammar")
+
+    assert step.sha.startswith("abcdef0") and SHORT_SHA_LENGTH == 7
+    assert provenance_text(step) == "commit: abcdef0 fix: the grammar"
+
+
+def test_an_unattributed_change_is_rendered_as_unattributed():
+    assert provenance_text(None) == "commit: unattributed"
+
+
+def test_a_long_subject_is_capped_with_a_mark():
+    line = provenance_text(_step(1, BASE, BASE, subject="x" * (SUBJECT_LIMIT * 3)))
+
+    subject = line.split(" ", 2)[2]
+    assert len(subject) == SUBJECT_LIMIT and subject.endswith("…")
+    exact = "y" * SUBJECT_LIMIT
+    assert provenance_text(_step(1, BASE, BASE, subject=exact)).endswith(f" {exact}")
+
+
+def test_provenance_sits_outside_a_changes_identity_and_equality():
+    plain = _direct("unit-body", "old", "new", location="l", description="d")
+    (named,) = with_provenance([plain], [_step(1, BASE, BASE)])
+
+    assert named.provenance == provenance_text(_step(1, BASE, BASE))
+    assert named == plain and named.identity == plain.identity
+    assert plain.provenance is None
+
+
+def test_render_reason_shows_the_provenance_under_each_entry_above_its_excerpt():
+    blocking = with_provenance(
+        [_direct("unit-body", "old", "new", description="entry one")], [_step(0xA, BASE, BASE, subject="Fix it")],
+    )
+    reported = with_provenance(
+        [_direct("unit-item-added", None, "added", tier=REPORTED, description="entry two")], [None],
+    )
+
+    text = render_reason("1", blocking, reported)
+
+    assert (
+        f"  - entry one\n{_EXCERPT_INDENT}commit: a000000 Fix it\n{_EXCERPT_INDENT}base: old\n{_EXCERPT_INDENT}head: new"
+    ) in text
+    assert f"  - entry two\n{_EXCERPT_INDENT}commit: unattributed\n{_EXCERPT_INDENT}head: added" in text
+
+
+def test_a_change_nobody_attributed_renders_no_provenance_line():
+    change = _direct("unit-body", "old", "new", description="entry")
+
+    assert render_reason("1", [change], []).splitlines()[2:4] == ["  - entry", f"{_EXCERPT_INDENT}base: old"]
+
+
+def test_a_subject_holding_a_fence_and_a_comment_renders_inertly():
+    hostile = "```\n<!-- never closed"
+    (change,) = with_provenance([_direct("unit-body", "a", "b", description="entry")], [_step(1, BASE, BASE, subject=hostile)])
+
+    body = compose_body([Reason("1", [change], []), "closing text"], listing_location=_LOCATION)
+
+    assert "```" not in body and "<!--" not in body
+    assert body.endswith("closing text") and ways_out_text() in body
+
+
+def test_change_entry_carries_the_provenance_outside_the_identity():
+    (change,) = with_provenance([_direct("unit-body", "old", "new")], [_step(1, BASE, BASE, subject="Fix it")])
+
+    entry = change_entry(change)
+
+    assert entry["provenance"] == "commit: 1000000 Fix it"
+    assert entry_identity(entry) == change.identity
+    assert change_entry(_direct("unit-body", "old", "new"))["provenance"] is None
+
+
+def test_a_record_written_without_provenance_still_loads_compares_and_renders():
+    blocking, reported = _diff(BASE.replace(_FIRST_ITEM, "Do the first thing, revised."))
+    named = with_provenance(blocking + reported, [_step(1, BASE, BASE)])
+    record = build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=named, reported=[],
+    )
+    legacy = {**record, "entries": [{k: v for k, v in e.items() if k != "provenance"} for e in record["entries"]]}
+
+    assert [entry_identity(e) for e in legacy["entries"]] == [entry_identity(e) for e in record["entries"]]
+    for kwargs in (
+        {"base_blob": "x", "head_blob": "y", "blocking": blocking, "reported": reported},
+        {"base_blob": "x", "head_blob": "y", "blocking": [], "reported": []},
+    ):
+        assert accepted_delta_matches(legacy, **kwargs) == accepted_delta_matches(record, **kwargs)
+    assert "commit: 1000000 commit 1" in render_recorded("recorded:", record["entries"])
+    assert "commit:" not in render_recorded("recorded:", legacy["entries"])
+
+
+def test_a_recorded_entry_with_a_malformed_provenance_renders_its_description_alone():
+    entry = {**change_entry(_direct("unit-body", "a", "b")), "excerpt": [], "provenance": ["not", "a", "string"]}
+
+    assert render_recorded("recorded:", [entry]) == "recorded:\n  - d"
+
+
+def _named(changes: list[ContractChange]) -> list[ContractChange]:
+    return with_provenance(changes, [_step(i, BASE, BASE, subject=f"subject {i}") for i in range(len(changes))])
+
+
+def _provenance_lines(body: str) -> int:
+    return sum(1 for line in body.splitlines() if line.startswith(f"{_EXCERPT_INDENT}commit: "))
+
+
+def test_a_body_over_the_limit_drops_excerpts_before_any_provenance_line():
+    entries = _named(_excerpted(80, BLOCKING))
+    assert _size(render_reason("1", entries, [])) > BODY_LIMIT
+
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert "not listed" not in body
+    assert _listed(body) == _provenance_lines(body) == 80  # every entry keeps its provenance line
+    assert f"{_EXCERPT_INDENT}base: " in body
+    assert body.count(f"{_EXCERPT_INDENT}base: ") < 80  # and some excerpts are gone
+
+
+def test_a_provenance_line_goes_only_with_the_entry_the_count_line_replaces():
+    entries = _named(_excerpted(1200, BLOCKING, width=90))
+
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert body.splitlines()[-1].startswith("entries not listed: ")
+    assert 0 < _listed(body) < 1200
+    assert _provenance_lines(body) == _listed(body)
+    assert f"{_EXCERPT_INDENT}base: " not in body
+
+
+def test_a_recorded_list_keeps_its_provenance_lines_when_it_gives_up_its_excerpts():
+    withdrawn = _entries(_named(_excerpted(80, BLOCKING, prefix="gone")))
+    parts = [Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN)]
+
+    body = compose_body(parts, listing_location=_LOCATION, marker=_MARKER)
+
+    assert "not listed" not in body
+    assert _listed(body) == _provenance_lines(body) == 80
+    assert body.count(f"{_EXCERPT_INDENT}base: ") < 80

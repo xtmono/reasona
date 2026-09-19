@@ -1,4 +1,6 @@
+import itertools
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -6831,8 +6833,15 @@ def _delta(count: int, tier: str, *, prefix: str = "entry", width: int = 60) -> 
 
 def _fixed_delta(monkeypatch, blocking: list[ContractChange], reported: list[ContractChange]) -> None:
     """The plan-contract check finds exactly this delta, over a real git
-    history that carries an ordinary plan edit."""
+    history that carries an ordinary plan edit. No commit is attributed:
+    the stubbed delta is not what any step of that history produced."""
     monkeypatch.setattr(plan_contract, "diff_contract", lambda base, head, unit_index: (blocking, reported))
+    monkeypatch.setattr(final_phase, "_plan_steps", lambda *a, **k: [])  # no commit is found for a stubbed delta
+
+
+def _listed(c: ContractChange) -> dict:
+    """`c` as the final stage records it: a stubbed delta's entries carry no commit."""
+    return change_entry(plan_contract.with_provenance([c], [None])[0])
 
 
 def _size(text: str) -> int:
@@ -6877,8 +6886,8 @@ def test_a_many_entry_hold_posts_a_bounded_comment_and_records_every_entry(tmp_p
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "hold"
     assert listing["head_sha"] == final_phase._head_sha(tmp_path)
-    assert listing["blocking"] == [change_entry(c) for c in blocking]
-    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert listing["blocking"] == [_listed(c) for c in blocking]
+    assert listing["reported"] == [_listed(c) for c in reported]
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is not None  # the hold itself is unchanged
 
 
@@ -6892,7 +6901,7 @@ def test_a_small_hold_lists_every_entry_and_names_no_listing_in_its_comment(tmp_
     assert "not listed" not in posted[0]["body"] and "not listed" not in r.reason
     assert all(c.description in r.reason for c in blocking + reported)
     # The record is written for every body that carries entries, small ones too.
-    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["blocking"] == [change_entry(c) for c in blocking]
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["blocking"] == [_listed(c) for c in blocking]
 
 
 def test_a_hold_without_a_verified_head_bounds_its_reason(tmp_path, monkeypatch):
@@ -6945,7 +6954,7 @@ def test_a_worst_case_stale_acceptance_posts_one_bounded_comment(tmp_path, monke
 
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "stale_acceptance"
-    assert listing["blocking"] == [change_entry(c) for c in fresh]
+    assert listing["blocking"] == [_listed(c) for c in fresh]
     assert listing["withdrawn"] == [change_entry(c) for c in accepted]  # the unlisted ones included
 
 
@@ -6994,8 +7003,8 @@ def test_a_large_accepted_delta_posts_a_bounded_acceptance_and_keeps_its_listing
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None  # the merge cleared it
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "acceptance"
-    assert listing["blocking"] == [change_entry(c) for c in blocking]
-    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert listing["blocking"] == [_listed(c) for c in blocking]
+    assert listing["reported"] == [_listed(c) for c in reported]
 
 
 def test_a_still_held_rerun_bounds_its_recorded_list(tmp_path, monkeypatch):
@@ -7066,7 +7075,7 @@ def test_a_merged_reason_with_no_verified_head_stays_within_the_limit(tmp_path, 
     assert _size(r.reason) <= BODY_LIMIT
     assert r.reason.splitlines()[-1].startswith("entries not listed: ")
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
-    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert listing["reported"] == [_listed(c) for c in reported]
     assert listing["head_sha"] is None
 
 
@@ -7110,7 +7119,7 @@ def test_an_oversized_reported_only_delta_never_holds_the_unit(tmp_path, monkeyp
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "reported"
     assert listing["blocking"] == []
-    assert listing["reported"] == [change_entry(c) for c in reported]
+    assert listing["reported"] == [_listed(c) for c in reported]
 
     # Neither flag reads the listing: with no `contract_hold`, both refuse.
     units = orchestrate.resolve_plan_units(_BASE_PLAN, tmp_path)
@@ -7130,7 +7139,7 @@ def test_an_oversized_reported_only_delta_never_holds_the_unit(tmp_path, monkeyp
     assert "still held" not in second.reason
     assert _size(second.reason.split("\n", 1)[1]) <= BODY_LIMIT
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
-    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["reported"] == [change_entry(c) for c in reported]
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["reported"] == [_listed(c) for c in reported]
 
 
 def test_the_no_merge_reason_is_bounded_and_records_the_listing(tmp_path, monkeypatch):
@@ -7147,7 +7156,7 @@ def test_the_no_merge_reason_is_bounded_and_records_the_listing(tmp_path, monkey
     listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
     assert listing["body"] == "no_merge"
     assert listing["head_sha"] == final_phase._head_sha(tmp_path)
-    assert listing["blocking"] == [change_entry(c) for c in blocking]
+    assert listing["blocking"] == [_listed(c) for c in blocking]
     assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
 
 
@@ -7245,6 +7254,8 @@ def test_a_delta_with_no_entries_writes_no_listing(tmp_path, monkeypatch):
 # --- docs/plans/11-plan-self-correction.md PR 2: a hold shows the changed text --
 
 _EXCERPT_INDENT = " " * 6
+# The provenance line `_plan_repo()`'s one plan edit renders as.
+_PROVENANCE_PATTERN = r"commit: [0-9a-f]{7} edit plan"
 _GRAMMAR_BASE = _BASE_PLAN.replace(
     "Add subtract().", "The grammar is optional indent, an optional - bullet marker, then the tag.",
 )
@@ -7257,7 +7268,12 @@ _RENDERED_HEAD_LINE = _HEAD_LINE.replace("]", "\\]")
 
 
 def _assert_excerpt(text: str) -> None:
-    assert f"  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}\n{_EXCERPT_INDENT}{_RENDERED_HEAD_LINE}" in text
+    assert re.search(
+        re.escape("  - PR 1 Items: entry changed\n")
+        + f"{_EXCERPT_INDENT}{_PROVENANCE_PATTERN}\n"
+        + re.escape(f"{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}\n{_EXCERPT_INDENT}{_RENDERED_HEAD_LINE}"),
+        text,
+    ), text
 
 
 def _grammar_repo(tmp_path, monkeypatch):
@@ -7315,8 +7331,11 @@ def test_the_run_summary_line_and_comment_of_a_reported_only_delta_carry_the_exc
     r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
 
     assert r.status == MERGED
-    expected = f"  - PR 1 Items: entry added\n{_EXCERPT_INDENT}head: - \\[ \\] Add a docstring."
-    assert expected in r.reason and expected in posted[0]["body"]
+    expected = (
+        rf"  - PR 1 Items: entry added\n{_EXCERPT_INDENT}{_PROVENANCE_PATTERN}\n"
+        rf"{_EXCERPT_INDENT}head: - \\\[ \\\] Add a docstring\."
+    )
+    assert re.search(expected, r.reason) and re.search(expected, posted[0]["body"])
     assert "base: " not in r.reason  # an added Item has no base side
 
 
@@ -7423,10 +7442,13 @@ def test_a_worst_case_stale_acceptance_posts_the_withdrawn_list_without_excerpts
     lines = comment.splitlines()
 
     def _kept(prefix: str) -> list[bool]:
-        return [
-            lines[i + 1].startswith(f"{_EXCERPT_INDENT}base: ")
-            for i, line in enumerate(lines) if line.startswith(f"  - {prefix}")
-        ]
+        kept = []
+        for i, line in enumerate(lines):
+            if not line.startswith(f"  - {prefix}"):
+                continue
+            block = itertools.takewhile(lambda under: under.startswith(_EXCERPT_INDENT), lines[i + 1:])
+            kept.append(any(under.startswith(f"{_EXCERPT_INDENT}base: ") for under in block))
+        return kept
 
     assert _kept("fresh") == [True] * 30
     gone = _kept("gone")
@@ -7448,3 +7470,355 @@ def test_an_excerpt_with_an_unclosed_fence_and_comment_leaves_the_ways_out_reada
         assert "```" not in text
         assert text.count("<!--") == text.count("-->") == (1 if text.startswith("<!--") else 0)
         assert "Two ways out" in text
+
+
+# --- docs/plans/11-plan-self-correction.md PR 3: a hold names the commit behind each change --
+
+_THREE_ITEMS = _BASE_PLAN.replace(
+    "- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add add().\n- [ ] Add multiply().\n",
+)
+_UNATTRIBUTED_LINE = f"{_EXCERPT_INDENT}commit: unattributed"
+
+
+def _run_git_out(*args, cwd) -> str:
+    return subprocess.run(list(args), cwd=str(cwd), check=True, capture_output=True, text=True).stdout
+
+
+def _sha_of(workdir: Path, rev: str = "HEAD") -> str:
+    return _run_git_out("git", "rev-parse", rev, cwd=workdir).strip()
+
+
+def _provenance_of(workdir: Path, rev: str, subject: str) -> str:
+    return f"{_EXCERPT_INDENT}commit: {_sha_of(workdir, rev)[:plan_contract.SHORT_SHA_LENGTH]} {subject}"
+
+
+def _recording_git(monkeypatch) -> list[list[str]]:
+    """Every git command `final_phase._run` is asked for, in order, still run for real."""
+    real_run, commands = final_phase._run, []
+
+    def _run(cmd, workdir, **kw):
+        commands.append(list(cmd))
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+    return commands
+
+
+def _three_commit_repo(tmp_path, monkeypatch):
+    """Base, then two commits on the plan: the first rewrites the first Item,
+    the second appends one."""
+    _plan_repo(tmp_path, base_text=_THREE_ITEMS, head_text=_THREE_ITEMS)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add subtract().", "Add subtract(), revised."), "Revise the first Item")
+    revised = (tmp_path / "plan.md").read_text()
+    _commit_plan(tmp_path, revised.replace("Add multiply().\n", "Add multiply().\n- [ ] Add divide().\n"), "Append a fourth Item")
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+    return posted
+
+
+def test_the_blocked_reason_and_the_hold_comment_name_the_commit_behind_each_entry(tmp_path, monkeypatch):
+    posted = _three_commit_repo(tmp_path, monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    changed = f"  - PR 1 Items: entry changed\n{_provenance_of(tmp_path, 'HEAD~1', 'Revise the first Item')}\n"
+    added = f"  - PR 1 Items: entry added\n{_provenance_of(tmp_path, 'HEAD', 'Append a fourth Item')}\n"
+    for text in (r.reason, posted[0]["body"]):
+        assert changed in text and added in text
+        assert "Two ways out" in text
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert [e["provenance"] for e in record["entries"]] == [
+        f"commit: {_sha_of(tmp_path, rev)[:7]} {subject}"
+        for rev, subject in (("HEAD~1", "Revise the first Item"), ("HEAD", "Append a fourth Item"))
+    ]
+
+
+def test_the_walk_lists_the_plan_commits_on_the_units_own_history_from_the_merge_base(tmp_path, monkeypatch):
+    _three_commit_repo(tmp_path, monkeypatch)
+    commands = _recording_git(monkeypatch)
+
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    listing = [c for c in commands if c[:2] == ["git", "rev-list"]]
+    assert listing == [[
+        "git", "rev-list", "--reverse", "--first-parent", f"{_sha_of(tmp_path, 'base-ref')}..{_sha_of(tmp_path)}",
+        "--", "plan.md",
+    ]]
+
+
+def test_a_still_held_rerun_renders_the_provenance_from_the_ledger_record(tmp_path, monkeypatch):
+    _three_commit_repo(tmp_path, monkeypatch)
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    _fixed_delta(monkeypatch, [], [])  # nothing fresh to block on: the recorded hold is what holds
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED and "still held" in r.reason
+    assert f"recorded:\n  - PR 1 Items: entry changed\n{_provenance_of(tmp_path, 'HEAD~1', 'Revise the first Item')}\n" in r.reason
+    assert _provenance_of(tmp_path, "HEAD", "Append a fourth Item") in r.reason
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert [e["provenance"] for e in listing["recorded"]] == [e["provenance"] for e in
+                                                             ledger.read_contract_hold(tmp_path, "plan", "pr-1")["entries"]]
+
+
+def test_a_stale_acceptances_fresh_delta_and_withdrawn_list_show_their_provenance(tmp_path, monkeypatch):
+    _three_commit_repo(tmp_path, monkeypatch)
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    withdrawn = {**record["entries"][0], "description": "PR 1 Items: entry withdrawn", "head_digest": "gone"}
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", {
+        **record, "base_blob": "stale-base-blob", "head_blob": "stale-head-blob",
+        "entries": [*record["entries"], withdrawn],
+    })
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    revised = _provenance_of(tmp_path, "HEAD~1", "Revise the first Item")
+    assert f"  - PR 1 Items: entry changed\n{revised}\n" in r.reason  # the fresh delta
+    assert f"withdrawn since the acceptance:\n  - PR 1 Items: entry withdrawn\n{revised}" in r.reason  # the record
+
+
+def _sync_repo(tmp_path, monkeypatch):
+    """A unit commit, then main moves (an Item appended after the unit's edit)
+    and is merged into the unit the way `sync_main()` does: `base-ref` is main's
+    new tip, the merge base the check reads."""
+    _plan_repo(tmp_path, base_text=_THREE_ITEMS, head_text=_THREE_ITEMS)
+    _run_git("git", "checkout", "-q", "-b", "unit", cwd=tmp_path)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add subtract().", "Add subtract(), revised."), "Revise the first Item")
+    _run_git("git", "checkout", "-q", "-b", "main-moved", "base-ref", cwd=tmp_path)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add multiply().\n", "Add multiply().\n- [ ] Add modulo().\n"), "Main appends an Item")
+    _run_git("git", "checkout", "-q", "unit", cwd=tmp_path)
+    _run_git("git", "branch", "-f", "base-ref", "main-moved", cwd=tmp_path)
+    _run_git("git", "merge", "-q", "-m", "Merge origin/main", "base-ref", cwd=tmp_path)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: None)
+
+
+def test_a_change_made_before_a_sync_merge_names_its_own_commit_not_the_merge(tmp_path, monkeypatch):
+    _sync_repo(tmp_path, monkeypatch)
+    commands = _recording_git(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    unit_commit = _sha_of(tmp_path, "HEAD^1")
+    assert f"  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}commit: {unit_commit[:7]} Revise the first Item\n" in r.reason
+    assert "Merge origin/main" not in r.reason and "Main appends an Item" not in r.reason
+    walked = [c for c in commands if c[:2] == ["git", "rev-list"]]
+    assert len(walked) == 1
+    steps = _run_git_out("git", "rev-list", "--first-parent", walked[0][4], "--", "plan.md", cwd=tmp_path).split()
+    assert steps == [_sha_of(tmp_path), unit_commit]  # the merge is a step too; main's own commit is not
+    assert _sha_of(tmp_path, "main-moved") not in steps
+
+
+def _skipped(capsys, cause: str) -> None:
+    err = capsys.readouterr().err
+    assert "plan contract: attribution skipped -- " in err and cause in err, err
+
+
+def _assert_unchanged_hold(tmp_path, posted, r, *, entries: int = 2) -> None:
+    """Every tier and the hold decision as they were: held, recorded, one comment, and every entry unattributed."""
+    assert r.status == BLOCKED and "blocking:" in r.reason and "Two ways out" in r.reason
+    assert r.reason.count(_UNATTRIBUTED_LINE) == entries
+    assert "commit: " + _sha_of(tmp_path)[:7] not in r.reason
+    assert len(posted) == 1 and posted[0]["body"].count(_UNATTRIBUTED_LINE) == entries
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert [e["provenance"] for e in record["entries"]] == ["commit: unattributed"] * entries
+    blocking, reported = diff_contract(_THREE_ITEMS, (tmp_path / "plan.md").read_text(), "1")
+    assert [plan_contract.entry_identity(e) for e in record["entries"]] == [c.identity for c in blocking + reported]
+
+
+def test_a_delta_past_the_commit_limit_skips_attribution_with_a_console_line(tmp_path, monkeypatch, capsys):
+    posted = _three_commit_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(final_phase, "PLAN_STEP_LIMIT", 1)
+    reads = []
+    real_read = final_phase._read_plan_blob
+    monkeypatch.setattr(final_phase, "_read_plan_blob", lambda w, rev, path: reads.append(rev) or real_read(w, rev, path))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "2 commits changed plan.md, more than the limit of 1")
+    _assert_unchanged_hold(tmp_path, posted, r)
+    assert len(reads) == 2  # the merge base and the head: no step was read
+
+
+def test_a_failing_commit_listing_skips_attribution_with_a_console_line(tmp_path, monkeypatch, capsys):
+    posted = _three_commit_repo(tmp_path, monkeypatch)
+    real_run = final_phase._run
+
+    def _run(cmd, workdir, **kw):
+        if cmd[:2] == ["git", "rev-list"]:
+            return 128, "", "fatal: bad revision"
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(final_phase, "_run", _run)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "bad revision")
+    _assert_unchanged_hold(tmp_path, posted, r)
+
+
+def test_a_commit_at_which_the_document_is_absent_skips_attribution_with_a_console_line(tmp_path, monkeypatch, capsys):
+    """A delete and re-add: the plan is present at the merge base and at the
+    head, and absent at the commit between."""
+    _plan_repo(tmp_path, base_text=_THREE_ITEMS, head_text=_THREE_ITEMS)
+    _run_git("git", "rm", "-q", "plan.md", cwd=tmp_path)
+    _run_git("git", "commit", "-q", "-m", "Delete the plan", cwd=tmp_path)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add subtract().", "Add subtract(), revised."), "Restore it, revised")
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "not read as present")
+    _assert_unchanged_hold(tmp_path, posted, r, entries=1)
+
+
+def test_a_commit_at_which_the_document_is_unreadable_skips_attribution_with_a_console_line(tmp_path, monkeypatch, capsys):
+    posted = _three_commit_repo(tmp_path, monkeypatch)
+    real_read = final_phase._read_plan_blob
+    head_sha = _sha_of(tmp_path)
+
+    def _read(workdir, rev, path):
+        if rev == f"{head_sha}^1":
+            return final_phase._PlanBlob.UNREADABLE, "git show failed: bad object"
+        return real_read(workdir, rev, path)
+
+    monkeypatch.setattr(final_phase, "_read_plan_blob", _read)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "bad object")
+    _assert_unchanged_hold(tmp_path, posted, r)
+
+
+def test_an_exception_inside_the_walk_is_caught_with_the_same_result(tmp_path, monkeypatch, capsys):
+    posted = _three_commit_repo(tmp_path, monkeypatch)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(plan_contract, "attribute_changes", _boom)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "RuntimeError: boom")
+    _assert_unchanged_hold(tmp_path, posted, r)
+
+
+def test_a_reported_only_delta_stays_reported_when_attribution_is_skipped(tmp_path, monkeypatch, capsys):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN.replace("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n"))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: None)
+    monkeypatch.setattr(final_phase, "PLAN_STEP_LIMIT", 0)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    _skipped(capsys, "more than the limit of 0")
+    assert r.status == MERGED and "reported:" in r.reason
+    assert f"  - PR 1 Items: entry added\n{_UNATTRIBUTED_LINE}\n" in r.reason
+    assert ledger.read_contract_hold(tmp_path, "plan", "pr-1") is None
+
+
+def test_an_empty_delta_lists_no_commits_at_all(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    commands = _recording_git(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    assert not [c for c in commands if c[:2] in (["git", "rev-list"], ["git", "log"])]
+
+
+def test_an_unreadable_side_renders_unattributed_without_walking_commits(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=_BASE_PLAN)
+    _stub(monkeypatch)
+    commands = _recording_git(monkeypatch)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="no-such-ref")
+
+    assert r.status == BLOCKED and "could not be read" in r.reason
+    assert _UNATTRIBUTED_LINE in r.reason
+    assert not [c for c in commands if c[:2] == ["git", "rev-list"]]
+
+
+def test_a_subject_holding_a_backtick_fence_and_a_comment_renders_inertly(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_THREE_ITEMS, head_text=_THREE_ITEMS)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add subtract().", "Add subtract(), revised."), "Fix ``` <!-- never closed")
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    for text in (r.reason, posted[0]["body"]):
+        assert "```" not in text and "Fix \\`\\`\\` &lt;!-- never closed" in text
+        assert text.count("<!--") == text.count("-->") == (1 if text.startswith("<!--") else 0)
+        assert "Two ways out" in text
+
+
+def test_an_acceptance_recorded_without_provenance_still_matches_and_merges(tmp_path, monkeypatch):
+    """A hold recorded before this change carries no provenance; the same
+    delta, now attributed, still compares equal to it."""
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD,
+        record_base=_GRAMMAR_BASE, record_head=_GRAMMAR_HEAD,
+    )
+
+    assert r.status == MERGED and merged == [1]
+    assert "accepted this change via --accept-plan-change 1" in r.reason
+    assert posted[0]["marker"].startswith("<!-- reasona:plan-contract-accepted:")
+    assert re.search(rf"  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_PROVENANCE_PATTERN}\n", posted[0]["body"])
+
+
+def test_a_still_held_rerun_of_a_record_without_provenance_renders_its_descriptions(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
+    head_sha = final_phase._head_sha(tmp_path)
+    blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
+    ))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    _fixed_delta(monkeypatch, [], [])
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("a re-run posts nothing"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED and "still held" in r.reason
+    assert f"recorded:\n  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}" in r.reason
+    assert "commit: " not in r.reason
+
+
+def test_a_body_over_the_limit_keeps_every_provenance_line_and_drops_excerpts_first(tmp_path, monkeypatch):
+    def _entries(count: int) -> list[ContractChange]:
+        return [
+            ContractChange(
+                category="unit-files", tier="blocking", location=f"unit:1:files#{i}",
+                description=f"entry {i:05d}", base_digest=f"b{i}", head_digest=f"h{i}",
+                base_value="a" * 700, head_value="b" * 700,
+            )
+            for i in range(count)
+        ]
+
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, _entries(80), [])
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    comment = posted[0]["body"]
+    assert _size(comment) <= BODY_LIMIT and "not listed" not in comment
+    assert comment.count(_UNATTRIBUTED_LINE) == 80
+    assert 0 < comment.count(f"{_EXCERPT_INDENT}base: ") < 80

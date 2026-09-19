@@ -11099,3 +11099,92 @@ with no verified head, and an oversized reported-only delta whose merge fails: t
 record left in a ledger file is not read. Reverting the excerpts alone leaves holds rendering descriptions
 under the bound above; a hold record written with excerpts still loads, because the reader ignores the extra
 field.
+
+## 3.164 A plan-contract entry names the commit that made it
+
+An entry's description says where the plan changed and, since §3.163, its excerpt says what changed. It did
+not say which commit made the change, and the hold is decided on a delta between the merge base and the
+head: the operator had to search `git log` for the commit before reading the text. `docs/plans/
+11-plan-self-correction.md` PR 3 puts the commit's short sha and subject under each entry. What the plan
+does not change is stated once, in its introduction: whether a unit is held, every tier, every identity and
+every hold record's comparison stay as §3.149 and §3.150 left them. Provenance is information, not a gate
+input: no tier, hold or acceptance reads it.
+
+**A pure function over hand-built steps.** `plan_contract.attribute_changes(steps, changes, *, unit_index)`
+reads no git object. A `PlanStep` is one commit that changed the plan document: `sha`, `subject`, its own
+plan `text` and its predecessor's `parent_text`. For each change it returns the last step whose
+`diff_contract(parent_text, text, unit_index)` carries an entry with the same category, location and head
+digest, or `None`. The head digest says the step produced the value the delta ends with, so a location
+changed twice goes to the commit that made its final value. `unit_index` is the argument `diff_contract()`
+takes: the unit's own rows and every other unit's are different rows.
+
+Items are aligned by position (`items#<n>`), so an Item whose position differs between the step's own diff
+and the delta needs a second key. `ContractChange.shift`, set on Item entries only and outside identity and
+equality like `provenance`, is what the entries before the Item netted in Items added (`j1 - i1` of its
+opcode block). An Item matches a step's entry when category, head digest (the base digest for a removal,
+whose head is empty) and `shift` agree, whatever the position; the exact category, location and head digest
+key is tried first. An Item that main's insertion shifted between the step's own diff and the delta is still
+attributed to the unit's own commit, never to the merge: the delta is read against main's tip, so the
+insertion is in its base and head alike and adds nothing to `shift`, and the merge commit whose diff shows
+only that insertion matches no entry. An Item that the unit's own earlier commit moved has a different
+`shift` in the delta and stays unattributed. The position-free key is shared by every Item changed to the same
+text, and main's shift cannot be told from the unit's own, so a change whose matching entries, across
+more than one step, sit at more than one location is unattributed rather than named for a commit that may
+have changed the other Item; matching entries at one location are one Item changed again and go to the last
+step. Attributed and unattributed are decided per entry: a single commit that inserts an Item and edits a
+later one keeps both. A step that does not parse diffs as the single `unparseable`
+entry, so the changes it would have made match nothing; an unparseable head is attributed to the commit that
+made it.
+
+**The walk.** `final_phase._plan_steps()` lists `git rev-list --reverse --first-parent
+<merge-base>..<head> -- <plan path>` and reads each commit's subject. Each step's predecessor is that
+commit's own first parent (`<sha>^1`), not the previous listed step, and both texts are read with
+`_read_plan_blob()`, so `PRESENT` is what "read as present" means. After a `sync_main()` the merge base is
+the newer main tip while a unit commit made before the sync sits on the older branch point, so diffing it
+against the merge-base text would reverse everything main changed in between. Its own parent isolates its own
+edit. `--first-parent` keeps the merge commit as a step for the plan change it makes itself (a conflict
+resolution) and leaves out main's commits. A merge commit's first parent is the unit's previous state, so
+its diff also carries main's changes; those sit below the merge base and match no entry of the delta.
+
+`_plan_contract_diff()` walks only for a delta that is already non-empty, so a unit that leaves the plan
+alone runs no `git rev-list` at all. The walk is skipped, and every entry rendered unattributed, when more
+than `PLAN_STEP_LIMIT` (20) commits changed the plan document, when listing them or reading a subject fails,
+or when the document is not read as present at a step or its predecessor (absent at an intermediate commit,
+as with a delete and re-add, or unreadable there). An exception raised anywhere in the walk, including
+`attribute_changes()`, is caught in `_plan_contract_diff()` with the same result. Each skip reports one
+console line, `plan contract: attribution skipped -- <cause>`, and nothing else changes: the tiers, the hold
+decision, the identities and the record are what they were. The unreadable-side and whole-document deltas
+`_plan_contract_diff()` already returns are rendered unattributed without a walk.
+
+**The line.** `plan_contract.with_provenance()` puts `provenance_text()` on each `ContractChange`
+(`ContractChange.provenance`, outside `identity` and equality like `base_value`): `commit: <short sha>
+<subject>`, or `commit: unattributed`. The short sha is `SHORT_SHA_LENGTH` (7) characters and the subject,
+whitespace-collapsed, is capped at `SUBJECT_LIMIT` (80) characters with a trailing `…`. A change nobody
+attributed (`provenance` `None`, as a bare `ContractChange` is) renders no line; every entry
+`_plan_contract_diff()` returns carries one. The line is rendered under the entry's description and above its
+excerpt, indented as the excerpt is and through the same `_inert()`, so a subject holding a fence or `<!--`
+cannot open anything. `change_entry()` carries the line in the hold record's entries beside the excerpt, and
+`render_recorded()` renders it, so a still-held re-run and a stale acceptance show it from the ledger.
+`entry_identity()` reads only the identity fields: a record written before this section has no `provenance`
+key, still loads and compares, and renders without the line. The listing record of §3.163 carries it too,
+since it stores `change_entry()` dicts.
+
+**Under the bound.** The provenance line belongs to its entry's description line: `_entry_line()` returns
+both, and `Reason.slots()` and `Recorded.slots()` measure them as one line. `compose_body()` gives up
+excerpts first, so the provenance line survives that step; it goes only when the count line replaces the
+entry itself.
+
+**Verification.** `tests/test_plan_contract.py` calls `attribute_changes()` on hand-built step lists (a
+change in the second of three commits, a location changed twice or changed back, a change made before a
+`sync_main()` merge, the merge's own conflict resolution, an Item changed, added or removed after main
+inserted an Item before it, an Item shifted within a step, two Items changed to the same text in two commits or in one after main
+inserted an Item, a step that does not parse, no steps), the line
+and its cap, inert rendering, the identity and legacy records, and the bound with provenance.
+`tests/test_final_phase.py` drives `run_final_stage()` over real git histories: the blocked reason, the hold
+comment, a still-held re-run and a stale acceptance name the commits; a `sync_main()`-shaped merge names the
+unit's own commit; and the commit limit, a failing listing, an absent and an unreadable intermediate commit,
+and an exception each skip with a console line and leave the hold, its record and its identities as they
+were. An empty delta runs no `git rev-list`.
+
+**Rollback.** Revert the commit. Holds show the excerpt without provenance. Provenance left in a hold record
+is ignored, because the reader ignores the extra field.

@@ -10790,3 +10790,22 @@ It is NON_BLOCKING. An Item that pins HOW is not a wrong plan -- it is one likel
 run -- and blocking on it would spend make-plan cycles on wording. `dev_fix` receives NON_BLOCKING
 findings and may close them. The rule lives only in the fence, the single path into all four role
 prompts (§3.78); `tests/plan/test_roles.py`'s `_FENCED_RULES` pins that no role prompt restates it.
+
+## 3.160 An untracked file the base does not touch no longer stops the checkout's fast-forward
+
+`fast_forward_base()` refused a checked-out base whenever `git status` listed anything, untracked files
+included, unless every entry already held the base's bytes. In plan 09's run two draft plans sat
+untracked in the operator's `docs/plans/`. Every merged unit's fast-forward was skipped over them, the
+checkout fell three merges behind, and the next `run-plan` refused to start: the plan file on
+`origin/main`, which PR 3 had changed, no longer matched the checkout's copy.
+
+Every caller goes through this one function: `run-plan` after each merge, `ship-plan` after its merge,
+and `make-plan` right before it copies the finished plan back. `make-plan` hit it nearly every time --
+the draft it refines is itself a new, untracked file -- and five runs logged "this checkout was not
+advanced to it". `sync_main()`, `sync_head_to_remote()` and `is_up_to_date()` run no dirty check of
+their own and leave the decision to git, which refuses only an untracked file in the incoming path.
+
+A fast-forward writes only the paths `HEAD..base` changes, so an untracked file anywhere else is not in
+its way and is not work the new base could misplace. `_drop_untouched_untracked()` removes those entries
+before the existing checks run. An untracked file at a path the incoming commits add, with other bytes,
+still refuses -- the fast-forward would overwrite it -- and a tracked edit still refuses as before.

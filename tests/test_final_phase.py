@@ -5311,10 +5311,25 @@ def test_fast_forward_base_takes_dirty_files_that_already_match_the_base(tmp_pat
     assert status.stdout == ""
 
 
-def test_fast_forward_base_refuses_when_any_dirty_file_differs_from_the_base(tmp_path):
+def test_fast_forward_base_keeps_untracked_files_the_base_does_not_touch(tmp_path):
+    """Plan 09's run: two draft plans sat untracked in the operator's
+    checkout, every unit's fast-forward was skipped over them, and the
+    next run-plan refused to start because the checkout's plan no longer
+    matched `origin`. A fast-forward never touches a path the incoming
+    commits do not, so such a file is not in its way."""
     clone = _origin_adds_plan(tmp_path)
-    (clone / "a.txt").write_text("v2\n")
     (clone / "notes.txt").write_text("mine\n")  # not in the base at all
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok, detail
+    assert _rev_parse_head(clone) == _rev_parse(clone, "origin/main")
+    assert (clone / "notes.txt").read_text() == "mine\n"
+
+
+def test_fast_forward_base_refuses_an_untracked_file_the_base_would_overwrite(tmp_path):
+    clone = _origin_adds_plan(tmp_path)
+    (clone / "plan.md").write_text("my own draft\n")  # the base adds plan.md with other bytes
     before = _rev_parse_head(clone)
 
     ok, detail = final_phase.fast_forward_base(clone)
@@ -5322,8 +5337,19 @@ def test_fast_forward_base_refuses_when_any_dirty_file_differs_from_the_base(tmp
     assert ok is False
     assert "uncommitted" in detail
     assert _rev_parse_head(clone) == before
-    assert (clone / "a.txt").read_text() == "v2\n"
-    assert (clone / "notes.txt").read_text() == "mine\n"
+    assert (clone / "plan.md").read_text() == "my own draft\n"
+
+
+def test_fast_forward_base_still_refuses_a_tracked_edit_beside_an_untracked_file(tmp_path):
+    clone = _origin_adds_plan(tmp_path)
+    (clone / "a.txt").write_text("my work in progress\n")
+    (clone / "notes.txt").write_text("mine\n")
+    before = _rev_parse_head(clone)
+
+    ok, detail = final_phase.fast_forward_base(clone)
+
+    assert ok is False
+    assert _rev_parse_head(clone) == before
 
 
 def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path, rust_dev_prompts, monkeypatch):

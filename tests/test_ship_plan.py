@@ -2224,11 +2224,10 @@ def test_a_delivery_failure_keeps_the_worktree_and_still_reports_a_merged_run(re
     assert "could not deliver the shipped document" in result.cleanup_warning
     assert result.worktree_path is not None
     assert Path(result.worktree_path).is_dir()
-    # the base fast-forward still ran despite the delivery failure -- its own
-    # reason (refused here since `_write_plan()` left the plan doc untracked,
-    # so `repo`'s worktree is already dirty) rides alongside the delivery
-    # warning rather than never firing at all.
-    assert "not fast-forwarding" in result.cleanup_warning
+    # the base fast-forward still ran despite the delivery failure: the plan
+    # doc `_write_plan()` left untracked is at no path the merge changes, so
+    # it no longer stands in the fast-forward's way.
+    assert result.base_synced is True
 
 
 def test_a_body_tripping_b4_merges_title_only_with_the_body_dropped(repo, monkeypatch):

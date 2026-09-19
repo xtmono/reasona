@@ -632,7 +632,9 @@ def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bo
     irrelevant and nothing can conflict. When it IS checked out, the
     working tree has to move with it, so a dirty tree is refused instead:
     a fast-forward there would leave the operator's uncommitted work
-    sitting on a base it was never written against, silently.
+    sitting on a base it was never written against, silently. An
+    untracked file at a path the incoming commits do not touch is not
+    that work's base and stays where it is (`_drop_untouched_untracked()`).
 
     **Never merges and never forces.** `--ff-only` both times: a local
     base carrying its own unpushed commits has diverged, and that is the
@@ -665,6 +667,7 @@ def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bo
     code, dirty, _ = _run(["git", "status", "--porcelain", "-z", "--untracked-files=all"], repo_root, timeout=30)
     if code != 0:
         return False, "could not read the repo root's working tree status"
+    dirty = _drop_untouched_untracked(repo_root, base, dirty)
     if dirty.strip("\0") and not _clear_base_copies(repo_root, base, dirty):
         return False, (
             f"{branch} is checked out with uncommitted changes -- not fast-forwarding, "
@@ -875,6 +878,23 @@ def pr_meta_fingerprint(meta: tuple[str, str] | None) -> str | None:
     including one whose own text contains a tab.
     """
     return None if meta is None else json.dumps(list(meta), ensure_ascii=False)
+
+
+def _drop_untouched_untracked(repo_root: Path, base: str, porcelain_z: str) -> str:
+    """`porcelain_z` without the untracked files at paths `HEAD..base`
+    does not touch -- a fast-forward leaves those exactly where they are.
+    A rename or copy entry carries a second path field this parser does
+    not read, so such a status is returned whole, for the caller to refuse.
+    """
+    entries = [e for e in porcelain_z.split("\0") if e]
+    if any(e[:1] in "RC" or e[1:2] in "RC" for e in entries):
+        return porcelain_z
+    code, changed, _ = _run(["git", "diff", "--name-only", "-z", "HEAD", base], repo_root, timeout=30)
+    if code != 0:
+        return porcelain_z
+    incoming = set(filter(None, changed.split("\0")))
+    kept = [e for e in entries if not (e[:2] == "??" and e[3:] not in incoming)]
+    return "\0".join(kept)
 
 
 def _clear_base_copies(repo_root: Path, base: str, porcelain_z: str) -> bool:

@@ -4101,7 +4101,9 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
     convenience. Reported as a warning so the operator knows which tree
     they are reading it against."""
     repo, plan = _behind_origin_repo(tmp_path)
-    (repo / "README.md").write_text("the operator is mid-edit\n")
+    # Untracked at a path the incoming commit adds, with other bytes -- the
+    # fast-forward would overwrite it, so it refuses.
+    (repo / "moved-on.txt").write_text("the operator is mid-edit\n")
     paths = orchestrate.paths_for(str(plan), repo)
     orchestrate.setup(paths)
     revised = VALID_PLAN + "\n<!-- revised by the run -->\n"
@@ -4111,7 +4113,7 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
     warnings = orchestrate._finish_converged(paths)
 
     assert _head_sha(repo) == behind  # refused, nothing overwritten
-    assert (repo / "README.md").read_text() == "the operator is mid-edit\n"
+    assert (repo / "moved-on.txt").read_text() == "the operator is mid-edit\n"
     # The CONTENT, not merely the file: the operator's own copy already
     # existed, so `is_file()` alone would pass with the delivery skipped.
     assert plan.read_text() == revised

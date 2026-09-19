@@ -2377,6 +2377,43 @@ def _run_dev_fix(
             "'not fixed:' line(s) with no '-- <why>' -- account is incomplete, not acted on",
         )
 
+    _gate_fix(
+        result, workdir=workdir, pr_title=pr_title, cycle=cycle, pre_fix_head=pre_fix_head,
+        base_branch=base_branch, ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
+        ci_format_command=ci_format_command, ci_timeout=ci_timeout, budget=budget, limits=limits,
+        run_role_fn=run_role_fn, label=label, phase=phase, name_scope=name_scope,
+        name_suffix=name_suffix, model=model, rundir=rundir, files=files,
+    )
+    return result
+
+
+def _gate_fix(
+    result: RoleRunResult,
+    *,
+    workdir: Path,
+    pr_title: str,
+    cycle: int,
+    pre_fix_head: str | None,
+    base_branch: str | None,
+    ci_fast_command: str | None,
+    ci_doc_command: str | None,
+    ci_format_command: str | None,
+    ci_timeout: int | None,
+    budget: FixBudget | None,
+    limits: dict | None,
+    run_role_fn,
+    label: str,
+    phase: str,
+    name_scope: str | None,
+    name_suffix: tuple[str, ...],
+    model: ResolvedModel,
+    rundir: Path,
+    files: list[str] | None,
+) -> None:
+    """The CI gate one fix dispatch passes through once it returns: fold what
+    it left uncommitted, run the check its own diff calls for, repair a
+    failure in rounds, and revert what the rounds could not save. Records
+    the outcome on `result`."""
     # What the fix left uncommitted joins its commit before anything reads
     # the tree -- here and not only inside the gate, because a unit with no
     # CI gate configured still pushes only commits (`ci_gate.fold_uncommitted()`).
@@ -2487,7 +2524,6 @@ def _run_dev_fix(
     # longer exists.
     if pre_fix_head is not None and _head_sha(workdir) == pre_fix_head:
         result.uncommitted_paths = _uncommitted_paths(workdir)
-    return result
 
 
 def _status_for_failed_dispatch(dispatch, *, session_lost: bool = False) -> RoleStatus:

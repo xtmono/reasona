@@ -105,6 +105,7 @@ from reasona.finding_adapter import Finding, ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
     RoleRunResult,
+    _gate_fix,
     _head_sha,
     _missing_prompt_reason,
     _report_unmoved_head,
@@ -2869,16 +2870,33 @@ def run_ship_cycle(
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=f"ship-fix-r{round_num}", round_num=round_num,
         )
-        dispatches.append(ship_fix_result)
-        cycles_log.record_dispatch(
-            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
-            stage="ship", cycle=cycle,
-            role=ship_fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
-            result=ship_fix_result.review_result, error_detail=ship_fix_result.error_detail,
-            session_id=ship_fix_result.session_id or None,
-            returncode=ship_fix_result.returncode, duration_seconds=ship_fix_result.duration_seconds,
-            timed_out=ship_fix_result.timed_out,
+        # The acceptance re-check below runs only the criteria that failed,
+        # so the build itself is checked here, the same gate every other dev
+        # fix passes through.
+        project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
+        _gate_fix(
+            ship_fix_result, workdir=workdir, pr_title=pr_title, cycle=cycle, pre_fix_head=pre_fix_head,
+            base_branch=None,
+            ci_fast_command=config_file.resolve_ci_command("fast", project_cfg, global_cfg),
+            ci_doc_command=config_file.resolve_ci_command("doc", project_cfg, global_cfg),
+            ci_format_command=config_file.resolve_ci_command("format", project_cfg, global_cfg),
+            ci_timeout=dev_limits["ci_fast_timeout_s"], budget=budget, limits=dev_limits,
+            run_role_fn=run_role_fn, label=f"ship-fix-r{round_num}", phase="final",
+            name_scope=f"r{round_num}", name_suffix=("ship_fix",), model=models["dev"],
+            rundir=rundir, files=None, what=f"ship fix c{cycle}",
         )
+        for dispatch in (ship_fix_result, *ship_fix_result.ci_fix_rounds):
+            dispatches.append(dispatch)
+            cycles_log.record_dispatch(
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+                stage="ship", cycle=cycle,
+                role=dispatch.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                result=dispatch.review_result, error_detail=dispatch.error_detail,
+                session_id=dispatch.session_id or None,
+                returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
+                timed_out=dispatch.timed_out,
+                ci_discard_log=dispatch.ci_discard_log, ci_fail_log=dispatch.ci_fail_log,
+            )
         changed = True
 
         # Mirrored, not pushed to the PR branch -- see `push_backup()`.

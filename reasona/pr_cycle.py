@@ -2382,7 +2382,7 @@ def _run_dev_fix(
         base_branch=base_branch, ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
         ci_format_command=ci_format_command, ci_timeout=ci_timeout, budget=budget, limits=limits,
         run_role_fn=run_role_fn, label=label, phase=phase, name_scope=name_scope,
-        name_suffix=name_suffix, model=model, rundir=rundir, files=files,
+        name_suffix=name_suffix, model=model, rundir=rundir, files=files, what=f"dev fix c{cycle}",
     )
     return result
 
@@ -2409,11 +2409,13 @@ def _gate_fix(
     model: ResolvedModel,
     rundir: Path,
     files: list[str] | None,
+    what: str,
 ) -> None:
     """The CI gate one fix dispatch passes through once it returns: fold what
     it left uncommitted, run the check its own diff calls for, repair a
     failure in rounds, and revert what the rounds could not save. Records
-    the outcome on `result`."""
+    the outcome on `result`. `what` names the fix in its reports
+    (`"dev fix c3"`)."""
     # What the fix left uncommitted joins its commit before anything reads
     # the tree -- here and not only inside the gate, because a unit with no
     # CI gate configured still pushes only commits (`ci_gate.fold_uncommitted()`).
@@ -2422,7 +2424,7 @@ def _gate_fix(
         if leftover and ci_gate.fold_uncommitted(workdir, pre_fix_head):
             console.report(
                 pr_title,
-                f"dev fix c{cycle}: folded {len(leftover)} uncommitted file(s) into the fix commit "
+                f"{what}: folded {len(leftover)} uncommitted file(s) into the fix commit "
                 f"({name_paths(leftover)})",
             )
 
@@ -2432,7 +2434,7 @@ def _gate_fix(
     change_kind = ci_gate.classify_change(workdir, pre_fix_head or base_branch)
     command = {"source": ci_fast_command, "doc": ci_doc_command, "neither": None}[change_kind]
     if command:
-        console.report(pr_title, f"dev fix c{cycle}: running {change_kind} CI check ({command!r})")
+        console.report(pr_title, f"{what}: running {change_kind} CI check ({command!r})")
 
         def _gate(head: str | None) -> ci_gate.CiRun:
             return ci_gate.run_fast(
@@ -2447,7 +2449,7 @@ def _gate_fix(
         # Reported on the first run only -- `ci_fix.run_rounds()` reports
         # its own reruns.
         ci_run = ci_fix.note_formatted(
-            _gate(pre_fix_head), subject=pr_title, what=f"dev fix c{cycle}: {change_kind} CI",
+            _gate(pre_fix_head), subject=pr_title, what=f"{what}: {change_kind} CI",
         )
         # Repaired on top of the fix before anything is thrown away: a fix
         # that fails one assertion is nearly all of a correct one.
@@ -2476,7 +2478,7 @@ def _gate_fix(
                     "ci_repair_rounds", config_file.RUN_PLAN_DEFAULTS["ci_repair_rounds"],
                 ),
                 limits=lambda: limits or {},
-                subject=pr_title, what=f"dev fix c{cycle}: {change_kind} CI",
+                subject=pr_title, what=f"{what}: {change_kind} CI",
             ).ci
 
         # Only what the rounds could not repair is thrown away. Its full
@@ -2513,7 +2515,7 @@ def _gate_fix(
             )
             console.report(
                 pr_title,
-                f"dev fix c{cycle}: {change_kind} CI {ci_run.outcome.value} "
+                f"{what}: {change_kind} CI {ci_run.outcome.value} "
                 f"-- {aftermath}{kept_at}",
             )
     # HEAD where it started: record what the fix left behind, if anything, so

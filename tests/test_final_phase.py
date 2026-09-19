@@ -2933,6 +2933,62 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     assert len(dispatches) == 1 and budget.ship_cycles == 1
 
 
+def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None) -> list[str]:
+    """Reports from one failing ship gate, one ship fix that commits
+    `fix_path` (or nothing), and a passing re-check."""
+    from reasona import console
+
+    (tmp_path / ".gitignore").write_text(".reasona/\n")
+    _init_repo(tmp_path)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n  doc: 'true'\n")
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    calls = {"n": 0}
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
+        calls["n"] += 1
+        return _ship_fn(passed=calls["n"] > 1, reason="AC-1 failed")(
+            workdir, stage_name, cycle_verdict=cycle_verdict
+        )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if fix_path:
+            target = Path(workdir) / fix_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fixed\n")
+            _run_git("git", "add", "-A", cwd=workdir)
+            _run_git("git", "commit", "-q", "-m", "ship fix", cwd=workdir)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    decision, _, _ = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn,
+    )
+    assert decision.passed, decision.reason
+    return reports
+
+
+def test_a_ship_fix_that_changes_source_runs_ci_fast(tmp_path, monkeypatch):
+    """A ship fix is checked like every other dev fix: the acceptance
+    re-check runs only the criteria that failed, not the build."""
+    reports = _ship_fix_reports(tmp_path, monkeypatch, "src/lib.py")
+    assert any("ship fix c1: running source CI check" in m for m in reports)
+
+
+def test_a_markdown_only_ship_fix_runs_ci_doc(tmp_path, monkeypatch):
+    reports = _ship_fix_reports(tmp_path, monkeypatch, "docs/a.md")
+    assert any("ship fix c1: running doc CI check" in m for m in reports)
+
+
+def test_a_ship_fix_that_commits_nothing_runs_no_ci(tmp_path, monkeypatch):
+    reports = _ship_fix_reports(tmp_path, monkeypatch, None)
+    assert not any("CI check" in m for m in reports)
+
+
 def test_run_ship_cycle_mirrors_a_landed_fix_commit_to_its_backup_ref(tmp_path):
     """This loop re-checks its own verdict by running the plan's acceptance
     criteria LOCALLY, so it needs no PR-branch push to see its own fix --

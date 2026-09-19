@@ -498,19 +498,41 @@ comment listing both — posted once per head, so a re-run at the same head
 adds nothing a second time; the head sha could not be verified, or listing
 the PR's existing comments failed, skips the comment instead (a
 reported-only delta still merges either way; a blocking one is still held).
+Under each entry the comment shows the text that changed. For prose (an
+Item, a section body, an Open decisions entry, a heading) that is the base
+and head text around the first and last differing words, with a few words
+of context on each side; for a structured value (`files:`, an acceptance
+criterion, a manifest field, a frontmatter key) it is the two canonical
+values around the first and last differing characters. Each side is capped
+at 400 characters (`plan_contract.EXCERPT_LIMIT`), counted on the plan text
+before it is escaped, so a rendered line can be longer; the bound below
+applies to the rendered body. Shared context is given up first, and cut
+text is marked with `…`. A differing span that alone
+exceeds the cap keeps its beginning and its end, with a marker such as
+`[… 412 characters not shown …]` between them. An entry that names a
+failure rather than a place — a plan document that does not parse or
+cannot be read, or one added or removed whole — shows no excerpt. The
+excerpt is rendered inertly: backticks, `<!--`, emphasis, link and math
+delimiters and the like are escaped,
+so plan text cannot hide the entries or the ways out below it. A hold
+record carries the same excerpt, so a still-held re-run and a stale
+acceptance's withdrawn list show it too; a record written before excerpts
+existed shows its descriptions alone.
 The comment is bounded as a whole, marker included, at 60000 bytes
 (`plan_contract.BODY_LIMIT`), below GitHub's 65536-character limit; the
 reasons a unit returns (held, stale acceptance, still held, the
 `--no-merge` summary) are bounded the same way. Its fixed text — the
 header, the explanation, the ways out — is always kept whole, and the
-entry lists share what remains. When some entries do not fit, the last
-line gives how many blocking, reported and withdrawn entries were not
-listed and names where the full lists are kept: the `contract_listing`
-record of the unit's ledger file, `.reasona/log/dev/<plan>/<stage>/ledger.json`
-under the log workdir. Every comment that lists entries writes that record
-— an acceptance's and a reported-only delta's too, and it survives the
-merge. It is information only: it is not the hold, and neither flag below
-reads it.
+entry lists share what remains. Excerpts are given up first, from the
+last entry of the body backwards, so a stale acceptance's withdrawn list
+loses its excerpts before the fresh delta does. Only when the descriptions
+alone do not fit, the last line gives how many blocking, reported and
+withdrawn entries were not listed and names where the full lists are
+kept: the `contract_listing` record of the unit's ledger file,
+`.reasona/log/dev/<plan>/<stage>/ledger.json` under the log workdir.
+Every comment that lists entries writes that record — an acceptance's and
+a reported-only delta's too, and it survives the merge. It is information
+only: it is not the hold, and neither flag below reads it.
 There is no switch to turn this off; `--no-merge`
 already stops every unit at an open PR for review by hand, and the check
 still runs there too (both lists reach the run summary, no comment is

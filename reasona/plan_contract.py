@@ -18,6 +18,10 @@ added, or removed) is recorded as `_TOMBSTONE`, a sentinel no real digest
 operator's acceptance to the exact delta they read, not to a description
 any later edit of the same location would reproduce.
 
+A change also keeps the two normalized values its digests are computed
+from, outside the identity, so `change_excerpt()` can show a human the text
+that changed rather than only where.
+
 This module reads no git object itself -- `base_text`/`head_text` are
 supplied by the caller (`final_phase.run_final_stage()`), which is what
 reads them from `git show <rev>:<path>` in the unit's own worktree. Kept
@@ -33,8 +37,8 @@ import hashlib
 import json
 import re
 from collections import Counter
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from enum import Enum
 
 import yaml
@@ -71,6 +75,11 @@ class ContractChange:
     the document, the change landed (a unit's field, a heading, a decision
     key). `identity` is what PR 4 compares an operator's acceptance
     against -- see the module docstring.
+
+    `base_value`/`head_value` are the two normalized values the digests are
+    computed from, `None` for an absent side. They are what
+    `change_excerpt()` shows a human, and stay outside `identity` and
+    equality: a change is the same change whatever text it is shown with.
     """
 
     category: str
@@ -79,6 +88,8 @@ class ContractChange:
     description: str
     base_digest: str
     head_digest: str
+    base_value: str | None = field(default=None, compare=False, repr=False)
+    head_value: str | None = field(default=None, compare=False, repr=False)
 
     @property
     def identity(self) -> tuple[str, str, str, str]:
@@ -113,6 +124,7 @@ def _change(
     return ContractChange(
         category=category, tier=tier, location=location, description=description,
         base_digest=_digest(base_value), head_digest=_digest(head_value),
+        base_value=base_value, head_value=head_value,
     )
 
 
@@ -1215,6 +1227,237 @@ def diff_contract(
     return blocking, reported
 
 
+# --- PR 2: the changed text (docs/plans/11-plan-self-correction.md) ---------
+#
+# A description names where an entry landed, never what changed. `change_excerpt()`
+# shows the two values of one entry around the words or characters that differ,
+# from the values `_change()` kept on the `ContractChange`, so this module still
+# reads no git object.
+
+
+class _ExcerptKind(Enum):
+    PROSE = "prose"
+    STRUCTURED = "structured"
+    NONE = "none"
+
+
+#: The excerpt kind of every category `diff_contract()`, `unreadable_change()`
+#: and `whole_document_change()` emit -- the code mirror of the table in PR 2's
+#: `change_excerpt` Item. `unattributed` is split by location in
+#: `_excerpt_kind()`. A post-condition test pins its keys to the categories the
+#: `_change()` calls in this file name.
+_EXCERPT_KINDS = {
+    "unit-item-changed": _ExcerptKind.PROSE,
+    "unit-item-added": _ExcerptKind.PROSE,
+    "unit-body": _ExcerptKind.PROSE,
+    "open-decision": _ExcerptKind.PROSE,
+    "h1": _ExcerptKind.PROSE,
+    "other-heading": _ExcerptKind.PROSE,
+    "pr-heading": _ExcerptKind.PROSE,
+    "other-unit": _ExcerptKind.STRUCTURED,
+    "unit-files": _ExcerptKind.STRUCTURED,
+    "unit-acceptance-added": _ExcerptKind.STRUCTURED,
+    "unit-acceptance-changed": _ExcerptKind.STRUCTURED,
+    "unit-manifest": _ExcerptKind.STRUCTURED,
+    "frontmatter-key": _ExcerptKind.STRUCTURED,
+    "unattributed": _ExcerptKind.STRUCTURED,
+    "unparseable": _ExcerptKind.NONE,
+    "unreadable": _ExcerptKind.NONE,
+    "document": _ExcerptKind.NONE,
+}
+
+#: `unattributed` at this location is the last guard: the whole document
+#: differs and no row says where, so there is no span to show.
+_WHOLE_DOCUMENT_LOCATION = "document"
+
+#: One side of an excerpt -- its label included -- is at most this many characters, counted
+#: before `_inert()` escapes it: a rendered line can be longer, and `compose_body()` bounds
+#: the rendered lines.
+EXCERPT_LIMIT = 400
+
+_BASE_LABEL = "base: "
+_HEAD_LABEL = "head: "
+_EMPTY_SIDE = "(empty)"
+_SHARED_CUT = "…"
+
+
+@dataclass(frozen=True)
+class _Tokens:
+    """How one excerpt kind reads a value: what it is split into, how the
+    pieces are joined back, the words or characters of shared context kept
+    on each side of the differing span, and what an elision marker counts."""
+
+    split: Callable[[str], Sequence[str]]
+    join: Callable[[Sequence[str]], str]
+    gap: str
+    context: int
+    unit: str
+
+
+_PROSE = _Tokens(split=str.split, join=" ".join, gap=" ", context=4, unit="word")
+_STRUCTURED = _Tokens(split=lambda value: value, join="".join, gap="", context=40, unit="character")
+_EXCERPT_TOKENS = {_ExcerptKind.PROSE: _PROSE, _ExcerptKind.STRUCTURED: _STRUCTURED}
+
+
+def _excerpt_kind(change: ContractChange) -> _ExcerptKind:
+    if change.category == "unattributed" and change.location == _WHOLE_DOCUMENT_LOCATION:
+        return _ExcerptKind.NONE
+    return _EXCERPT_KINDS.get(change.category, _ExcerptKind.NONE)
+
+
+def _shared_ends(base: Sequence[str], head: Sequence[str]) -> tuple[int, int]:
+    """How many leading and how many trailing tokens `base` and `head` share,
+    never counting a token twice."""
+    limit = min(len(base), len(head))
+    prefix = 0
+    while prefix < limit and base[prefix] == head[prefix]:
+        prefix += 1
+    suffix = 0
+    while suffix < limit - prefix and base[-1 - suffix] == head[-1 - suffix]:
+        suffix += 1
+    return prefix, suffix
+
+
+def _elision(count: int, unit: str) -> str:
+    return f"[{_SHARED_CUT} {count} {unit}{'' if count == 1 else 's'} not shown {_SHARED_CUT}]"
+
+
+def _snap_head(span: str, cut: int) -> int:
+    """`cut` moved back to a word boundary of `span` when it falls inside a
+    word, so a prose elision does not leave half a word. A single word too
+    long to fit keeps its character cut."""
+    if cut <= 0 or cut >= len(span) or span[cut - 1] == " " or span[cut] == " ":
+        return cut
+    at = span.rfind(" ", 0, cut)
+    return at if at > 0 else cut
+
+
+def _snap_tail(span: str, start: int) -> int:
+    """`start` moved forward to a word boundary of `span`, like `_snap_head()`."""
+    if start <= 0 or start >= len(span) or span[start - 1] == " " or span[start] == " ":
+        return start
+    at = span.find(" ", start)
+    return at + 1 if 0 <= at < len(span) - 1 else start
+
+
+def _whole_words(span: str, head: int, tail: int) -> int:
+    """How many words lie wholly inside `span[head:tail]` -- a fragment of a
+    word cut at either end is still partly shown, so it is not counted."""
+    words = span[head:tail].split()
+    if words and 0 < head < len(span) and span[head - 1] != " " and span[head] != " ":
+        words = words[1:]
+    if words and 0 < tail < len(span) and span[tail - 1] != " " and span[tail] != " ":
+        words = words[:-1]
+    return len(words)
+
+
+def _elide(span: str, room: int, tokens: _Tokens) -> str:
+    """`span` in at most `room` characters: its beginning and its end, with
+    a marker between them counting what was left out -- words for prose,
+    characters for a structured value or for prose with no whole word left
+    out. The two ends are where the change starts and stops, which is what
+    a reader matches against the plan."""
+    widest_count = 10 ** len(str(len(span))) - 1
+    widest = max(len(_elision(widest_count, tokens.unit)), len(_elision(widest_count, _STRUCTURED.unit)))
+    keep = max(room - widest - 2 * len(tokens.gap), 0)
+    head, tail = keep - keep // 2, len(span) - keep // 2
+    if tokens.gap:
+        head, tail = _snap_head(span, head), _snap_tail(span, tail)
+    count, unit = len(span[head:tail]), _STRUCTURED.unit
+    words = _whole_words(span, head, tail) if tokens.gap else 0
+    if words:
+        count, unit = words, tokens.unit
+    marker = _elision(count, unit)
+    before, after = span[:head], span[tail:]
+    if tokens.gap:
+        before, after = before.rstrip(), after.lstrip()
+    return f"{before}{tokens.gap}{marker}{tokens.gap}{after}"
+
+
+def _side_excerpt(tokens: _Tokens, values: Sequence[str], start: int, end: int, room: int) -> str:
+    """`values[start:end]` -- one side's differing span -- with shared context
+    on both sides, in at most `room` characters. Shared context is given up
+    first, a token at a time, and any cut shared text is marked. A span that
+    alone exceeds `room` keeps its beginning and its end."""
+    count = len(values)
+    for context in range(tokens.context, -1, -1):
+        first, last = max(0, start - context), min(count, end + context)
+        lead = f"{_SHARED_CUT}{tokens.gap}" if first > 0 else ""
+        trail = f"{tokens.gap}{_SHARED_CUT}" if last < count else ""
+        text = f"{lead}{tokens.join(values[first:last])}{trail}"
+        if len(text) <= room:
+            return text
+    lead = f"{_SHARED_CUT}{tokens.gap}" if start > 0 else ""
+    trail = f"{tokens.gap}{_SHARED_CUT}" if end < count else ""
+    span = _elide(tokens.join(values[start:end]), room - len(lead) - len(trail), tokens)
+    return f"{lead}{span}{trail}"
+
+
+def change_excerpt(change: ContractChange) -> list[str]:
+    """The lines a human reads for one entry: its `base:` and its `head:`
+    side, or the one side present when the other is absent (an Item removed
+    or added). Empty for an entry whose kind is none -- its description
+    already names the failure, and a whole document does not fit in a
+    comment.
+
+    A prose value is read as words, a structured value as characters. Each
+    side shows its first and last differing token with `_Tokens.context`
+    tokens of shared text around them, within `EXCERPT_LIMIT` characters
+    label included: see `_side_excerpt()` for what is given up first."""
+    tokens = _EXCERPT_TOKENS.get(_excerpt_kind(change))
+    base, head = change.base_value, change.head_value
+    if tokens is None or (base is None and head is None):
+        return []
+    if base is None or head is None:
+        value = tokens.split(head if base is None else base)
+        sides = [(_HEAD_LABEL if base is None else _BASE_LABEL, value, 0, len(value))]
+    else:
+        base_values, head_values = tokens.split(base), tokens.split(head)
+        prefix, suffix = _shared_ends(base_values, head_values)
+        sides = [
+            (_BASE_LABEL, base_values, prefix, len(base_values) - suffix),
+            (_HEAD_LABEL, head_values, prefix, len(head_values) - suffix),
+        ]
+    return [
+        f"{label}{_side_excerpt(tokens, values, start, end, EXCERPT_LIMIT - len(label)) or _EMPTY_SIDE}"
+        for label, values, start, end in sides
+    ]
+
+
+#: Under an entry's line, every excerpt line, so it reads as belonging to it.
+_EXCERPT_INDENT = " " * 6
+
+#: What a markdown renderer would act on, replaced in order by text that
+#: renders as itself: an excerpt is plan text, and a fence, an HTML comment,
+#: a tag, or an emphasis, link or math delimiter opened inside it must not
+#: change how the rest of the body reads. The base and head lines of one
+#: entry are one paragraph, so an unescaped delimiter could pair across them.
+_INERT = (
+    ("\\", "\\\\"), ("`", "\\`"), ("~", "\\~"), ("*", "\\*"), ("_", "\\_"),
+    ("[", "\\["), ("]", "\\]"), ("$", "\\$"), ("&", "&amp;"), ("<", "&lt;"),
+)
+
+
+def _inert(text: str) -> str:
+    """`text` on one line, with every markdown construct that could open in it
+    escaped. Applies to any agent-written text rendered inside an entry."""
+    text = " ".join(text.splitlines())
+    for raw, escaped in _INERT:
+        text = text.replace(raw, escaped)
+    return text
+
+
+def _excerpt_lines(excerpt: Sequence[str]) -> list[str]:
+    return [f"{_EXCERPT_INDENT}{_inert(line)}" for line in excerpt]
+
+
+def _recorded_excerpt(entry: dict) -> list[str]:
+    """A recorded entry's excerpt lines -- none for a record written before
+    excerpts existed."""
+    raw = entry.get("excerpt")
+    return [line for line in raw if isinstance(line, str)] if isinstance(raw, list) else []
+
+
 # --- rendering --------------------------------------------------------------
 
 _WAYS_OUT = (
@@ -1269,10 +1512,17 @@ def change_entry(c: ContractChange) -> dict:
     """One `ContractChange` as a JSON-safe dict -- what a hold record's
     `entries` list carries, one per entry `diff_contract()` returned, BOTH
     tiers (this module's own Design note: an acceptance covers the whole
-    delta, not only what blocked)."""
+    delta, not only what blocked).
+
+    `excerpt` is `change_excerpt()`'s lines, so a still-held re-run and a
+    stale acceptance can show the changed text without the two plan
+    versions. It sits outside the identity: `entry_identity()` never reads
+    it, and a record written without it still compares and renders its
+    description alone."""
     return {
         "category": c.category, "tier": c.tier, "location": c.location,
         "description": c.description, "base_digest": c.base_digest, "head_digest": c.head_digest,
+        "excerpt": change_excerpt(c),
     }
 
 
@@ -1342,43 +1592,77 @@ def _entry_line(description: str) -> str:
     return f"  - {description}"
 
 
+def _change_lines(changes: list[ContractChange], excerpted: int) -> list[str]:
+    """Each change's line, the first `excerpted` of them with their excerpt
+    beneath."""
+    lines: list[str] = []
+    for i, c in enumerate(changes):
+        lines.append(_entry_line(c.description))
+        if i < excerpted:
+            lines += _excerpt_lines(change_excerpt(c))
+    return lines
+
+
 def render_reason(
     unit_index: str, blocking: list[ContractChange], reported: list[ContractChange],
     *, ways_out: WaysOut = WaysOut.INCLUDE, kept: tuple[int, int] | None = None,
+    excerpted: int | None = None,
 ) -> str:
     """A human-readable rendering of both tiers, for the merge-blocked
     reason and the PR comment alike -- the two ways out are appended only
     when `blocking` is non-empty, so the same text works for a hold
     (`_blocked()`'s reason) and for a report-only PR comment.
 
+    Each entry's line is followed by its `change_excerpt()`, indented and
+    rendered inertly (`_inert()`): no text of the plan changes how the
+    entries or the ways out after it render.
+
     One part of `compose_body()`, and unbounded on its own: it lists every
     entry unless `kept` -- how many `blocking` and `reported` entries to
-    list -- says fewer. The header's counts and the ways out always describe
-    the whole delta, so a shortened listing never reads as a smaller change.
+    list -- says fewer, and shows every listed entry's excerpt unless
+    `excerpted` -- how many of the listed entries, `blocking` first, keep
+    theirs -- says fewer. The header's counts and the ways out always
+    describe the whole delta, so a shortened listing never reads as a
+    smaller change.
     """
     kept_blocking, kept_reported = (len(blocking), len(reported)) if kept is None else kept
+    with_excerpt = kept_blocking + kept_reported if excerpted is None else excerpted
     lines = [f"PR {unit_index} rewrote the plan contract ({summarize(blocking, reported)}):"]
     if kept_blocking:
         lines.append("blocking:")
-        lines += [_entry_line(c.description) for c in blocking[:kept_blocking]]
+        lines += _change_lines(blocking[:kept_blocking], with_excerpt)
     if kept_reported:
         lines.append("reported:")
-        lines += [_entry_line(c.description) for c in reported[:kept_reported]]
+        lines += _change_lines(reported[:kept_reported], max(with_excerpt - kept_blocking, 0))
     if blocking and ways_out is WaysOut.INCLUDE:
         lines.append(_WAYS_OUT)
     return "\n".join(lines)
 
 
-def render_recorded(label: str, entries: list[dict], kept: int | None = None) -> str:
+def _recorded_lines(entries: list[dict], excerpted: int) -> list[str]:
+    lines: list[str] = []
+    for i, e in enumerate(entries):
+        lines.append(_entry_line(e.get("description", "")))
+        if i < excerpted:
+            lines += _excerpt_lines(_recorded_excerpt(e))
+    return lines
+
+
+def render_recorded(
+    label: str, entries: list[dict], kept: int | None = None, excerpted: int | None = None,
+) -> str:
     """Recorded entries -- `change_entry()` dicts read back from the ledger
     rather than a fresh diff -- under `label`, for both ledger listings
     (a still-held reason's `recorded:` and a stale acceptance's `withdrawn
-    since the acceptance:`). Empty when nothing is listed. Unbounded on its
-    own, like `render_reason()`: `kept` is how many to list."""
+    since the acceptance:`). Empty when nothing is listed. Each entry shows
+    the excerpt its record carries, as `render_reason()` does; one written
+    before excerpts existed shows its description alone. Unbounded on its
+    own, like `render_reason()`: `kept` is how many to list and `excerpted`
+    how many of those keep their excerpt."""
     shown = entries if kept is None else entries[:kept]
     if not shown:
         return ""
-    return "\n".join([label, *(_entry_line(e.get("description", "")) for e in shown)])
+    return "\n".join([label, *_recorded_lines(shown, len(shown) if excerpted is None else excerpted)])
 
 
 # --- PR 1: the bound on a composed body (docs/plans/11-plan-self-correction.md) ---
@@ -1436,11 +1720,13 @@ def with_marker(marker: str, body: str) -> str:
 @dataclass(frozen=True)
 class _Slot:
     """One entry list a body may shorten: its label line, one line per entry,
-    and the kind each entry is counted under when it is left out."""
+    the kind each entry is counted under when it is left out, and the
+    excerpt lines a body may give up before any of those lines."""
 
     label: str
     lines: list[str]
     kinds: list[str]
+    excerpts: list[list[str]]
 
 
 @dataclass(frozen=True)
@@ -1454,13 +1740,19 @@ class Reason:
 
     def slots(self) -> list[_Slot]:
         return [
-            _Slot("blocking:", [_entry_line(c.description) for c in self.blocking], [BLOCKING] * len(self.blocking)),
-            _Slot("reported:", [_entry_line(c.description) for c in self.reported], [REPORTED] * len(self.reported)),
+            _Slot(
+                label, [_entry_line(c.description) for c in changes], [tier] * len(changes),
+                [_excerpt_lines(change_excerpt(c)) for c in changes],
+            )
+            for label, tier, changes in (
+                ("blocking:", BLOCKING, self.blocking), ("reported:", REPORTED, self.reported),
+            )
         ]
 
-    def render(self, kept: list[int]) -> str:
+    def render(self, kept: list[int], excerpted: int) -> str:
         return render_reason(
             self.unit_index, self.blocking, self.reported, ways_out=self.ways_out, kept=(kept[0], kept[1]),
+            excerpted=excerpted,
         )
 
 
@@ -1478,10 +1770,13 @@ class Recorded:
             else (REPORTED if e.get("tier") == REPORTED else BLOCKING)
             for e in self.entries
         ]
-        return [_Slot(self.label, [_entry_line(e.get("description", "")) for e in self.entries], kinds)]
+        return [_Slot(
+            self.label, [_entry_line(e.get("description", "")) for e in self.entries], kinds,
+            [_excerpt_lines(_recorded_excerpt(e)) for e in self.entries],
+        )]
 
-    def render(self, kept: list[int]) -> str:
-        return render_recorded(self.label, self.entries, kept[0])
+    def render(self, kept: list[int], excerpted: int) -> str:
+        return render_recorded(self.label, self.entries, kept[0], excerpted)
 
 
 def _size(text: str) -> int:
@@ -1534,6 +1829,23 @@ def _fit(slots: list[list[_Slot]], room: int) -> list[list[int]]:
     return kept
 
 
+def _excerpt_counts(slots: list[list[_Slot]], room: int) -> list[int]:
+    """How many leading entries of each part keep their excerpt within `room`
+    bytes. Entries are taken in body order until one no longer fits, so the
+    excerpts given up are the last entries' first: a withdrawn list's before
+    the fresh delta's."""
+    counts = [0] * len(slots)
+    for i, part in enumerate(slots):
+        for slot in part:
+            for excerpt in slot.excerpts:
+                cost = sum(_size(line) + len(_LINE_SEP) for line in excerpt)
+                if cost > room:
+                    return counts
+                room -= cost
+                counts[i] += 1
+    return counts
+
+
 def compose_body(
     parts: Sequence[str | Reason | Recorded], *, listing_location: str | None, marker: str = "",
 ) -> str:
@@ -1546,11 +1858,15 @@ def compose_body(
     `marker`, for a PR comment, is counted against the bound (`with_marker()`
     puts it in front); a reason returned without one passes none.
 
-    When every entry fits, the body is exactly the parts. When some do not,
-    the entries past what fits are replaced by one closing line: how many
-    `blocking`, `reported` and `withdrawn` entries were not listed, and
-    `listing_location` -- where `build_listing_record()`'s dict, the complete
-    lists, is kept. A body always has fixed text: entries are added to it.
+    When every entry fits, the body is exactly the parts. When they do not,
+    excerpts go first: they are dropped from the last entry of the body
+    backwards until the body fits, so no description line is lost and no
+    count line is added while the descriptions alone fit. Only once every
+    excerpt is gone, the entries past what fits are replaced by one closing
+    line: how many `blocking`, `reported` and `withdrawn` entries were not
+    listed, and `listing_location` -- where `build_listing_record()`'s dict,
+    the complete lists, is kept. A body always has fixed text: entries are
+    added to it.
 
     Raises `FixedPartsTooLarge` when the fixed parts, the marker and the
     count line alone exceed `BODY_LIMIT`: no body within the bound can hold
@@ -1559,19 +1875,28 @@ def compose_body(
     """
     slots = [[] if isinstance(part, str) else part.slots() for part in parts]
 
-    def render(kept: list[list[int]]) -> str:
-        texts = [part if isinstance(part, str) else part.render(k) for part, k in zip(parts, kept)]
+    def render(kept: list[list[int]], excerpted: list[int]) -> str:
+        texts = [
+            part if isinstance(part, str) else part.render(k, e)
+            for part, k, e in zip(parts, kept, excerpted)
+        ]
         return _LINE_SEP.join(text for text in texts if text)
 
     reserve = _size(with_marker(marker, "")) if marker else 0
-    everything = render([[len(slot.lines) for slot in part] for part in slots])
+    listed = [[len(slot.lines) for slot in part] for part in slots]
+    everything = render(listed, [sum(counts) for counts in listed])
     if _size(everything) + reserve <= BODY_LIMIT:
         return everything
+
+    no_excerpts = [0] * len(parts)
+    excerpt_room = BODY_LIMIT - reserve - _size(render(listed, no_excerpts))
+    if excerpt_room >= 0:
+        return render(listed, _excerpt_counts(slots, excerpt_room))
 
     nothing = [[0] * len(part) for part in slots]
     total = Counter(kind for part in slots for slot in part for kind in slot.kinds)
     room = (
-        BODY_LIMIT - reserve - _size(render(nothing))
+        BODY_LIMIT - reserve - _size(render(nothing, no_excerpts))
         - len(_LINE_SEP) - _size(_count_line(total, listing_location))
     )
     if room < 0:
@@ -1581,7 +1906,7 @@ def compose_body(
         kind for part, counts in zip(slots, kept)
         for slot, n in zip(part, counts) for kind in slot.kinds[n:]
     )
-    return f"{render(kept)}{_LINE_SEP}{_count_line(unlisted, listing_location)}"
+    return f"{render(kept, no_excerpts)}{_LINE_SEP}{_count_line(unlisted, listing_location)}"
 
 
 class ListingBody(Enum):

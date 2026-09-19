@@ -7240,3 +7240,211 @@ def test_a_delta_with_no_entries_writes_no_listing(tmp_path, monkeypatch):
 
     assert r.status == MERGED
     assert ledger.read_contract_listing(tmp_path, "plan", "pr-1") is None
+
+
+# --- docs/plans/11-plan-self-correction.md PR 2: a hold shows the changed text --
+
+_EXCERPT_INDENT = " " * 6
+_GRAMMAR_BASE = _BASE_PLAN.replace(
+    "Add subtract().", "The grammar is optional indent, an optional - bullet marker, then the tag.",
+)
+_GRAMMAR_HEAD = _GRAMMAR_BASE.replace("optional indent", "indentation required")
+_BASE_LINE = "base: … ] The grammar is optional indent, an optional - bullet …"
+_HEAD_LINE = "head: … ] The grammar is indentation required, an optional - bullet …"
+# The same lines as rendered in a body: `]` is escaped so no link can open across them.
+_RENDERED_BASE_LINE = _BASE_LINE.replace("]", "\\]")
+_RENDERED_HEAD_LINE = _HEAD_LINE.replace("]", "\\]")
+
+
+def _assert_excerpt(text: str) -> None:
+    assert f"  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}\n{_EXCERPT_INDENT}{_RENDERED_HEAD_LINE}" in text
+
+
+def _grammar_repo(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+    return posted
+
+
+def test_the_blocked_reason_and_the_hold_comment_carry_the_same_excerpt(tmp_path, monkeypatch):
+    posted = _grammar_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    _assert_excerpt(r.reason)
+    assert len(posted) == 1
+    _assert_excerpt(posted[0]["body"])
+    assert "Two ways out" in r.reason  # the ways out follow the excerpt
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    (entry,) = record["entries"]
+    assert entry["excerpt"] == [_BASE_LINE, _HEAD_LINE]
+
+
+def test_the_hold_record_identity_is_unchanged_by_the_excerpt(tmp_path, monkeypatch):
+    _grammar_repo(tmp_path, monkeypatch)
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
+    legacy = [{k: v for k, v in e.items() if k != "excerpt"} for e in record["entries"]]
+
+    assert [plan_contract.entry_identity(e) for e in record["entries"]] == [c.identity for c in blocking + reported]
+    assert [plan_contract.entry_identity(e) for e in legacy] == [c.identity for c in blocking + reported]
+
+
+def test_the_no_merge_reason_carries_the_excerpt(tmp_path, monkeypatch):
+    _grammar_repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("must not post"))
+
+    r = _tail(tmp_path, plan_path="plan.md", base="base-ref", plan_name="plan")  # merge=False
+
+    assert r.status == PR_OPEN
+    _assert_excerpt(r.reason)
+
+
+def test_the_run_summary_line_and_comment_of_a_reported_only_delta_carry_the_excerpt(tmp_path, monkeypatch):
+    head = _BASE_PLAN.replace("- [ ] Add subtract().\n", "- [ ] Add subtract().\n- [ ] Add a docstring.\n")
+    _plan_repo(tmp_path, base_text=_BASE_PLAN, head_text=head)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == MERGED
+    expected = f"  - PR 1 Items: entry added\n{_EXCERPT_INDENT}head: - \\[ \\] Add a docstring."
+    assert expected in r.reason and expected in posted[0]["body"]
+    assert "base: " not in r.reason  # an added Item has no base side
+
+
+def test_the_acceptance_comment_carries_the_excerpt(tmp_path, monkeypatch):
+    posted = _grammar_repo(tmp_path, monkeypatch)
+    blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=blocking, reported=reported,
+    ))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == MERGED
+    assert posted[0]["marker"].startswith("<!-- reasona:plan-contract-accepted:")
+    _assert_excerpt(posted[0]["body"])
+    _assert_excerpt(r.reason)
+
+
+def test_a_still_held_rerun_renders_the_excerpt_from_the_ledger_record(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
+    head_sha = final_phase._head_sha(tmp_path)
+    blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
+    ))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    _fixed_delta(monkeypatch, [], [])  # nothing fresh to block on: the recorded hold is what holds
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("a re-run posts nothing"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED and "still held" in r.reason
+    assert f"recorded:\n  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}" in r.reason
+    assert f"{_EXCERPT_INDENT}{_RENDERED_HEAD_LINE}" in r.reason
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["recorded"][0]["excerpt"] == [_BASE_LINE, _HEAD_LINE]
+
+
+def test_a_still_held_rerun_of_a_record_without_excerpts_renders_its_descriptions(tmp_path, monkeypatch):
+    _plan_repo(tmp_path, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_HEAD)
+    head_sha = final_phase._head_sha(tmp_path)
+    blocking, reported = diff_contract(_GRAMMAR_BASE, _GRAMMAR_HEAD, "1")
+    record = build_hold_record(
+        base_sha="b", base_blob="x", head_sha=head_sha, head_blob="y", blocking=blocking, reported=reported,
+    )
+    record["entries"] = [{k: v for k, v in e.items() if k != "excerpt"} for e in record["entries"]]
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", record)
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    _fixed_delta(monkeypatch, [], [])
+    monkeypatch.setattr(gh_review, "post_comment", lambda w, **kw: pytest.fail("a re-run posts nothing"))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED and "still held" in r.reason
+    assert "recorded:\n  - PR 1 Items: entry changed\n" in r.reason
+    assert "base: " not in r.reason and "head: " not in r.reason
+
+
+def test_a_stale_acceptances_withdrawn_list_renders_the_excerpt_from_the_ledger_record(tmp_path, monkeypatch):
+    r, posted, merged = _accept_run(
+        tmp_path, monkeypatch, base_text=_GRAMMAR_BASE, head_text=_GRAMMAR_BASE,
+        record_base=_GRAMMAR_BASE, record_head=_GRAMMAR_HEAD,
+    )
+
+    assert r.status == BLOCKED and merged == []
+    assert f"withdrawn since the acceptance:\n  - PR 1 Items: entry changed\n{_EXCERPT_INDENT}{_RENDERED_BASE_LINE}" in r.reason
+    assert f"{_EXCERPT_INDENT}{_RENDERED_HEAD_LINE}" in posted[0]["body"]
+
+
+def test_a_worst_case_stale_acceptance_posts_the_withdrawn_list_without_excerpts_first(tmp_path, monkeypatch):
+    """Descriptions fit, excerpts do not: the withdrawn list, last in the
+    comment, gives up its excerpts before the fresh delta gives up any."""
+    def _entries(count: int, tier: str, prefix: str) -> list[ContractChange]:
+        return [
+            ContractChange(
+                category="unit-files", tier=tier, location=f"unit:1:{prefix}#{i}",
+                description=f"{prefix} {i:05d}", base_digest=f"b{i}", head_digest=f"h{i}",
+                base_value="a" * 700, head_value="b" * 700,
+            )
+            for i in range(count)
+        ]
+
+    accepted = _entries(60, "blocking", "gone")
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", build_hold_record(
+        base_sha="b", base_blob="stale-base-blob", head_sha="h", head_blob="stale-head-blob",
+        blocking=accepted, reported=[],
+    ))
+    fresh = _entries(30, "blocking", "fresh")
+    posted = _bounded_plan_repo(tmp_path, monkeypatch, fresh, [])
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+
+    r = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+
+    assert r.status == BLOCKED
+    comment = posted[0]["body"]
+    assert _size(comment) <= BODY_LIMIT
+    assert "not listed" not in comment
+    lines = comment.splitlines()
+
+    def _kept(prefix: str) -> list[bool]:
+        return [
+            lines[i + 1].startswith(f"{_EXCERPT_INDENT}base: ")
+            for i, line in enumerate(lines) if line.startswith(f"  - {prefix}")
+        ]
+
+    assert _kept("fresh") == [True] * 30
+    gone = _kept("gone")
+    assert len(gone) == 60 and 0 < sum(gone) < 60
+    assert ledger.read_contract_listing(tmp_path, "plan", "pr-1")["withdrawn"] == [change_entry(c) for c in accepted]
+
+
+def test_an_excerpt_with_an_unclosed_fence_and_comment_leaves_the_ways_out_readable(tmp_path, monkeypatch):
+    hostile = _GRAMMAR_BASE.replace("optional indent", "optional ``` indent <!-- never closed")
+    _plan_repo(tmp_path, base_text=hostile, head_text=hostile.replace("optional ```", "required ```"))
+    _stub(monkeypatch, pr=("https://github.com/o/r/pull/1", "PR created"))
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    for text in (r.reason, posted[0]["body"]):
+        assert "```" not in text
+        assert text.count("<!--") == text.count("-->") == (1 if text.startswith("<!--") else 0)
+        assert "Two ways out" in text

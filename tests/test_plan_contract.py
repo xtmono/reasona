@@ -1,9 +1,17 @@
+import ast
+import inspect
+import json
+import re
+
 import pytest
 
+from reasona import plan_contract
 from reasona.plan_contract import (
+    _EXCERPT_KINDS,
     _TOMBSTONE,
     BLOCKING,
     BODY_LIMIT,
+    EXCERPT_LIMIT,
     FIXED_TEXT_LIMIT,
     REPORTED,
     ContractChange,
@@ -19,6 +27,7 @@ from reasona.plan_contract import (
     build_hold_record,
     build_listing_record,
     change_entry,
+    change_excerpt,
     compose_body,
     diff_contract,
     entry_identity,
@@ -1650,3 +1659,421 @@ def test_accepted_delta_matches_is_the_same_with_and_without_a_listing_record():
         assert accepted_delta_matches({**hold, "contract_listing": listing}, **kwargs) == (
             accepted_delta_matches(hold, **kwargs)
         )
+
+
+# --- PR 2: the changed text (docs/plans/11-plan-self-correction.md) -----------
+
+_EXCERPT_INDENT = " " * 6
+_GRAMMAR = "The grammar is optional indent, an optional - bullet marker, then the tag, as the parser reads it."
+_ELISION_RE = re.compile(r"\[… (\d+) (characters?|words?) not shown …\]")
+
+
+def _direct(
+    category: str, base: str | None, head: str | None, *, location: str = "loc", tier: str = BLOCKING,
+    description: str = "d",
+) -> ContractChange:
+    return ContractChange(
+        category=category, tier=tier, location=location, description=description, base_digest="b",
+        head_digest="h", base_value=base, head_value=head,
+    )
+
+
+def _excerpted(
+    count: int, tier: str, *, prefix: str = "entry", width: int = 0, span: int = 700,
+) -> list[ContractChange]:
+    """`count` entries whose two sides each exceed `EXCERPT_LIMIT`, so every
+    excerpt is two full-size lines."""
+    return [
+        ContractChange(
+            category="unit-files", tier=tier, location=f"unit:1:{prefix}#{i}",
+            description=f"{prefix} {i:05d} " + "x" * width, base_digest=f"b{i}", head_digest=f"h{i}",
+            base_value="a" * span, head_value="b" * span,
+        )
+        for i in range(count)
+    ]
+
+
+def _has_excerpt(body: str, prefix: str) -> list[bool]:
+    """For each entry line of `body` beginning `prefix`, whether an excerpt follows it."""
+    lines = body.splitlines()
+    return [
+        i + 1 < len(lines) and lines[i + 1].startswith(f"{_EXCERPT_INDENT}base: ")
+        for i, line in enumerate(lines) if line.startswith(f"  - {prefix}")
+    ]
+
+
+def test_an_items_text_change_shows_both_sides_of_the_changed_words():
+    base = BASE.replace("Do the first thing.", _GRAMMAR)
+    head = base.replace("optional indent", "indentation required")
+    blocking, _reported = diff_contract(base, head, "1")
+    (change,) = [c for c in blocking if c.category == "unit-item-changed"]
+
+    base_line, head_line = change_excerpt(change)
+
+    assert base_line.startswith("base: … ") and head_line.startswith("head: … ")
+    assert "is optional indent, an optional - bullet …" in base_line
+    assert "is indentation required, an optional - bullet …" in head_line
+
+
+def test_a_removed_item_shows_its_base_side_only():
+    blocking, _reported = _diff(BASE.replace("- [ ] Do the second thing.\n", ""))
+    (change,) = [c for c in blocking if c.category == "unit-item-changed"]
+    assert change.head_value is None
+    assert change_excerpt(change) == ["base: - [ ] Do the second thing."]
+
+
+def test_an_added_item_shows_its_head_side_only():
+    _blocking, reported = _diff(BASE.replace("- [ ] Do the second thing.\n", "- [ ] Do the second thing.\n- [ ] Do a third.\n"))
+    (change,) = [c for c in reported if c.category == "unit-item-added"]
+    assert change_excerpt(change) == ["head: - [ ] Do a third."]
+
+
+def test_a_changed_acceptance_criterion_shows_its_two_canonical_values():
+    blocking, _reported = _diff(BASE.replace('cmd: "pytest -q"', 'cmd: "pytest -x"'))
+    (change,) = [c for c in blocking if c.category == "unit-acceptance-changed"]
+    base_line, head_line = change_excerpt(change)
+    assert base_line.startswith("base: ") and "pytest -q" in base_line and "pytest -x" not in base_line
+    assert head_line.startswith("head: ") and "pytest -x" in head_line and "pytest -q" not in head_line
+
+
+def test_a_structured_difference_between_a_long_prefix_and_suffix_shows_on_both_sides():
+    shared_head, shared_tail = "P" * 900, "S" * 900
+    change = _direct(
+        "unit-acceptance-changed", f"{shared_head}old-cmd{shared_tail}", f"{shared_head}new-cmd{shared_tail}",
+    )
+
+    base_line, head_line = change_excerpt(change)
+
+    assert "old-cmd" in base_line and "new-cmd" in head_line
+    for line in (base_line, head_line):
+        assert len(line) <= EXCERPT_LIMIT
+        assert line.split(": ", 1)[1].startswith("…") and line.endswith("…")  # the cut shared text is marked
+        assert "P" * 100 not in line and "S" * 100 not in line
+    assert base_line[len("base: "):] != head_line[len("head: "):]
+
+
+def test_a_structured_span_over_the_cap_keeps_its_ends_and_counts_what_it_left_out():
+    span = "".join(f"{i:04d}" for i in range(400))
+    change = _direct("unit-files", span, "short")
+
+    base_line, head_line = change_excerpt(change)
+
+    assert head_line == "head: short"
+    assert len(base_line) <= EXCERPT_LIMIT
+    assert base_line.startswith(f"base: {span[:20]}") and base_line.endswith(span[-20:])
+    marker = _ELISION_RE.search(base_line)
+    assert marker is not None and marker.group(2) == "characters"
+    shown = len(base_line) - len("base: ") - len(marker.group(0))
+    assert int(marker.group(1)) == len(span) - shown
+
+
+def test_a_prose_span_over_the_cap_counts_the_words_it_left_out():
+    span = " ".join(f"w{i}" for i in range(300))
+    change = _direct("unit-body", f"lead {span} tail", "lead tail")
+
+    base_line, _head_line = change_excerpt(change)
+
+    assert len(base_line) <= EXCERPT_LIMIT
+    marker = _ELISION_RE.search(base_line)
+    assert marker is not None and marker.group(2) == "words"
+    body = base_line[len("base: … "):-len(" …")]
+    head_words, tail_words = body.split(marker.group(0))[0].split(), body.split(marker.group(0))[1].split()
+    assert head_words[0] == "w0" and tail_words[-1] == "w299"
+    assert int(marker.group(1)) == 300 - len(head_words) - len(tail_words)
+
+
+def test_an_entry_longer_than_the_cap_is_cut_on_both_sides_and_says_so():
+    change = _direct("unit-files", "a" * 900, "b" * 900)
+    lines = change_excerpt(change)
+    assert len(lines) == 2
+    for line in lines:
+        assert len(line) <= EXCERPT_LIMIT
+        assert _ELISION_RE.search(line)
+
+
+def test_a_span_under_the_cap_renders_whole_with_no_elision_marker():
+    change = _direct("unit-files", "x" * 50 + "OLD" + "y" * 50, "x" * 50 + "NEW" + "y" * 50)
+    for line in change_excerpt(change):
+        assert "not shown" not in line
+    assert change_excerpt(_direct("unit-body", "a b c", "a b d")) == ["base: a b c", "head: a b d"]
+
+
+def test_an_unattributed_entry_at_an_order_location_shows_a_structured_excerpt():
+    base = BASE.replace("      - a.py\n", "      - a.py\n      - c.py\n")
+    head = BASE.replace("      - a.py\n", "      - c.py\n      - a.py\n")
+    blocking, _reported = diff_contract(base, head, "1")
+    (change,) = [c for c in blocking if c.category == "unattributed"]
+    assert change.location.startswith("order:")
+
+    base_line, head_line = change_excerpt(change)
+
+    assert json.dumps([["a.py", 1], ["c.py", 1]]) in base_line
+    assert json.dumps([["c.py", 1], ["a.py", 1]]) in head_line
+
+
+@pytest.mark.parametrize("change", [
+    _direct("unparseable", "x", "y"),
+    _direct("unattributed", "x", "y", location="document"),
+    _direct("document", "x", "y", location="document"),
+    unreadable_change("git failed", "abc present", "def unreadable: boom"),
+    whole_document_change(None, BASE),
+    whole_document_change(BASE, None),
+])
+def test_a_none_kind_entry_renders_no_excerpt(change):
+    assert change_excerpt(change) == []
+
+
+def test_an_unparseable_plan_renders_no_excerpt():
+    blocking, _reported = diff_contract(BASE, "no frontmatter at all", "1")
+    assert [c.category for c in blocking] == ["unparseable"]
+    assert change_excerpt(blocking[0]) == []
+
+
+def test_a_whitespace_only_reflow_produces_no_entry_and_no_excerpt():
+    blocking, reported = _diff(BASE.replace("Do the first thing.\n", "Do   the  first thing.  \n\n"))
+    assert blocking == [] and reported == []
+
+
+def test_an_entry_without_values_has_no_excerpt():
+    assert change_excerpt(_direct("unit-body", None, None)) == []
+
+
+def test_an_excerpt_is_capped_whatever_its_kind_and_shape():
+    for category in _EXCERPT_KINDS:
+        for base, head in (("a" * 2000, "b" * 2000), ("a " * 1000, "b " * 1000), (None, "c" * 2000), ("d" * 2000, None)):
+            for line in change_excerpt(_direct(category, base, head, location="loc")):
+                assert len(line) <= EXCERPT_LIMIT
+
+
+def test_change_entry_carries_the_excerpt_outside_the_identity():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, _reported = _diff(head)
+    entry = change_entry(blocking[0])
+    assert entry["excerpt"] == change_excerpt(blocking[0]) != []
+    assert entry_identity(entry) == blocking[0].identity
+    assert json.loads(json.dumps(entry)) == entry
+
+
+def test_the_kept_values_do_not_change_a_changes_identity_or_equality():
+    plain = ContractChange("unit-body", BLOCKING, "l", "d", "b", "h")
+    valued = _direct("unit-body", "old", "new", location="l", description="d")
+    assert plain.identity == valued.identity
+    assert plain == valued
+
+
+def test_a_hold_recorded_before_and_after_this_change_compares_equal():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, reported = _diff(head)
+    record = build_hold_record(
+        base_sha="b", base_blob="bb", head_sha="h", head_blob="hh", blocking=blocking, reported=reported,
+    )
+    legacy = {**record, "entries": [{k: v for k, v in e.items() if k != "excerpt"} for e in record["entries"]]}
+
+    assert [entry_identity(e) for e in legacy["entries"]] == [entry_identity(e) for e in record["entries"]]
+    for kwargs in (
+        {"base_blob": "x", "head_blob": "y", "blocking": blocking, "reported": reported},
+        {"base_blob": "x", "head_blob": "y", "blocking": [], "reported": []},
+    ):
+        assert accepted_delta_matches(legacy, **kwargs) == accepted_delta_matches(record, **kwargs)
+
+
+def test_a_record_written_without_excerpts_renders_its_descriptions():
+    head = BASE.replace("Do the first thing.", "Do the first thing, changed.")
+    blocking, _reported = _diff(head)
+    legacy = {k: v for k, v in change_entry(blocking[0]).items() if k != "excerpt"}
+    assert render_recorded("recorded:", [legacy]) == f"recorded:\n  - {blocking[0].description}"
+    body = compose_body([Recorded("recorded:", [legacy], RecordedKind.RECORDED)], listing_location=_LOCATION)
+    assert body == f"recorded:\n  - {blocking[0].description}"
+
+
+def test_a_recorded_entry_with_a_malformed_excerpt_renders_its_description_alone():
+    entry = {**change_entry(_direct("unit-body", "a", "b")), "excerpt": "not a list"}
+    assert render_recorded("recorded:", [entry]) == "recorded:\n  - d"
+    assert render_recorded("recorded:", [{**entry, "excerpt": [3, None]}]) == "recorded:\n  - d"
+
+
+def test_render_reason_shows_the_excerpt_under_each_entry_in_both_tiers():
+    blocking = [_direct("unit-body", "old text", "new text", description="first", tier=BLOCKING)]
+    reported = [_direct("unit-body", "older", "newer", description="second", tier=REPORTED)]
+
+    text = render_reason("1", blocking, reported)
+
+    assert text.split("\n")[1:8] == [
+        "blocking:", "  - first", f"{_EXCERPT_INDENT}base: old text", f"{_EXCERPT_INDENT}head: new text",
+        "reported:", "  - second", f"{_EXCERPT_INDENT}base: older",
+    ]
+    assert f"{_EXCERPT_INDENT}head: newer" in text
+
+
+def test_render_reason_excerpted_keeps_the_excerpt_of_the_leading_entries_only():
+    blocking = [_direct("unit-body", "a", "b", description=f"b{i}", tier=BLOCKING) for i in range(2)]
+    reported = [_direct("unit-body", "a", "b", description=f"r{i}", tier=REPORTED) for i in range(2)]
+    text = render_reason("1", blocking, reported, excerpted=3)
+    assert _has_excerpt(text, "b") == [True, True]
+    assert _has_excerpt(text, "r") == [True, False]
+
+
+def test_a_small_stale_acceptance_renders_every_entry_with_its_excerpt():
+    fresh = [_direct("unit-body", "x1", "y1", description=f"fresh {i}") for i in range(2)]
+    withdrawn = _entries([_direct("unit-body", "x2", "y2", description=f"gone {i}") for i in range(2)])
+    body = compose_body(
+        [Reason("1", fresh, []), Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN), "explained."],
+        listing_location=_LOCATION, marker=_MARKER,
+    )
+    assert _has_excerpt(body, "fresh") == [True, True]
+    assert _has_excerpt(body, "gone") == [True, True]
+    assert "not listed" not in body and body.endswith("explained.")
+
+
+def test_an_excerpt_with_an_unclosed_fence_and_comment_leaves_what_follows_readable():
+    hostile = _direct(
+        "unit-body", "keep ``` open <!-- never closed ~~~ ", "keep open", description="hostile entry",
+    )
+    after = _direct("unit-body", "p", "q", description="entry after the hostile one")
+
+    body = compose_body([Reason("1", [hostile, after], [])], listing_location=_LOCATION)
+
+    assert "```" not in body and "<!--" not in body and "~~~" not in body
+    assert "&lt;!--" in body and "\\`\\`\\`" in body
+    assert body.index("hostile entry") < body.index("entry after the hostile one") < body.index(ways_out_text())
+    for line in body.splitlines():
+        if "keep" in line:
+            assert line.startswith(_EXCERPT_INDENT)
+
+
+_UNESCAPED_DELIMITER_RE = re.compile(r"(?<!\\)(?:\\\\)*[`~*_\[\]$<]")
+
+
+@pytest.mark.parametrize("raw", [
+    "a\\`b", "<!-- x", "```\nfence", "&lt;", "~~~ t", "x\\", "*open", "closes*", "_open", "[open", "closes](/target)",
+    "$open", "closes$", "\\*already escaped\\*",
+])
+def test_inert_text_carries_no_construct_that_opens(raw):
+    inert = plan_contract._inert(raw)
+    assert "\n" not in inert
+    assert _UNESCAPED_DELIMITER_RE.search(inert) is None
+    assert "<" not in inert
+
+
+@pytest.mark.parametrize(("base_tail", "head_tail"), [
+    ("*open", "closes*"), ("_open", "closes_"), ("[open", "closes](/target)"), ("$open", "closes$"),
+])
+def test_a_delimiter_opened_on_the_base_line_cannot_close_on_the_head_line(base_tail, head_tail):
+    """The base and head lines of one entry are one paragraph, so an
+    unescaped delimiter at the end of one and the start of the other would
+    pair across them and render the text between as emphasis, a link or
+    math."""
+    change = _direct("unit-body", f"keep {base_tail} end", f"keep {head_tail} end", description="entry")
+
+    body = compose_body([Reason("1", [change], [])], listing_location=_LOCATION)
+
+    lines = [line for line in body.splitlines() if line.startswith(_EXCERPT_INDENT)]
+    assert len(lines) == 2
+    for line in lines:
+        assert _UNESCAPED_DELIMITER_RE.search(line) is None
+    assert ways_out_text() in body
+
+
+def test_a_body_over_the_limit_drops_excerpts_before_any_description_line():
+    entries = _excerpted(80, BLOCKING)
+    full = render_reason("1", entries, [])
+    assert _size(full) > BODY_LIMIT
+
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert "not listed" not in body
+    assert _listed(body) == 80  # every description line is still there
+    has = _has_excerpt(body, "entry")
+    assert 0 < sum(has) < 80
+    assert has == [True] * sum(has) + [False] * (80 - sum(has))  # the last entries gave theirs up first
+    assert ways_out_text() in body
+
+
+def test_a_body_that_only_just_fits_with_excerpts_keeps_them_all():
+    entries = _excerpted(40, BLOCKING)
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+    assert _has_excerpt(body, "entry") == [True] * 40
+    assert body == render_reason("1", entries, [])
+
+
+def test_the_count_line_applies_only_once_every_excerpt_is_gone():
+    entries = _excerpted(1200, BLOCKING, width=90)
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert f"{_EXCERPT_INDENT}base: " not in body
+    assert body.splitlines()[-1].startswith("entries not listed: ")
+    assert 0 < _listed(body) < 1200
+
+
+def test_a_worst_case_stale_acceptance_gives_up_the_withdrawn_excerpts_first():
+    """Both lists carry full excerpts and only their descriptions fit: the
+    withdrawn list, last in the body, loses its excerpts while the fresh
+    delta keeps every one of its own."""
+    fresh = _excerpted(30, BLOCKING, prefix="fresh")
+    withdrawn = _entries(_excerpted(60, BLOCKING, prefix="gone"))
+    parts = [Reason("1", fresh, []), Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN), "explained."]
+
+    body = compose_body(parts, listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert _has_excerpt(body, "fresh") == [True] * 30
+    gone = _has_excerpt(body, "gone")
+    assert len(gone) == 60 and 0 < sum(gone) < 60
+    assert not any(gone[sum(gone):])
+    assert "not listed" not in body and body.endswith("explained.")
+
+
+def test_a_stale_acceptance_gives_up_every_withdrawn_excerpt_before_any_fresh_one():
+    fresh = _excerpted(80, BLOCKING, prefix="fresh")
+    withdrawn = _entries(_excerpted(20, BLOCKING, prefix="gone"))
+    parts = [Reason("1", fresh, []), Recorded("withdrawn since the acceptance:", withdrawn, RecordedKind.WITHDRAWN)]
+
+    body = compose_body(parts, listing_location=_LOCATION, marker=_MARKER)
+
+    assert _has_excerpt(body, "gone") == [False] * 20
+    kept = _has_excerpt(body, "fresh")
+    assert kept[0] and not kept[-1] and len(kept) == 80
+    assert "not listed" not in body
+
+
+def test_every_change_call_names_its_category_as_a_literal_and_the_table_lists_it():
+    """Read from the source: a category added without an excerpt kind fails
+    here, and so does a call that passes its category through a variable."""
+    tree = ast.parse(inspect.getsource(plan_contract))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_change"
+    ]
+    assert calls
+    for call in calls:
+        assert call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)
+        assert all(keyword.arg != "category" for keyword in call.keywords)
+    assert {call.args[0].value for call in calls} == set(_EXCERPT_KINDS)
+
+
+def test_a_prose_marker_counts_only_words_wholly_inside_the_omitted_middle():
+    span = "y" * 300 + " " + " ".join(f"w{i}" for i in range(300))
+    change = _direct("unit-body", f"lead {span} tail", "lead tail")
+
+    base_line, _head_line = change_excerpt(change)
+
+    marker = _ELISION_RE.search(base_line)
+    assert marker is not None and marker.group(2) == "words"
+    shown_tail = base_line[marker.end():].split()
+    assert all(word.startswith("w") or word == "…" for word in shown_tail)
+    shown_words = [w for w in shown_tail if w.startswith("w")]
+    assert int(marker.group(1)) == 300 - len(shown_words)  # the cut "y" word is not counted
+
+
+def test_a_prose_marker_counts_characters_when_only_a_fragment_of_a_word_is_left_out():
+    change = _direct("unit-body", "lead " + "x" * 1000 + " tail", "lead tail")
+
+    base_line, _head_line = change_excerpt(change)
+
+    assert len(base_line) <= EXCERPT_LIMIT
+    marker = _ELISION_RE.search(base_line)
+    assert marker is not None and marker.group(2) == "characters"
+    shown = base_line.count("x")
+    assert int(marker.group(1)) == 1000 - shown

@@ -10958,10 +10958,10 @@ without a row, fails.
 `final_phase.run_final_stage()` renders that delta into a PR comment and into the reason it returns, and a
 stale acceptance joins two entry lists and fixed text into one comment. GitHub refuses an issue comment past
 65536 characters, and a comment it refuses is a hold nobody sees (`gh_review.post_comment()` is
-best-effort). This section bounds every such body before `docs/plans/11-plan-self-correction.md` PR 2 adds
-excerpts to the entries. What it does not change is stated once, in that plan's introduction: whether a unit
-is held, every tier, every identity and every hold record's comparison stay as §3.149 and §3.150
-left them.
+best-effort). This section bounds every such body, and `docs/plans/11-plan-self-correction.md` PR 2 adds
+the changed text under each entry within that bound. What neither PR changes is stated once, in that plan's
+introduction: whether a unit is held, every tier, every identity and every hold record's comparison stay as
+§3.149 and §3.150 left them.
 
 **One composer.** `plan_contract.compose_body(parts, *, listing_location, marker="")` composes the hold
 comment, the stale-acceptance comment, the acceptance comment, a reported-only comment and its run summary
@@ -10994,6 +10994,15 @@ the others. A list stops at its first entry that no longer fits, so what it show
 line costs its first entry extra. The header's counts and the ways out always describe the whole delta:
 `render_reason(..., kept=(blocking, reported))` shortens the listing, not the header.
 
+**Excerpts are given up before descriptions.** An entry's excerpt (below) is the first part of a body to go.
+`compose_body()` measures the body with every excerpt, then with none. When it does not fit with all of them
+but fits without, it keeps the excerpts of the leading entries of the body in order until one no longer fits
+(`_excerpt_counts()`), so the excerpts given up are those of the last entries first: a stale acceptance's
+withdrawn list, last in the body, loses its excerpts before the fresh delta loses any. Every description line
+is still there and no count line is added. Only when the descriptions alone do not fit does the count line
+below apply, and by then every excerpt is gone. `render_reason(..., excerpted=n)` and
+`render_recorded(..., excerpted=n)` are how the composer says how many of the listed entries keep theirs.
+
 | Body | Fixed parts | Entry lists |
 |---|---|---|
 | hold, reported-only comment, `no_merge` reason | header, ways out (when blocking), a leading or closing note | blocking, reported |
@@ -11009,6 +11018,41 @@ count under the tier they carry. The path is the unit's ledger file relative to 
 on GitHub while the ledger lives where reasona ran, but the ledger is the only durable store the
 orchestrator owns, and the path is what an operator on that machine opens. A unit with no `plan_name` has no
 ledger, so its count line names no location.
+
+**The changed text.** `ContractChange` keeps the two normalized values its digests are computed from,
+`base_value` and `head_value` (`None` for an absent side), outside `identity` and outside equality, so what
+`--accept-plan-change` binds to does not change. They are kept on the change rather than re-read at render
+time because `diff_contract()` is a pure function of two strings that already has them, and a second read
+would need git access in `plan_contract`, which its module docstring keeps out on purpose.
+`plan_contract.change_excerpt(change)` returns the lines a human reads for one entry, `base: ...` and
+`head: ...`, or the one side present for an Item added or removed. Its kind comes from one table,
+`_EXCERPT_KINDS`, keyed by category, with `unattributed` split by location:
+
+| Kind | Categories | Read as |
+|---|---|---|
+| prose | `unit-item-changed`, `unit-item-added`, `unit-body`, `open-decision`, `h1`, `other-heading`, `pr-heading` | words |
+| structured | `other-unit`, `unit-files`, `unit-acceptance-added`, `unit-acceptance-changed`, `unit-manifest`, `frontmatter-key`, `unattributed` at any location but `document` | characters of the canonical value |
+| none | `unparseable`, `unreadable`, `document`, `unattributed` at `document` | no excerpt: the description names the failure, and the whole document does not fit in a comment |
+
+A side shows its differing span with shared context around it: four words of context for prose, forty
+characters for a structured value. Each side, label included, is at most `EXCERPT_LIMIT` (400) characters,
+counted on the plan text before `_inert()` escapes it: a rendered line can be longer, and it is the rendered
+lines that `compose_body()` measures against `BODY_LIMIT`.
+Within the cap the shared context is given up first, one token at a time, and any cut shared text is marked
+`…`, however long the shared prefix and suffix are, so two values that agree for hundreds of characters still
+show where they differ. A differing span that alone exceeds the cap keeps its beginning and its end and puts
+`[… 412 characters not shown …]` between them; a prose side counts words there, a structured side characters,
+and a prose cut is moved to a word boundary when one exists. A prose marker counts only the words wholly
+inside the omitted middle; when none is (a single over-long word cut in the middle), it counts characters.
+
+Rendering is inert. Each excerpt line is emitted under its entry, indented, on one line, with backslash,
+backtick, `~`, `*`, `_`, `[`, `]`, `$`, `&` and `<` escaped (`_inert()`), so no fence, no HTML comment and no
+emphasis, link or math delimiter opens inside it, or pairs across the base and head lines of one entry, and
+the entries and the ways out after it stay readable. Any agent-written text a later PR renders in an entry
+passes through the same function. `change_entry()` carries the excerpt lines in the hold record's entries and
+`render_recorded()` renders them, so a still-held re-run and a stale acceptance show the excerpt from the
+ledger. `entry_identity()` reads only the identity fields: a record written before this section has no
+`excerpt` key, still compares, and renders its description alone.
 
 **The listing record.** `ledger.save_contract_listing()`/`read_contract_listing()` store the dict
 `plan_contract.build_listing_record()` builds under their own top-level key of the unit's `ledger.json`,
@@ -11042,10 +11086,16 @@ replaces whole entries and does not edit one.
 with no count line; a many-entry delta, a worst-case stale acceptance, an acceptance and a still-held list
 each stay within the limit with their fixed parts whole; the lists share the room; the bound is in bytes;
 an entry's identity is unchanged; fixed parts past the limit are rejected, and `bounded_text()` clips to
-its limit). `tests/test_ledger.py` covers the pair on a temporary log workdir, and
+its limit; excerpts of both kinds, capped, elided and windowed, none for a none-kind entry, inert against an
+unclosed fence and `<!--`, dropped from the last entry backwards before any description line and before any
+count line; and a post-condition read from the module source: every `_change()` call passes its category as a
+string literal, and those literals are exactly the keys of `_EXCERPT_KINDS`). `tests/test_ledger.py` covers the
+pair on a temporary log workdir, and
 `tests/test_final_phase.py` drives `run_final_stage()` with `gh` and git stubbed, including a merged reason
 with no verified head, and an oversized reported-only delta whose merge fails: the re-run is not held, and
 `--accept-plan-change` and `--reject-plan-change` still refuse it for want of a hold record.
 
 **Rollback.** Revert the commit. Hold bodies are composed unbounded again, as §3.149 left them. A listing
-record left in a ledger file is not read.
+record left in a ledger file is not read. Reverting the excerpts alone leaves holds rendering descriptions
+under the bound above; a hold record written with excerpts still loads, because the reader ignores the extra
+field.

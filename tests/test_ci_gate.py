@@ -732,3 +732,33 @@ def test_only_reasonas_own_state_left_folds_nothing(tmp_path, no_global_gitignor
 
     assert ci_gate.fold_uncommitted(repo, pre) is False
     assert _head(repo) == head
+
+
+# --- ci.checks: which local gates run ----------------------------------------
+
+def _repo_with_checks(tmp_path, value):
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  checks: {value}\n")
+    return tmp_path
+
+
+def test_all_keeps_every_local_gate(tmp_path):
+    repo = _repo_with_checks(tmp_path, "all")
+    assert ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, repo) is None
+    assert ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, repo) is None
+
+
+def test_pr_drops_only_the_gates_before_the_pr(tmp_path):
+    repo = _repo_with_checks(tmp_path, "pr")
+    assert ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, repo) == "ci.checks=pr"
+    assert ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, repo) is None
+
+
+def test_gh_drops_every_local_gate(tmp_path):
+    repo = _repo_with_checks(tmp_path, "gh")
+    assert ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, repo) == "ci.checks=gh"
+    assert ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, repo) == "ci.checks=gh"
+
+
+def test_no_ci_checks_key_keeps_every_local_gate(tmp_path):
+    assert ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, tmp_path) is None

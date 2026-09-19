@@ -475,6 +475,26 @@ def test_pinning_an_unknown_ci_kind_is_refused():
         config_file.pin_ci_commands({"slow": "make slow"})
 
 
+def test_ci_checks_applies_its_layers_in_order_and_defaults_to_all():
+    project = {"ci": {"checks": "pr"}}
+    global_ = {"ci": {"checks": "gh"}}
+    r = config_file.resolve_ci_checks
+
+    assert r(project, global_, env={"REASONA_DEV_CI_CHECKS": "gh"}) == "gh"
+    assert r(project, global_, env={}) == "pr"
+    assert r({}, global_, env={}) == "gh"
+    assert r({}, {}, env={}) == "all"
+    config_file.pin_ci_checks("all")
+    assert r(project, global_, env={"REASONA_DEV_CI_CHECKS": "gh"}) == "all"
+
+
+def test_an_unknown_ci_checks_value_is_refused():
+    with pytest.raises(config_file.ConfigError):
+        config_file.resolve_ci_checks({"ci": {"checks": "none"}}, {}, env={})
+    with pytest.raises(config_file.ConfigError):
+        config_file.pin_ci_checks("off")
+
+
 # --- the unresolved-external-check policy ---------------------------
 
 def test_both_pipelines_that_watch_github_carry_the_ci_rerun_cap():
@@ -736,3 +756,44 @@ def test_every_budgeted_ci_loop_gets_a_round_per_gate_layer():
     for key in ("cycle0_cycles", "sync_cycles", "ship_cycles"):
         assert config_file.RUN_PLAN_DEFAULTS[key] == 6, key
         assert config_file.RUN_PLAN_DEFAULTS[key] < total / 2, key
+
+
+def test_run_plan_ci_checks_flag_pins_the_value():
+    from reasona import cli
+
+    args = cli.build_parser().parse_args(["run-plan", "plan.md", "--ci-checks", "gh"])
+    cli._pin_ci_flags(args)
+    assert config_file.resolve_ci_checks({"ci": {"checks": "all"}}, {}, env={}) == "gh"
+
+
+def test_run_plan_without_ci_checks_flag_leaves_the_file_in_charge():
+    from reasona import cli
+
+    args = cli.build_parser().parse_args(["run-plan", "plan.md"])
+    cli._pin_ci_flags(args)
+    assert config_file.resolve_ci_checks({"ci": {"checks": "pr"}}, {}, env={}) == "pr"
+
+
+def test_run_plan_refuses_an_unknown_ci_checks_flag():
+    from reasona import cli
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["run-plan", "plan.md", "--ci-checks", "none"])
+
+
+def test_ci_checks_pr_without_ci_full_warns_at_startup(tmp_path, capsys):
+    from reasona import cli
+
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: x\n  checks: pr\n")
+    cli._warn_ci_checks(tmp_path)
+    assert "no local check runs before" in capsys.readouterr().err
+
+
+def test_ci_checks_pr_with_ci_full_does_not_warn(tmp_path, capsys):
+    from reasona import cli
+
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: make ci\n  checks: pr\n")
+    cli._warn_ci_checks(tmp_path)
+    assert capsys.readouterr().err == ""

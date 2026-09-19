@@ -53,6 +53,12 @@ ci:
   full: "uv run pytest -q"                             # once, before the PR opens
   doc: "npx --yes markdownlint-cli2 '**/*.md'"         # replaces both for a markdown-only unit
   format: "ruff format reasona tests"                  # NOT a gate -- run before `fast`, folded into the fix commit
+  # Which local gates run. GitHub CI and the merge wait run under every value.
+  # Omitted, `all`. Per run: `run-plan --ci-checks <value>`.
+  #   all -- every local gate: cycle-0, review/scan fixes, syncs, full, final-audit/ship fixes
+  #   pr  -- only from the PR on: full before it opens, a final-round sync, final-audit/ship fixes
+  #   gh  -- no local gate; the PR's GitHub CI is the only check
+  checks: all
 
 run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how many cycles each stage may spend ------------------------------

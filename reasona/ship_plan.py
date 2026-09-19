@@ -189,6 +189,7 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
         "this path (plan.format_gate.gate(), already run inside "
         "plan_doc.preflight()) -- ci.full/ci.doc are never resolved."
     ),
+    "checks_skip": "no local CI gate runs on this path (see resolve_ci_command above), so ci.checks has nothing to switch off.",
     "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
     "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
     "run_rounds": (

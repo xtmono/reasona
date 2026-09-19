@@ -2888,6 +2888,9 @@ def run_pr_cycle(
     ci_format_command = config_file.resolve_ci_command(
         "format", config_file.load_project(log_workdir), config_file.load_global(),
     )
+    if skip := ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, log_workdir):
+        console.report(pr_title, f"review/scan fix CI skipped by {skip}")
+        ci_fast_command = ci_doc_command = ci_format_command = None
 
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) if plan_name else None
 

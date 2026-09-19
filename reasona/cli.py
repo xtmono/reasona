@@ -176,7 +176,7 @@ def _add_ci_flags(parser: argparse.ArgumentParser) -> None:
     """`--ci-fast`/`--ci-full`/`--ci-doc`. Not per-command: a CI command is
     a property of the repository, which is why `ci:` stays one top-level
     section while the caps are split."""
-    from reasona.config_file import CI_KINDS
+    from reasona.config_file import CI_CHECKS, CI_KINDS
 
     for kind in CI_KINDS:
         parser.add_argument(
@@ -187,6 +187,17 @@ def _add_ci_flags(parser: argparse.ArgumentParser) -> None:
                 "unset anywhere, the gate does not run."
             ),
         )
+    parser.add_argument(
+        "--ci-checks", dest="ci_checks", default=None, choices=CI_CHECKS,
+        help=(
+            "Which local CI gates run, for this run: `all` every one; `pr` only those "
+            "from the PR on (the full check, a final-round sync, final-audit and ship "
+            "fixes); `gh` none, leaving the PR's GitHub CI as the only check. GitHub CI "
+            "and the merge wait run under every value. Omitted, it reads "
+            "REASONA_DEV_CI_CHECKS then `ci: checks:` in .reasona/reasona.yaml; "
+            "unset anywhere, `all`."
+        ),
+    )
 
 
 def _add_profile_map_flag(parser: argparse.ArgumentParser) -> None:
@@ -214,6 +225,25 @@ def _pin_ci_flags(args: argparse.Namespace) -> None:
 
     config_file.pin_ci_commands(
         {kind: getattr(args, f"ci_{kind}", None) for kind in config_file.CI_KINDS}
+    )
+    config_file.pin_ci_checks(getattr(args, "ci_checks", None))
+
+
+def _warn_ci_checks(workdir: Path) -> None:
+    """Resolve `ci.checks` once, so a bad value fails at startup rather than
+    mid-run, and say so when `pr` leaves no local check before the PR's
+    GitHub CI."""
+    from reasona import config_file
+
+    project, global_ = config_file.load_project(workdir), config_file.load_global()
+    if config_file.resolve_ci_checks(project, global_) != "pr":
+        return
+    if config_file.resolve_ci_command("full", project, global_):
+        return
+    print(
+        "reasona: ci.checks=pr with no ci.full configured -- "
+        "no local check runs before the PR's GitHub CI",
+        file=sys.stderr,
     )
 
 
@@ -449,6 +479,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
     _pin_option_flags(args, config_file.RUN_PLAN)
     _pin_ci_flags(args)
     _pin_profile_map(args)
+    _warn_ci_checks(_workdir(args))
     opts = _resolved_options(args, config_file.RUN_PLAN, _workdir(args))
     console.set_enabled(not opts["quiet"])
     workdir = _workdir(args)

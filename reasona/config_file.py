@@ -250,6 +250,51 @@ def profile_map_pin() -> dict[str, str]:
     return dict(_PROFILE_MAP_PIN)
 
 
+#: `ci.checks` -- which local CI gates run. The PR's own GitHub CI and the
+#: merge-readiness wait run under every value.
+#:   all -- every local gate (the default)
+#:   pr  -- only the gates from the PR on: the full check before it opens,
+#:          a final-round sync, the final audit's and the ship gate's fixes
+#:   gh  -- no local gate; the PR's GitHub CI is the only check
+CI_CHECKS = ("all", "pr", "gh")
+CI_CHECKS_DEFAULT = "all"
+
+#: `--ci-checks`, pinned once by `cli.py` -- same reasoning as `_CI_PINS`.
+_CI_CHECKS_PIN: list[str] = []
+
+
+def _ci_checks_value(raw, source: str) -> str | None:
+    if raw is None:
+        return None
+    if raw not in CI_CHECKS:
+        raise ConfigError(f"{source}: ci.checks {raw!r} -- expected one of {', '.join(CI_CHECKS)}")
+    return raw
+
+
+def pin_ci_checks(value: str | None) -> None:
+    _CI_CHECKS_PIN.clear()
+    if value is not None:
+        _CI_CHECKS_PIN.append(_ci_checks_value(value, "--ci-checks"))
+
+
+def resolve_ci_checks(project_cfg: dict, global_cfg: dict, *, env: dict | None = None) -> str:
+    """flag > `REASONA_DEV_CI_CHECKS` > project yaml > global yaml > `"all"`."""
+    if _CI_CHECKS_PIN:
+        return _CI_CHECKS_PIN[0]
+    env = env if env is not None else dict(os.environ)
+    for raw, source in (
+        (env.get("REASONA_DEV_CI_CHECKS") or None, "REASONA_DEV_CI_CHECKS"),
+        ((project_cfg.get("ci") or {}).get("checks") if isinstance(project_cfg.get("ci"), dict) else None,
+         "project .reasona/reasona.yaml"),
+        ((global_cfg.get("ci") or {}).get("checks") if isinstance(global_cfg.get("ci"), dict) else None,
+         "global reasona.yaml"),
+    ):
+        value = _ci_checks_value(raw, source)
+        if value is not None:
+            return value
+    return CI_CHECKS_DEFAULT
+
+
 def ci_command_from_env(kind: str, env: dict) -> str | None:
     """`REASONA_DEV_CI_FAST`/`_FULL`/`_DOC` -- named for the tool rather
     than for one command, because a CI command is a property of the
@@ -780,6 +825,7 @@ def clear_flag_pins() -> None:
     _FLAG_PINS.clear()
     _OPTION_PINS.clear()
     _CI_PINS.clear()
+    _CI_CHECKS_PIN.clear()
     _PROFILE_MAP_PIN.clear()
 
 

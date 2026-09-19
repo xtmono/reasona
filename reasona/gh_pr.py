@@ -1888,6 +1888,9 @@ def run_gh_pr(
     ci_command = {
         "source": ci_full_command, "doc": ci_doc_command, "neither": None,
     }[ship_change_kind]
+    if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
+        console.report(stage_name, f"gh-pr: full CI skipped by {skip}")
+        ci_command = None
     full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
     # A bounded fix loop, spending the unit's own `ship_cycles` -- this IS
     # the ship gate's CI, so it draws on the ship stage's budget (issue #21).

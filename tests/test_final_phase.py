@@ -2933,7 +2933,7 @@ def test_run_ship_cycle_stops_dispatching_once_ship_gate_passes(tmp_path):
     assert len(dispatches) == 1 and budget.ship_cycles == 1
 
 
-def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None) -> list[str]:
+def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None, *, checks: str = "all") -> list[str]:
     """Reports from one failing ship gate, one ship fix that commits
     `fix_path` (or nothing), and a passing re-check."""
     from reasona import console
@@ -2941,7 +2941,9 @@ def _ship_fix_reports(tmp_path, monkeypatch, fix_path: str | None) -> list[str]:
     (tmp_path / ".gitignore").write_text(".reasona/\n")
     _init_repo(tmp_path)
     (tmp_path / ".reasona").mkdir()
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n  doc: 'true'\n")
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        f"ci:\n  fast: 'true'\n  doc: 'true'\n  checks: {checks}\n"
+    )
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
     calls = {"n": 0}
@@ -2982,6 +2984,17 @@ def test_a_ship_fix_that_changes_source_runs_ci_fast(tmp_path, monkeypatch):
 def test_a_markdown_only_ship_fix_runs_ci_doc(tmp_path, monkeypatch):
     reports = _ship_fix_reports(tmp_path, monkeypatch, "docs/a.md")
     assert any("ship fix c1: running doc CI check" in m for m in reports)
+
+
+def test_ci_checks_pr_keeps_the_ship_fix_ci(tmp_path, monkeypatch):
+    reports = _ship_fix_reports(tmp_path, monkeypatch, "src/lib.py", checks="pr")
+    assert any("ship fix c1: running source CI check" in m for m in reports)
+
+
+def test_ci_checks_gh_skips_the_ship_fix_ci(tmp_path, monkeypatch):
+    reports = _ship_fix_reports(tmp_path, monkeypatch, "src/lib.py", checks="gh")
+    assert not any("running source CI check" in m for m in reports)
+    assert any("skipped by ci.checks=gh" in m for m in reports)
 
 
 def test_a_ship_fix_that_commits_nothing_runs_no_ci(tmp_path, monkeypatch):
@@ -4654,7 +4667,9 @@ def test_sync_cycle_reports_its_ci_check_via_console(tmp_path, monkeypatch):
     assert any("CI check on the merge commit" in m for m in msgs)
 
 
-def _merge_commit_ci_commands(tmp_path, monkeypatch, change_kind: str) -> tuple[list[str], list[str]]:
+def _merge_commit_ci_commands(
+    tmp_path, monkeypatch, change_kind: str, *, checks: str = "all", scope=None,
+) -> tuple[list[str], list[str]]:
     """Commands the sync CI ran after one conflict resolution, and the
     console reports, with the unit's diff classified as `change_kind`."""
     from reasona import console
@@ -4663,11 +4678,15 @@ def _merge_commit_ci_commands(tmp_path, monkeypatch, change_kind: str) -> tuple[
     ran: list[str] = []
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
-    monkeypatch.setattr(final_phase.config_file, "load_project", lambda _w: {"ci": {"fast": "FAST", "doc": "DOC"}})
+    monkeypatch.setattr(
+        final_phase.config_file, "load_project",
+        lambda _w: {"ci": {"fast": "FAST", "doc": "DOC", "checks": checks}},
+    )
     monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: change_kind)
 
     def _fake_run_fast(workdir, command, **kw):
-        ran.append(command)
+        if command:  # `run_fast()` runs nothing for an unset command
+            ran.append(command)
         return ci_gate.CiRun(ci_gate.CiOutcome.PASS, "")
 
     monkeypatch.setattr(final_phase.ci_gate, "run_fast", _fake_run_fast)
@@ -4680,9 +4699,10 @@ def _merge_commit_ci_commands(tmp_path, monkeypatch, change_kind: str) -> tuple[
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 
+    scope_kw = {"ci_scope": scope} if scope is not None else {}
     final_phase.run_sync_cycle(
         workdir=work, pr_title="t", resolved=_RESOLVED, rundir=tmp_path / "r",
-        budget=FixBudget(), run_role_fn=_resolve,
+        budget=FixBudget(), run_role_fn=_resolve, **scope_kw,
     )
     return ran, reports
 
@@ -4699,6 +4719,29 @@ def test_sync_ci_runs_ci_doc_on_the_merge_commit_of_a_markdown_only_unit(tmp_pat
 def test_sync_ci_still_runs_ci_fast_on_the_merge_commit_of_a_source_unit(tmp_path, monkeypatch):
     ran, _ = _merge_commit_ci_commands(tmp_path, monkeypatch, "source")
     assert ran == ["FAST"]
+
+
+def test_ci_checks_pr_skips_the_pre_ship_sync_ci(tmp_path, monkeypatch):
+    """The full check runs right after the pre-ship sync, on the same tree."""
+    ran, reports = _merge_commit_ci_commands(
+        tmp_path, monkeypatch, "source", checks="pr", scope=ci_gate.CiScope.BEFORE_PR,
+    )
+    assert ran == []
+    assert any("skipped by ci.checks=pr" in m for m in reports)
+
+
+def test_ci_checks_pr_keeps_a_final_round_sync_ci(tmp_path, monkeypatch):
+    ran, _ = _merge_commit_ci_commands(
+        tmp_path, monkeypatch, "source", checks="pr", scope=ci_gate.CiScope.FROM_PR,
+    )
+    assert ran == ["FAST"]
+
+
+def test_ci_checks_gh_skips_a_final_round_sync_ci(tmp_path, monkeypatch):
+    ran, _ = _merge_commit_ci_commands(
+        tmp_path, monkeypatch, "source", checks="gh", scope=ci_gate.CiScope.FROM_PR,
+    )
+    assert ran == []
 
 
 def test_sync_cycle_retries_the_fix_when_ci_fast_fails_after_resolution(tmp_path, monkeypatch):
@@ -5027,6 +5070,44 @@ def test_the_audit_fix_loop_uses_ci_doc_for_a_markdown_only_change(tmp_path, mon
 
     assert passed
     assert ran == ["exit 0"]  # ci.doc, never ci.fast
+
+
+def _audit_fix_ci_commands(tmp_path, monkeypatch, checks: str) -> list[str | None]:
+    (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(f"ci:\n  fast: exit 0\n  checks: {checks}\n")
+    monkeypatch.setattr(final_phase.ci_gate, "classify_change", lambda workdir, base: "source")
+    ran: list[str | None] = []
+    monkeypatch.setattr(
+        final_phase.ci_gate, "run_fast",
+        lambda workdir, command, **kw: (ran.append(command), ci_gate.CiRun(ci_gate.CiOutcome.PASS, ""))[1],
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if _fn.calls == 0 else PASS_TEXT
+        _fn.calls += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    _fn.calls = 0
+    passed, _, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed
+    return ran
+
+
+def test_ci_checks_pr_keeps_the_audit_fix_ci(tmp_path, monkeypatch, rust_dev_prompts):
+    assert _audit_fix_ci_commands(tmp_path, monkeypatch, "pr") == ["exit 0"]
+
+
+def test_ci_checks_gh_skips_the_audit_fix_ci(tmp_path, monkeypatch, rust_dev_prompts):
+    assert _audit_fix_ci_commands(tmp_path, monkeypatch, "gh") == []
 
 
 def test_the_audit_fix_loop_passes_the_base_it_was_given(tmp_path, monkeypatch, rust_dev_prompts):

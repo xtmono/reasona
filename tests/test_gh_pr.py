@@ -2067,6 +2067,34 @@ def test_run_gh_pr_reads_ci_full_from_repo_workdir_not_the_worktree(tmp_path, mo
     assert "full CI failed" in result.reason
 
 
+def _full_ci_result(tmp_path, monkeypatch, checks: str):
+    _stub_shell(monkeypatch)
+    repo = tmp_path / "top-level-repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text(f"ci:\n  full: whatever\n  checks: {checks}\n")
+    monkeypatch.setattr(
+        gh_pr.ci_gate, "run_full",
+        # `run_full()` runs nothing, and passes, for an unset command.
+        lambda workdir, command, **kw: ci_gate.CiRun(
+            ci_gate.CiOutcome.FAIL if command else ci_gate.CiOutcome.PASS, "build failed" if command else "",
+        ),
+    )
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
+    )
+    return gh_pr.run_gh_pr(workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", unit=UNIT, plan_name=None)
+
+
+def test_ci_checks_pr_keeps_the_full_ci_before_the_pr(tmp_path, monkeypatch):
+    result = _full_ci_result(tmp_path, monkeypatch, "pr")
+    assert result.passed is False and "full CI failed" in result.reason
+
+
+def test_ci_checks_gh_skips_the_full_ci_before_the_pr(tmp_path, monkeypatch):
+    """The PR's own GitHub CI runs the same check once the PR opens."""
+    assert _full_ci_result(tmp_path, monkeypatch, "gh").passed
+
+
 def test_the_full_ci_failure_that_refuses_a_pr_is_kept_whole(tmp_path, monkeypatch):
     """The pre-PR gate ends a unit on its failure, and nothing after it
     keeps the output -- a reason carrying the last 500 bytes was all a

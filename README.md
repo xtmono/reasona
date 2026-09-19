@@ -326,6 +326,18 @@ Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes 
 doesn't set this. `fast` catches a broken fix locally, in seconds, instead of only via GitHub's
 own CI after the PR is already public; `full` refuses to open a PR at all when it fails.
 
+`ci.checks` chooses which local gates run; the PR's GitHub CI and the merge wait run under every
+value. Omitted, it is `all`.
+
+| `ci.checks` | Local gates | When it fits |
+|---|---|---|
+| `all` | every one | no GitHub CI, or one weaker than `ci.full` |
+| `pr` | `ci.full` before the PR opens, then a final-round sync and final-audit/ship fixes | many fix rounds before the PR; `ci.full` re-checks the branch |
+| `gh` | none | the PR's GitHub CI runs what `ci.full` would |
+
+`run-plan --ci-checks <value>` overrides it for one run. A skipped gate is reported as
+`skipped by ci.checks=<value>`.
+
 ## Caps and timeouts
 
 Every stage cap, retry ceiling and timeout the pipeline runs under is a key

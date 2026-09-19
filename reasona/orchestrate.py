@@ -1498,6 +1498,9 @@ def _process_unit(
         cycle0_ci_command = {
             "source": ci_fast_command, "doc": ci_doc_command, "neither": None,
         }[cycle0_change_kind]
+        if skip := ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, workdir):
+            console.report(up.stage_name, f"cycle-0 CI skipped by {skip}")
+            cycle0_ci_command = None
         cycle0_ci_timeout = config_file.resolve_limit(
             config_file.RUN_PLAN, "ci_fast_timeout_s", project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
         )

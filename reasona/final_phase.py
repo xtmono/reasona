@@ -327,6 +327,7 @@ def run_sync_cycle(
     stage_name: str | None = None,
     round_num: int | None = None,
     phase: str = "final-preship",
+    ci_scope: ci_gate.CiScope = ci_gate.CiScope.FROM_PR,
 ) -> tuple[str, str, list[RoleRunResult], bool, bool]:
     """Sync with `base`, resolving a conflict via dev instead of blocking on it.
 
@@ -484,6 +485,9 @@ def run_sync_cycle(
             "doc": config_file.resolve_ci_command("doc", project_cfg, global_cfg),
             "neither": None,
         }[change_kind]
+        if skip := ci_gate.checks_skip(ci_scope, log_workdir):
+            console.report(pr_title, f"{label}: CI on the merge commit skipped by {skip}")
+            sync_ci_command = None
         # Folded into the resolution commit before the gate reads it. The
         # baseline is `pre_conflict_head` -- only how the formatter knows this
         # dispatch committed something of its own to amend, never a revert
@@ -2476,6 +2480,9 @@ def run_final_audit(
         ci_format_command = config_file.resolve_ci_command(
             "format", config_file.load_project(log_workdir), config_file.load_global(),
         )
+        if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
+            console.report(pr_title, f"final audit fix c{cycle}: CI skipped by {skip}")
+            ci_fast_command = ci_doc_command = ci_format_command = None
         pre_fix_head = _head_sha(workdir)
         # Both surfaces this audit re-reads, captured together: a finding
         # can be about the diff OR about the PR's own description, and a
@@ -2874,12 +2881,14 @@ def run_ship_cycle(
         # so the build itself is checked here, the same gate every other dev
         # fix passes through.
         project_cfg, global_cfg = config_file.load_project(log_workdir), config_file.load_global()
+        ship_ci = {kind: config_file.resolve_ci_command(kind, project_cfg, global_cfg) for kind in ("fast", "doc", "format")}
+        if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
+            console.report(stage_name, f"ship fix c{cycle}: CI skipped by {skip}")
+            ship_ci = dict.fromkeys(ship_ci)
         _gate_fix(
             ship_fix_result, workdir=workdir, pr_title=pr_title, cycle=cycle, pre_fix_head=pre_fix_head,
             base_branch=None,
-            ci_fast_command=config_file.resolve_ci_command("fast", project_cfg, global_cfg),
-            ci_doc_command=config_file.resolve_ci_command("doc", project_cfg, global_cfg),
-            ci_format_command=config_file.resolve_ci_command("format", project_cfg, global_cfg),
+            ci_fast_command=ship_ci["fast"], ci_doc_command=ship_ci["doc"], ci_format_command=ship_ci["format"],
             ci_timeout=dev_limits["ci_fast_timeout_s"], budget=budget, limits=dev_limits,
             run_role_fn=run_role_fn, label=f"ship-fix-r{round_num}", phase="final",
             name_scope=f"r{round_num}", name_suffix=("ship_fix",), model=models["dev"],
@@ -3420,7 +3429,7 @@ def run_final_stage(
     pre_status, pre_reason, dispatches, pre_changed, pre_substantive = run_sync_cycle(
         workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
         budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-        label="sync-preship", stage_name=stage_name,
+        label="sync-preship", stage_name=stage_name, ci_scope=ci_gate.CiScope.BEFORE_PR,
     )
     if pre_status != "ok":
         return _blocked(pre_reason, role_results=dispatches)

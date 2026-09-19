@@ -61,6 +61,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
+from reasona import config_file
 from reasona.config_file import RUN_PLAN_DEFAULTS
 
 # worker.md's markdown-only CI substitution: "*.md only -> ci.doc, not
@@ -169,6 +170,23 @@ def classify_change(workdir: Path, base_branch: str | None) -> str:
     if any(Path(f).suffix.lower() in _MARKDOWN_EXTENSIONS for f in changed):
         return "doc"
     return "neither"
+
+
+class CiScope(Enum):
+    """Where a local gate sits relative to the PR, which is what `ci.checks`
+    switches on (`config_file.CI_CHECKS`)."""
+
+    BEFORE_PR = "before_pr"  # cycle-0, review and scan fixes, the pre-ship sync
+    FROM_PR = "from_pr"      # the full check, a final-round sync, final-audit and ship fixes
+
+
+def checks_skip(scope: CiScope, log_workdir: Path) -> str | None:
+    """`"ci.checks=<value>"` when `ci.checks` turns this scope's local gates
+    off, for the caller to report; `None` when they run."""
+    checks = config_file.resolve_ci_checks(config_file.load_project(log_workdir), config_file.load_global())
+    if checks == "all" or (checks == "pr" and scope is CiScope.FROM_PR):
+        return None
+    return f"ci.checks={checks}"
 
 
 # Aligned with dev-ralf's own Bash-timeout guidance for these gates

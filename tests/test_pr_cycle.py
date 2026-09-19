@@ -1852,7 +1852,9 @@ def test_ci_doc_runs_instead_of_ci_fast_when_the_live_diff_is_markdown_only(tmp_
     assert not (tmp_path / "docs" / "plan.md").exists()  # reverted, driven by ci.doc, not ci.fast
 
 
-def _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, fix_path: str) -> list[str]:
+def _ci_kind_for_a_fix_on_a_source_branch(
+    tmp_path, monkeypatch, fix_path: str, *, checks: str = "all",
+) -> list[str]:
     """Reports from one fix cycle that commits only `fix_path`, on a branch
     that already carries a source change ahead of `base`."""
     import subprocess
@@ -1866,7 +1868,9 @@ def _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, fix_path: str) 
         ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "cycle-0"],
         cwd=tmp_path, check=True,
     )
-    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: 'true'\n  doc: 'true'\n")
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        f"ci:\n  fast: 'true'\n  doc: 'true'\n  checks: {checks}\n"
+    )
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
 
@@ -1908,6 +1912,13 @@ def test_a_markdown_only_fix_runs_ci_doc_on_a_branch_that_already_changed_source
 def test_a_source_fix_still_runs_ci_fast_on_that_branch(tmp_path, rust_dev_prompts, monkeypatch):
     reports = _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, "lib/util.py")
     assert any("dev fix c1: running source CI check" in m for m in reports)
+
+
+def test_ci_checks_pr_skips_the_review_fix_ci(tmp_path, rust_dev_prompts, monkeypatch):
+    """`ci.full` re-checks the whole branch before the PR opens."""
+    reports = _ci_kind_for_a_fix_on_a_source_branch(tmp_path, monkeypatch, "lib/util.py", checks="pr")
+    assert not any("running source CI check" in m for m in reports)
+    assert any("skipped by ci.checks=pr" in m for m in reports)
 
 
 def test_ci_doc_unconfigured_does_not_fall_back_to_ci_fast_when_the_live_diff_is_markdown_only(tmp_path, rust_dev_prompts):

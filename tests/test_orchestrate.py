@@ -1707,6 +1707,25 @@ def test_a_failing_cycle0_ci_check_blocks_the_unit_without_running_review(tmp_pa
     assert kept and Path(kept.group(1)).is_file()
 
 
+def test_ci_checks_pr_skips_the_cycle0_ci_check(tmp_path):
+    """The same failing `ci.fast` that blocks a unit under the default
+    runs no check at all under `ci.checks: pr`, so review starts."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        '  "services/**/*.py": python\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+        "  checks: pr\n"
+    )
+    cycle_fn, ship_fn = _recorder()
+    result = _run(tmp_path, cycle_fn, ship_fn, workdir_override=workdir)
+    assert cycle_fn.calls
+    assert all("cycle-0 CI failed" not in (o.reason or "") for o in result.outcomes)
+
+
 def test_every_cycle0_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypatch):
     """Cycle-0's own dispatch reached `cycles.jsonl`; the CI-fix rounds after
     it did not, so how much of `cycle0_cycles` a unit spent could not be

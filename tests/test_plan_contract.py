@@ -12,10 +12,13 @@ from reasona.plan_contract import (
     BLOCKING,
     BODY_LIMIT,
     EXCERPT_LIMIT,
+    FIX_LOCATION_LIMIT,
     FIXED_TEXT_LIMIT,
     REPORTED,
     ContractChange,
     FixedPartsTooLarge,
+    FixLabel,
+    FixLocation,
     ListingBody,
     PlanChangeResolution,
     PlanStep,
@@ -35,6 +38,8 @@ from reasona.plan_contract import (
     compose_body,
     diff_contract,
     entry_identity,
+    fix_label_entry,
+    fix_label_text,
     parses_cleanly,
     provenance_text,
     render_reason,
@@ -2418,3 +2423,179 @@ def test_a_recorded_list_keeps_its_provenance_lines_when_it_gives_up_its_excerpt
     assert "not listed" not in body
     assert _listed(body) == _provenance_lines(body) == 80
     assert body.count(f"{_EXCERPT_INDENT}base: ") < 80
+
+
+# --- docs/plans/11-plan-self-correction.md PR 4: the final-audit fix behind a commit --
+
+_PLAN_MD = "docs/plans/sample.md"
+_ANSWERED = re.compile(r"answer|resolv|address|fixes (?:the )?finding|in response", re.IGNORECASE)
+
+
+def _label(*locations: FixLocation, round_num: int = 1, cycle: int = 2) -> FixLabel:
+    return FixLabel(round_num, cycle, tuple(locations))
+
+
+def _at(line: int | None, *, declined: bool = False) -> FixLocation:
+    return FixLocation(_PLAN_MD, line, declined)
+
+
+def test_a_labelled_provenance_names_the_fix_the_commit_was_made_during():
+    line = provenance_text(_step(0xA, BASE, BASE, subject="Fix it"), _label(_at(12)))
+
+    commit, label = line.split("\n")
+    assert commit == "commit: a000000 Fix it"
+    assert label == (
+        "made during the final-audit fix of round 1, cycle 2, by its dispatch or one of its CI-fix rounds; "
+        f"dispatched for plan-document MUST_FIX at {_PLAN_MD}:12"
+    )
+
+
+def test_a_location_the_fix_declined_is_marked_and_one_it_did_not_is_not():
+    text = fix_label_text(_label(_at(12, declined=True), _at(30), _at(None, declined=True)))
+
+    assert f"{_PLAN_MD}:12 (declined), {_PLAN_MD}:30, {_PLAN_MD} (declined)" in text
+    assert f"{_PLAN_MD}:30 (declined)" not in text
+
+
+def test_a_fix_with_no_plan_document_location_is_labelled_without_one():
+    text = fix_label_text(_label())
+
+    assert text.startswith("made during the final-audit fix of round 1, cycle 2")
+    assert "dispatched for" not in text and "MUST_FIX" not in text
+
+
+def test_no_label_says_a_commit_answered_a_finding():
+    for label in (_label(), _label(_at(1)), _label(_at(1, declined=True), _at(2), _at(3), _at(4), _at(5))):
+        assert not _ANSWERED.search(fix_label_text(label)), fix_label_text(label)
+
+
+def test_the_label_lists_a_named_count_of_locations_and_counts_the_rest():
+    locations = [_at(n) for n in range(1, FIX_LOCATION_LIMIT + 3)]
+
+    text = fix_label_text(_label(*locations))
+
+    for shown in locations[:FIX_LOCATION_LIMIT]:
+        assert f"{_PLAN_MD}:{shown.line}" in text
+    for hidden in locations[FIX_LOCATION_LIMIT:]:
+        assert f"{_PLAN_MD}:{hidden.line}" not in text
+    assert text.endswith(", and 2 more")
+    assert ", and " not in fix_label_text(_label(*locations[:FIX_LOCATION_LIMIT]))
+
+
+def test_the_entry_carries_the_uncapped_label_beside_the_capped_provenance():
+    locations = [_at(n, declined=n == 4) for n in range(1, FIX_LOCATION_LIMIT + 3)]
+    (change,) = with_provenance(
+        [_direct("unit-body", "old", "new")], [_step(1, BASE, BASE, subject="Fix it")], [_label(*locations)],
+    )
+
+    entry = change_entry(change)
+
+    assert entry["provenance"] == provenance_text(_step(1, BASE, BASE, subject="Fix it"), _label(*locations))
+    assert entry["provenance"].endswith(", and 2 more")
+    assert entry["fix_label"] == {
+        "round": 1, "cycle": 2,
+        "locations": [{"path": _PLAN_MD, "line": n, "declined": n == 4} for n in range(1, FIX_LOCATION_LIMIT + 3)],
+    }
+    assert change_entry(_direct("unit-body", "old", "new"))["fix_label"] is None
+    assert fix_label_entry(None) is None
+
+
+def test_an_unattributed_change_gets_no_label_and_no_labels_labels_nothing():
+    plain = _direct("unit-body", "old", "new")
+
+    (unattributed,) = with_provenance([plain], [None], [_label(_at(1))])
+    (unlabelled,) = with_provenance([plain], [_step(1, BASE, BASE)])
+
+    assert unattributed.provenance == "commit: unattributed" and unattributed.fix_label is None
+    assert unlabelled.provenance == "commit: 1000000 commit 1" and unlabelled.fix_label is None
+
+
+def test_a_label_sits_outside_a_changes_identity_and_equality():
+    plain = _direct("unit-body", "old", "new", location="l", description="d")
+    (labelled,) = with_provenance([plain], [_step(1, BASE, BASE)], [_label(_at(1))])
+
+    assert labelled == plain and labelled.identity == plain.identity
+    assert entry_identity(change_entry(labelled)) == plain.identity
+
+
+def test_render_reason_shows_the_label_under_the_commit_and_above_the_excerpt():
+    (change,) = with_provenance(
+        [_direct("unit-body", "old", "new", description="entry")], [_step(0xA, BASE, BASE, subject="Fix it")],
+        [_label(_at(7))],
+    )
+
+    text = render_reason("1", [change], [])
+
+    assert (
+        f"  - entry\n{_EXCERPT_INDENT}commit: a000000 Fix it\n"
+        f"{_EXCERPT_INDENT}{fix_label_text(_label(_at(7))).replace('_', chr(92) + '_')}\n"
+        f"{_EXCERPT_INDENT}base: old"
+    ) in text
+
+
+def test_a_recorded_label_renders_from_the_record_and_a_record_without_one_still_renders():
+    (change,) = with_provenance(
+        [_direct("unit-body", "old", "new")], [_step(1, BASE, BASE, subject="Fix it")], [_label(_at(7))],
+    )
+    entry = change_entry(change)
+    legacy = {k: v for k, v in entry.items() if k != "fix_label"}
+    bare = {**legacy, "provenance": "commit: 1000000 Fix it"}
+
+    assert "made during the final-audit fix of round 1, cycle 2" in render_recorded("recorded:", [entry])
+    assert "made during" in render_recorded("recorded:", [legacy])  # the capped line is in the provenance
+    assert "made during" not in render_recorded("recorded:", [bare])
+    assert entry_identity(bare) == entry_identity(entry)
+
+
+def test_a_label_holding_a_fence_and_a_comment_renders_inertly():
+    hostile = FixLocation("```\n<!-- never closed", 3, False)
+    (change,) = with_provenance(
+        [_direct("unit-body", "a", "b", description="entry")], [_step(1, BASE, BASE)], [_label(hostile)],
+    )
+
+    body = compose_body([Reason("1", [change], []), "closing text"], listing_location=_LOCATION)
+
+    assert "```" not in body and "<!--" not in body
+    assert body.endswith("closing text") and ways_out_text() in body
+
+
+def _labelled(changes: list[ContractChange]) -> list[ContractChange]:
+    return with_provenance(
+        changes, [_step(i, BASE, BASE, subject=f"subject {i}") for i in range(len(changes))],
+        [_label(*(_at(n) for n in range(1, FIX_LOCATION_LIMIT + 4))) for _ in changes],
+    )
+
+
+def test_a_body_over_the_limit_keeps_every_label_with_its_entry_and_drops_excerpts_first():
+    entries = _labelled(_excerpted(80, BLOCKING))
+    assert _size(render_reason("1", entries, [])) > BODY_LIMIT
+
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert "not listed" not in body
+    assert _listed(body) == _provenance_lines(body) == 80
+    assert body.count("made during the final-audit fix") == 80
+    assert body.count(", and 3 more") == 80
+    assert 0 < body.count(f"{_EXCERPT_INDENT}base: ") < 80
+
+
+def test_a_label_goes_only_with_the_entry_the_count_line_replaces():
+    entries = _labelled(_excerpted(1200, BLOCKING, width=90))
+
+    body = compose_body([Reason("1", entries, [])], listing_location=_LOCATION, marker=_MARKER)
+
+    assert _size(with_marker(_MARKER, body)) <= BODY_LIMIT
+    assert body.splitlines()[-1].startswith("entries not listed: ")
+    assert 0 < _listed(body) < 1200
+    assert body.count("made during the final-audit fix") == _listed(body)
+
+
+def test_the_listing_record_carries_every_location_the_body_caps():
+    entries = _labelled(_many(2, BLOCKING))
+
+    record = build_listing_record(head_sha="h", body=ListingBody.HOLD, blocking=entries, reported=[])
+
+    for entry in record["blocking"]:
+        assert len(entry["fix_label"]["locations"]) == FIX_LOCATION_LIMIT + 3
+        assert entry["provenance"].endswith(", and 3 more")

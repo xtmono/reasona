@@ -80,6 +80,7 @@ immediately, matching everything else in this list.
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import shutil
 import time
@@ -1902,8 +1903,9 @@ def _audit_cycle_prompt(
     return f"{prompt}{pr_meta_trailer}\n\n---\n{follow_up}{stale}"
 
 
-def _declined_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_account.AccountLine]:
-    """Dev's `not fixed:` lines that carry a reason and name a MUST_FIX.
+def _account_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_account.AccountLine]:
+    """Every line of dev's account, `fixed:` and `not fixed:`, that names a
+    MUST_FIX.
 
     `[]` on an unreadable output: a missing account only means the next
     cycle sees no reason, exactly as before."""
@@ -1912,10 +1914,12 @@ def _declined_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_acc
         text = fix.raw_output_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return [
-        ln for ln in fix_account.parse(text, paths).lines
-        if ln.outcome == "not_fixed" and ln.reason and paths.intersection(ln.paths)
-    ]
+    return [ln for ln in fix_account.parse(text, paths).lines if paths.intersection(ln.paths)]
+
+
+def _declined_lines(account: list[fix_account.AccountLine]) -> list[fix_account.AccountLine]:
+    """The `not fixed:` lines of `account` that carry a reason."""
+    return [ln for ln in account if ln.outcome == "not_fixed" and ln.reason]
 
 
 def _listed_location(f: Finding) -> str:
@@ -1987,6 +1991,101 @@ def _save_final_audit_clean_sha(
     progress = ledger.load_progress(log_workdir, plan_name, stage_name) or {}
     progress[_FINAL_AUDIT_CLEAN_SHA_KEY] = head_sha
     ledger.save_progress(log_workdir, plan_name, stage_name, progress)
+
+
+#: The `progress` dict key `run_final_audit()`'s fix loop appends each fix
+#: that moved the head to -- see `_save_final_audit_fix()`.
+_FINAL_AUDIT_FIXES_KEY = "final_audit_fixes"
+
+
+#: Most digits `_lines_named()` reads as a line number. `int()` refuses a
+#: string past Python's integer-string limit, and dev's account is free text.
+_LINE_DIGITS_MAX = 9
+
+
+def _lines_named(line: fix_account.AccountLine, path: str) -> set[int]:
+    """The line numbers `line.location` gives `path`: `plan.md:14` names 14,
+    `a.md, plan.md:14` names 14 for `plan.md`, a bare `plan.md` names none.
+    A number longer than `_LINE_DIGITS_MAX` digits is no line number and
+    names nothing: account parsing never raises on malformed output."""
+    pattern = rf"(?<![\w./-]){re.escape(path)}:(\d{{1,{_LINE_DIGITS_MAX}}})(?![\w./-])"
+    return {int(n) for n in re.findall(pattern, line.location)}
+
+
+def _names_finding(line: fix_account.AccountLine, finding: Finding, same_path: list[Finding]) -> bool:
+    """Whether `line`, which names `finding.path`, is an account of `finding`
+    itself. With one MUST_FIX at the path every line naming it is, whatever
+    line number dev wrote back. With several, only a line naming the exact
+    `path:line` the finding was sent as, and no other finding at the path
+    was sent as: a bare path, or a number the fix may have shifted, could be
+    any of them."""
+    if len(same_path) == 1:
+        return True
+    if finding.line is None or sum(f.line == finding.line for f in same_path) != 1:
+        return False
+    return finding.line in _lines_named(line, finding.path)
+
+
+def _declined_finding(finding: Finding, must_fix: list[Finding], account: list[fix_account.AccountLine]) -> bool:
+    """Whether `account` shows dev declined `finding`, that finding and no
+    other one in `must_fix`. It did when a `not fixed:` line carrying a
+    reason names it (`_names_finding()`) and no `fixed:` line does. Dev
+    writes back the line number after its own edit, which the fix has
+    usually moved, so `plan.md:14` accounts for a finding sent as
+    `plan.md:12` only when it is the one MUST_FIX at `plan.md`. Anything
+    else is ambiguous, and an ambiguous account marks nothing: a label
+    omitted is a fact not stated, a label wrongly marked is a false one."""
+    same_path = [f for f in must_fix if f.path == finding.path]
+    named = [ln for ln in account if finding.path in ln.paths and _names_finding(ln, finding, same_path)]
+    if any(ln.outcome == "fixed" for ln in named):
+        return False
+    return any(ln.outcome == "not_fixed" and ln.reason for ln in named)
+
+
+def _save_final_audit_fix(
+    log_workdir: Path, plan_name: str | None, stage_name: str, *, round_num: int, cycle: int,
+    pre_fix_head: str | None, post_fix_head: str | None, must_fix: list[Finding],
+    account: list[fix_account.AccountLine],
+) -> None:
+    """Record one final-audit fix under `_FINAL_AUDIT_FIXES_KEY`
+    (docs/plans/11-plan-self-correction.md PR 4): its round and cycle, the two
+    heads around its dispatch, and the `path` and `line` of every MUST_FIX it
+    was dispatched for, each flagged when dev's `account` shows it declined
+    that finding (`_declined_finding()`, which marks nothing on an account
+    that cannot tell two findings at one path apart).
+
+    A no-op with no `plan_name`, when either head could not be read, or when
+    the head did not move: a fix that left no commit has no range to name.
+    `_plan_contract_diff()` reads the record back to label a plan change made
+    inside `pre_fix_head..post_fix_head`; `_fix_commits()` defines that range.
+
+    The same "load, set one key, save whole" shape as
+    `_save_final_audit_clean_sha()`, for the same reason: every other
+    `progress` key stays as its owner left it. A later review or scan
+    checkpoint replaces `progress` whole and the record with it, as it
+    replaces `final_audit_clean_sha`."""
+    if not plan_name or pre_fix_head is None or post_fix_head is None or pre_fix_head == post_fix_head:
+        return
+    record = {
+        "round": round_num, "cycle": cycle, "pre_fix_head": pre_fix_head, "post_fix_head": post_fix_head,
+        "must_fix": [{"path": f.path, "line": f.line, "declined": _declined_finding(f, must_fix, account)}
+            for f in must_fix
+        ],
+    }
+    progress = ledger.load_progress(log_workdir, plan_name, stage_name) or {}
+    earlier = progress.get(_FINAL_AUDIT_FIXES_KEY)
+    progress[_FINAL_AUDIT_FIXES_KEY] = [*(earlier if isinstance(earlier, list) else []), record]
+    ledger.save_progress(log_workdir, plan_name, stage_name, progress)
+
+
+def _load_final_audit_fixes(log_workdir: Path, plan_name: str | None, stage_name: str) -> list[dict]:
+    """The fixes `_save_final_audit_fix()` recorded, oldest first -- none for
+    a caller with no `plan_name`, a unit with no record, or one a later
+    review or scan checkpoint replaced."""
+    if not plan_name:
+        return []
+    fixes = (ledger.load_progress(log_workdir, plan_name, stage_name) or {}).get(_FINAL_AUDIT_FIXES_KEY)
+    return [fix for fix in fixes if isinstance(fix, dict)] if isinstance(fixes, list) else []
 
 
 def should_run_final_audit(
@@ -2646,7 +2745,26 @@ def run_final_audit(
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
         )
-        prev_declined = _declined_lines(fix, result.review_result.must_fix)
+        account = _account_lines(fix, result.review_result.must_fix)
+        prev_declined = _declined_lines(account)
+
+        # The two head reads bound the fix: `pre_fix_head` was read before
+        # `_run_dev_fix()`, whose CI-fix rounds commit inside it, and
+        # `post_fix_head` is read here, right after. When both were read and
+        # differ, `_save_final_audit_fix()` records the range with the
+        # findings the dispatch was sent for -- the one place that holds
+        # both, and what lets `run_final_stage()` label a plan change made
+        # inside it. Read and recorded before any description handling below,
+        # so an early return there (`_DESC_UNSAFE`) cannot drop the record of
+        # a fix that already committed. The head before the first CI-fix
+        # round stays local to `_run_dev_fix()`, so the record cannot tell a
+        # fix commit from a CI-repair commit.
+        post_fix_head = _head_sha(workdir)
+        _save_final_audit_fix(
+            log_workdir, plan_name, stage_name, round_num=round_num, cycle=cycle,
+            pre_fix_head=pre_fix_head, post_fix_head=post_fix_head,
+            must_fix=result.review_result.must_fix, account=account,
+        )
 
         # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
         for dispatch in (fix, *fix.ci_fix_rounds):
@@ -2744,12 +2862,11 @@ def run_final_audit(
             and post_fix_meta != pre_fix_meta
         )
 
-        post_fix_head = _head_sha(workdir)
-        # `_head_sha()` returns `None` when it cannot even determine HEAD
-        # (own docstring) -- "cannot verify," never "definitely unchanged."
-        # `last_fix_landed` is left at its previous value in that case,
-        # rather than asserting a negative this call did not actually
-        # observe.
+        # `post_fix_head` (read right after the dispatch, above) is `None` when
+        # `_head_sha()` cannot even determine HEAD (own docstring) -- "cannot
+        # verify," never "definitely unchanged." `last_fix_landed` is left at
+        # its previous value in that case, rather than asserting a negative
+        # this call did not actually observe.
         #
         # A landed fix is MIRRORED, not pushed to the PR branch -- see
         # `push_backup()`'s docstring. This audit reads `git diff
@@ -3274,6 +3391,48 @@ def _plan_steps(workdir: Path, base_rev: str, head_rev: str, path: str) -> list[
     return steps
 
 
+def _repo_path(path: str) -> str:
+    """`path` as a repo-relative POSIX path, a leading `./` removed
+    (`posixpath.normpath`). `Finding.path` is agent-supplied and the plan path
+    is the operator's, so neither is compared as written."""
+    return posixpath.normpath(path)
+
+
+def _fix_commits(workdir: Path, fix: dict) -> set[str]:
+    """The commits inside a recorded final-audit fix: an ancestor of or equal
+    to its `post_fix_head`, and not an ancestor of or equal to its
+    `pre_fix_head` -- `git rev-list <pre_fix_head>..<post_fix_head>`. The one
+    place that range is defined (docs/plans/11-plan-self-correction.md PR 4).
+    It includes the CI-fix rounds the fix's own gate earned: they repair the
+    fix's own gate failure and are part of the same fix.
+
+    Raises `_AttributionSkipped` when either head is not a string or the
+    listing fails."""
+    pre, post = fix.get("pre_fix_head"), fix.get("post_fix_head")
+    if not (isinstance(pre, str) and isinstance(post, str) and pre and post):
+        raise _AttributionSkipped("a fix record without both heads")
+    code, out, err = _run(["git", "rev-list", f"{pre}..{post}", "--"], workdir, timeout=30)
+    if code != 0:
+        raise _AttributionSkipped(f"git rev-list {pre}..{post} failed: {(err or out).strip()[:200]}")
+    return set(out.split())
+
+
+def _fix_label(fix: dict, plan_path: str) -> plan_contract.FixLabel | None:
+    """A recorded fix as a label: its round and cycle, and its MUST_FIX at the
+    plan document, filtered here because `run_final_audit()` has no plan path
+    and records every one. Both paths are compared as `_repo_path()`. `None`
+    for a record that does not read as one."""
+    round_num, cycle, findings = fix.get("round"), fix.get("cycle"), fix.get("must_fix")
+    if not (isinstance(round_num, int) and isinstance(cycle, int) and isinstance(findings, list)):
+        return None
+    target = _repo_path(plan_path)
+    return plan_contract.FixLabel(round_num, cycle, tuple(
+        plan_contract.FixLocation(target, f.get("line"), f.get("declined") is True)
+        for f in findings
+        if isinstance(f, dict) and isinstance(f.get("path"), str) and _repo_path(f["path"]) == target
+    ))
+
+
 def _plan_blob_sha(workdir: Path, rev: str, path: str) -> str | None:
     """The blob hash of `path` at `rev`, or `None` when absent or
     unreadable -- `git rev-parse` resolves `<rev>:<path>` straight to the
@@ -3387,14 +3546,36 @@ def run_final_stage(
     def _marked(
         blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
         commits: list[plan_contract.PlanStep | None],
+        labels: list[plan_contract.FixLabel | None] | None = None,
     ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]]:
-        marked = plan_contract.with_provenance(blocking + reported, commits)
+        marked = plan_contract.with_provenance(blocking + reported, commits, labels)
         return marked[: len(blocking)], marked[len(blocking):]
 
     def _unattributed(
         blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
     ) -> tuple[list[plan_contract.ContractChange], list[plan_contract.ContractChange]]:
         return _marked(blocking, reported, [None] * (len(blocking) + len(reported)))
+
+    def _fix_labels(commits: list[plan_contract.PlanStep | None]) -> list[plan_contract.FixLabel | None]:
+        """Per attributed commit, the recorded final-audit fix it lies inside
+        (docs/plans/11-plan-self-correction.md PR 4), else `None` -- the
+        first recorded fix when two hold it. A record that cannot be read or
+        placed is skipped with a console line: the entry renders without the
+        label, never with a wrong one. Never fails the gate."""
+        shas = {step.sha for step in commits if step is not None}
+        by_sha: dict[str, plan_contract.FixLabel] = {}
+        for fix in _load_final_audit_fixes(log_workdir, plan_name, stage_name) if shas else []:
+            try:
+                label = _fix_label(fix, plan_path)
+                if label is None:
+                    raise _AttributionSkipped("a fix record that does not read as one")
+                for sha in shas & _fix_commits(workdir, fix):
+                    by_sha.setdefault(sha, label)
+            except _AttributionSkipped as exc:
+                console.report(stage_name, f"plan contract: fix label skipped -- {exc}")
+            except Exception as exc:
+                console.report(stage_name, f"plan contract: fix label skipped -- {type(exc).__name__}: {exc}")
+        return [None if step is None else by_sha.get(step.sha) for step in commits]
 
     def _attributed(
         blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
@@ -3413,7 +3594,7 @@ def run_final_stage(
         except Exception as exc:
             cause = f"{type(exc).__name__}: {exc}"
         else:
-            return _marked(blocking, reported, commits)
+            return _marked(blocking, reported, commits, _fix_labels(commits))
         console.report(stage_name, f"plan contract: attribution skipped -- {cause}")
         return _unattributed(blocking, reported)
 
@@ -3447,6 +3628,9 @@ def run_final_stage(
         listing failing, the document not read as present at a step, any
         exception) a console line names the cause and every entry is
         unattributed; an empty delta lists no commits at all.
+
+        An attributed commit that lies inside a final-audit fix recorded in
+        the unit ledger (`_fix_labels()`, PR 4) also carries that fix's label.
         """
         if not plan_path:
             return None

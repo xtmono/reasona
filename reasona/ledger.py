@@ -370,7 +370,7 @@ def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]
 
     Keeps the phase, the cycle counts, the route, the findings awaiting
     confirmation, and the facts later checks compare against
-    (`manifest_fingerprint`, `final_audit_clean_sha`) -- a resumed unit
+    (`manifest_fingerprint`, `final_audit_clean_sha`, `final_audit_fixes`) -- a resumed unit
     should not re-review from cycle 1, which is the gap
     `mark_unit_terminal()` preserves `progress` to close. A budget that had
     spent a fix leaves `needed_fix()` behind: the budget was the only record

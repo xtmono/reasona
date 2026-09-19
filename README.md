@@ -541,6 +541,27 @@ named for the unit's own commit, never for the merge. The subject is capped at 8
 carries the line beside the excerpt, so a still-held re-run and a stale
 acceptance's withdrawn list show it; a record written before it existed
 shows no such line.
+When that commit was made during a final-audit fix, a second line names the
+fix: its round and cycle, that the commit was made during it, by its
+dispatch or by one of the CI-fix rounds its own CI gate earned, and the
+plan-document MUST_FIX locations the fix was dispatched for, each one the
+fix declined marked `(declined)`. A location is marked only when dev's
+account names that finding: a `not fixed:` line at its exact `path:line`, or
+at any line of its path when it is the only MUST_FIX there. Several
+MUST_FIX at one path with an account that does not tell them apart, such as
+a bare path or a shifted line, mark none of them. The label states what the
+unit's ledger records and no more: a fix is dispatched with the whole MUST_FIX list and
+may fix several in one commit or decline some, so the label never says a
+commit answered a finding. It lists at most three locations
+(`plan_contract.FIX_LOCATION_LIMIT`) and counts the rest; the
+`contract_listing` record carries all of them. The ledger records a fix when
+its head moved and both heads were read. The record lasts until a review or
+scan checkpoint saved after the fix replaces the unit's `progress`, or
+`--restart` clears the ledger; from then on a change attributed afterwards
+shows its sha and subject alone. An entry already saved in a hold or
+listing record keeps the label it was saved with, and a stale acceptance's
+withdrawn list still shows it. Commits made by the other stages' fixes are named, never
+labelled.
 The comment is bounded as a whole, marker included, at 60000 bytes
 (`plan_contract.BODY_LIMIT`), below GitHub's 65536-character limit; the
 reasons a unit returns (held, stale acceptance, still held, the
@@ -548,8 +569,8 @@ reasons a unit returns (held, stale acceptance, still held, the
 header, the explanation, the ways out — is always kept whole, and the
 entry lists share what remains. Excerpts are given up first, from the
 last entry of the body backwards, so a stale acceptance's withdrawn list
-loses its excerpts before the fresh delta does. An entry's commit line
-stays with its description line. Only when the descriptions alone do not
+loses its excerpts before the fresh delta does. An entry's commit line and
+its fix label stay with its description line. Only when the descriptions alone do not
 fit, the last line gives how many blocking, reported and
 withdrawn entries were not listed and names where the full lists are
 kept: the `contract_listing` record of the unit's ledger file,

@@ -3181,7 +3181,7 @@ primitive).
    the inconclusive counters — **plus** `budget`, which a resync deliberately carries. That one
    difference is the whole line between mid-run and a new run. It keeps the phase, the cycle counts,
    the route, the findings awaiting confirmation, and the facts later checks compare against
-   (`manifest_fingerprint`, `final_audit_clean_sha`), so a resumed unit still picks up where it was
+   (`manifest_fingerprint`, `final_audit_clean_sha`, `final_audit_fixes`), so a resumed unit still picks up where it was
    rather than re-reviewing from cycle 1 — the gap §3.24 closed.
 
    The earlier reading was the opposite, and `_persist_budget()` exists because of it: a
@@ -11100,7 +11100,7 @@ record left in a ledger file is not read. Reverting the excerpts alone leaves ho
 under the bound above; a hold record written with excerpts still loads, because the reader ignores the extra
 field.
 
-## 3.164 A plan-contract entry names the commit that made it
+## 3.164 A plan-contract entry names the commit that made it and the final-audit fix it lies inside
 
 An entry's description says where the plan changed and, since §3.163, its excerpt says what changed. It did
 not say which commit made the change, and the hold is decided on a delta between the merge base and the
@@ -11174,17 +11174,95 @@ both, and `Reason.slots()` and `Recorded.slots()` measure them as one line. `com
 excerpts first, so the provenance line survives that step; it goes only when the count line replaces the
 entry itself.
 
+**The fix record.** A commit's sha and subject say which commit made a change, not which dispatch made the
+commit. PR 4 of the plan (`docs/plans/11-plan-self-correction.md`) adds that for the one dispatch whose head
+range the orchestrator itself reads on both sides: the final-audit fix. `run_final_audit()`'s fix loop reads
+`_head_sha()` into `pre_fix_head` before `_run_dev_fix()` and into `post_fix_head` right after it (and after
+`_account_lines()`), and `_save_final_audit_fix()` appends one record to the unit ledger's `progress`, under the
+key `final_audit_fixes` (a list, one element per fix): the `round` and `cycle`, both heads, and `must_fix`, the
+`path` and `line` of every MUST_FIX the dispatch received, each with `declined` set when dev's account shows that
+finding declined (`_declined_finding()`). `fix_account._matches()` matches on the path alone and counts accounts,
+which cannot tell two findings at one path apart, so the record does not reuse it. Dev writes back the line number
+after its own edit, which the fix has usually moved, so a line names a finding by identity only in two cases: the
+finding is the one MUST_FIX at that path, and any line naming the path accounts for it, or several findings share
+the path and the line names the exact `path:line` one of them was sent as, that number sent for no other. A
+`not fixed:` line with a reason that names a finding this way marks it declined, unless a `fixed:` line names it too.
+An account that names no finding this way, such as a bare `plan.md` or a shifted `plan.md:14` while `plan.md:12` and
+`plan.md:30` were both sent, is ambiguous and marks none of them: a `not fixed: plan.md` for two findings says
+nothing about which one was declined, so neither is marked, and a finding dev fixed is never marked declined. The head read and the write
+come before the PR-description handling, so an early return there (`_DESC_UNSAFE`) cannot drop the record of a
+fix that already committed. Every MUST_FIX is recorded, not only those at the plan document: `run_final_audit()`
+has no plan path, and the filter happens in `run_final_stage()`. The record is written only when both heads were
+read (neither is `None`) and they differ, and through the load, set one key, save whole shape of
+`_save_final_audit_clean_sha()`, so `final_audit_clean_sha` and the review, scan and budget
+checkpoints stay as they were. The ledger is the place because `cycles.jsonl` rows are written by
+`record_dispatch()`, which swallows every error, and a commit message is written by the agent; the ledger is
+the orchestrator's own durable state. A fix whose `_run_dev_fix()` unwinds after a commit, through
+`FinalPhaseStopped` or a model-unavailable abort (between CI-fix rounds, for example), never reaches the
+write, so its plan commits render with no label: the failure is a missing label, never a wrong one.
+
+**The range.** `final_phase._fix_commits()` is the one place a fix's commits are defined: those that are an
+ancestor of or equal to `post_fix_head` and not an ancestor of or equal to `pre_fix_head`, that is, `git
+rev-list <pre_fix_head>..<post_fix_head>`. The range includes the CI-fix rounds the fix's own CI gate earned
+(`fix.ci_fix_rounds`): `_run_dev_fix()` dispatches them between the two head reads, they repair the fix's own
+gate failure, and they are part of the same fix. The head before the first round stays local to
+`_run_dev_fix()`, so the record cannot tell a fix commit from a CI-repair commit, nor which finding a commit
+addressed. That is why the label below says "made during" and "dispatched for".
+
+**The label.** For each attributed commit `_plan_contract_diff()` finds the first recorded fix whose range holds
+it (`_fix_labels()`), and `plan_contract.with_provenance()` puts on the entry a second provenance line,
+`fix_label_text()`: the round and cycle, that the commit was made during the fix by its dispatch or one of its
+CI-fix rounds, and the plan-document MUST_FIX locations the fix was dispatched for, each one it declined marked
+`(declined)`. A location is a plan-document one when `Finding.path` and the plan path are equal after
+`_repo_path()` (`posixpath.normpath`, which removes a leading `./`): `Finding.path` is agent-supplied. The label
+never states that a commit answered a finding. An unattributed entry has no commit to place, so it gets none. The
+label lists at most `FIX_LOCATION_LIMIT` (3) locations and gives the number of the rest, and it belongs to the
+provenance line under the bound: `_entry_line()` returns the commit line and the label line with the
+description, and `compose_body()` gives them up only with the entry the count line replaces. The uncapped label
+is `ContractChange.fix_label`, outside `identity` and equality like `provenance`; `change_entry()` carries it as
+`fix_label` in the hold record's entries, and the listing record of §3.163 stores those dicts, so it holds every
+location. Only final-audit fixes get a dispatch label: a review or scan fix, a gh-review fix, the ship-gate fix,
+the sync conflict-resolution fix and the CI fixes of the merge tail are named by sha and subject alone. Like
+attribution, the label is information: a record that does not read as a fix, or a `git rev-list` that fails,
+skips that fix's label with the console line `plan contract: fix label skipped -- <cause>` and nothing else
+changes.
+
+**The record's lifetime** is the unit's current final phase. `pr_cycle.run_pr_cycle()`'s `_checkpoint()` saves
+`progress` whole through `ledger.save_progress()`, so a review or scan cycle run after the fix replaces the
+record, as it replaces `final_audit_clean_sha`: the review re-entered after a substantive sync conflict, or the
+full re-review an `--accept-plan-change` run orders. `ledger.reset_allowances()` keeps every key outside
+`_ALLOWANCE_KEYS`, so a plain re-run keeps the record, and `--restart`'s `ledger.clear()` removes it with the
+rest of the unit ledger. Once the record is gone, a change attributed afterwards renders with the sha and subject
+alone. This fails in the quiet direction and says why: the entry renders without the label, never with a wrong one.
+An entry already persisted is a historical record and keeps its label: `change_entry()` stores `fix_label` in the
+`contract_hold` and `contract_listing` records, and a stale acceptance's withdrawn list or a still-held re-run
+renders it from there, after the progress record expired. Nothing scrubs it, because it was true when written. Keeping the
+record across a review cycle is not done, because it would also keep `final_audit_clean_sha` alive across a
+review that may have changed what the audit read.
+
 **Verification.** `tests/test_plan_contract.py` calls `attribute_changes()` on hand-built step lists (a
 change in the second of three commits, a location changed twice or changed back, a change made before a
 `sync_main()` merge, the merge's own conflict resolution, an Item changed, added or removed after main
 inserted an Item before it, an Item shifted within a step, two Items changed to the same text in two commits or in one after main
 inserted an Item, a step that does not parse, no steps), the line
-and its cap, inert rendering, the identity and legacy records, and the bound with provenance.
+and its cap, inert rendering, the identity and legacy records, and the bound with provenance; and the fix
+label's wording, its location cap, its uncapped entry, its inert rendering and the bound with it.
 `tests/test_final_phase.py` drives `run_final_stage()` over real git histories: the blocked reason, the hold
 comment, a still-held re-run and a stale acceptance name the commits; a `sync_main()`-shaped merge names the
 unit's own commit; and the commit limit, a failing listing, an absent and an unreadable intermediate commit,
 and an exception each skip with a console line and leave the hold, its record and its identities as they
-were. An empty delta runs no `git rev-list`.
+were. An empty delta runs no `git rev-list`. Its fix tests build a real history with a commit outside a
+recorded fix and one or two inside (a dispatch, then a CI-fix round), and record the fix in the ledger as a
+previous process would: the commit inside renders the label and the one outside does not; a `./` path matches
+the plan path; a declined location is marked; more locations than the cap render a count while the listing
+record keeps them all; a fix naming no plan-document path renders no location; a review checkpoint saved after
+the fix removes the label; an unattributed entry and an unreadable record get none; no identity changes. The
+fix loop's record is driven through `run_final_audit()` with a stub dev: a fix that moved the head is recorded
+with its findings and declines, a path-only or shifted-line decline among several findings at one path marks none of
+them, a decline at the exact line marks that finding and not the one dev fixed, one whose head did not move or whose head could not be read is not, and every
+other `progress` key is intact. `tests/test_ledger.py` pins the lifetime: a later checkpoint and `--restart`
+remove the record.
 
 **Rollback.** Revert the commit. Holds show the excerpt without provenance. Provenance left in a hold record
-is ignored, because the reader ignores the extra field.
+is ignored, because the reader ignores the extra field. Reverting PR 4 alone leaves holds showing the sha and
+subject without the fix label, and a fix record left in a ledger is not read.

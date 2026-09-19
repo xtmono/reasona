@@ -474,3 +474,30 @@ def test_contract_listing_location_names_the_ledger_file_relative_to_the_workdir
     assert "`contract_listing`" in location
     assert str(relative) in location
     assert str(tmp_path) not in location
+
+
+# ---- the final-audit fix record (docs/plans/11-plan-self-correction.md PR 4) ----
+
+_FIX_RECORD = {"final_audit_fixes": [{
+    "round": 1, "cycle": 1, "pre_fix_head": "a" * 40, "post_fix_head": "b" * 40,
+    "must_fix": [{"path": "docs/plans/p.md", "line": 3, "declined": False}],
+}]}
+
+
+def test_a_later_checkpoint_replaces_the_fix_record_with_the_rest_of_progress(tmp_path):
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {**_FIX_RECORD, "final_audit_clean_sha": "c" * 40})
+    ledger.save_progress(tmp_path, PLAN, "pr-1", {"phase": "review", "review_cycle": 2})
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") == {"phase": "review", "review_cycle": 2}
+
+
+def test_restart_clear_removes_the_fix_record_with_the_file(tmp_path):
+    ledger.save_progress(tmp_path, PLAN, "pr-1", _FIX_RECORD)
+    ledger.clear(tmp_path, PLAN, ["pr-1"])
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") is None
+
+
+def test_clear_progress_removes_the_fix_record_and_leaves_the_terminal_status(tmp_path):
+    ledger.save_progress(tmp_path, PLAN, "pr-1", _FIX_RECORD)
+    ledger.mark_unit_terminal(tmp_path, PLAN, "pr-1", status="shipped", reason="ok")
+    assert ledger.load_progress(tmp_path, PLAN, "pr-1") is None
+    assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "shipped"

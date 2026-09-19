@@ -20,8 +20,9 @@ any later edit of the same location would reproduce.
 
 A change also keeps the two normalized values its digests are computed
 from, outside the identity, so `change_excerpt()` can show a human the text
-that changed rather than only where, and the `provenance` line naming the
-commit that made it (`attribute_changes()`).
+that changed rather than only where, the `provenance` line naming the
+commit that made it (`attribute_changes()`) and, when a final-audit fix made
+that commit, the `fix_label` saying so.
 
 This module reads no git object itself -- `base_text`/`head_text` are
 supplied by the caller (`final_phase.run_final_stage()`), which is what
@@ -86,6 +87,11 @@ class ContractChange:
     saying none is known (`provenance_text()`); `None` for a change nobody
     attributed. Outside `identity` and equality for the same reason.
 
+    `fix_label` is the final-audit fix the attributed commit lies inside
+    (`FixLabel`), or `None`. `provenance` carries its capped rendering; this
+    is the uncapped label, for the records. Outside `identity` and equality
+    for the same reason.
+
     `shift` is set on an Item entry only: how many Items the entries before
     it net added (`j1 - i1` of its block), so `attribute_changes()` can tell
     a position moved by an Item main inserted from one moved by the unit's
@@ -101,6 +107,7 @@ class ContractChange:
     base_value: str | None = field(default=None, compare=False, repr=False)
     head_value: str | None = field(default=None, compare=False, repr=False)
     provenance: str | None = field(default=None, compare=False, repr=False)
+    fix_label: FixLabel | None = field(default=None, compare=False, repr=False)
     shift: int | None = field(default=None, compare=False, repr=False)
 
     @property
@@ -1567,23 +1574,32 @@ def attribute_changes(
     return [commit_of(c) for c in changes]
 
 
-def provenance_text(step: PlanStep | None) -> str:
+def provenance_text(step: PlanStep | None, label: FixLabel | None = None) -> str:
     """The provenance line for the commit `attribute_changes()` found, or
-    for none: its short sha and its subject, capped at `SUBJECT_LIMIT`."""
+    for none: its short sha and its subject, capped at `SUBJECT_LIMIT`. A
+    `label` -- the final-audit fix that commit lies inside -- adds a second
+    line, `fix_label_text()`; a change nobody attributed carries none."""
     if step is None:
         return _UNATTRIBUTED
     subject = _normalize_ws(step.subject)
     if len(subject) > SUBJECT_LIMIT:
         subject = subject[: SUBJECT_LIMIT - len(_SUBJECT_CUT)] + _SUBJECT_CUT
-    return f"commit: {step.sha[:SHORT_SHA_LENGTH]} {subject}"
+    line = f"commit: {step.sha[:SHORT_SHA_LENGTH]} {subject}"
+    return line if label is None else f"{line}\n{fix_label_text(label)}"
 
 
 def with_provenance(
     changes: Sequence[ContractChange], commits: Sequence[PlanStep | None],
+    labels: Sequence[FixLabel | None] | None = None,
 ) -> list[ContractChange]:
     """`changes`, each carrying the provenance line of the commit at the same
-    position of `commits`."""
-    return [replace(c, provenance=provenance_text(step)) for c, step in zip(changes, commits)]
+    position of `commits`, and the `labels` entry at that position when the
+    commit is attributed. No `labels` labels nothing."""
+    labels = labels if labels is not None else [None] * len(commits)
+    return [
+        replace(c, provenance=provenance_text(step, label), fix_label=label if step is not None else None)
+        for c, step, label in zip(changes, commits, labels)
+    ]
 
 
 def _recorded_provenance(entry: dict) -> str | None:
@@ -1591,6 +1607,75 @@ def _recorded_provenance(entry: dict) -> str | None:
     provenance existed."""
     raw = entry.get("provenance")
     return raw if isinstance(raw, str) else None
+
+
+# --- PR 4: the final-audit fix behind a commit (docs/plans/11-plan-self-correction.md) ---
+#
+# `final_phase` records each final-audit fix and, for an attributed commit
+# that lies inside one, hands this module the fix as a `FixLabel`. The label
+# says what the record establishes and no more: the commit was made during the
+# fix, and the fix was dispatched for these findings. One dispatch receives
+# the whole MUST_FIX list and may fix several in one commit or decline some,
+# and its CI-fix rounds commit inside the same range, so the record cannot
+# tell which finding a commit addressed.
+
+#: A label lists at most this many plan-document locations; the number of
+#: further ones follows.
+FIX_LOCATION_LIMIT = 3
+
+
+@dataclass(frozen=True)
+class FixLocation:
+    """One plan-document MUST_FIX a final-audit fix was dispatched for, and
+    whether the fix declined it."""
+
+    path: str
+    line: int | None
+    declined: bool
+
+
+@dataclass(frozen=True)
+class FixLabel:
+    """A final-audit fix (`round_num`, `cycle`) and every plan-document
+    MUST_FIX it was dispatched for, uncapped -- `fix_label_text()` caps what
+    a body shows, `fix_label_entry()` keeps the whole list."""
+
+    round_num: int
+    cycle: int
+    locations: tuple[FixLocation, ...]
+
+
+def _location_text(location: FixLocation) -> str:
+    text = location.path if location.line is None else f"{location.path}:{location.line}"
+    return f"{text} (declined)" if location.declined else text
+
+
+def fix_label_text(label: FixLabel) -> str:
+    """The label as one line: the fix's round and cycle, that the commit was
+    made during it, and up to `FIX_LOCATION_LIMIT` plan-document locations it
+    was dispatched for -- each one it declined marked -- with the count of the
+    rest. Never says a commit answered a finding."""
+    text = (
+        f"made during the final-audit fix of round {label.round_num}, cycle {label.cycle}, "
+        "by its dispatch or one of its CI-fix rounds"
+    )
+    if not label.locations:
+        return text
+    shown = label.locations[:FIX_LOCATION_LIMIT]
+    listed = ", ".join(_location_text(location) for location in shown)
+    rest = len(label.locations) - len(shown)
+    return f"{text}; dispatched for plan-document MUST_FIX at {listed}" + (f", and {rest} more" if rest else "")
+
+
+def fix_label_entry(label: FixLabel | None) -> dict | None:
+    """`label` as a JSON-safe dict for a record's entry, every location
+    included."""
+    if label is None:
+        return None
+    return {
+        "round": label.round_num, "cycle": label.cycle,
+        "locations": [{"path": loc.path, "line": loc.line, "declined": loc.declined} for loc in label.locations],
+    }
 
 
 # --- rendering --------------------------------------------------------------
@@ -1652,13 +1737,16 @@ def change_entry(c: ContractChange) -> dict:
     `excerpt` is `change_excerpt()`'s lines, so a still-held re-run and a
     stale acceptance can show the changed text without the two plan
     versions. `provenance` is the line naming the commit that made the
-    change, or none (`ContractChange.provenance`). Both sit outside the
-    identity: `entry_identity()` never reads them, and a record written
-    without either still compares and renders its description alone."""
+    change, and the final-audit fix it lies inside when there is one, or
+    none (`ContractChange.provenance`). `fix_label` is that fix's uncapped
+    label (`fix_label_entry()`), the whole location list the provenance
+    line caps. All three sit outside the identity: `entry_identity()` never
+    reads them, and a record written without any still compares and renders
+    its description alone."""
     return {
         "category": c.category, "tier": c.tier, "location": c.location,
         "description": c.description, "base_digest": c.base_digest, "head_digest": c.head_digest,
-        "excerpt": change_excerpt(c), "provenance": c.provenance,
+        "excerpt": change_excerpt(c), "provenance": c.provenance, "fix_label": fix_label_entry(c.fix_label),
     }
 
 
@@ -1725,12 +1813,14 @@ class WaysOut(Enum):
 
 
 def _entry_line(description: str, provenance: str | None = None) -> str:
-    """One entry's description line, its provenance line beneath when it has
-    one, rendered inertly. A body keeps the two together: the provenance is
-    what an operator finds the change in `git log` by."""
+    """One entry's description line, its provenance lines beneath when it has
+    any (the commit, then the final-audit fix it lies inside), each rendered
+    inertly. A body keeps them together: the provenance is what an operator
+    finds the change in `git log` by."""
     if provenance is None:
         return f"  - {description}"
-    return f"  - {description}\n{_EXCERPT_INDENT}{_inert(provenance)}"
+    beneath = "\n".join(f"{_EXCERPT_INDENT}{_inert(line)}" for line in provenance.split("\n"))
+    return f"  - {description}\n{beneath}"
 
 
 def _change_lines(changes: list[ContractChange], excerpted: int) -> list[str]:
@@ -1754,7 +1844,7 @@ def render_reason(
     when `blocking` is non-empty, so the same text works for a hold
     (`_blocked()`'s reason) and for a report-only PR comment.
 
-    Each entry's line is followed by its provenance line, when it has one,
+    Each entry's line is followed by its provenance lines, when it has any,
     and by its `change_excerpt()`, indented and rendered inertly
     (`_inert()`): no text of the plan or of a commit subject changes how the
     entries or the ways out after it render.

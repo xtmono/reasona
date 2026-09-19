@@ -1105,16 +1105,16 @@ def test_a_resumed_cycle_without_a_pair_revokes_the_earlier_one(
         return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=_dev_raw(tmp_path, "- fixed: src/a.py\n"))
 
-    real_head_sha = final_phase._head_sha
+    real_push_backup = final_phase.push_backup
 
-    def _head_sha(workdir):
-        # The post-fix HEAD read follows the post-fix metadata read; switch
-        # the stubs there so cycle 2's pre-dispatch read is the first to see it.
+    def _push_backup(*args, **kwargs):
+        # The mirror of a landed fix runs after the post-fix reads; switch the
+        # stubs there so cycle 2's pre-dispatch read is the first to see it.
         if "pending" in state:
             state["url"], state["meta"] = state.pop("pending")
-        return real_head_sha(workdir)
+        return real_push_backup(*args, **kwargs)
 
-    monkeypatch.setattr(final_phase, "_head_sha", _head_sha)
+    monkeypatch.setattr(final_phase, "push_backup", _push_backup)
 
     passed, reason, _ = final_phase.run_final_audit(
         workdir=tmp_path, stage_name="pr-1", pr_title="t",
@@ -1890,13 +1890,14 @@ def _gh_seam(monkeypatch, *, view_title_body):
 
 
 def _audit_over_two_fix_cycles(
-    tmp_path, block, *, statuses=None, pass_from=3, must_fix_text=PR_META_MUST_FIX_TEXT,
+    tmp_path, block, *, statuses=None, pass_from=3, must_fix_text=PR_META_MUST_FIX_TEXT, commit=False,
+    plan_name=None,
 ):
     """`run_final_audit()` with a stub audit that reports `must_fix_text`
     until `pass_from`, and a stub dev that returns `block` and commits
-    nothing. `statuses` maps a cycle number to a `RoleStatus` for the audit
-    role, for a cycle that has to come back INCONCLUSIVE rather than
-    verdict."""
+    nothing, or one commit per fix when `commit`. `statuses` maps a cycle
+    number to a `RoleStatus` for the audit role, for a cycle that has to
+    come back INCONCLUSIVE rather than verdict."""
     fix_prompts: list[str] = []
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
@@ -1909,6 +1910,10 @@ def _audit_over_two_fix_cycles(
             return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
                                  raw_output_path=Path("/dev/null"))
         fix_prompts.append(prompt)
+        if commit:
+            (Path(workdir) / "a.txt").write_text(f"fix {cycle}\n")
+            _run_git("git", "add", "-A", cwd=workdir)
+            _run_git("git", "commit", "-q", "-m", f"fix {cycle}", cwd=workdir)
         # A callable `block` answers per cycle, for a dev that composes a
         # different block the second time -- which is what the retry
         # addendum asks of it.
@@ -1919,7 +1924,7 @@ def _audit_over_two_fix_cycles(
     passed, reason, dispatches = final_phase.run_final_audit(
         workdir=tmp_path, stage_name="pr-1", pr_title="t",
         profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
-        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn, plan_name=plan_name,
     )
     return passed, reason, fix_prompts
 
@@ -7822,3 +7827,597 @@ def test_a_body_over_the_limit_keeps_every_provenance_line_and_drops_excerpts_fi
     assert _size(comment) <= BODY_LIMIT and "not listed" not in comment
     assert comment.count(_UNATTRIBUTED_LINE) == 80
     assert 0 < comment.count(f"{_EXCERPT_INDENT}base: ") < 80
+
+
+# --- docs/plans/11-plan-self-correction.md PR 4: a change made by a final-audit fix is labelled --
+
+_MADE_DURING = "made during the final-audit fix of round 1, cycle 1, by its dispatch or one of its CI-fix rounds"
+_ANSWERED = re.compile(r"answer|resolv|address|fixes (?:the )?finding|in response", re.IGNORECASE)
+_PLAN_MUST_FIX = {"path": "plan.md", "line": 12, "declined": False}
+
+
+def _edit_second_item(workdir: Path, subject: str = "Correct the second Item") -> None:
+    _commit_plan(workdir, (workdir / "plan.md").read_text().replace("Add add().", "Add add(), corrected."), subject)
+
+
+def _dispatch_then_ci_fix(workdir: Path) -> None:
+    _add_code_file(workdir)  # the fix's own dispatch, which touches no plan
+    _edit_second_item(workdir, "Repair the failing gate")  # a CI-fix round of its gate
+
+
+def _fix_repo(tmp_path, monkeypatch, inside):
+    """Base, a plan edit made outside any fix, then `inside(workdir)`'s commits:
+    `(posted, pre_fix_head, post_fix_head)` around them."""
+    _plan_repo(tmp_path, base_text=_THREE_ITEMS, head_text=_THREE_ITEMS)
+    _commit_plan(tmp_path, _THREE_ITEMS.replace("Add subtract().", "Add subtract(), revised."), "Revise the first Item")
+    pre = _sha_of(tmp_path)
+    inside(tmp_path)
+    post = _sha_of(tmp_path)
+    _stub(monkeypatch, pr=("https://example.invalid/o/r/pull/1", "PR created"))
+    monkeypatch.setattr(gh_review, "owner_repo_from_pr_url", lambda url: ("o", "r"))  # the placeholder host has none
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: pytest.fail("must not merge"))
+    return posted, pre, post
+
+
+def _record_fix(tmp_path, pre: str, post: str, must_fix: list[dict], *, round_num: int = 1, cycle: int = 1) -> None:
+    """A fix as a previous process left it in the ledger."""
+    ledger.save_progress(tmp_path, "plan", "pr-1", {final_phase._FINAL_AUDIT_FIXES_KEY: [{
+        "round": round_num, "cycle": cycle, "pre_fix_head": pre, "post_fix_head": post, "must_fix": must_fix,
+    }]})
+
+
+def _labelled(locations: str) -> str:
+    """The label line as a body renders it: `MUST_FIX`'s underscore escaped."""
+    return f"{_EXCERPT_INDENT}{_MADE_DURING}; dispatched for plan-document MUST\\_FIX at {locations}"
+
+
+def _labels_in(text: str) -> list[str]:
+    return [line for line in text.splitlines() if "made during" in line]
+
+
+def _held_delta_identities(tmp_path) -> None:
+    """The recorded hold's identities are the fresh delta's: no label changed them."""
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    blocking, reported = diff_contract(_THREE_ITEMS, (tmp_path / "plan.md").read_text(), "1")
+    assert [plan_contract.entry_identity(e) for e in record["entries"]] == [c.identity for c in blocking + reported]
+
+
+def test_a_commit_made_during_a_recorded_fix_renders_its_label_and_one_outside_it_does_not(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    inside = _provenance_of(tmp_path, "HEAD", "Correct the second Item")
+    outside = _provenance_of(tmp_path, "HEAD~1", "Revise the first Item")
+    for text in (r.reason, posted[0]["body"]):
+        assert f"  - PR 1 Items: entry changed\n{inside}\n{_labelled('plan.md:12')}\n" in text
+        assert f"  - PR 1 Items: entry changed\n{outside}\n{_EXCERPT_INDENT}base: " in text
+        assert len(_labels_in(text)) == 1
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    assert [e["fix_label"] for e in record["entries"]] == [
+        None, {"round": 1, "cycle": 1, "locations": [{"path": "plan.md", "line": 12, "declined": False}]},
+    ]
+    assert record["entries"][0]["provenance"].count("\n") == 0 and record["entries"][1]["provenance"].count("\n") == 1
+    _held_delta_identities(tmp_path)
+
+
+def test_a_plan_edit_committed_by_a_ci_fix_round_of_the_fix_renders_the_same_label(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _dispatch_then_ci_fix)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    repair = _provenance_of(tmp_path, "HEAD", "Repair the failing gate")
+    assert f"  - PR 1 Items: entry changed\n{repair}\n{_labelled('plan.md:12')}\n" in r.reason
+    assert len(_labels_in(r.reason)) == 1
+
+
+def test_a_still_held_rerun_and_a_stale_acceptance_render_the_label_from_the_ledger(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    record = ledger.read_contract_hold(tmp_path, "plan", "pr-1")
+    _fixed_delta(monkeypatch, [], [])  # nothing fresh to block on: the recorded hold is what holds
+
+    still_held = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert still_held.status == BLOCKED and "still held" in still_held.reason
+    assert _labelled("plan.md:12") in still_held.reason
+    assert len(_labels_in(still_held.reason)) == 1
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    assert [e["fix_label"] for e in listing["recorded"]] == [e["fix_label"] for e in record["entries"]]
+
+    ledger.save_contract_hold(tmp_path, "plan", "pr-1", {**record, "base_blob": "stale", "head_blob": "stale"})
+    stale = _tail(
+        tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan",
+        plan_change_resolution=PlanChangeResolution.ACCEPT,
+    )
+    assert "withdrawn since the acceptance:" in stale.reason
+    assert _labelled("plan.md:12") in stale.reason
+
+
+def test_a_must_fix_path_with_a_leading_dot_slash_matches_the_plan_path(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [{**_PLAN_MUST_FIX, "path": "./plan.md"}])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert _labelled("plan.md:12") in r.reason
+
+
+@pytest.mark.parametrize(
+    ("finding", "plan_path", "matches"),
+    [
+        ("docs/plans/x.md", "docs/plans/x.md", True),
+        ("./docs/plans/x.md", "docs/plans/x.md", True),
+        ("docs/plans/x.md", "./docs/plans/x.md", True),
+        ("docs/./plans/../plans/x.md", "docs/plans/x.md", True),
+        ("docs/plans/y.md", "docs/plans/x.md", False),
+        ("plans/x.md", "docs/plans/x.md", False),
+        ("PR", "docs/plans/x.md", False),
+    ],
+)
+def test_both_paths_are_compared_as_repo_relative_posix_paths(finding, plan_path, matches):
+    fix = {"round": 1, "cycle": 1, "must_fix": [{"path": finding, "line": 3, "declined": False}]}
+
+    label = final_phase._fix_label(fix, plan_path)
+
+    assert [loc.line for loc in label.locations] == ([3] if matches else [])
+    assert all(loc.path == "docs/plans/x.md" for loc in label.locations)
+
+
+def test_a_plan_document_must_fix_the_fix_declined_renders_marked_as_declined(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [
+        {**_PLAN_MUST_FIX, "declined": True}, {**_PLAN_MUST_FIX, "line": 30},
+        {"path": "src/a.py", "line": 1, "declined": True},
+    ])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert _labelled("plan.md:12 (declined), plan.md:30") in r.reason
+    assert "plan.md:30 (declined)" not in r.reason and "src/a.py" not in r.reason
+
+
+def test_a_fix_with_more_plan_locations_than_the_cap_renders_the_rest_as_a_count_within_the_bound(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    lines = list(range(1, plan_contract.FIX_LOCATION_LIMIT + 4))
+    _record_fix(tmp_path, pre, post, [{**_PLAN_MUST_FIX, "line": n, "declined": n == 2} for n in lines])
+    posted: list[dict] = []
+    monkeypatch.setattr(gh_review, "post_comment", _recording_post(posted))
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    shown = ", ".join(f"plan.md:{n}" + (" (declined)" if n == 2 else "") for n in lines[: plan_contract.FIX_LOCATION_LIMIT])
+    for text in (r.reason, posted[0]["body"]):
+        assert _labelled(shown) + ", and 3 more\n" in text + "\n"
+        assert f"plan.md:{lines[plan_contract.FIX_LOCATION_LIMIT]}" not in text
+        assert _size(text) <= BODY_LIMIT
+    listing = ledger.read_contract_listing(tmp_path, "plan", "pr-1")
+    labelled = [e for e in listing["blocking"] if e["fix_label"]]
+    assert len(labelled) == 1
+    assert labelled[0]["fix_label"]["locations"] == [
+        {"path": "plan.md", "line": n, "declined": n == 2} for n in lines
+    ]
+
+
+def test_a_commit_made_outside_any_recorded_fix_renders_its_sha_and_subject_alone(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _add_code_file)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    _edit_second_item(tmp_path)  # after the fix's post_fix_head
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED
+    assert "made during" not in r.reason and "made during" not in posted[0]["body"]
+    assert f"  - PR 1 Items: entry changed\n{_provenance_of(tmp_path, 'HEAD', 'Correct the second Item')}\n{_EXCERPT_INDENT}base: " in r.reason
+    assert all("\n" not in e["provenance"] and e["fix_label"] is None for e in ledger.read_contract_hold(tmp_path, "plan", "pr-1")["entries"])
+
+
+def test_a_fix_whose_must_fix_named_no_plan_document_path_renders_no_plan_location(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [{"path": "src/a.py", "line": 1, "declined": False}])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    (label,) = _labels_in(r.reason)
+    assert label.strip() == _MADE_DURING
+    assert "dispatched for" not in r.reason and "src/a.py" not in r.reason
+    entry = ledger.read_contract_hold(tmp_path, "plan", "pr-1")["entries"][1]
+    assert entry["fix_label"] == {"round": 1, "cycle": 1, "locations": []}
+
+
+def test_no_label_says_a_commit_answered_a_finding_in_a_rendered_body(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [{**_PLAN_MUST_FIX, "declined": True}, {**_PLAN_MUST_FIX, "line": 30}])
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    (label,) = _labels_in(r.reason)
+    assert not _ANSWERED.search(label), label
+    assert "dispatched for" in label and "made during" in label
+
+
+def test_a_review_checkpoint_saved_after_the_fix_replaces_the_record_and_the_label_goes_with_it(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    ledger.save_progress(tmp_path, "plan", "pr-1", {"phase": "review", "review_cycle": 2})  # what `_checkpoint()` saves
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.status == BLOCKED and "blocking:" in r.reason
+    assert "made during" not in r.reason and "made during" not in posted[0]["body"]
+    inside = _provenance_of(tmp_path, "HEAD", "Correct the second Item")
+    assert f"  - PR 1 Items: entry changed\n{inside}\n{_EXCERPT_INDENT}base: " in r.reason
+    assert final_phase._load_final_audit_fixes(tmp_path, "plan", "pr-1") == []
+
+
+def test_an_unattributed_entry_gets_no_label_though_a_fix_is_recorded(tmp_path, monkeypatch):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    monkeypatch.setattr(final_phase, "PLAN_STEP_LIMIT", 1)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    assert r.reason.count(_UNATTRIBUTED_LINE) == 2 and "made during" not in r.reason
+    _held_delta_identities(tmp_path)
+
+
+def test_an_unreadable_fix_record_skips_its_label_with_a_console_line_and_leaves_the_hold_as_it_was(
+    tmp_path, monkeypatch, capsys,
+):
+    posted, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    progress = ledger.load_progress(tmp_path, "plan", "pr-1")
+    progress[final_phase._FINAL_AUDIT_FIXES_KEY] = [
+        {**progress[final_phase._FINAL_AUDIT_FIXES_KEY][0], "pre_fix_head": "0" * 40},  # not in this history
+        {"round": "one", "cycle": 1, "pre_fix_head": pre, "post_fix_head": post, "must_fix": []},
+        "not a record", {"round": 1, "cycle": 1, "pre_fix_head": pre},
+    ]
+    ledger.save_progress(tmp_path, "plan", "pr-1", progress)
+
+    r = _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+
+    err = capsys.readouterr().err
+    assert err.count("plan contract: fix label skipped -- ") == 3  # the unknown head, and two that do not read as a fix
+    assert f"git rev-list {'0' * 40}..{post} failed" in err and "a fix record that does not read as one" in err
+    assert r.status == BLOCKED and "Two ways out" in r.reason and len(posted) == 1
+    assert "made during" not in r.reason
+    _held_delta_identities(tmp_path)
+
+
+def test_the_fix_range_is_listed_once_per_recorded_fix_and_not_at_all_without_one(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _edit_second_item)
+    commands = _recording_git(monkeypatch)
+
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    assert [c for c in commands if c[:2] == ["git", "rev-list"] and ".." in c[2] and "--first-parent" not in c] == []
+
+    commands.clear()
+    _record_fix(tmp_path, pre, post, [_PLAN_MUST_FIX])
+    _tail(tmp_path, merge=True, plan_path="plan.md", base="base-ref", plan_name="plan")
+    assert [c for c in commands if "--first-parent" not in c and c[:2] == ["git", "rev-list"]] == [
+        ["git", "rev-list", f"{pre}..{post}", "--"],
+    ]
+
+
+def test_the_range_of_a_fix_holds_the_commits_after_its_pre_fix_head_up_to_its_post_fix_head(tmp_path, monkeypatch):
+    _, pre, post = _fix_repo(tmp_path, monkeypatch, _dispatch_then_ci_fix)
+    _commit_plan(tmp_path, (tmp_path / "plan.md").read_text().replace("Add multiply().", "Add multiply(), later."), "After the fix")
+    inside = _run_git_out("git", "rev-list", f"{pre}..{post}", cwd=tmp_path).split()
+
+    assert final_phase._fix_commits(tmp_path, {"pre_fix_head": pre, "post_fix_head": post}) == set(inside)
+    assert len(inside) == 2
+    assert pre not in inside and post in inside and _sha_of(tmp_path) not in inside
+    assert final_phase._fix_commits(tmp_path, {"pre_fix_head": post, "post_fix_head": post}) == set()
+
+
+# --- the fix loop's record ------------------------------------------------------
+
+_FIX_MUST_FIX_TEXT = (
+    "MUST_FIX:\n"
+    "- [HIGH] ./plan.md:12 f\n  || contract: c1\n  || scenario: s\n  || fix: x\n"
+    "- [HIGH] src/a.py:1 g\n  || contract: c2\n  || scenario: s\n  || fix: x\n"
+    "\nVERDICT: FAIL\n"
+)
+_OTHER_PROGRESS = {
+    "final_audit_clean_sha": "cafe" * 10, "phase": "scan", "review_cycle": 2, "scan_cycle": 1,
+    "budget": {"total_used": 3},
+}
+
+
+_FIX_ACCOUNT = "- not fixed: ./plan.md -- the wording is deliberate\n- fixed: src/a.py\n"
+
+
+def _fix_loop(
+    tmp_path, tmp_path_factory, *, commit: bool, cycles: int = 1, progress=None,
+    must_fix_text: str = _FIX_MUST_FIX_TEXT, account: str = _FIX_ACCOUNT,
+) -> tuple[str, str]:
+    """`run_final_audit()` over `cycles` fix cycles, round 2, whose stub dev
+    writes `account` (by default it declines `./plan.md` and fixes
+    `src/a.py`), committing when `commit`. Returns the head before and after."""
+    _init_repo(tmp_path)
+    if progress is not None:
+        ledger.save_progress(tmp_path, "plan", "pr-1", dict(progress))
+    account_path = tmp_path_factory.mktemp("dev") / "dev-out.txt"
+    account_path.write_text(account, encoding="utf-8")
+    audits: list[int] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, **_):
+        if role != "compliance":
+            if commit:
+                (Path(workdir) / "a.txt").write_text(f"fix {cycle}\n")
+                _run_git("git", "add", "-A", cwd=workdir)
+                _run_git("git", "commit", "-q", "-m", f"fix {cycle}", cwd=workdir)
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=account_path)
+        audits.append(cycle)
+        text = PASS_TEXT if len(audits) > cycles else must_fix_text
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    before = _sha_of(tmp_path)
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+        plan_name="plan", round_num=2,
+    )
+    assert passed is True, reason
+    return before, _sha_of(tmp_path)
+
+
+def _recorded_fixes(tmp_path) -> list[dict]:
+    return final_phase._load_final_audit_fixes(tmp_path, "plan", "pr-1")
+
+
+def test_a_fix_that_moved_the_head_is_recorded_with_its_heads_and_every_must_fix(tmp_path, tmp_path_factory, rust_dev_prompts):
+    before, after = _fix_loop(tmp_path, tmp_path_factory, commit=True)
+
+    assert before != after
+    assert _recorded_fixes(tmp_path) == [{
+        "round": 2, "cycle": 1, "pre_fix_head": before, "post_fix_head": after,
+        "must_fix": [
+            {"path": "./plan.md", "line": 12, "declined": True},
+            {"path": "src/a.py", "line": 1, "declined": False},
+        ],
+    }]
+
+
+def test_every_fix_of_a_round_is_recorded_under_the_one_key(tmp_path, tmp_path_factory, rust_dev_prompts):
+    before, after = _fix_loop(tmp_path, tmp_path_factory, commit=True, cycles=2)
+
+    fixes = _recorded_fixes(tmp_path)
+    assert [(f["round"], f["cycle"]) for f in fixes] == [(2, 1), (2, 2)]
+    assert fixes[0]["pre_fix_head"] == before and fixes[1]["post_fix_head"] == after
+    assert fixes[0]["post_fix_head"] == fixes[1]["pre_fix_head"]
+    assert list(ledger.load_progress(tmp_path, "plan", "pr-1")) == [final_phase._FINAL_AUDIT_FIXES_KEY]
+
+
+def test_a_fix_whose_head_did_not_move_writes_no_record(tmp_path, tmp_path_factory, rust_dev_prompts):
+    before, after = _fix_loop(tmp_path, tmp_path_factory, commit=False, progress=_OTHER_PROGRESS)
+
+    assert before == after
+    assert ledger.load_progress(tmp_path, "plan", "pr-1") == _OTHER_PROGRESS
+
+
+def test_a_fix_whose_head_could_not_be_read_writes_no_record(tmp_path, tmp_path_factory, rust_dev_prompts, monkeypatch):
+    monkeypatch.setattr(final_phase, "_head_sha", lambda w: None)
+
+    _fix_loop(tmp_path, tmp_path_factory, commit=True, progress=_OTHER_PROGRESS)
+
+    assert ledger.load_progress(tmp_path, "plan", "pr-1") == _OTHER_PROGRESS
+
+
+@pytest.mark.parametrize(("pre", "post"), [(None, "b" * 40), ("a" * 40, None), (None, None), ("a" * 40, "a" * 40)])
+def test_a_fix_missing_a_head_or_holding_one_head_twice_writes_no_record(tmp_path, pre, post):
+    ledger.save_progress(tmp_path, "plan", "pr-1", dict(_OTHER_PROGRESS))
+
+    final_phase._save_final_audit_fix(
+        tmp_path, "plan", "pr-1", round_num=1, cycle=1, pre_fix_head=pre, post_fix_head=post, must_fix=[], account=[],
+    )
+
+    assert ledger.load_progress(tmp_path, "plan", "pr-1") == _OTHER_PROGRESS
+
+
+def test_a_fix_without_a_plan_name_writes_no_record(tmp_path):
+    final_phase._save_final_audit_fix(
+        tmp_path, None, "pr-1", round_num=1, cycle=1, pre_fix_head="a" * 40, post_fix_head="b" * 40,
+        must_fix=[], account=[],
+    )
+
+    assert not (tmp_path / ".reasona").exists()
+
+
+def test_recording_a_fix_leaves_every_other_progress_key_intact(tmp_path, tmp_path_factory, rust_dev_prompts):
+    _fix_loop(tmp_path, tmp_path_factory, commit=True, progress=_OTHER_PROGRESS)
+
+    progress = ledger.load_progress(tmp_path, "plan", "pr-1")
+    assert {k: v for k, v in progress.items() if k != final_phase._FINAL_AUDIT_FIXES_KEY} == _OTHER_PROGRESS
+    assert progress["final_audit_clean_sha"] == _OTHER_PROGRESS["final_audit_clean_sha"]
+    assert len(progress[final_phase._FINAL_AUDIT_FIXES_KEY]) == 1
+
+
+def test_the_clean_sha_checkpoint_after_a_fix_keeps_the_record(tmp_path):
+    final_phase._save_final_audit_fix(
+        tmp_path, "plan", "pr-1", round_num=1, cycle=1, pre_fix_head="a" * 40, post_fix_head="b" * 40,
+        must_fix=[], account=[],
+    )
+
+    final_phase._save_final_audit_clean_sha(tmp_path, "plan", "pr-1", "c" * 40)
+
+    progress = ledger.load_progress(tmp_path, "plan", "pr-1")
+    assert progress["final_audit_clean_sha"] == "c" * 40
+    assert [f["post_fix_head"] for f in _recorded_fixes(tmp_path)] == ["b" * 40]
+
+
+def _plan_must_fix_text(*locations: str) -> str:
+    return "MUST_FIX:\n" + "".join(
+        f"- [HIGH] {location} f\n  || contract: c{n}\n  || scenario: s\n  || fix: x\n"
+        for n, location in enumerate(locations)
+    ) + "\nVERDICT: FAIL\n"
+
+
+def test_only_the_path_the_fix_declined_is_marked_declined(tmp_path, tmp_path_factory, rust_dev_prompts):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12", "other.md:30"),
+        account="- not fixed: plan.md:12 -- the wording is deliberate\n- fixed: other.md:30\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [(f["path"], f["declined"]) for f in fix["must_fix"]] == [("plan.md", True), ("other.md", False)]
+
+
+def test_a_decline_naming_a_path_alone_marks_no_finding_among_several_at_that_path(
+    tmp_path, tmp_path_factory, rust_dev_prompts,
+):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12", "plan.md:30"),
+        account="- not fixed: plan.md -- the wording is deliberate\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [f["declined"] for f in fix["must_fix"]] == [False, False]
+
+
+def test_a_decline_written_at_a_shifted_line_marks_the_one_finding_at_that_path(
+    tmp_path, tmp_path_factory, rust_dev_prompts,
+):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12"),
+        account="- not fixed: plan.md:14 -- the wording is deliberate\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [f["declined"] for f in fix["must_fix"]] == [True]
+
+
+def test_a_decline_written_at_a_shifted_line_marks_no_finding_among_several_at_that_path(
+    tmp_path, tmp_path_factory, rust_dev_prompts,
+):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12", "plan.md:30"),
+        account="- not fixed: plan.md:14 -- the wording is deliberate\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [f["declined"] for f in fix["must_fix"]] == [False, False]
+
+
+def test_a_decline_at_the_exact_line_marks_only_that_finding_when_the_other_was_fixed(
+    tmp_path, tmp_path_factory, rust_dev_prompts,
+):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12", "plan.md:30"),
+        account="- not fixed: plan.md:12 -- the wording is deliberate\n- fixed: plan.md:30\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [(f["line"], f["declined"]) for f in fix["must_fix"]] == [(12, True), (30, False)]
+
+
+def test_a_fixed_finding_at_a_path_is_never_marked_declined_by_a_path_alone_decline(
+    tmp_path, tmp_path_factory, rust_dev_prompts,
+):
+    _fix_loop(
+        tmp_path, tmp_path_factory, commit=True, must_fix_text=_plan_must_fix_text("plan.md:12", "plan.md:30"),
+        account="- not fixed: plan.md -- the wording is deliberate\n- fixed: plan.md:30\n",
+    )
+
+    (fix,) = _recorded_fixes(tmp_path)
+    assert [(f["line"], f["declined"]) for f in fix["must_fix"]] == [(12, False), (30, False)]
+
+
+def _declined(finding_texts, account_lines, index=0) -> bool:
+    must_fix = parse_text_contract(_plan_must_fix_text(*finding_texts)).must_fix
+    account = [
+        final_phase.fix_account.AccountLine(outcome, location, paths=paths, reason=reason)
+        for outcome, location, paths, reason in account_lines
+    ]
+    return final_phase._declined_finding(must_fix[index], must_fix, account)
+
+
+@pytest.mark.parametrize(
+    ("paths", "declined"),
+    [(["plan.md"], True), (["other.md", "plan.md"], True), (["other.md"], False), ([], False)],
+)
+def test_a_declined_line_names_the_one_finding_at_a_path_by_that_path(paths, declined):
+    assert _declined(["plan.md:12"], [("not_fixed", "plan.md:14", paths, "r")]) is declined
+
+
+def test_a_declined_line_without_a_reason_declines_no_finding():
+    assert _declined(["plan.md:12"], [("not_fixed", "plan.md", ["plan.md"], None)]) is False
+
+
+def test_a_fixed_line_and_a_declined_line_for_the_one_finding_at_a_path_mark_nothing():
+    account = [("not_fixed", "plan.md:12", ["plan.md"], "r"), ("fixed", "plan.md", ["plan.md"], None)]
+
+    assert _declined(["plan.md:12"], account) is False
+
+
+def test_a_declined_line_at_the_exact_line_names_one_of_several_findings_at_a_path():
+    account = [("not_fixed", "a.md, plan.md:30", ["a.md", "plan.md"], "r")]
+
+    assert [_declined(["plan.md:12", "plan.md:30"], account, index=n) for n in (0, 1)] == [False, True]
+
+
+def test_a_line_sent_for_two_findings_at_a_path_names_neither():
+    account = [("not_fixed", "plan.md:12", ["plan.md"], "r")]
+
+    assert [_declined(["plan.md:12", "plan.md:12"], account, index=n) for n in (0, 1)] == [False, False]
+
+
+def test_a_line_number_of_another_path_does_not_name_a_finding():
+    account = [("not_fixed", "docs/plan.md:12", ["docs/plan.md"], "r")]
+
+    assert _declined(["plan.md:12", "plan.md:30"], account) is False
+
+
+def test_no_declined_line_declines_no_finding():
+    assert _declined(["plan.md:12"], []) is False
+
+
+@pytest.mark.parametrize("digits", ["9" * 5000, "9" * 10, "1" + "0" * 4999])
+def test_an_oversized_line_number_in_a_declined_line_names_no_finding(digits):
+    account = [("not_fixed", f"plan.md:{digits}", ["plan.md"], "r")]
+
+    assert [_declined(["plan.md:12", "plan.md:30"], account, index=n) for n in (0, 1)] == [False, False]
+
+
+def test_a_committed_fix_followed_by_an_unsafe_description_repair_is_still_recorded(
+    tmp_path, monkeypatch, rust_dev_prompts,
+):
+    _init_repo(tmp_path)
+    _add_origin(tmp_path)
+    _run_git("git", "checkout", "-b", "issue/1-x", cwd=tmp_path)
+    held = {"title": "feat: before", "body": _clean_pr_body(1)}
+    edits = _gh_seam(monkeypatch, view_title_body=lambda: (0, json.dumps(held), ""))
+    real_fake = final_phase._run
+
+    def _mangling_run(cmd, workdir, **kw):
+        result = real_fake(cmd, workdir, **kw)
+        if cmd[:3] == ["gh", "pr", "edit"]:
+            title, body = edits[-1]
+            held["title"] = title
+            held["body"] = body.replace("Closes #1", "") if title == _DEV_BLOCK_TITLE else body
+        return result
+
+    monkeypatch.setattr(final_phase, "_run", _mangling_run)
+    monkeypatch.setattr(gh_pr._shell, "run", _mangling_run)
+    ledger.save_progress(tmp_path, "plan", "pr-1", dict(_OTHER_PROGRESS))
+    before = _sha_of(tmp_path)
+
+    passed, reason, _ = _audit_over_two_fix_cycles(
+        tmp_path, _description_fix_block(tmp_path), must_fix_text=MIXED_MUST_FIX_TEXT, commit=True, plan_name="plan",
+    )
+
+    assert passed is False and "could not be left in a known state" in reason
+    (fix,) = _recorded_fixes(tmp_path)
+    assert (fix["round"], fix["cycle"], fix["pre_fix_head"], fix["post_fix_head"]) == (1, 1, before, _sha_of(tmp_path))
+    assert fix["pre_fix_head"] != fix["post_fix_head"]
+    assert [f["path"] for f in fix["must_fix"]] == ["PR", "src/a.py"]
+    progress = ledger.load_progress(tmp_path, "plan", "pr-1")
+    assert {k: v for k, v in progress.items() if k != final_phase._FINAL_AUDIT_FIXES_KEY} == _OTHER_PROGRESS

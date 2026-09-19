@@ -145,8 +145,8 @@ def _http_status_pattern(code: str) -> re.Pattern[str]:
     tool output on `_scan_target()`'s provider-narrowed view for a
     plain-transcript provider, or in numeric metadata a JSON-line
     provider's redaction never touches (it drops role-authored TEXT, not
-    numeric fields, except for `claude`, whose allowlist drops every
-    unnamed numeric field too, docs/ARCHITECTURE.md §3.162).
+    numeric fields, except for `claude` and `codex`, whose allowlists drop
+    every unnamed numeric field too, docs/ARCHITECTURE.md §3.162).
     `MODEL_UNAVAILABLE` is a hard blocker that
     never routes through retry (see `DispatchKind`'s own docstring), so a false
     match here halts an otherwise-healthy run. Requiring one of the forms

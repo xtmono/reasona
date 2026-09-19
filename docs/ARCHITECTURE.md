@@ -3718,7 +3718,7 @@ written for a Python/FastAPI target this project never had (the plan's own backg
 | Module | Role |
 |---|---|
 | `runner.py` | Runs one external CLI process with a wall-clock timeout. In-process port of dev-ralf's `tools/run.py`; ports the same decode-per-chunk defect fix that port required (accumulate bytes, decode only at a line boundary -- 1642 `U+FFFD` per 340,000 Korean characters otherwise), plus an explicit PTY window size and process-group-scoped `killpg` on timeout and after a normal exit (§3.114). |
-| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log; `claude` alone keeps only its CLI's named diagnostic keys (§3.162). `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
+| `providers/` | One module per CLI tool, each registered in `registry.py`; `Provider` in `base.py` lists the methods. No method spawns the CLI or writes -- the session probes (`session_exists()`, `session_gap()`) read the tool's on-disk store. `diagnostic_text()` is `dispatch.py`'s marker-scan target: the tool's own status chatter with the role's own words redacted out, JSON-line providers via `redact_json_lines()`, every other provider via its own untouched log; `claude` and `codex` keep only their CLI's named diagnostic keys (§3.162). `structured_marker()` is the other path, read before the scan: a verdict taken from a typed field of the CLI's own events (§3.161). `opencode` never receives `--format json` (a confirmed upstream hang); `ocr`/`omp`'s command construction was moved here unchanged from the adapter modules PR 9 later deleted. |
 | `dispatch.py` | The single entry point that replaced `legacy_dispatch.write_role_plan()` + `run_plan_file()` (and the one-step `plan.yaml` they wrote as a go-between) -- resolve a provider, build argv, run it, return exit code, a diagnostic tail, and a `DispatchClassification` (`COMPLETED`/`TRANSIENT`/`MODEL_UNAVAILABLE`) of the raw log. Owns the dev-vs-review dispatch timeout split (3600s / 900s, unchanged values, now sourced from `role_preamble.DEV_ROLES` directly instead of a the former framework-specific constant), and a per-role consecutive-empty streak (`DispatchTracker`). Owns no retry loop: retry policy lives at the call site that can read a classification and break out on a hard blocker (`plan.orchestrate`), since the dispatcher sees only an exit code. |
 | `role_prompt.py` | Builds the cycle-0 and fix-cycle task bodies for the dev role, replacing what the former framework's own role template used to fill in. Deliberately does NOT port dev-ralf's "your commit bodies ARE the squash message" line -- false here, where `gh_pr.generate_pr_summary()` builds the squash body from an LLM call over `git log`, not from commit bodies directly. |
 | `budget.py` | Declares each effort tier's turn budget as a literal (`low`=30 … `max`=200) instead of deriving it from `effort_base_turns[effort] * scope_multipliers[scope]` -- the same multiplication that produced the exact 23-turn review death §3.6-adjacent incidents trace to a missing `scope: large`. The literals equal what that formula already produced with `scope: large`, so this is a single-authority change, not a budget change. |
@@ -10851,7 +10851,7 @@ lose the signal:
 The marker scan stays for every provider. `codex` reports failures as free text with no code, and a
 plain-transcript provider has no structure to read.
 
-## 3.162 `claude`'s diagnostic text keeps named keys, not everything but the role's words
+## 3.162 `claude`'s and `codex`'s diagnostic text keep named keys, not everything but the role's words
 
 `claude._redact_event()` decided what the marker scan may read by listing what to remove: the role's
 `assistant` and `user` events, their content blocks' `text`, `input`, `content` and `thinking`, the
@@ -10892,9 +10892,49 @@ is never filtered; only the classifier's view of it is.
 
 `usage` and every other unnamed numeric field are now dropped for `claude`, so a token count can no longer
 reach the scan as a bare `401` or `403`. `dispatch._http_status_pattern()` still requires HTTP context,
-for the plain-transcript providers and `codex`.
+for the plain-transcript providers, whose logs are scanned whole.
 
 **The cost.** A diagnostic the CLI adds under a new key is not scanned until someone adds it to the table,
 and that is found after a missed signal rather than after a blocked healthy run. The fix is one table entry
 and a case in `test_claude_diagnostic_keys_*`, the same cost the blocklist paid. That test has one case per
 row and one for an unnamed event type, so a row without a case, or a case without a row, fails.
+
+### `codex`
+
+`codex._redact_event()` had the same shape. `_ROLE_ITEM_TYPES` named the item types whose payload the role
+authored, `_ROLE_AUTHORED_ITEM_KEYS` the payload keys removed from them, and every other event passed whole.
+The `todo_list` `items` and `web_search` `query` keys were each added after a role's own todo text or search
+query was read as a marker; before that, redacting those two item types removed no key at all. An item type
+absent from `_ROLE_ITEM_TYPES` passed whole, so the next type to carry role text would have been scanned.
+
+`codex` reports its own failures in three shapes, all written by the CLI: a top-level `error` event, a
+`turn.failed` event's `error.message`, and an `error` item. `_DIAGNOSTIC_KEYS` names the keys kept per event
+type and `_ITEM_DIAGNOSTIC_KEYS` the keys kept per item type; every other key is dropped.
+
+| Event type | Keys kept |
+|---|---|
+| `error` | `type`, `message` |
+| `turn.failed` | `type`, `error.message` |
+| `thread.started`, `turn.started`, `turn.completed` | `type` |
+| `item.started`, `item.updated`, `item.completed` | `type`, and `item` per the item table |
+
+| Item type | Keys kept |
+|---|---|
+| `error` | `item.type`, `item.message` |
+| `agent_message`, `reasoning`, `command_execution`, `file_change`, `patch_apply`, `mcp_tool_call`, `todo_list`, `web_search` | (event dropped whole) |
+
+An event type the event table does not name keeps `type`, `subtype`, and any top-level `error` or `errors`,
+as for `claude`. An item type the item table does not name drops its event whole, and that is stricter than
+the event rule on purpose: a tool's error returned to the role also sits inside an item, so the `error` of an
+item type nobody has measured is not the CLI's own. `mcp_tool_call` is the measured case. Its `item.error` is
+what the tool returned to the role, and the key name reads like a diagnostic, so the table's comment names
+it. `thread.started`'s `thread_id`, `turn.completed`'s `usage` and every other unnamed key are dropped, so
+none of them can reach the scan as a bare number either.
+
+An `error` item also carries benign warnings, such as the measured `Under-development features enabled`
+notices. They match no marker and cost nothing. `codex` keeps its free-text marker scan, because its failures
+carry no code to read (§3.161).
+
+**The cost** is the one stated above. The test is `test_codex_diagnostic_keys_*`, with one case per row of
+each table, one for an unnamed event type and one for an unnamed item type, so a row without a case, or a case
+without a row, fails.

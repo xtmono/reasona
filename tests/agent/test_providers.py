@@ -531,6 +531,115 @@ def test_claude_classifies_by_the_result_not_the_command_catalog(tmp_path, resul
     assert classification.kind == dispatch.DispatchKind[kind]
 
 
+#: An event type and an item type `_DIAGNOSTIC_KEYS` and
+#: `_ITEM_DIAGNOSTIC_KEYS` do not name.
+_UNNAMED_CODEX_EVENT_TYPE = "turn.retried"
+_UNNAMED_CODEX_ITEM_TYPE = "collab_tool_call"
+
+
+def _codex_item_event(item_type, **item):
+    return {
+        "type": "item.completed", "thread_id": "t1",
+        "item": {"id": "i1", "type": item_type, "text": "rate limit", "error": "quota exceeded", **item},
+    }
+
+
+#: One case per row of each table plus one for an unnamed event type and one
+#: for an unnamed item type: an event carrying every key its row keeps and a
+#: marker under keys no row names, and the exact JSON that must come out --
+#: `None` for a dropped line.
+_CODEX_KEY_CASES = [
+    ("error", {
+        "type": "error", "message": "rate limit exceeded", "code": "quota exceeded",
+    }, {"type": "error", "message": "rate limit exceeded"}),
+    ("turn.failed", {
+        "type": "turn.failed", "thread_id": "t1",
+        "error": {"message": "out_of_credits", "code": "quota exceeded"},
+    }, {"type": "turn.failed", "error": {"message": "out_of_credits"}}),
+    ("thread.started", {
+        "type": "thread.started", "thread_id": "rate limit",
+    }, {"type": "thread.started"}),
+    ("turn.started", {
+        "type": "turn.started", "turn_id": "rate limit",
+    }, {"type": "turn.started"}),
+    ("turn.completed", {
+        "type": "turn.completed", "usage": {"input_tokens": 401, "output_tokens": 403},
+    }, {"type": "turn.completed"}),
+    *[
+        (f"{event_type}/error", {
+            **_codex_item_event("error", message="rate limit exceeded"), "type": event_type,
+        }, {"type": event_type, "item": {"type": "error", "message": "rate limit exceeded"}})
+        for event_type in ("item.started", "item.updated", "item.completed")
+    ],
+    *[
+        (f"item.completed/{item_type}", _codex_item_event(item_type), None)
+        for item_type in (
+            "agent_message", "reasoning", "command_execution", "file_change",
+            "patch_apply", "mcp_tool_call", "todo_list", "web_search",
+        )
+    ],
+    ("unnamed_event_type", {
+        "type": _UNNAMED_CODEX_EVENT_TYPE, "subtype": "x", "error": "boom", "errors": ["boom"],
+        "delta": "rate limit",
+    }, {"type": _UNNAMED_CODEX_EVENT_TYPE, "subtype": "x", "error": "boom", "errors": ["boom"]}),
+    ("unnamed_item_type", _codex_item_event(_UNNAMED_CODEX_ITEM_TYPE), None),
+]
+
+
+@pytest.mark.parametrize(("event", "kept"), [pytest.param(e, k, id=i) for i, e, k in _CODEX_KEY_CASES])
+def test_codex_diagnostic_keys_are_exactly_the_rows_kept_set(event, kept):
+    out = registry.get("codex").diagnostic_text(json.dumps(event))
+    assert (json.loads(out) if out else None) == kept
+
+
+def test_codex_diagnostic_keys_have_a_case_per_row_and_no_other():
+    from reasona.agent.providers import codex
+
+    assert _UNNAMED_CODEX_EVENT_TYPE not in codex._DIAGNOSTIC_KEYS
+    assert _UNNAMED_CODEX_ITEM_TYPE not in codex._ITEM_DIAGNOSTIC_KEYS
+    events = {e["type"] for _, e, _ in _CODEX_KEY_CASES}
+    items = {e["item"]["type"] for _, e, _ in _CODEX_KEY_CASES if "item" in e}
+    assert events - {_UNNAMED_CODEX_EVENT_TYPE} == set(codex._DIAGNOSTIC_KEYS)
+    assert items - {_UNNAMED_CODEX_ITEM_TYPE} == set(codex._ITEM_DIAGNOSTIC_KEYS)
+
+
+def test_codex_diagnostic_keys_drop_an_mcp_tool_calls_error_with_the_item():
+    event = _codex_item_event("mcp_tool_call", error={"message": "quota exceeded"})
+    assert registry.get("codex").diagnostic_text(json.dumps(event)) == ""
+
+
+def test_codex_diagnostic_keys_drop_an_unnamed_item_types_error():
+    event = _codex_item_event(_UNNAMED_CODEX_ITEM_TYPE, error={"message": "rate limit"})
+    assert registry.get("codex").diagnostic_text(json.dumps(event)) == ""
+
+
+def test_codex_diagnostic_keys_drop_an_item_event_without_an_item_type():
+    for item in (None, "rate limit", {"error": "rate limit"}, {"type": ["error"], "message": "rate limit"}):
+        event = {"type": "item.completed", "item": item}
+        assert registry.get("codex").diagnostic_text(json.dumps(event)) == "", item
+
+
+def test_codex_diagnostic_keys_drop_a_turn_failed_error_that_is_not_an_object():
+    event = {"type": "turn.failed", "error": "rate limit"}
+    assert json.loads(registry.get("codex").diagnostic_text(json.dumps(event))) == {"type": "turn.failed"}
+
+
+def test_codex_diagnostic_keys_keep_the_done_marker_and_a_non_json_line_verbatim():
+    raw = "\n".join([
+        "fatal: something went wrong",
+        json.dumps(_codex_item_event("agent_message")),
+        "=== REASONA-AGENT DONE 0 ===",
+    ])
+    out = registry.get("codex").diagnostic_text(raw)
+    assert out == "fatal: something went wrong\n=== REASONA-AGENT DONE 0 ==="
+
+
+def test_codex_diagnostic_keys_survive_a_type_that_is_not_a_string():
+    event = {"type": ["item.completed"], "error": "boom", "message": "rate limit"}
+    out = registry.get("codex").diagnostic_text(json.dumps(event))
+    assert json.loads(out) == {"type": ["item.completed"], "error": "boom"}
+
+
 def test_codex_diagnostic_text_drops_agent_text_and_command_output():
     raw = "\n".join([
         json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "quota"}}),
@@ -548,10 +657,10 @@ def test_codex_diagnostic_text_drops_agent_text_and_command_output():
 
 def test_codex_diagnostic_text_drops_todo_list_and_web_search_payloads():
     # `todo_list`'s `items` and `web_search`'s `query` are both named in
-    # `_ROLE_ITEM_TYPES` but were missing from `_ROLE_AUTHORED_ITEM_KEYS`,
-    # so redaction for these two item types removed zero keys -- a dev
+    # `todo_list` and `web_search` items once kept their payload -- a dev
     # role's own todo text ("add rate limit handling") or search query
-    # survived untouched and could be misread as a tool-level marker.
+    # survived and could be misread as a tool-level marker. The item table
+    # drops both event types whole.
     raw = "\n".join([
         json.dumps({"type": "item.completed", "item": {
             "type": "todo_list",
@@ -597,8 +706,8 @@ def test_redact_json_lines_preserves_compact_json_markers():
     lines = {
         # A claude "system" event keeps its `error` field.
         "claude": '{"type":"system","subtype":"error","error":{"message":"사용 한도 초과: rate limit","code":"billing_blocked"}}',
-        # "error" is not in codex's `_ROLE_ITEM_TYPES`, so the whole event
-        # is kept unchanged.
+        # A codex `error` item keeps `item.type` and `item.message`, so the
+        # whole event is kept unchanged.
         "codex": '{"type":"item.completed","item":{"type":"error","message":"사용 한도 초과: rate limit"}}',
     }
     for adapter, line in lines.items():

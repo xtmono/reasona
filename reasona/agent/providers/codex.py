@@ -67,53 +67,80 @@ def _dir_gap(path: Path, label: str) -> str:
         return f"{label} {path} is not there"
     return ""
 
-#: `item` types whose payload the ROLE authored or pulled in: its own
-#: message, its reasoning, the commands it ran and their output, the patches
-#: it applied, and the tool calls it made. An `error` item is the tool's own
-#: report and is never redacted -- that is the one this scan exists to read.
-_ROLE_ITEM_TYPES = (
-    "agent_message",
-    "reasoning",
-    "command_execution",
-    "file_change",
-    "patch_apply",
-    "mcp_tool_call",
-    "todo_list",
-    "web_search",
-)
 
-#: Payload keys carried by those items, across the shapes codex uses for
-#: them: `text` for a message or a reasoning block, `command` and its
-#: `aggregated_output`/`output` for a shell call (source code a role grepped
-#: can quote a marker word), `arguments`/`result` for a tool call,
-#: `changes`/`diff` for a patch, `query` for a `web_search` item, and
-#: `items` for a `todo_list` item -- a role's own todo text ("add rate
-#: limit handling") is exactly the kind of self-quoted marker word this
-#: redaction exists to strip, and without this key it survives untouched.
-_ROLE_AUTHORED_ITEM_KEYS = (
-    "text",
-    "command",
-    "aggregated_output",
-    "output",
-    "arguments",
-    "result",
-    "changes",
-    "diff",
-    "query",
-    "items",
-)
+#: The key paths `_redact_event()` keeps per event type, and nothing else. A
+#: dotted path keeps one key of a nested object. The item events keep their
+#: `item` per `_ITEM_DIAGNOSTIC_KEYS`.
+#: docs/ARCHITECTURE.md §3.162 gives the reason each entry is what it is.
+_DIAGNOSTIC_KEYS: dict[str, tuple[str, ...]] = {
+    "error": ("type", "message"),
+    "turn.failed": ("type", "error.message"),
+    "thread.started": ("type",),
+    "turn.started": ("type",),
+    "turn.completed": ("type",),
+    "item.started": ("type",),
+    "item.updated": ("type",),
+    "item.completed": ("type",),
+}
+
+#: The event types whose `item` is filtered by `_ITEM_DIAGNOSTIC_KEYS`.
+_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+
+#: The key paths kept per `item` type; an empty entry, or a type this table
+#: does not name, drops the whole event. Only `error` is the CLI's own
+#: report. `mcp_tool_call` also carries an `item.error`, which reads like a
+#: diagnostic but is the error a tool returned to the role, so it goes with
+#: the rest of the item; an unnamed type's `error` is the same shape.
+_ITEM_DIAGNOSTIC_KEYS: dict[str, tuple[str, ...]] = {
+    "error": ("item.type", "item.message"),
+    "agent_message": (),
+    "reasoning": (),
+    "command_execution": (),
+    "file_change": (),
+    "patch_apply": (),
+    "mcp_tool_call": (),
+    "todo_list": (),
+    "web_search": (),
+}
+
+#: What an event type `_DIAGNOSTIC_KEYS` does not name keeps.
+_UNNAMED_EVENT_KEYS = ("type", "subtype", "error", "errors")
 
 
-def _redact_event(event: dict) -> dict:
-    """One JSONL event with the role's own words removed and the tool's own
-    left intact.
-    """
-    item = event.get("item")
-    if not isinstance(item, dict) or item.get("type") not in _ROLE_ITEM_TYPES:
-        return event
-    kept = dict(event)
-    kept["item"] = {k: v for k, v in item.items() if k not in _ROLE_AUTHORED_ITEM_KEYS}
+def _pick(source: dict, paths: tuple[str, ...]) -> dict:
+    """`source` reduced to `paths`, each a key or a `key.subkey` pair."""
+    kept: dict = {}
+    for path in paths:
+        key, _, subkey = path.partition(".")
+        if key not in source:
+            continue
+        if not subkey:
+            kept[key] = source[key]
+            continue
+        child = source[key]
+        if isinstance(child, dict) and subkey in child:
+            kept.setdefault(key, {})[subkey] = child[subkey]
     return kept
+
+
+def _redact_event(event: dict) -> dict | None:
+    """One JSONL event reduced to its named diagnostic keys, or `None` when
+    its type, or its item's type, keeps none.
+    """
+    event_type = event.get("type")
+    if not isinstance(event_type, str) or event_type not in _DIAGNOSTIC_KEYS:
+        return _pick(event, _UNNAMED_EVENT_KEYS)
+
+    keys = _DIAGNOSTIC_KEYS[event_type]
+    if event_type in _ITEM_EVENTS:
+        item = event.get("item")
+        item_type = item.get("type") if isinstance(item, dict) else None
+        item_keys = _ITEM_DIAGNOSTIC_KEYS.get(item_type, ()) if isinstance(item_type, str) else ()
+        if not item_keys:
+            return None
+        keys += item_keys
+
+    return _pick(event, keys)
 
 
 class CodexProvider(Provider):

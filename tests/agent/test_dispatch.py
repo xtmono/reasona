@@ -983,6 +983,40 @@ def test_classify_excludes_a_codex_agent_message_but_keeps_an_error_item(tmp_pat
     assert tool_error.marker == "rate limit"
 
 
+@pytest.mark.parametrize("item_type", [
+    "agent_message", "command_execution", "file_change", "mcp_tool_call", "todo_list", "web_search",
+    "collab_tool_call",
+])
+def test_classify_a_codex_item_carrying_marker_words_is_completed(tmp_path, item_type):
+    # Every item type but `error` is dropped whole, `error` and `text` keys
+    # included: a tool's error returned to the role sits inside an item too.
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "thread.started", "thread_id": "rate limit"},
+        {"type": "item.completed", "item": {
+            "type": item_type, "text": "rate limit", "command": "grep quota", "query": "usage limit",
+            "error": {"message": "quota exceeded"}, "items": [{"text": "out_of_credits"}],
+        }},
+        {"type": "turn.completed", "usage": {"input_tokens": 401}},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_classify_a_codex_error_event_keeps_its_message_and_drops_its_other_keys(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "error", "message": "Under-development features enabled", "detail": "rate limit"},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+
+    failed_log = _write_stream(tmp_path / "failed-c0.log", [
+        {"type": "turn.failed", "error": {"message": "usage limit reached", "detail": "Under-development features enabled"}},
+    ], rc=1)
+    failed = dispatch.classify_dispatch(role="reviewer", log_path=failed_log, adapter="codex")
+    assert failed.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert failed.marker == "usage limit"
+
+
 def test_classify_with_an_unknown_adapter_falls_back_to_the_whole_log(tmp_path):
     log_path = tmp_path / "r-c0.log"
     log_path.write_text(f"tool error: out_of_credits, aborting\n{DONE_MARKER_PREFIX} 1 ===\n")

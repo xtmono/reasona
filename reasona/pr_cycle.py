@@ -71,6 +71,7 @@ from reasona.finding_adapter import (
     ReviewResult,
     RoleStatus,
     convergent_keys,
+    demote_pr_meta_findings,
     merge,
     parse_ocr_result,
     parse_role_output,
@@ -2948,6 +2949,24 @@ def run_pr_cycle(
             ci_discard_log=result.ci_discard_log, ci_fail_log=result.ci_fail_log,
         )
 
+    def _demote_pr_meta(stage: str, cycle: int, result: ReviewResult) -> ReviewResult:
+        """`result`, with a MUST_FIX about the not-yet-existing PR's own
+        title/body/description reclassified ADVISORY -- review and scan
+        both dispatch here before `ship_plan.py` ever creates this unit's
+        PR, so a reviewer that read the target repo's own PR-body
+        convention and judged content that is not written yet gets no
+        block for it; that content IS checked once written, by
+        `final_phase.py`'s own final-audit gate. Reported the same way an
+        escalation is, on this stage's own console line."""
+        demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+        if demoted:
+            console.report(
+                stage_name or pr_title,
+                f"{stage} cycle {cycle}: demoted {len(demoted)} PR-metadata MUST_FIX to ADVISORY "
+                "-- no PR exists yet to check it against",
+            )
+        return demoted_result
+
     def _log_decision(stage: str, cycle: int, decision) -> None:
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -3213,7 +3232,7 @@ def run_pr_cycle(
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle,
-                    review_result=merge(*(r.review_result for r, _ in dispatched)),
+                    review_result=_demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
                     raw_output_path=dispatched[0][0].raw_output_path,
                 )
             else:
@@ -3264,7 +3283,7 @@ def run_pr_cycle(
                     workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
-                merged_result = merge(*(r.review_result for r, _ in dispatched))
+                merged_result = _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched)))
                 result = RoleRunResult(
                     role="review", cycle=cycle, review_result=merged_result,
                     raw_output_path=dispatched[0][0].raw_output_path,
@@ -3616,7 +3635,7 @@ def run_pr_cycle(
             _log("scan", cycle, compliance_result, models["compliance"])
             role_results.extend(bugbot_corrections)
             role_results.extend(compliance_corrections)
-            merged = merge(bugbot_result.review_result, compliance_result.review_result)
+            merged = _demote_pr_meta("scan", cycle, merge(bugbot_result.review_result, compliance_result.review_result))
             # worker.md's *Merge scans & fix loop*: "the SAME
             # `finding_merge.py merge` call as reviewers, with
             # `bugbot`/`compliance` as the reviewer ids ... recompute

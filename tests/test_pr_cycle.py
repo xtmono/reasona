@@ -196,6 +196,38 @@ def test_review_fix_required_then_passes(tmp_path, rust_dev_prompts):
     assert any(r.role == "backend" for r in result.role_results)
 
 
+PR_BODY_MUST_FIX_TEXT = (
+    "MUST_FIX:\n"
+    "- [HIGH] PR body\n"
+    "  || contract: the PR body must cite ## Plan reference\n"
+    "  || scenario: a PR opened without it\n"
+    "  || fix: add the section once the PR exists\n"
+    "\n"
+    "VERDICT: FAIL\n"
+)
+
+
+def test_a_pr_body_must_fix_never_blocks_review_no_pr_exists_yet(tmp_path, rust_dev_prompts):
+    """The 61-dev report: a reviewer that read the target repo's own
+    PR-body convention filed a MUST_FIX about `## Plan reference` while
+    `run_pr_cycle()` was still in its review stage -- before `ship_plan.py`
+    ever creates this unit's PR. dev had no PR to fix, reported
+    `not fixed: PR_BODY`, and the cycle was misread as a no-op failure.
+    Demoted before the gate ever sees it: no dev fix dispatch at all."""
+    script = [
+        parse_text_contract(PR_BODY_MUST_FIX_TEXT),  # review c1: would have been FIX_REQUIRED
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PASS_TEXT),  # compliance
+    ]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+    )
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+    assert not any(r.role == "backend" for r in result.role_results)  # no dev fix dispatched
+
+
 def test_review_and_scan_cycles_report_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` carried nothing for
     the review/scan loops' own cycle boundaries -- the same gap

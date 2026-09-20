@@ -9,10 +9,12 @@ from reasona.finding_adapter import (
     Severity,
     VerdictMismatch,
     convergent_keys,
+    demote_pr_meta_findings,
     merge,
     parse_kv_contract,
     parse_ocr_result,
     parse_text_contract,
+    pr_meta_fix_authorized,
     prior_location_context,
 )
 
@@ -160,6 +162,89 @@ def test_merge_any_must_fix_blocks_all():
     failing = parse_text_contract(SAMPLE)
     merged = merge(passing, failing)
     assert merged.gate() == "FIX_REQUIRED"
+
+
+# --- demote_pr_meta_findings -------------------------------------------------
+#
+# The 61-dev report: `pr_cycle.run_pr_cycle()`'s review/scan dispatch before
+# a PR unit's own PR exists (`ship_plan.py` creates it later), so a reviewer
+# that read the target repo's own PR-body convention and judged content no
+# PR yet carries blocked the unit on a finding about text nobody wrote. The
+# fix reuses `final_phase.py`'s own PR-metadata classification
+# (`pr_meta_fix_authorized()`) to demote exactly that shape to ADVISORY.
+
+PR_BODY_MUST_FIX = """\
+MUST_FIX:
+- [HIGH] PR body
+  || contract: the PR body must cite ## Plan reference
+  || scenario: a PR opened without it
+  || fix: add the section once the PR exists
+
+VERDICT: FAIL
+"""
+
+
+def test_a_pr_body_must_fix_with_no_pr_yet_is_demoted():
+    result = parse_text_contract(PR_BODY_MUST_FIX)
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+
+    assert demoted_result.must_fix == []
+    assert len(demoted_result.advisory) == 1
+    assert demoted_result.gate() != "FIX_REQUIRED"
+    assert len(demoted) == 1
+    assert demoted[0].path.casefold() == "pr"
+
+
+def test_pr_meta_fix_authorized_matches_the_same_shape_demote_uses():
+    result = parse_text_contract(PR_BODY_MUST_FIX)
+    assert pr_meta_fix_authorized(result.must_fix, pr_url="") is True
+
+
+def test_a_repo_content_must_fix_is_left_alone():
+    result = parse_text_contract(SAMPLE)
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+
+    assert demoted == []
+    assert demoted_result == result
+
+
+def test_a_pr_advisory_about_the_body_is_not_touched_it_was_never_blocking():
+    text = """\
+MUST_FIX:
+
+ADVISORY:
+- [LOW] PR body
+  || note: could mention the rollback plan once the PR exists
+
+VERDICT: PASS
+"""
+    result = parse_text_contract(text)
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+
+    assert demoted == []
+    assert demoted_result == result
+
+
+def test_demoting_leaves_an_unrelated_must_fix_in_the_same_batch_blocking():
+    text = PR_BODY_MUST_FIX.replace(
+        "VERDICT: FAIL\n",
+        "- [HIGH] src/session.rs:142 rotate_token\n"
+        "  || contract: the previous refresh token must be rejected after rotation\n"
+        "  || scenario: two requests refresh successfully with the same token\n"
+        "  || fix: include the previous-token state in the atomic update condition\n\n"
+        "VERDICT: FAIL\n",
+    )
+    result = parse_text_contract(text)
+
+    demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+
+    assert len(demoted) == 1
+    assert demoted_result.gate() == "FIX_REQUIRED"
+    assert len(demoted_result.must_fix) == 1
+    assert demoted_result.must_fix[0].path == "src/session.rs"
 
 
 def test_convergent_keys_empty_with_a_single_reviewer():

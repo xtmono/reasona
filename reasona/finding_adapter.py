@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 
 
@@ -706,6 +706,93 @@ def merge(*results: ReviewResult) -> ReviewResult:
             VerdictMismatch.NONE,
         ),
     )
+
+
+#: Where a finding about a PR's own title or body is filed -- there is no
+#: repository file for such a finding to name, so it is filed under this
+#: word instead (or under the PR's own URL, once one exists -- see
+#: `same_pr_url()`). Shared by `final_phase.py`'s final-audit gate (a PR
+#: already exists there) and `pr_cycle.py`'s pre-PR review/scan (it never
+#: does): one classification, both callers.
+PR_META_PATH = "pr"
+PR_META_SUBJECTS = frozenset({"title", "body", "description"})
+
+#: An item line's location and what follows it, severity tag removed --
+#: `pr_meta_subject()`'s fallback for a finding whose `symbol` field came
+#: back empty (a location styled `PR body` parses `path="PR"` with no
+#: bracketed/bare symbol token after it).
+_PR_META_ITEM_REST_RE = re.compile(r"^\s*-\s*\[\w+\]\s*(?P<rest>.*)")
+
+
+def same_pr_url(location: str, pr_url: str) -> bool:
+    """Whether `location` is `pr_url` itself, allowing only a trailing
+    slash and letter case -- GitHub's owner and repository names are
+    case-insensitive. Always `False` when `pr_url` is empty (no PR
+    resolvable, or none exists yet)."""
+    def _norm(url: str) -> str:
+        return url.strip().rstrip("/").casefold()
+
+    return bool(pr_url) and _norm(location) == _norm(pr_url)
+
+
+def pr_meta_subject(f: Finding) -> str:
+    """The parsed symbol, else the word after the location on the item line."""
+    if f.symbol:
+        return f.symbol
+    m = _PR_META_ITEM_REST_RE.match(f.raw or "")
+    words = m.group("rest").split() if m else []
+    return words[1] if len(words) > 1 else ""
+
+
+def pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
+    """Whether `findings` contains one filed under the PR-metadata location
+    `PR_META_PATH` -- or this PR's own URL, `pr_url`, compared by
+    `same_pr_url()` -- with a `title`, `body` or `description` subject.
+    `pr_url=""` (no PR yet) leaves only `PR_META_PATH` reachable, which is
+    exactly the shape a finding about a not-yet-existing PR is filed
+    under.
+
+    A subject followed by a section of the body (`PR body Changes`) does
+    not fit the strict item shape, so it arrives with no symbol; its
+    subject then reads as the word right after the location
+    (`pr_meta_subject()`'s fallback)."""
+    for f in findings:
+        path = f.path.strip()
+        if path.casefold() != PR_META_PATH and not same_pr_url(path, pr_url):
+            continue
+        if pr_meta_subject(f).casefold() in PR_META_SUBJECTS:
+            return True
+    return False
+
+
+def demote_pr_meta_findings(result: ReviewResult, *, pr_url: str) -> tuple[ReviewResult, list[Finding]]:
+    """`result`, with every MUST_FIX `pr_meta_fix_authorized()` recognizes
+    as PR metadata reclassified ADVISORY, and the list of findings this
+    demoted.
+
+    `pr_cycle.run_pr_cycle()`'s review and scan stages dispatch before the
+    PR this unit becomes even exists -- `ship_plan.py` creates it
+    afterward -- so a reviewer that read the target repo's own PR-body
+    convention and judges a body no PR yet carries is judging content
+    that is not there yet. That content IS written and checked once the
+    PR exists, by `gh_pr.build_pr_body()` and `final_phase.py`'s own
+    final-audit gate (`pr_meta_fix_authorized()` there, on the real PR),
+    so demoting here drops no real check -- it defers the one check that
+    already runs later, rather than blocking a unit's whole cycle on a
+    finding about text nobody has written.
+
+    Every review/scan caller passes `pr_url=""`: there is no PR to
+    compare a finding's location against, so `same_pr_url()` never
+    matches and only `PR_META_PATH` does."""
+    demoted = [f for f in result.findings if f.disposition is Disposition.MUST_FIX and pr_meta_fix_authorized([f], pr_url=pr_url)]
+    if not demoted:
+        return result, []
+    demoted_keys = {f.key() for f in demoted}
+    findings = [
+        replace(f, disposition=Disposition.ADVISORY) if f.key() in demoted_keys else f
+        for f in result.findings
+    ]
+    return replace(result, findings=findings), demoted
 
 
 # The literal markers an external-skill KV block always carries. Presence of

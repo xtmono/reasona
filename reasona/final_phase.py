@@ -102,6 +102,7 @@ from reasona.cycle_gate import (
     RecurrenceTracker,
     evaluate,
 )
+from reasona import finding_adapter
 from reasona.finding_adapter import Finding, ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
@@ -1056,8 +1057,16 @@ def _settle_failed_repair(
 #: by `run_final_audit()` for every profile, overridden or not) rather than
 #: left to spell one -- and `_pr_meta_fix_authorized()` authorizes exactly
 #: what that line documents, nothing inferred.
-_PR_META_PATH = "pr"
-_PR_META_SUBJECTS = frozenset({"title", "body", "description"})
+#:
+#: Defined once, in `finding_adapter.py`, and aliased here under this
+#: module's own private names -- `pr_cycle.py`'s pre-PR review/scan
+#: (`finding_adapter.demote_pr_meta_findings()`) classifies the identical
+#: shape, and `final_phase.py` cannot import from `pr_cycle.py` in the
+#: other direction (it already imports FROM it) without a cycle.
+_PR_META_PATH = finding_adapter.PR_META_PATH
+_PR_META_SUBJECTS = finding_adapter.PR_META_SUBJECTS
+_pr_meta_subject = finding_adapter.pr_meta_subject
+_pr_meta_fix_authorized = finding_adapter.pr_meta_fix_authorized
 
 #: The item parser (`finding_adapter._ITEM_RE`) reads a backticked or
 #: emphasized location as a different path, so the line asks for it in
@@ -1208,64 +1217,6 @@ def _pr_meta_trailer(pr_url: str | None, meta: tuple[str, str] | None) -> str:
         return "[PR title/body]: could not be read\n"
     title, body = meta
     return f"[PR title]: {title}\n[PR body]:\n{body}\n{_PR_META_AUDITABLE_LINE}\n"
-
-
-def _same_pr_url(location: str, pr_url: str) -> bool:
-    """Whether `location` is `pr_url` itself, allowing only a trailing
-    slash and letter case -- GitHub's owner and repository names are
-    case-insensitive. Another PR's URL, or another page of this one
-    (`.../pull/<N>/checks`), is not."""
-    def _norm(url: str) -> str:
-        return url.strip().rstrip("/").casefold()
-
-    return bool(pr_url) and _norm(location) == _norm(pr_url)
-
-
-def _pr_meta_fix_authorized(findings: list[Finding], *, pr_url: str) -> bool:
-    """Whether `findings` (this cycle's own MUST_FIX list) contains one filed
-    under the PR-metadata location `_PR_META_LOCATION_LINE` documents.
-
-    A `PR-DESCRIPTION-FIX` block is dev's ANSWER to a finding, never a
-    finding of its own -- structurally valid is not the same as
-    authorized. Without this gate a block dev returns for any reason
-    (a stale habit from an earlier cycle, a misread instruction) writes
-    to the PR on a cycle whose audit never asked for a description
-    correction at all.
-
-    The location is a documented marker, not something inferred. Reading
-    what a reviewer might have meant failed both ways: a vocabulary check
-    refused real description findings (`PR summary`), and "any location
-    that is not repository content" authorized a missing test file a
-    review asked to be added. So the audit is told how to file such a
-    finding, and exactly that is accepted: path `PR` -- or this PR's own
-    URL, `pr_url`, compared by `_same_pr_url()` -- with a `title`, `body` or
-    `description` symbol, case-insensitively. A finding about some OTHER
-    PR's description, filed under that PR's URL, authorizes nothing here.
-
-    A subject followed by a section of the body (`PR body Changes`) does
-    not fit the item parser's strict shape, so it arrives with no symbol;
-    its subject is then read as the word right after the location.
-    """
-    for f in findings:
-        path = f.path.strip()
-        if path.casefold() != _PR_META_PATH and not _same_pr_url(path, pr_url):
-            continue
-        if _pr_meta_subject(f).casefold() in _PR_META_SUBJECTS:
-            return True
-    return False
-
-
-#: An item line's location and what follows it, severity tag removed.
-_ITEM_REST_RE = re.compile(r"^\s*-\s*\[\w+\]\s*(?P<rest>.*)")
-
-
-def _pr_meta_subject(f: Finding) -> str:
-    """The parsed symbol, else the word after the location on the item line."""
-    if f.symbol:
-        return f.symbol
-    m = _ITEM_REST_RE.match(f.raw or "")
-    words = m.group("rest").split() if m else []
-    return words[1] if len(words) > 1 else ""
 
 
 def _apply_description_fix(

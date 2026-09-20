@@ -196,3 +196,32 @@ def _decide(entry: str, decided: str) -> str:
     last = max(i for i, ln in enumerate(lines) if ln.strip())
     lines.insert(last + 1, f"  decided: {decided}")
     return "\n".join(lines)
+
+
+def strip_self_decided(before: str, after: str) -> tuple[str, list[str]]:
+    """`after`, with `decided:` removed from every entry `make-plan`'s own
+    dev role added it to THIS turn -- one `before` (the plan text as it
+    stood right before dev's dispatch) shows with no `decided:` of its own,
+    whether that entry already existed undecided or dev escalated it this
+    same turn. Deciding is the human's step (this module's own docstring);
+    `dev_fix()`/`consolidate()` call this around every dispatch that can
+    touch the plan file so a decision dev slips in never survives past its
+    own turn, however else it edited the entry.
+
+    An entry `before` ALREADY shows decided is left alone even if its
+    prose changed -- that is a reword, a different contract
+    (`take_decisions()`'s), not a fresh decision to catch here.
+
+    Returns `after` unchanged and an empty list when dev decided nothing."""
+    already_decided = {
+        m.group(1) for e in _entries(before) if (m := _KEY_VALUE.search(e)) and _DECIDED.search(e)
+    }
+    stripped: list[str] = []
+    cleaned = after
+    for entry in _entries(after):
+        key, decided = _KEY_VALUE.search(entry), _DECIDED.search(entry)
+        if not key or not decided or key.group(1) in already_decided:
+            continue
+        stripped.append(key.group(1))
+        cleaned = cleaned.replace(entry, _undecided(entry), 1)
+    return cleaned, sorted(stripped)

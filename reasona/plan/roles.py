@@ -116,6 +116,13 @@ class DevResult:
     scope: str = "n/a"
     non_blocking_closed: str = "none"
     parsed: bool = True
+    # Never parsed from the model's own RESULT block -- `orchestrate.py`'s
+    # `dev_fix()`/`consolidate()` set this after the fact, from
+    # `open_decisions.strip_self_decided()`, when dev wrote `decided:` onto
+    # an Open-decisions entry itself this turn. Deciding is the operator's
+    # step; the plan file already had the decision reverted by the time
+    # this reaches a caller, and this field is only the record of it.
+    self_decided_reverted: tuple[str, ...] = ()
 
     @property
     def role_status(self) -> RoleStatus:

@@ -1016,9 +1016,31 @@ def _commit_worktree(paths: RunPaths, message: str) -> None:
     )
 
 
+def _revert_self_decided(paths: RunPaths, before_text: str) -> tuple[str, ...]:
+    """Undo any `decided:` `make-plan`'s own dev role just added to
+    `paths.plan_file` relative to `before_text` (the plan as it stood right
+    before dispatching dev this turn) -- the 57-dev/plan-10 report:
+    deciding is the operator's step, and nothing upstream of this point
+    stops dev from taking it unattended. Reported immediately via
+    `console.report()` (this run's own real-time channel) so an operator
+    watching the run sees it as it happens, not only in the eventual
+    summary."""
+    current = paths.plan_file.read_text(encoding="utf-8")
+    cleaned, stripped = open_decisions.strip_self_decided(before_text, current)
+    if not stripped:
+        return ()
+    paths.plan_file.write_text(cleaned, encoding="utf-8")
+    console.report(
+        paths.plan_name,
+        f"dev wrote decided: on its own for [key: {'], [key: '.join(stripped)}] -- reverted, only the operator decides",
+    )
+    return tuple(stripped)
+
+
 def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     # `consolidate()` always dispatches at cycle 0, and its own RESULT-FAIL
     # retry below deliberately reuses this ONE group across both attempts.
+    before_text = paths.plan_file.read_text(encoding="utf-8")
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
             rundir=paths.logdir, phase="main", cycle="c0", kind="dev", suffix=("consolidate",),
@@ -1034,6 +1056,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
+    dr.self_decided_reverted = _revert_self_decided(paths, before_text)
     _commit_worktree(paths, "make-plan: consolidation pass")
     return dr
 
@@ -1057,6 +1080,7 @@ def dev_fix(
         # cannot see, since it never inspects `cycle`'s CONTENT.
         raise ValueError("dev_fix(from_final_review=True) requires pass_number")
     phase, naming_cycle = ("final", pass_number) if from_final_review else ("main", cycle)
+    before_text = paths.plan_file.read_text(encoding="utf-8")
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
             rundir=paths.logdir, phase=phase, cycle=f"c{naming_cycle}", kind="dev",
@@ -1071,6 +1095,7 @@ def dev_fix(
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
+    dr.self_decided_reverted = _revert_self_decided(paths, before_text)
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
     return dr
 
@@ -1440,6 +1465,17 @@ def _collapse_codedepth(findings: list[Finding]) -> list[Finding]:
     return other
 
 
+def _self_decided_warnings(reverted: tuple[str, ...] | list[str]) -> list[str]:
+    """One `RunResult.warnings` line per key `_revert_self_decided()`
+    already stripped from the plan file -- the eventual report's own
+    record that this run's dev role tried to decide on the operator's
+    behalf, past `console.report()`'s real-time-only notice."""
+    return [
+        f"dev wrote decided: on its own for [key: {key}] -- reverted, only the operator decides"
+        for key in reverted
+    ]
+
+
 def _record_escalations(st: state_mod.State, escalated_field: str) -> list[str]:
     """The run-state half of `_effective_escalated_keys()`: parses the
     signature out of the dev's `ESCALATED:` RESULT field. `[sig: ...]`, not
@@ -1570,7 +1606,7 @@ def _record_non_blocking_closed(paths: RunPaths, sink: list[str], non_blocking_c
 def _drive_format_gate(
     paths: RunPaths, dev_model: ResolvedModel, cycle: int, *, max_attempts: int,
     from_final_review: bool = False, pass_number: int | None = None,
-) -> dict:
+) -> tuple[dict, tuple[str, ...]]:
     """Bound format-only fixes to `max_attempts` (SKILL.md FORMAT_GATE,
     `make_plan.format_fixes`) -- and, within EACH attempt, retry a
     dev RESULT FAIL once
@@ -1585,8 +1621,14 @@ def _drive_format_gate(
     so a format fix dispatched from the final pass names under that pass's
     own `final-c{pass_number}-dev-...`, right beside the audit that drove
     it -- the same rule `_dev_fix_and_gate()`'s own primary fix already
-    follows, rather than falling back to `dev_fix()`'s `"main"` default."""
+    follows, rather than falling back to `dev_fix()`'s `"main"` default.
+
+    The second return value is every key `dev_fix()` reverted a
+    self-authored `decided:` from across every attempt here -- `dev_fix()`
+    already reverted it in the plan file itself; this is only so a caller
+    can fold it into the DevResult it eventually hands back."""
     report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
+    reverted: list[str] = []
     attempts = 0
     while report["verdict"] != "PASS" and attempts < max_attempts:
         blocking = [Finding(ref=None, desc=v) for v in report.get("violations", [])]
@@ -1594,11 +1636,13 @@ def _drive_format_gate(
             paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking,
             from_final_review=from_final_review, pass_number=pass_number,
         )
+        reverted.extend(dr.self_decided_reverted)
         if dr.result != "PASS":
             dr = dev_fix(
                 paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking,
                 from_final_review=from_final_review, pass_number=pass_number,
             )
+            reverted.extend(dr.self_decided_reverted)
             if dr.result != "PASS":
                 raise AbortRun(f"dev could not apply the format-only fix (CHANGES: {dr.changes})")
         report = format_gate.gate(str(paths.plan_file), str(paths.worktree))
@@ -1608,7 +1652,7 @@ def _drive_format_gate(
             f"format gate still failing after {max_attempts} format-only fixes: "
             + "; ".join(report.get("violations", []))
         )
-    return report
+    return report, tuple(reverted)
 
 
 def _dev_fix_and_gate(
@@ -1616,15 +1660,20 @@ def _dev_fix_and_gate(
     from_final_review: bool = False, non_blocking: list[str] | None = None,
     pass_number: int | None = None,
 ) -> DevResult:
+    reverted: list[str] = []
     dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking, pass_number=pass_number)
+    reverted.extend(dr.self_decided_reverted)
     if dr.result != "PASS":
         dr = dev_fix(paths=paths, dev_model=dev_model, cycle=cycle, blocking=blocking, from_final_review=from_final_review, non_blocking=non_blocking, pass_number=pass_number)
+        reverted.extend(dr.self_decided_reverted)
         if dr.result != "PASS":
             raise AbortRun(f"dev could not apply the fix (CHANGES: {dr.changes})")
-    _drive_format_gate(
+    _, format_gate_reverted = _drive_format_gate(
         paths, dev_model, cycle, max_attempts=_limit(paths, "format_fixes"),
         from_final_review=from_final_review, pass_number=pass_number,
     )
+    reverted.extend(format_gate_reverted)
+    dr.self_decided_reverted = tuple(reverted)
     return dr
 
 
@@ -1633,24 +1682,29 @@ def _is_draft_too_empty(plan_file: Path) -> bool:
     return not text.strip() or ("## PR" not in text and "pr_units" not in text)
 
 
-def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: ResolvedModel) -> None:
+def _maybe_consolidate(paths: RunPaths, st: state_mod.State, dev_model: ResolvedModel) -> tuple[str, ...]:
     """SKILL.md "Consolidation on resume": `cycle` outranks a disagreeing
     `consolidated` flag -- a non-zero cycle is positive evidence the pass
-    already completed and only the flag write was lost."""
+    already completed and only the flag write was lost.
+
+    Returns every key `consolidate()`/its format-gate fixes reverted a
+    self-authored `decided:` from -- empty when consolidation was skipped
+    or added none."""
     if st.consolidated:
-        return
+        return ()
     if st.cycle > 0:
         st.consolidated = True
-        return
+        return ()
     dr = consolidate(paths=paths, dev_model=dev_model)
     if dr.result != "PASS":
         raise AbortRun(f"consolidation pass could not be applied (CHANGES: {dr.changes})")
-    _drive_format_gate(paths, dev_model, 0, max_attempts=_limit(paths, "format_fixes"))
+    _, format_gate_reverted = _drive_format_gate(paths, dev_model, 0, max_attempts=_limit(paths, "format_fixes"))
     st.consolidated = True
     st.consolidate_changes = dr.changes
     parsed = parse_plan.parse(str(paths.plan_file))
     if parsed.get("has_manifest"):
         console.report(paths.plan_name, f"consolidation done -- {len(parsed['pr_units'])} PR unit(s) declared")
+    return tuple(dr.self_decided_reverted) + format_gate_reverted
 
 
 def _findings_to_desc_lines(findings: list[Finding]) -> list[str]:
@@ -1843,7 +1897,7 @@ def run(
             if report["verdict"] != "PASS":
                 dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[Finding(ref=None, desc=v) for v in report.get("violations", [])])
 
-        _maybe_consolidate(paths, st, dev_model)
+        run_warnings.extend(_self_decided_warnings(_maybe_consolidate(paths, st, dev_model)))
         state_mod.save(st, paths.state_path)
 
         while True:
@@ -1941,6 +1995,7 @@ def run(
                 console.report(paths.plan_name, f"dispatching dev fix for {len(blocking_with_advisories)} finding(s) (cycle {st.cycle})...")
                 dr = _dev_fix_and_gate(paths, dev_model, st.cycle, blocking_with_advisories, non_blocking=sorted(reviewer_non_blocking))
                 run_warnings.extend(_record_escalations(st, dr.escalated))
+                run_warnings.extend(_self_decided_warnings(dr.self_decided_reverted))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1
@@ -1992,6 +2047,7 @@ def run(
                     from_final_review=True, pass_number=st.final_pass,
                 )
                 run_warnings.extend(_record_escalations(st, dr.escalated))
+                run_warnings.extend(_self_decided_warnings(dr.self_decided_reverted))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
                 st.cycle += 1

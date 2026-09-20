@@ -3139,6 +3139,62 @@ def test_dev_fix_dispatches_with_the_run_worktree_as_its_working_directory(tmp_p
     assert paths.worktree != paths.repo_root
 
 
+def test_dev_fix_reverts_a_decided_tag_dev_wrote_on_its_own(tmp_path, monkeypatch):
+    """The 57-dev/plan-10 report: `make-plan`'s own dev role wrote
+    `decided:` onto an Open-decisions entry it had no business deciding --
+    deciding is the operator's step. The fake below plays that dev,
+    editing the plan file exactly as a real dispatch would before it ever
+    reports its RESULT; `dev_fix()` must undo it before returning."""
+    repo, plan, paths = _resumable(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        text = text.replace(
+            "- [key: retry] What retry policy?\n  - Default if unresolved: none\n",
+            "- [key: retry] What retry policy?\n  - Default if unresolved: none\n  - decided: none -- obviously right\n",
+        )
+        paths.plan_file.write_text(text, encoding="utf-8")
+        log_path = Path(kw["log_path"])
+        out_for_log(log_path).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    dr = orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert dr.self_decided_reverted == ("retry",)
+    assert "decided:" not in paths.plan_file.read_text(encoding="utf-8")
+
+
+def test_dev_fix_leaves_an_operator_made_decision_alone(tmp_path, monkeypatch):
+    """Not dev's own turn to have decided anything -- the decision was
+    already on the plan file before `dev_fix()` ever dispatched, from an
+    earlier legitimate operator resume."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    decided_section = _SECTION.replace(
+        "  - Default if unresolved: none\n", "  - Default if unresolved: none\n  - decided: exponential\n",
+    )
+    plan.write_text(VALID_PLAN + decided_section, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        log_path = Path(kw["log_path"])
+        out_for_log(log_path).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    dr = orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert dr.self_decided_reverted == ()
+    assert "decided: exponential" in paths.plan_file.read_text(encoding="utf-8")
+
+
 def test_dev_fix_from_final_review_requires_a_pass_number(tmp_path):
     """Without this, a caller that forgets `pass_number` would silently
     reach `DispatchDescriptor(cycle="cNone", ...)` -- a non-empty `cycle`
@@ -3960,6 +4016,7 @@ def test_format_fix_cap_comes_from_reasona_yaml(tmp_path, monkeypatch):
 
     def fake_gate(paths_, dev_model, cycle, *, max_attempts, from_final_review=False, pass_number=None):
         seen["max_attempts"] = max_attempts
+        return {}, ()
 
     monkeypatch.setattr(orchestrate, "_drive_format_gate", fake_gate)
     monkeypatch.setattr(orchestrate, "dev_fix", lambda **kw: roles.DevResult(result="PASS", changes="c"))

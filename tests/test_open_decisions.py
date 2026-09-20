@@ -4,6 +4,7 @@ from reasona.open_decisions import (
     DecisionEditError,
     decision_keys_cited,
     entry_summary,
+    strip_self_decided,
     take_decisions,
     undecided_entries,
 )
@@ -185,6 +186,77 @@ def test_a_decision_for_a_key_the_revision_lacks_is_refused():
     edited = _BASELINE + "- [key: PR-9|typo] decided: 3\n"
     with pytest.raises(DecisionEditError, match="PR-9"):
         take_decisions(_BASELINE, edited, _REVISION)
+
+
+# --- strip_self_decided ------------------------------------------------------
+#
+# The 57-dev/plan-10 report: `make-plan`'s own dev role, not the operator,
+# wrote `decided:` onto an entry it had just escalated -- a decision only a
+# human is supposed to make, made unattended and then shipped as the run's
+# revision. `dev_fix()`/`consolidate()` call `strip_self_decided()` around
+# every dispatch that can touch the plan file, so a `decided:` dev adds this
+# turn never survives it, whatever else it wrote in the same edit.
+
+_UNDECIDED_ENTRY = PLAN_NO_SECTION + """
+## Open decisions (human)
+
+- [key: retry-cap] What is the per-PR retry budget?
+  - Options: (i) 3 (ii) 5
+  - Default if unresolved: (i)
+"""
+
+
+def test_dev_deciding_its_own_freshly_escalated_entry_is_stripped():
+    """No entry for this key existed before dev's turn -- dev escalated AND
+    decided it in the same edit."""
+    before = PLAN_NO_SECTION + "\n## Open decisions (human)\n"
+    after = _UNDECIDED_ENTRY + "  - decided: (i) -- obviously right\n"
+
+    cleaned, stripped = strip_self_decided(before, after)
+
+    assert stripped == ["retry-cap"]
+    assert "decided:" not in cleaned
+    assert "[key: retry-cap]" in cleaned  # the escalation itself survives
+
+
+def test_dev_deciding_an_entry_the_operator_left_undecided_is_stripped():
+    after = _UNDECIDED_ENTRY + "  - decided: (i) -- obviously right\n"
+
+    cleaned, stripped = strip_self_decided(_UNDECIDED_ENTRY, after)
+
+    assert stripped == ["retry-cap"]
+    assert "decided:" not in cleaned
+
+
+def test_a_decision_already_present_before_this_turn_is_left_alone():
+    """Not dev's doing this cycle -- a prior operator resume, or an earlier
+    cycle's own legitimate `_take_operator_decisions()` carry-over."""
+    already_decided = _UNDECIDED_ENTRY + "  - decided: (i) -- the operator's own choice\n"
+
+    cleaned, stripped = strip_self_decided(already_decided, already_decided)
+
+    assert stripped == []
+    assert cleaned == already_decided
+
+
+def test_rewording_an_already_decided_entrys_prose_is_left_alone():
+    """Only a NEW `decided:` is dev's business here -- a cosmetic reword of
+    an entry the operator already decided is a different contract
+    (`take_decisions()`'s), not this function's."""
+    before = _UNDECIDED_ENTRY + "  - decided: (i) -- the operator's own choice\n"
+    after = _UNDECIDED_ENTRY + "  - decided: (i) -- reworded justification\n"
+
+    cleaned, stripped = strip_self_decided(before, after)
+
+    assert stripped == []
+    assert cleaned == after
+
+
+def test_no_decided_anywhere_strips_nothing():
+    cleaned, stripped = strip_self_decided(_UNDECIDED_ENTRY, _UNDECIDED_ENTRY)
+
+    assert stripped == []
+    assert cleaned == _UNDECIDED_ENTRY
 
 
 # --- decision_keys_cited ----------------------------------------------------

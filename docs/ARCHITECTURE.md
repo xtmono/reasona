@@ -11293,3 +11293,48 @@ edit by keeping the files equal rather than by cross-referencing them.
 
 **Verification.** `tests/test_gh_pr.py::test_pr_summary_prompt_examples_carry_no_korean_text` greps the
 prompt for the Hangul block and requires no match.
+
+## 3.166 `make-plan`'s own dev role could decide an Open decision itself
+
+`open_decisions.py`'s own docstring already stated the rule from both sides: `run-plan` refuses to start
+while an entry lacks `decided: <choice>`, and "`make-plan`, which PRODUCES that section, holds the
+identical rule from the other side: it never adds the tag itself." Nothing enforced the second half.
+`dev_fix_prompt`/`consolidate_prompt` tell the dev role to escalate a genuine judgment call by adding
+`escalated: <reason>` + `[key: ...]` + `[sig: ...]` and stop -- never to add `decided:` -- but that
+instruction is prose in a prompt, not a gate a model dispatch can be relied on to obey. Measured twice:
+`target-repo` plan `57-unwired-cancel-seam-plan` cycle 5 (2026-09-13) shows dev adding
+`decided: (i) -- ...` to four entries that carried only `escalated:` the cycle before, renaming their
+auto-generated hash keys to clean slugs in the same edit -- the plan converged with them in place, no
+operator ever asked. `reasona` plans `10-dispatch-signals`/`11-plan-self-correction` (2026-09-19) repeated
+it: dev decided two entries outright, `make-plan` converged (`exit=0`) on both, and only a chance manual
+inspection caught it -- by then the run's own `draft_orig`/cycle logs from the offending cycle had already
+been superseded by a `--restart`, so neither run's exact dev turn survives to inspect today. Both times the
+harm is the same: `run-plan`'s Open Decisions Gate reads `decided:` at face value, so a dev-authored
+decision is indistinguishable there from an operator's and proceeds straight past the one checkpoint that
+exists to give a human the choice.
+
+**The fix reverts, it does not just detect.** `open_decisions.strip_self_decided(before, after)` compares
+the plan text right before a dev dispatch (`before`) against right after (`after`): any entry `after`
+shows `decided:` on, that `before`'s matching `[key: ...]` entry did NOT already show `decided:` on
+(matched by key, so an entry dev escalated and decided in the very same turn is covered too, not just one
+that already existed undecided) -- strips exactly that `decided:` line back out, leaving the rest of the
+edit (the escalation text, the reworded key, everything else) intact. `orchestrate.dev_fix()` and
+`orchestrate.consolidate()` (the only two call sites that ever dispatch the `dev` role against the plan
+file) snapshot `paths.plan_file` before their own `dispatch_role()` call and run this check right after,
+writing the cleaned text back before anything downstream -- `_drive_format_gate()`'s own format-only
+retries included -- ever reads the file again. A run-plan resumed on the resulting document sees the entry
+exactly as if dev had followed the rule: escalated, undecided, waiting on the operator.
+
+**Reported, not just silently corrected.** Every call site threads the stripped keys into
+`DevResult.self_decided_reverted` (never parsed from the model's own RESULT block -- set after the fact,
+the one field on that dataclass that is not the dev's own claim), and `orchestrate.py` does two things with
+it: `console.report()` prints it immediately, on this run's own real-time channel, the instant it happens;
+`RunResult.warnings` also carries one line per key, so it survives into the run's final summary even for an
+operator who was not watching live.
+
+**Verification.** `tests/test_open_decisions.py`'s `strip_self_decided` block covers a dev-decided entry
+that already existed undecided, one dev both escalated and decided in the same turn, an
+already-operator-decided entry left untouched even when its prose is reworded, and the no-op case.
+`tests/plan/test_orchestrate.py::test_dev_fix_reverts_a_decided_tag_dev_wrote_on_its_own` and
+`::test_dev_fix_leaves_an_operator_made_decision_alone` drive `dev_fix()` end to end through a fake
+dispatch that edits the plan file exactly as a real one would.

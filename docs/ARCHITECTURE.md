@@ -11266,3 +11266,30 @@ remove the record.
 **Rollback.** Revert the commit. Holds show the excerpt without provenance. Provenance left in a hold record
 is ignored, because the reader ignores the extra field. Reverting PR 4 alone leaves holds showing the sha and
 subject without the fix label, and a fix record left in a ledger is not read.
+
+## 3.165 A PR-summary prompt's own examples picked the output's language
+
+`gh_pr._pr_summary_prompt()`'s TITLE/CHANGES illustrations were written in Korean (`rayon 워크스페이스
+의존성 추가`, `추가한다`/`바꾸었다`), carried over from tuning this prompt against a target repository
+whose own convention is Korean prose (`target-repo`'s `agent/agent-guide.md`: "Korean primary").
+The prompt named a mood rule (noun phrase, not a declarative verb) but never a language, so on a repo with
+no Korean convention of its own -- this project's history is the measured case, 7 of 8 recent squash
+titles -- the model completed the pattern the example set rather than the rule it illustrated.
+
+**The fix keeps reasona out of the choice, and out of the prompt.** The illustrations are now in English --
+that alone stops a repo with no Korean convention of its own from inheriting one by example. The prompt
+does NOT also tell the dispatched role to go read `AGENTS.md`/`CLAUDE.md` for a stated language: every
+provider this project dispatches already loads its own repo's `AGENTS.md` (and Claude additionally loads
+`CLAUDE.md`) at the start of its own session, unprompted -- reasona repeating that instruction would be
+redundant at best and, if worded differently from what the role already read, a second authority to
+disagree with the first. The actual fix for "this repo wants a language other than the fallback" is to
+state it once, where every role already looks: `CONTRIBUTING.md` states the English convention, and
+`AGENTS.md`/`CLAUDE.md` both point at it. The two entry files are kept byte-identical on purpose -- same
+title, same wording, same `Read \`CONTRIBUTING.md\`` line -- rather than one importing it and the other
+merely mentioning it: two entry points that read differently would be two authorities that could drift
+apart, one per dispatched provider's own loader. Identical text is one fact stated twice by necessity
+(codex loads `AGENTS.md`, Claude loads `CLAUDE.md`, and this project dispatches both), corrected in one
+edit by keeping the files equal rather than by cross-referencing them.
+
+**Verification.** `tests/test_gh_pr.py::test_pr_summary_prompt_examples_carry_no_korean_text` greps the
+prompt for the Hangul block and requires no match.

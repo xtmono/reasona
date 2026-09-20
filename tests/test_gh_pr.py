@@ -334,6 +334,17 @@ def test_pr_summary_prompt_states_the_section_shape_before_the_plan_section_too(
     assert front_idx < section_idx < back_idx
 
 
+def test_pr_summary_prompt_examples_carry_no_korean_text():
+    """The TITLE/CHANGES illustrations used to be written in Korean
+    (`rayon 워크스페이스 의존성 추가`, `추가한다`/`바꾸었다`) -- ported from a
+    target repo whose own convention is Korean prose. Read against a repo
+    with no such convention (this project's own history), an unlabelled
+    example primes the model to answer in the example's language rather
+    than the repo's. The illustration itself must carry no Hangul."""
+    prompt = gh_pr._pr_summary_prompt(unit=UNIT, plan_name="p", cc_types=frozenset({"feat", "fix"}))
+    assert not re.search(r"[가-힣]", prompt)
+
+
 def test_generate_pr_summary_returns_none_on_dispatch_error(tmp_path):
     from reasona.finding_adapter import ReviewResult, RoleStatus
     from reasona.model_config import ResolvedModel

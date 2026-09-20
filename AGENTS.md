@@ -7,3 +7,5 @@ contract, and cycle-gate behavior.
 
 If any instruction conflicts with other files, `docs/ARCHITECTURE.md` takes
 precedence.
+
+Read `CONTRIBUTING.md` for this repository's issue/PR/commit conventions.

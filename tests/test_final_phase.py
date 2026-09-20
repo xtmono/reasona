@@ -3846,6 +3846,75 @@ def test_the_last_round_still_merges_when_its_post_push_watch_fixed_nothing(tmp_
     assert len(merges) == 1
 
 
+# --- undeclared-files advisory ----------------------------------------------
+#
+# The 61-dev report: `crates/target-config/tests/deploy_config_drift.rs` was
+# touched by six PR units in one plan, and fewer than two of them declared it
+# in `files:` -- `check_plan.py`'s format gate only compares declared file
+# sets against each other, so an actual under-declaration like this goes
+# uncaught. `_report_undeclared_files()` is the fix: report it (never block)
+# at the one point the unit's real diff and its own `files:` are both known.
+
+def test_a_file_outside_files_is_reported_not_blocked(monkeypatch):
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    unit = PRUnit(index="1", title="x", files=["src/a.rs"])
+    final_phase._report_undeclared_files("pr-1", unit, ["src/a.rs", "src/b.rs"])
+
+    assert len(reports) == 1
+    stage, msg = reports[0]
+    assert stage == "pr-1"
+    assert "src/b.rs" in msg
+    assert "src/a.rs" not in msg
+
+
+def test_a_directory_declaration_covers_a_file_beneath_it(monkeypatch):
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    unit = PRUnit(index="1", title="x", files=["src/"])
+    final_phase._report_undeclared_files("pr-1", unit, ["src/a.rs", "src/nested/b.rs"])
+
+    assert reports == []
+
+
+def test_no_files_declared_at_all_reports_nothing(monkeypatch):
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    unit = PRUnit(index="1", title="x", files=[])
+    final_phase._report_undeclared_files("pr-1", unit, ["src/a.rs"])
+
+    assert reports == []
+
+
+def test_run_final_stage_reports_undeclared_files_before_the_merge(tmp_path, monkeypatch):
+    """End to end: `capture_changed_files()`'s own result feeds straight
+    into the advisory, and the merge still goes through -- this never
+    blocks."""
+    _stub(monkeypatch)
+    monkeypatch.setattr(final_phase, "capture_changed_files", lambda w, base="origin/main": ["src/a.rs", "src/stray.rs"])
+    monkeypatch.setattr(final_phase, "squash_merge", lambda w, m, **_kw: (True, "squash-merged"))
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append((stage, msg)))
+
+    unit = PRUnit(index="1", title="add subtract()", files=["src/a.rs"], section=_UNIT.section)
+    r = run_final_stage(
+        workdir=tmp_path, stage_name="pr-1", pr_title="add subtract()",
+        unit_type="feat", unit=unit, profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        cycle_verdict="PASS", ship_gate_fn=_ship_fn(), budget=FixBudget(), recurrence=RecurrenceTracker(),
+        merge=True,
+    )
+
+    assert r.status == MERGED
+    assert any("src/stray.rs" in msg for _, msg in reports)
+
+
 def test_a_gh_review_fix_commit_is_re_verified_by_the_final_audit(tmp_path, monkeypatch, rust_dev_prompts):
     """The actual defect this reorder fixes: gh-review's own fix commit
     (a CI failure / compliance fail / bugbot found repair) used to reach

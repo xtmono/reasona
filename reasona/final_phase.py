@@ -89,7 +89,8 @@ from enum import Enum
 from pathlib import Path
 
 from reasona import (
-    _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, plan_contract, run_artifacts, squash,
+    _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, plan_compile, plan_contract,
+    run_artifacts, squash,
 )
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
@@ -1681,6 +1682,40 @@ def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[s
     if code != 0:
         return []
     return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+def _report_undeclared_files(stage_name: str, unit, changed_files: list[str]) -> None:
+    """Advisory only, never blocking: `console.report()` the files `unit`'s
+    own diff actually touched that its `files:` declaration does not
+    cover (`plan_compile.covers()` -- a directory prefix or glob counts).
+
+    The 61-dev report: `crates/target-config/tests/deploy_config_drift.rs`
+    was touched by six PR units in one plan, and fewer than two of them
+    declared it in `files:` -- `check_plan.py`'s format gate only compares
+    DECLARED file sets against each other (`files` overlap without a
+    `depends_on` edge), so an under-declaration nothing else ever reads
+    goes uncaught until it causes a real merge conflict between two units
+    that never knew they shared a file. This is the one point in the
+    pipeline where the unit's own REAL diff is known (right before its
+    worktree is deleted) and its own declared `files:` both -- reported
+    here rather than gated because a small legitimate ancillary edit is
+    common and must never block a merge on its own.
+
+    No `unit.files` at all is not an omission worth reporting -- a unit
+    that declared nothing to begin with gets nothing checked here, the
+    same "no files declared" reading `_is_docs_only()` (`pr_cycle.py`)
+    already gives it elsewhere."""
+    declared = getattr(unit, "files", None)
+    if not declared:
+        return
+    undeclared = [f for f in changed_files if not plan_compile.covers(f, declared)]
+    if not undeclared:
+        return
+    console.report(
+        stage_name,
+        f"touched {len(undeclared)} file(s) this PR's `files:` does not declare: "
+        f"{', '.join(undeclared)} -- widen `files:` or check for a missed depends_on edge",
+    )
 
 
 def is_merge_race_failure(reason: str) -> bool:
@@ -4257,6 +4292,7 @@ def run_final_stage(
         # diff cannot be computed once it is gone (worker.md's *Squash
         # merge*: "Capture `changed_files` FIRST").
         changed_files = capture_changed_files(workdir, base=base)
+        _report_undeclared_files(stage_name, unit, changed_files)
 
         merged, merge_reason = squash_merge(workdir, msg, match_head_commit=local_sha)
         if not merged:

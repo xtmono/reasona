@@ -1,0 +1,127 @@
+"""Does a PR unit declare an EXISTING doc in `files:` that some other,
+un-declared file references by path?
+
+Measured incident (project-e plan 60 PR 6, 2026-09-19): a unit moved a section out
+of `docs/deployment.md`; `config/boot/engine_boot.yaml`'s own comment pointed
+at that section but was not in the unit's `files:`. Fixing the comment was an
+out-of-scope edit, leaving it was a merged dangling pointer -- either way the
+unit deadlocked at the final check with no new commit possible. The author
+of project-e plan 61 avoided the same defect by grepping the target repo by hand
+for every moved section's path, once per plan, before `run-plan` started.
+
+Two call sites share this module's `check_unit()`, at different severities:
+
+- `plan.orchestrate._advisory_findings()` (`check()`, the whole-plan form)
+  runs at `make-plan` time, ADVISORY -- the plan is still a draft, so a
+  false positive costs the author one line of judgment.
+- `pr_cycle.run_pr_cycle()`'s own review-cycle hook runs per unit, scoped to
+  the docs THIS unit's diff actually touched (`only_docs=`), BLOCKING -- the
+  safety net for whatever the ADVISORY pass missed or a unit added after
+  make-plan converged. Still not an expensive fix even here: widen this
+  unit's own `files:` while also fixing the reference (`docs/plans/
+  11-plan-self-correction.md`'s own REPORTED-tier self-correction, not a
+  HOLD), or land a prerequisite PR that repoints it first -- see
+  `_message()`.
+
+Path-string level only, deliberately: no attempt is made to identify WHICH
+section a unit removes -- the doc's own path, matched at a token boundary so
+a longer path that merely contains it (`docs/deployment.md.bak`,
+`old/docs/deployment.md`) is not mistaken for a live pointer to it.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+from reasona.plan import parse_plan
+
+_DOC_EXTS = (".md", ".rst", ".adoc")
+
+
+def _candidate_files(workdir: Path, doc_path: str) -> list[str]:
+    """Files `git grep` reports as containing `doc_path` as a literal
+    substring -- a fast, cheap prefilter; `_referencers()` re-checks each
+    one at a token boundary before trusting it. Empty (never raises) when
+    `workdir` is not a git repository or nothing matches."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(workdir), "grep", "-lF", "-z", "--", doc_path],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode not in (0, 1):
+        return []
+    return [p for p in result.stdout.split("\0") if p]
+
+
+def _boundary_pattern(doc_path: str) -> re.Pattern[str]:
+    # Neither side of the match may extend it into a DIFFERENT path --
+    # `old/docs/x.md` contains `docs/x.md` as a suffix, and `docs/x.md.bak`
+    # contains it as a prefix; both name a different file, not this one.
+    return re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(doc_path)}(?![A-Za-z0-9_.-])")
+
+
+def _referencers(workdir: Path, doc_path: str, declared: set[str]) -> list[str]:
+    pattern = _boundary_pattern(doc_path)
+    hits = []
+    for rel in _candidate_files(workdir, doc_path):
+        if rel in declared:
+            continue
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if pattern.search(text):
+            hits.append(rel)
+    return sorted(hits)
+
+
+def _message(pr_label: str, doc: str, referencers: list[str]) -> str:
+    plural = len(referencers) != 1
+    return (
+        f"{pr_label}'s files: declares the existing doc `{doc}`, which "
+        f"{', '.join(referencers)} reference{'' if plural else 's'} by path but "
+        "does not declare in this PR's own files -- if this PR moves or removes content out of "
+        f"`{doc}`, add {'them' if plural else 'it'} to `files:` here (and fix the reference), or add a "
+        "prerequisite PR that repoints the reference first."
+    )
+
+
+def check_unit(
+    pr_label: str, files: list[str], workdir: str | Path, *, only_docs: set[str] | None = None,
+) -> list[str]:
+    """One advisory string per doc in `files` (or, when `only_docs` is
+    given, per doc in that narrower set -- `pr_cycle.py`'s own run-plan
+    hook passes the docs THIS unit's diff actually touched) that some file
+    outside `files` still references by path.
+
+    `only_docs` never widens the check beyond `files`; it only narrows
+    which of the unit's own declared docs get checked."""
+    workdir = Path(workdir)
+    declared = set(files)
+    candidates = files if only_docs is None else [f for f in files if f in only_docs]
+    advisories = []
+    for f in candidates:
+        if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
+            continue
+        referencers = _referencers(workdir, f, declared)
+        if not referencers:
+            continue
+        advisories.append(_message(pr_label, f, referencers))
+    return advisories
+
+
+def check(plan_file: str, workdir: str | Path) -> list[str]:
+    """One advisory string per PR unit whose declared, already-existing doc
+    is referenced by path from a file outside that unit's own `files:`.
+    Empty when the plan has no manifest, or nothing is flagged."""
+    parsed = parse_plan.parse(plan_file)
+    if not parsed.get("has_manifest"):
+        return []
+    advisories = []
+    for unit in parsed["pr_units"]:
+        advisories += check_unit(f"PR {unit['pr_index']}", unit["pr_files"], workdir)
+    return advisories

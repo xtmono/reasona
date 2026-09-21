@@ -1,0 +1,135 @@
+import subprocess
+
+from reasona.plan import doc_move_check
+
+PLAN_TEMPLATE = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Move the content-store section"
+    type: docs
+    depends_on: []
+    files: [{files}]
+---
+
+## PR 1: Move the content-store section
+
+**Items**:
+- [ ] move it
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+
+
+def _git(repo, *args):
+    subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+
+
+def _init_repo(repo):
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "config", "user.email", "t@t.example")
+    _git(repo, "config", "user.name", "t")
+
+
+def _commit_all(repo):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+
+
+def test_flags_a_reference_outside_the_units_declared_files(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## Content store\nsome text\n")
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text(
+        "# content store, referenced from docs/deployment.md's content-store section\nkey: value\n"
+    )
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert len(advisories) == 1
+    assert "docs/deployment.md" in advisories[0]
+    assert "config/engine_boot.yaml" in advisories[0]
+    assert "PR 1" in advisories[0]
+
+
+def test_no_advisory_when_the_referencer_is_already_declared(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text("# see docs/deployment.md\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md, config/engine_boot.yaml"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_no_advisory_when_the_doc_does_not_exist_yet(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text("# see docs/new-doc.md\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/new-doc.md"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_a_longer_path_that_merely_contains_the_doc_path_is_not_flagged(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "docs" / "deployment.md.bak").write_text("stale backup, mentions docs/deployment.md.bak\n")
+    (repo / "old").mkdir()
+    (repo / "old" / "docs").mkdir()
+    (repo / "old" / "docs" / "deployment.md").write_text("see old/docs/deployment.md for history\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_no_manifest_returns_no_advisories(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "README.md").write_text("readme\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text("not a strict plan\n")
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_non_doc_files_are_never_checked(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "src").mkdir()
+    (repo / "src" / "lib.rs").write_text("fn main() {}\n")
+    (repo / "other.rs").write_text("// src/lib.rs\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="src/lib.rs"))
+
+    assert doc_move_check.check(str(plan), repo) == []

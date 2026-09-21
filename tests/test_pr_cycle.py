@@ -228,6 +228,88 @@ def test_a_pr_body_must_fix_never_blocks_review_no_pr_exists_yet(tmp_path, rust_
     assert not any(r.role == "backend" for r in result.role_results)  # no dev fix dispatched
 
 
+def _git(repo, *args):
+    subprocess.run(
+        ["git", "-c", "user.email=t@t.example", "-c", "user.name=t", *args],
+        cwd=str(repo), check=True, capture_output=True,
+    )
+
+
+def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_dev_prompts):
+    """The 61-dev report (project-e plan 60 PR 6): a unit moved a section out of
+    `docs/deployment.md` while `config.yaml`'s own comment still pointed at
+    it, undeclared in the unit's `files:` -- undetected until the final
+    check deadlocked with no new commit possible. `make-plan`'s own
+    ADVISORY pass (`plan.doc_move_check.check()`) is the prevention; this
+    is the safety net for whatever it missed, BLOCKING at review time on
+    the same detector, scoped to what THIS unit's own diff (base -> HEAD)
+    actually touched."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n")
+    _git(tmp_path, "commit", "-aqm", "move the section out")
+
+    calls = {"n": 0}
+    script = [
+        parse_text_contract(PASS_TEXT),  # review c1 -- would otherwise PASS
+        ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
+        parse_text_contract(PASS_TEXT),  # review c2
+        parse_text_contract(PASS_TEXT),  # bugbot
+        parse_text_contract(PASS_TEXT),  # compliance
+    ]
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if role == "backend":
+            # The dev's own real fix: repoint the reference so it no
+            # longer names the moved doc's path -- a stub script entry
+            # alone cannot clear the synthetic finding, since it is
+            # computed fresh from the live diff every cycle, not parsed
+            # from the dev's own RESULT text.
+            (Path(workdir) / "config.yaml").write_text("# see docs/index.md instead\n")
+            _git(workdir, "commit", "-aqm", "repoint the reference")
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 2  # cycle 1's synthetic finding forced a fix dispatch
+    assert any(r.role == "backend" for r in result.role_results)
+
+
+def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n")
+    _git(tmp_path, "commit", "-aqm", "move the section out")
+
+    script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+        files=["docs/deployment.md", "config.yaml"], base_branch="base",
+    )
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+
+
 def test_review_and_scan_cycles_report_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` carried nothing for
     the review/scan loops' own cycle boundaries -- the same gap

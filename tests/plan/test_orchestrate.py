@@ -1111,6 +1111,54 @@ def test_advisories_are_threaded_into_the_dev_fix_prompt(tmp_path, monkeypatch):
     assert any("ADVISORY" in p and "share source" in p for p in seen_prompts)
 
 
+def test_advisory_findings_includes_a_doc_move_check_hit(tmp_path):
+    """`_advisory_findings()` also runs `doc_move_check.check()` against the
+    target repo -- project-e plan 60 PR 6's own defect (a moved section's dangling
+    pointer, only found once `run-plan` was already mid-execution) caught
+    here instead, at `make-plan` time, while the fix is still free."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "docs").mkdir()
+    (repo / "docs" / "old.md").write_text("# Old\n", encoding="utf-8")
+    (repo / "config.yaml").write_text("# see docs/old.md\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=str(repo), check=True)
+    subprocess.run(["git", "add", "-A"], cwd=str(repo), check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(repo), check=True)
+
+    plan = repo / "plan.md"
+    plan.write_text(
+        """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Move the old section"
+    type: docs
+    depends_on: []
+    files: [docs/old.md]
+---
+
+## PR 1: Move the old section
+
+**Items**:
+- [ ] move it
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+""",
+        encoding="utf-8",
+    )
+
+    paths = orchestrate.paths_for(str(plan), repo)
+    findings = orchestrate._advisory_findings(paths)
+
+    assert any("docs/old.md" in f.desc and "config.yaml" in f.desc for f in findings)
+    assert all(f.tag == "ADVISORY" for f in findings)
+
+
 def test_unaddressed_non_blocking_accumulates_across_review_cycles(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

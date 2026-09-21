@@ -44,13 +44,14 @@ import json
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from reasona import (
     _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
     plan_compile, role_preamble, run_artifacts,
 )
+from reasona.plan import doc_move_check
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import role_prompt
 from reasona.agent import warmup
@@ -70,6 +71,7 @@ from reasona.finding_adapter import (
     Finding,
     ReviewResult,
     RoleStatus,
+    Severity,
     convergent_keys,
     demote_pr_meta_findings,
     merge,
@@ -2967,6 +2969,33 @@ def run_pr_cycle(
             )
         return demoted_result
 
+    def _add_doc_move_findings(cycle: int, result: ReviewResult) -> ReviewResult:
+        """`result`, plus a synthetic MUST_FIX for a doc THIS unit's own diff
+        (`base_branch`..HEAD) actually touched whose path some other,
+        un-declared file still references -- `doc_move_check.check_unit()`'s
+        own docstring covers why this is the safety net for `make-plan`'s
+        ADVISORY pass, and why widening `files:` is still available as a fix
+        even here (not the "already merged, no cheaper fix left" case
+        `final_phase._report_undeclared_files()` covers). `base_branch=None`
+        (a caller that never gave one) is a no-op -- there is no diff to
+        scope the check to."""
+        if not base_branch:
+            return result
+        touched = ci_gate.changed_files(Path(workdir), base_branch)
+        new_findings = [
+            Finding(disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
+            for doc in files if doc in touched
+            for h in doc_move_check.check_unit(pr_title, files, workdir, only_docs={doc})
+        ]
+        if not new_findings:
+            return result
+        console.report(
+            stage_name or pr_title,
+            f"{cycle}: {len(new_findings)} doc-move reference finding(s) -- a doc this PR touched is "
+            "still referenced by path outside its own files:",
+        )
+        return replace(result, findings=result.findings + new_findings)
+
     def _log_decision(stage: str, cycle: int, decision) -> None:
         cycles_log.record_decision(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
@@ -3232,7 +3261,7 @@ def run_pr_cycle(
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle,
-                    review_result=_demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
+                    review_result=_add_doc_move_findings(cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched)))),
                     raw_output_path=dispatched[0][0].raw_output_path,
                 )
             else:
@@ -3283,7 +3312,7 @@ def run_pr_cycle(
                     workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
-                merged_result = _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched)))
+                merged_result = _add_doc_move_findings(cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))))
                 result = RoleRunResult(
                     role="review", cycle=cycle, review_result=merged_result,
                     raw_output_path=dispatched[0][0].raw_output_path,

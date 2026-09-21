@@ -121,6 +121,47 @@ def test_no_manifest_returns_no_advisories(tmp_path):
     assert doc_move_check.check(str(plan), repo) == []
 
 
+def test_no_advisory_when_the_only_referencer_is_the_running_plan_document(tmp_path):
+    # project-d incident (2026-09-21): the plan document that describes
+    # this very unit inevitably contains the doc's own path -- its `files:`
+    # manifest line for this PR and for any sibling PR that also declares
+    # it, plus any Item prose instructing the doc be edited. None of that
+    # is a dangling pointer; it is the plan authoring itself, not a file
+    # this PR's diff will ship.
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "README.md").write_text("# Readme\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="README.md"))
+    _commit_all(repo)  # ship-plan commits the plan document itself
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_a_real_external_referencer_is_still_flagged_even_when_the_plan_also_mentions_the_doc(tmp_path):
+    # Excluding the plan document must not swallow a genuine dangling
+    # pointer living in some OTHER file, even though the plan text itself
+    # also happens to mention the same doc path.
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "README.md").write_text("# Readme\n")
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text("# see README.md's content-store section\n")
+    _commit_all(repo)
+
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="README.md"))
+    _commit_all(repo)
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert len(advisories) == 1
+    assert "config/engine_boot.yaml" in advisories[0]
+    assert "plan.md" not in advisories[0]
+
+
 def test_non_doc_files_are_never_checked(tmp_path):
     repo = tmp_path / "repo"
     _init_repo(repo)

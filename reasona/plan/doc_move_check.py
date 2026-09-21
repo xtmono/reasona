@@ -64,11 +64,14 @@ def _boundary_pattern(doc_path: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(doc_path)}(?![A-Za-z0-9_.-])")
 
 
-def _referencers(workdir: Path, doc_path: str, declared: set[str]) -> list[str]:
+def _referencers(
+    workdir: Path, doc_path: str, declared: set[str], *, exclude: set[str] | None = None,
+) -> list[str]:
+    excluded = declared | (exclude or set())
     pattern = _boundary_pattern(doc_path)
     hits = []
     for rel in _candidate_files(workdir, doc_path):
-        if rel in declared:
+        if rel in excluded:
             continue
         try:
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
@@ -91,7 +94,8 @@ def _message(pr_label: str, doc: str, referencers: list[str]) -> str:
 
 
 def check_unit(
-    pr_label: str, files: list[str], workdir: str | Path, *, only_docs: set[str] | None = None,
+    pr_label: str, files: list[str], workdir: str | Path, *,
+    only_docs: set[str] | None = None, plan_path: str | None = None,
 ) -> list[str]:
     """One advisory string per doc in `files` (or, when `only_docs` is
     given, per doc in that narrower set -- `pr_cycle.py`'s own run-plan
@@ -99,15 +103,24 @@ def check_unit(
     outside `files` still references by path.
 
     `only_docs` never widens the check beyond `files`; it only narrows
-    which of the unit's own declared docs get checked."""
+    which of the unit's own declared docs get checked.
+
+    `plan_path` (relative to `workdir`), when given, is never itself
+    counted as a referencer. The plan document that describes this very
+    unit necessarily restates the doc's path -- this PR's own manifest
+    line, a sibling PR's manifest line that also declares it, an Item
+    instructing the doc be edited -- none of which is a dangling pointer
+    left behind by a move; it is the plan authoring itself, not shipped
+    state (project-d incident, 2026-09-21)."""
     workdir = Path(workdir)
     declared = set(files)
+    exclude = {plan_path} if plan_path else None
     candidates = files if only_docs is None else [f for f in files if f in only_docs]
     advisories = []
     for f in candidates:
         if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
             continue
-        referencers = _referencers(workdir, f, declared)
+        referencers = _referencers(workdir, f, declared, exclude=exclude)
         if not referencers:
             continue
         advisories.append(_message(pr_label, f, referencers))
@@ -121,7 +134,14 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
     parsed = parse_plan.parse(plan_file)
     if not parsed.get("has_manifest"):
         return []
+    workdir = Path(workdir)
+    try:
+        plan_path = str(Path(plan_file).resolve().relative_to(workdir.resolve()))
+    except (OSError, ValueError):
+        plan_path = None
     advisories = []
     for unit in parsed["pr_units"]:
-        advisories += check_unit(f"PR {unit['pr_index']}", unit["pr_files"], workdir)
+        advisories += check_unit(
+            f"PR {unit['pr_index']}", unit["pr_files"], workdir, plan_path=plan_path,
+        )
     return advisories

@@ -2982,10 +2982,20 @@ def run_pr_cycle(
         if not base_branch:
             return result
         touched = ci_gate.changed_files(Path(workdir), base_branch)
+        plan_path_relative = None
+        if plan_path:
+            try:
+                plan_path_relative = str(
+                    Path(plan_path).resolve().relative_to(Path(log_workdir).resolve())
+                )
+            except (OSError, ValueError):
+                plan_path_relative = None
         new_findings = [
             Finding(disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
             for doc in files if doc in touched
-            for h in doc_move_check.check_unit(pr_title, files, workdir, only_docs={doc})
+            for h in doc_move_check.check_unit(
+                pr_title, files, workdir, only_docs={doc}, plan_path=plan_path_relative,
+            )
         ]
         if not new_findings:
             return result

@@ -11438,3 +11438,72 @@ drives `run_pr_cycle()` through a real git history (a `base` branch with the pre
 further commit that moves the section out) and a dev-fix stub that performs an actual repointing commit,
 proving the synthetic MUST_FIX blocks cycle 1 and clears once the real diff resolves it;
 `::test_no_doc_move_finding_when_the_referencer_is_already_declared` is its negative twin.
+
+## 3.169 A unit's own diff can touch a file none of its declarers agreed on
+
+Measured on `target-repo` (the 61-dev report): `crates/target-config/tests/deploy_config_drift.rs`
+was touched by six different PR units across one plan, and fewer than two of them declared it in their own
+`files:`. `check_plan.py`'s own format gate only compares DECLARED file sets against each other -- an
+implicit-overlap advisory fires when two units' `files:` share a path with no `depends_on` edge between
+them -- so a file a unit's diff actually touches but never declared is invisible to that check entirely.
+Nothing else in the pipeline reads a unit's real diff against its own manifest entry either, so this class
+of under-declaration goes uncaught until it eventually causes a real merge conflict between two units that
+never knew they shared a file.
+
+**Where the fix lives.** `final_phase._report_undeclared_files(stage_name, unit, changed_files)` runs right
+before `squash_merge()`, in `run_final_stage()` -- the one point in the pipeline where a unit's own REAL
+diff (`capture_changed_files()`, already computed for the merge itself) and its own declared `files:` are
+both in hand, with the unit's worktree not yet deleted. Any file in `changed_files` that `plan_compile.
+covers()` (a directory prefix or glob counts) does not cover is named in a `console.report()` line -- "N
+file(s) this PR's `files:` does not declare", each path listed, with the remedy stated inline: widen
+`files:`, or check for a missed `depends_on` edge.
+
+**Advisory, never blocking, deliberately.** A small legitimate ancillary edit (a shared test fixture, a
+generated file) is common and must never block a merge on its own -- this is a report, not a gate, and it
+runs after the unit has already passed everything that DOES gate it. A unit with `files: []` (nothing
+declared at all) is not itself an omission worth reporting here; that reads the same "no files declared"
+way `pr_cycle.py`'s `_is_docs_only()` already treats it elsewhere.
+
+**Verification.** `tests/test_final_phase.py::test_a_file_outside_files_is_reported_not_blocked`,
+`::test_a_directory_declaration_covers_a_file_beneath_it`, and `::test_no_files_declared_at_all_reports_nothing`
+cover the check in isolation; `::test_run_final_stage_reports_undeclared_files_before_the_merge` drives the
+full `run_final_stage()` path and confirms the report fires before a successful merge, never blocking it.
+
+## 3.170 Two reasona processes racing the same plan corrupt each other's state
+
+Measured on project-e (`62-dev`, plan 62, 2026-09-20): a stray second `make-plan` process was started against a
+plan another `make-plan` was already converging. Both processes edited the same operator plan file; the
+run that lost the race aborted with `... was edited since this run started (the plan was edited outside
+"## Open decisions (human)")` against a `draft_orig` baseline neither process itself had actually produced
+-- the other process's concurrent write had already moved the file out from under it. Nothing in the CLI
+checked for a second invocation before starting; this had happened before in this project's own history
+(a grep of `.reasona/log/plan/*/logs/main-c*-dev-log*.log` across every historical plan run turned up the
+same shape earlier too), always requiring a human to notice the corrupted state and restart by hand.
+
+**The fix is a lock, not a policy.** `reasona/run_lock.py`'s `acquire(workdir, plan_name, command)` is a
+context manager that atomically creates (`os.open(..., O_CREAT | O_EXCL)`) a per-plan lock file at
+`<workdir>/.reasona/log/lock/<plan_name>.json`, holding `{pid, command, started_at}` for the life of the
+`with` block. `_cmd_make_plan`, `_cmd_ship_plan`, and `_cmd_run_plan` (`reasona/cli.py`) each acquire it
+before doing any real work -- shared across all three commands, not just `make-plan`, since `ship-plan` and
+`run-plan` mutate the same merged plan document's own worktree/branch just as `make-plan` mutates its
+draft. A second invocation on the same plan while the lock is held raises `LockHeld` immediately, before
+any dispatch, with a message naming the blocking command, its pid, and when it started; the CLI prints it
+to stderr and exits 1 rather than proceeding into a race.
+
+**Stale locks self-heal.** A lock file left behind by a process that is no longer running (`os.kill(pid,
+0)` raises `ProcessLookupError`) is evidence of a crash, not a live claim -- `acquire()` takes it over
+automatically rather than requiring a human to delete it by hand. Release only removes the lock if it still
+names this process's own pid (`_read(path).get("pid") == mine["pid"]`), so a release racing a stale-lock
+takeover by a different process never deletes that new owner's lock out from under it.
+
+`_cmd_run_plan`'s own body is large and already has several early returns before this change, so the lock
+is entered/exited via `lock.__enter__()`/`lock.__exit__(None, None, None)` directly rather than a `with`
+block, avoiding a full re-indent of the pre-existing function; `_cmd_make_plan` and `_cmd_ship_plan`, both
+smaller, use an ordinary `with run_lock.acquire(...):` block.
+
+**Verification.** `tests/test_run_lock.py` covers normal acquire/release, a live holder blocking a second
+acquire (with the blocking command and pid named in the error), a stale lock from a genuinely dead process
+(a real `subprocess.Popen` waited to completion) being taken over, two different plans never contending,
+and a release after being preempted never deleting the new owner's lock. `tests/test_cli.py` and
+`tests/plan/test_cli.py` each add one integration test per command confirming the CLI itself returns exit
+code 1 and prints the `already running against plan` message when the lock is already held.

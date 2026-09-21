@@ -89,6 +89,43 @@ def test_an_action_request_error_that_names_its_status_is_still_code():
     assert watch.classify_ci_failure("FAILURE", log) == watch.CiFailure.CODE
 
 
+#: 61-dev's plan-61 report, §PR 4: a build step's own `protoc` download hit a
+#: transient 504 from GitHub's release CDN -- nothing about this PR's code,
+#: but the scan step read it as a fixable failure and dispatched a dev-fix
+#: that edited an unrelated CI workflow file and was discarded as an
+#: out-of-scope edit.
+PROTOC_DOWNLOAD_504 = """
+2026-09-20T03:12:04.0Z ##[group]Run curl -sSL -o protoc.zip https://github.com/protocolbuffers/protobuf/releases/download/v25.1/protoc-25.1-linux-x86_64.zip
+2026-09-20T03:12:34.1Z curl: (22) The requested URL returned error: 504
+2026-09-20T03:12:34.1Z ##[error]Process completed with exit code 22.
+"""
+
+WGET_DOWNLOAD_502 = """
+2026-09-20T03:12:04.0Z ##[group]Run wget -O protoc.zip https://example.com/protoc.zip
+2026-09-20T03:12:34.1Z --2026-09-20 03:12:34--  https://example.com/protoc.zip
+2026-09-20T03:12:34.1Z ERROR 502: Bad Gateway.
+"""
+
+DNS_RESOLUTION_FAILURE = """
+2026-09-20T03:12:04.0Z ##[group]Run curl -sSL -o deps.tar.gz https://mirror.example.com/deps.tar.gz
+2026-09-20T03:12:04.5Z curl: (6) Could not resolve host: mirror.example.com
+2026-09-20T03:12:04.5Z ##[error]Process completed with exit code 6.
+"""
+
+
+@pytest.mark.parametrize("log", [PROTOC_DOWNLOAD_504, WGET_DOWNLOAD_502, DNS_RESOLUTION_FAILURE])
+def test_a_download_step_hitting_a_transient_network_failure_is_infra(log):
+    assert watch.classify_ci_failure("FAILURE", log) == watch.CiFailure.INFRA
+
+
+def test_a_suite_asserting_on_a_504_response_body_is_still_code():
+    """A test that exercises this PR's own HTTP-error handling must not be
+    mistaken for a crashed download -- there is a real assertion in here to
+    fix, unlike a build tool failing to fetch a dependency."""
+    log = REAL_TEST_FAILURE + "\n---- http::tests::retries_on_504 stdout ----\nexpected 504, got 200\n"
+    assert watch.classify_ci_failure("FAILURE", log) == watch.CiFailure.CODE
+
+
 # --- the watch loop reruns instead of dispatching --------------------------------
 
 

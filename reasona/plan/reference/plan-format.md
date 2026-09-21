@@ -284,6 +284,16 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
    - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs; if two PRs might share a file, **declare the `depends_on`** so they serialize instead of racing under K>1.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
+   - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
+     (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
+     only code path that opens one, and it runs after that loop converges. A criterion phrased as "기록
+     여부를 PR 본문에서 확인" cannot be judged at review time: there is no PR body to read yet.
+     `finding_adapter.demote_pr_meta_findings()` (docs/ARCHITECTURE.md §3.167) already keeps a reviewer's
+     MUST_FIX about this from blocking the unit, but the criterion still costs a review cycle's attention
+     every time — a real cost even once it stops blocking. Write the requirement as a **local, checkable
+     fact** instead — a file, a test, a `git log`/diff line the review already has — and reserve anything
+     that only exists once the PR is opened for the ship-stage description template, not a `review.md`
+     acceptance item.
 4. **Reconcile with already-shipped code.** For schema/contracts that already exist in the repo,
    **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct crates/modules
    per the project's layering** (read the code; don't guess from the architecture doc, which may

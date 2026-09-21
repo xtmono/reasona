@@ -11604,3 +11604,50 @@ reading the plan directly is not blocked from doing so either.
 reproduces the incident's key shape and asserts the advisory fires;
 `::test_a_short_kebab_key_is_not_flagged` is the negative case, confirming an ordinary short slug
 (`rejection-delta`) never trips it.
+
+## 3.174 A dependency's own download failure was misread as a code defect
+
+Measured on project-e (`61-dev`, plan 61, §PR 4): a build step's `curl` fetch of `protoc` from GitHub's release
+CDN answered 504 -- a transient failure of a third party this PR's code has no control over. `classify_ci_
+failure()`'s `_INFRA_LOG_RE` already exists for exactly this call (§`gh_review.plan_ci_response()`'s Issue
+#79 rationale: a crashed job carries no verdict about the code), but it only recognized GitHub API's OWN
+crashes (`HttpError: Server Error`, an action's `##[error]HttpError`) -- a build tool failing to fetch an
+unrelated dependency was never in its shape. The failure reached `dev` as CODE, and `dev` edited the CI
+workflow file it could find near the failure -- an out-of-scope change, discarded, that left the human
+operator to merge two unrelated upstream PRs by hand before the run could resume.
+
+**The fix.** `_INFRA_LOG_RE` gained three more alternatives, each pinned to the CALLING TOOL'S OWN error
+line rather than the bare status code, for the same reason the existing GitHub-API alternatives already
+avoid the bare digits: a suite asserting on its own 502/504 handling (`http::tests::retries_on_504`) prints
+those digits too, and must stay CODE. `curl: (22) ... returned error: 504` (or `Failed to connect`/
+`Connection timed out`/`Could not resolve host`/`Connection reset by peer`), `wget`'s own `ERROR 5\d\d:`
+line, and `Temporary failure in name resolution` (a DNS resolver's own message) all name the FETCHING TOOL
+crashing, never a test's output about one. Once classified `INFRA`, the existing rerun path (`gh run rerun
+--failed`, capped and rate-limited) is what actually retries the job -- no new retry logic was needed, only
+the classification gap that kept this failure from reaching it.
+
+**Verification.** `tests/test_ci_infra_failure.py::test_a_download_step_hitting_a_transient_network_failure_
+is_infra` reproduces the `protoc`/`curl` 504, a `wget` 502, and a DNS resolution failure, all now `INFRA`;
+`::test_a_suite_asserting_on_a_504_response_body_is_still_code` is the negative case, confirming a test
+whose own name and output mention "504" still classifies `CODE`.
+
+## 3.175 A pre-PR MUST_FIX about the PR body was already fixed before this report arrived
+
+61-dev also asked to look at plan 61 §PR 24: a reviewer filed a MUST_FIX citing the target repo's PR-body
+convention, `dev` had no PR yet to fix it in, and the same diff re-reviewed later passed -- reported as two
+separate defects (a hallucinated citation, and cross-run verdict non-determinism). Reading the actual logs
+(`target-repo/.reasona/log/dev/61-config-doc-split-plan/pr-24/`, timestamped 2026-09-19 23:32)
+found this is §3.167 verbatim: `codex` filed the PR-body observation as MUST_FIX, `claude` filed the
+identical observation as ADVISORY, and a later `--restart` of the SAME cycle re-sent the identical prompt
+(`main-c3-review1-prompt_codex_gpt-5.6-sol_high.prev1.txt` diffs byte-identical against the non-`.prev1`
+retry) and got `FAIL` then `PASS` -- not two defects, but two symptoms of one: the finding was genuinely
+undecidable at review time (there is no PR body yet to judge), so which side of MUST_FIX/ADVISORY a model
+landed on varied by model and by run.
+
+`finding_adapter.demote_pr_meta_findings()` (§3.167, commit `37c0f16`) already resolves this by removing
+the undecidable judgment call itself -- a PR-metadata MUST_FIX with no PR yet is unconditionally demoted to
+ADVISORY before disposition ever reaches a gate, so neither a reviewer's disposition choice nor a rerun's
+sampling variance can produce a blocking verdict from it. That commit predates the plan-61 PR-24 run by
+about 25 hours and is already an ancestor of the currently-installed CLI (`reasona 0.1.68`, `fd1c8435e243`).
+No new code follows from this report; 61-dev was told the incident is already fixed upstream of the logs it
+was read from, and to confirm on a fresh run rather than a re-read of the old one.

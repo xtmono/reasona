@@ -445,6 +445,12 @@ _INFRA_CONCLUSIONS = frozenset({"STARTUP_FAILURE", "CANCELLED"})
 #: (target-repo PR #1594's `actions/labeler`). One that names its
 #: status (`HttpError: Not Found`) is an answer about the repository, and
 #: stays CODE.
+#:
+#: The `curl`/`wget`/DNS alternatives (61-dev's plan-61 report, §PR 4) pin
+#: the shape of a BUILD TOOL failing to fetch something -- `curl:`/`wget`'s
+#: own error line, or its exit-code line -- rather than the bare digits
+#: `5\d\d`, so a suite whose own assertion happens to print "504" (a test
+#: named for that status, or its failure message) still reads as CODE.
 _INFRA_LOG_RE = re.compile(
     r"""(
         HttpError:\s*(Server\ Error|Bad\ Gateway|Service\ Unavailable)
@@ -454,6 +460,9 @@ _INFRA_LOG_RE = re.compile(
       | \bThe\ self-hosted\ runner.*lost\ communication\b
       | \bThe\ runner\ has\ received\ a\ shutdown\ signal\b
       | \bunable\ to\ (resolve|connect\ to)\ .*api\.github\.com\b
+      | \bcurl:\s*\(\d+\)\s*.*\b(returned\ error:\s*5\d\d|Failed\ to\ connect|Connection\ timed\ out|Could\ not\ resolve\ host|Connection\ reset\ by\ peer)\b
+      | \bERROR\s+5\d\d:                                       # wget's own status line
+      | \bTemporary\ failure\ in\ name\ resolution\b
     )""",
     re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )

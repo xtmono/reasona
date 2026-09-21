@@ -11507,3 +11507,41 @@ acquire (with the blocking command and pid named in the error), a stale lock fro
 and a release after being preempted never deleting the new owner's lock. `tests/test_cli.py` and
 `tests/plan/test_cli.py` each add one integration test per command confirming the CLI itself returns exit
 code 1 and prints the `already running against plan` message when the lock is already held.
+
+## 3.171 make-plan re-dispatched a fix only a human could make
+
+Measured on project-e (`61-dev`, plan 61, 2026-09-18): review cycles 4 through 8 all raised the same two
+BLOCKING findings, and the dev role's own `CHANGES:` text said outright, cycle after cycle, that no plan
+edit was possible -- both findings named an `## Open decisions (human)` entry that had no `decided:` tag
+yet, which only the operator can write (`_revert_self_decided()` already undoes a `decided:` dev writes on
+its own). `run()` had no way to notice this: it re-dispatched a full review + dev-fix round every time,
+burning five cycles before a human read the log, added the missing `decided:` by hand, and let cycle 9
+converge. `run-plan`'s `cycle_gate.py` already refuses to repeat a fix whose previous round left the tree
+unmoved ("the previous fix cycle made no new commit ... dispatching another fix would repeat the same
+no-op"); `make-plan` had no equivalent, even though its own "tree" is just the plan file's text.
+
+**The fix compares two cycles, not one.** `DevResult.plan_unchanged` (`reasona/plan/roles.py`) is set in
+`dev_fix()` by comparing the plan file's text before dispatch against its text after `_revert_self_decided()`
+ran -- true only when the fix genuinely wrote nothing. `State.last_fix_plan_unchanged`/`last_fix_keys`
+(`reasona/plan/state.py`) persist that flag and the `.key` set of the BLOCKING findings the last-dispatched
+fix was actually asked to address, across the cycle boundary neither field otherwise survives. Before
+checkpointing a fresh review verdict for another dev-fix dispatch, `run()` stops instead and returns outcome
+`BLOCKED` when all three hold: the previous fix left the plan text unchanged, this cycle's BLOCKING keys are
+a *subset* of what that fix was already asked to fix (a genuine recurrence, not a new finding dev has not
+had a turn at yet), and every one of them is `decision`-scope (cites an Open-decisions entry) or already
+escalated via `[sig: ...]` -- both are findings dev cannot resolve by editing the plan, no matter how many
+more cycles run.
+
+**Why the subset check, not just "is it decision-scope".** A finding's scope alone is not enough: dev CAN
+act on a first-seen decision-scope finding by recording it as an escalation (`ESCALATED: [sig: ...]` in its
+own RESULT block, no plan edit required) the moment it appears, and a genuinely new decision -- one this
+BLOCKING set has never been asked to fix before -- deserves that first attempt. Comparing key sets is what
+tells "the fix already tried and could do nothing" apart from "the fix has not been offered this one yet".
+
+**Verification.**
+`tests/plan/test_orchestrate.py::test_stops_dispatching_once_all_blocking_is_a_human_decision_and_the_last_fix_was_a_no_op`
+reproduces the incident directly -- confirmed failing (looping to `max_cycles`) before the fix, then passing
+with outcome `BLOCKED` and exactly one dev dispatch, never two. The existing
+`::test_a_finding_about_another_decision_is_not_dropped` is the negative case already in the suite: a
+second, previously-unseen decision surfacing at cycle 1 must still get its own fix cycle, and continues to
+converge (`CONVERGED`) rather than being mistaken for the same stuck recurrence.

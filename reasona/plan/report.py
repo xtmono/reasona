@@ -167,7 +167,12 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
 
         st = state_mod.load(paths.state_path)
 
-    outcome = {"CONVERGED": "CONVERGED", "INCOMPLETE": "INCOMPLETE: max cycles", "ABORT": f"ABORT: {result.reason}"}[result.outcome]
+    outcome = {
+        "CONVERGED": "CONVERGED",
+        "INCOMPLETE": "INCOMPLETE: max cycles",
+        "ABORT": f"ABORT: {result.reason}",
+        "BLOCKED": f"BLOCKED: {result.reason}",
+    }[result.outcome]
     if st and st.reviewers_configured and st.reviewers_answered < st.reviewers_configured:
         # PR 6: a CONVERGED (or INCOMPLETE/ABORT) outcome reached on fewer
         # reviewers than configured must never render identically to one

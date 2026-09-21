@@ -499,6 +499,43 @@ def test_plan_escalated_keys_reads_the_sig_tag_not_the_key_tag(tmp_path):
     assert orchestrate._plan_escalated_keys(paths) == {"plan-level|foo-bar"}
 
 
+def test_stops_dispatching_once_all_blocking_is_a_human_decision_and_the_last_fix_was_a_no_op(tmp_path, monkeypatch):
+    """project-e plan 61: a review kept re-raising the same two BLOCKING findings
+    for five cycles running -- both cited an `## Open decisions (human)`
+    entry no one had written `decided:` on yet, so dev genuinely had
+    nothing to edit each time. `run()` must refuse to dispatch a SECOND
+    dev-fix cycle once it already knows the first one changed nothing and
+    every remaining BLOCKING item is exactly this kind of human-only
+    decision."""
+    plan = tmp_path / "plan.md"
+    text = VALID_PLAN + (
+        "\n## Open decisions (human)\n\n"
+        "- [key: my-decision] Needs an author call on retry policy.\n"
+    )
+    plan.write_text(text, encoding="utf-8")
+    entry_line = text.splitlines().index(
+        "- [key: my-decision] Needs an author call on retry policy."
+    ) + 1
+    _no_lint(monkeypatch)
+    desc = "Needs a decision [my-decision] before PR 1 can land"
+    dev_calls = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "plan_reviewer" and label.startswith("review-"):
+            return review_fail(desc, ref=f"{plan}:{entry_line}")
+        if role == "dev" and label == "dev":
+            dev_calls.append(cycle)
+            return DEV_PASS  # never edits the plan -- only a human can
+        return DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    assert result.outcome == "BLOCKED"
+    assert dev_calls == [0]  # cycle 1's review re-raises the same finding; no second dispatch
+    assert result.remaining_blocking
+
+
 def test_a_plan_entrys_signature_alone_drops_the_finding(tmp_path, monkeypatch):
     """End to end with EMPTY run state: the durable half by itself -- an
     `escalated:` entry carrying both tags -- keeps `review_all()` from

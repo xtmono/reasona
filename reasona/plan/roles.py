@@ -123,6 +123,13 @@ class DevResult:
     # step; the plan file already had the decision reverted by the time
     # this reaches a caller, and this field is only the record of it.
     self_decided_reverted: tuple[str, ...] = ()
+    # Also never parsed from the RESULT block -- `orchestrate.dev_fix()` sets
+    # this from a plain before/after comparison of the plan file's own text.
+    # `run()`'s own no-progress guard reads it: a fix cycle that leaves the
+    # plan text byte-for-byte where it found it cannot have addressed
+    # anything a human has not already decided, so dispatching another one
+    # over the same BLOCKING would only repeat it.
+    plan_unchanged: bool = False
 
     @property
     def role_status(self) -> RoleStatus:

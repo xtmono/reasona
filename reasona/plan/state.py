@@ -97,6 +97,15 @@ class State:
     # findings instead of re-dispatching the reviewer(s).
     dev_pending: bool = False
     pending_dev_findings: list[dict] = field(default_factory=list)
+    # `DevResult.plan_unchanged` from the MOST RECENTLY DISPATCHED dev fix,
+    # and the `.key` of every BLOCKING finding it was asked to address --
+    # `run()`'s own no-progress guard reads both against the NEXT cycle's
+    # freshly-raised BLOCKING before dispatching another fix over it. Never
+    # cleared between cycles (unlike `pending_dev_findings`): the guard's
+    # whole point is comparing across the cycle boundary the review/dev_fix
+    # dispatch pair itself does not persist.
+    last_fix_plan_unchanged: bool = False
+    last_fix_keys: list[str] = field(default_factory=list)
 
 
 def load(path: str | Path) -> State | None:

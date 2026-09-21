@@ -197,7 +197,7 @@ class RunPaths:
 
 @dataclass
 class RunResult:
-    outcome: str  # "CONVERGED" | "INCOMPLETE" | "ABORT"
+    outcome: str  # "CONVERGED" | "INCOMPLETE" | "ABORT" | "BLOCKED"
     cycles: int
     reason: str = ""
     final_verdict: str | None = None
@@ -1096,6 +1096,7 @@ def dev_fix(
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
     dr.self_decided_reverted = _revert_self_decided(paths, before_text)
+    dr.plan_unchanged = paths.plan_file.read_text(encoding="utf-8") == before_text
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
     return dr
 
@@ -1990,10 +1991,50 @@ def run(
                         blocking = _collapse_codedepth(blocking + review.demoted)
                         st.codedepth_deferred = True
                     st.last_blocking = _findings_to_desc_lines(blocking)
+                    current_keys = {f.key for f in blocking if f.key}
+                    if (
+                        st.last_fix_plan_unchanged
+                        and current_keys
+                        and current_keys <= set(st.last_fix_keys)
+                        and all(
+                            f.scope == "decision" or (f.key is not None and finding_key.covered_by_escalated(f.key, escalated_keys))
+                            for f in blocking
+                        )
+                    ):
+                        # project-e plan 61 (2026-09-18, 61-dev's report): cycles
+                        # 4-8 re-dispatched dev on the SAME two BLOCKING
+                        # entries five times running -- both were `decision`
+                        # scope (an Open decision only `decided:` resolves),
+                        # and the reviewer said outright, cycle after cycle,
+                        # "plan 편집으로 더 수렴하지 않습니다." `run-plan` already
+                        # refuses to repeat a fix cycle that left its own
+                        # tree unmoved (`cycle_gate.py`'s "no new commit"
+                        # branch); this is that same refusal for `make-plan`,
+                        # where the tree is the plan file itself. `current_keys
+                        # <= last_fix_keys` is what tells a genuinely stuck
+                        # recurrence apart from a brand-new decision-scope
+                        # finding dev has not even had one cycle to escalate
+                        # yet (a NEW key is never a SUBSET of the prior set).
+                        state_mod.save(st, paths.state_path)
+                        console.report(
+                            paths.plan_name,
+                            f"BLOCKED -- review cycle {st.cycle}'s BLOCKING is entirely a human "
+                            "decision, and the previous fix cycle made no plan edit -- dispatching "
+                            "another fix would repeat the same no-op",
+                        )
+                        return RunResult(
+                            outcome="BLOCKED", cycles=st.cycle, final_verdict=st.verdict,
+                            reason="every remaining BLOCKING finding needs a human decision, and "
+                            "the previous fix made no plan edit",
+                            remaining_blocking=st.last_blocking, warnings=run_warnings,
+                            non_blocking_closed=nb_closed_log, paths=paths,
+                            worktree_path=_kept_worktree_path(paths), **result_kwargs,
+                        )
                     # Checkpoint the verdict BEFORE dev_fix starts -- see
                     # `State.dev_pending`'s own docstring.
                     st.dev_pending = True
                     st.pending_dev_findings = [asdict(f) for f in blocking]
+                    st.last_fix_keys = sorted(current_keys)
                     state_mod.save(st, paths.state_path)
 
                 blocking_with_advisories = blocking + _advisory_findings(paths)
@@ -2003,6 +2044,7 @@ def run(
                 run_warnings.extend(_self_decided_warnings(dr.self_decided_reverted))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
+                st.last_fix_plan_unchanged = dr.plan_unchanged
                 st.cycle += 1
                 st.dev_pending = False
                 st.pending_dev_findings = []
@@ -2055,6 +2097,7 @@ def run(
                 run_warnings.extend(_self_decided_warnings(dr.self_decided_reverted))
                 _record_non_blocking_closed(paths, nb_closed_log, dr.non_blocking_closed, st.cycle)
                 st.dev_last_changes = dr.changes
+                st.last_fix_plan_unchanged = dr.plan_unchanged
                 st.cycle += 1
                 st.dev_pending = False
                 st.pending_dev_findings = []

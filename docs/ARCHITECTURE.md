@@ -11651,3 +11651,59 @@ sampling variance can produce a blocking verdict from it. That commit predates t
 about 25 hours and is already an ancestor of the currently-installed CLI (`reasona 0.1.68`, `fd1c8435e243`).
 No new code follows from this report; 61-dev was told the incident is already fixed upstream of the logs it
 was read from, and to confirm on a fresh run rather than a re-read of the old one.
+
+## 3.176 A final-audit MUST_FIX kept demanding a build dev's own gate forbade
+
+61-dev's follow-up report on plan 60/61: `final_phase.py`'s final-audit review repeatedly demanded `make
+ci` -- the project's configured `ci.full` -- as MUST_FIX evidence, while dev's own dispatch prompt states
+"[CI gate]: make ci-fast. Do not run a project-wide build/test yourself before committing". Measured on
+plan 61 PR 11: the identical demand repeated across three straight final-audit cycles (c1, c2, c3), each
+declined by dev on exactly that ground. `_audit_cycle_prompt()`'s own follow-up text already asks the
+reviewer to weigh a declined reason and not re-report a finding that reason still holds against -- a soft
+nudge that did not hold across three independent dispatches of the same reviewer model.
+
+Two other candidate fixes were weighed and set aside first. A general "reviewers disagree -> reconfirm
+once" policy (61-dev's original ask) was checked against plan 60 PR 2-7's own logs: most "disagreement"
+there was either two independent reviewers correctly flagging different things (already handled by the
+existing any-MUST_FIX-blocks gate) or a genuinely unresolved finding recurring across real cycles (pr-5,
+codex FAIL for four straight cycles until dev's actual fix landed at c5) -- a reconfirm dispatch would have
+changed neither outcome, only added latency. It was not built. A pattern requiring RECURRENCE (this same
+finding declined once already) before demoting was also considered, to guard against a naive keyword match
+misfiring -- but the config already gives a fully structural anchor (the literal `ci.full` string), the
+same kind of field `demote_pr_meta_findings()` already keys on rather than free text, so requiring a prior
+cycle's decline first would only cost one extra round-trip for no added safety.
+
+**The fix.** `finding_adapter.demote_forbidden_ci_findings(result, *, forbidden_command)` reclassifies a
+MUST_FIX ADVISORY when its own `fix` field -- the concrete instructed action, never `contract`/`scenario`,
+which may only NAME the command in passing -- asks dev to run `forbidden_command` as a whole word.
+`forbidden_command` is `final_phase.run_final_audit()`'s own resolved `ci.full` (`config_file.
+resolve_ci_command("full", ...)`), read fresh every cycle beside the existing `ci_fast_command` resolution,
+never a guessed English phrase. Dropping no real check: the PR's own GitHub Actions CI runs `ci.full` on
+every push regardless of what this stage's review demands (`gh_review.py`'s CI-watch path already covers a
+real failure there), so demoting only removes a duplicate, locally-forbidden re-ask.
+
+**Verification.** `tests/test_finding_adapter.py`'s `demote_forbidden_ci_findings` block covers the plan-61
+shape (demoted), a finding that only names the command in `contract` without asking `fix` to run it (left
+alone), a partial-word false match (`"ci"` must not fire on `cicd.sh`), an unconfigured `ci.full` (no-op),
+and an unrelated MUST_FIX in the same batch staying blocking.
+`tests/test_final_phase.py::test_a_must_fix_demanding_the_forbidden_ci_full_command_never_blocks_the_audit`
+drives `run_final_audit()` end to end with a real `ci.full` config and asserts the audit passes clean.
+
+## 3.177 A GitHub outage or a spent agent credit ends a run for a human to notice
+
+61-dev's third item in the same report: a stalled `run-plan` waiting on GitHub, or one that hit a
+dispatch agent's exhausted credit/quota, ends the run and waits for a human to notice and re-run it by
+hand -- confirmed working once resumed, which is what made the gap visible: reasona was never wrong about
+the cause, only silent about who acts on it. Splitting the rerun-vs-log-wait counter (61-dev's original
+ask) was set aside: `gh_review.py`'s own reason string already says "Re-run once GitHub is healthy" when
+this happens, and `agent/dispatch.py`'s `MODEL_UNAVAILABLE` classification (`out_of_credits`, `usage
+limit`, `rate limit`, `quota`, `401`, `403`) is already a deliberate, never-retried hard blocker -- both
+are ALREADY structurally distinct from a real code failure; no new reasona classification was missing.
+
+The gap was operational, not a code defect in `reasona` itself: nothing between "reasona correctly stopped
+and named the reason" and "a human happens to look" acts on the reason it already gave. That is the
+`~/.claude/skills/reasona/SKILL.md` operator skill's job, not this repository's -- §3.1 of that skill now
+recognizes both reason shapes verbatim and, instead of paging the operator on first sight, waits 15
+minutes and re-runs the identical command (which resumes from the ledger, same as any interrupted run),
+capped at 4 hours (16 attempts) before escalating to a real stop-and-report. No `reasona` source file
+changed for this item.

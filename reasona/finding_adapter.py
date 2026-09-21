@@ -795,6 +795,62 @@ def demote_pr_meta_findings(result: ReviewResult, *, pr_url: str) -> tuple[Revie
     return replace(result, findings=findings), demoted
 
 
+def _requests_forbidden_command(f: Finding, *, forbidden_command: str) -> bool:
+    """Whether `f`'s own instructed `fix` -- the concrete corrective action,
+    never `contract`/`scenario`, which may only NAME the command in passing
+    -- asks dev to run `forbidden_command` verbatim, as a whole word rather
+    than a bare substring (`forbidden_command="ci"` must not fire on
+    `cicd.sh`)."""
+    pattern = r"(?<!\w)" + re.escape(forbidden_command.strip()) + r"(?!\w)"
+    return bool(re.search(pattern, f.fix or "", re.IGNORECASE))
+
+
+def demote_forbidden_ci_findings(
+    result: ReviewResult, *, forbidden_command: str | None,
+) -> tuple[ReviewResult, list[Finding]]:
+    """`result`, with every MUST_FIX whose own `fix` instructs dev to run
+    `forbidden_command` reclassified ADVISORY, and the list this demoted.
+
+    Measured on `target-repo` plan 61 PR 11: `final_phase.py`'s
+    final-audit review repeated a MUST_FIX demanding `make ci` (the
+    project's `ci.full`) across three straight cycles, while dev's own
+    dispatch prompt forbids running anything but `ci.fast` ("[CI gate]:
+    make ci-fast. Do not run a project-wide build/test yourself before
+    committing"). Dev declined it every time on exactly that ground
+    (`fix_account`'s `not fixed: ... -- CI gate forbids it`), and the
+    follow-up audit prompt's own soft nudge -- "if [dev's] reason holds,
+    do not report it again" -- did not hold across three independent
+    dispatches of the same reviewer model.
+
+    `forbidden_command` is the caller's own resolved `ci.full` string
+    (`config_file.resolve_ci_command("full", ...)`), never a guessed
+    English phrase like "project-wide build" -- the same shape
+    `demote_pr_meta_findings()` uses a STRUCTURAL field for (`path ==
+    "PR"`) rather than free text, here the literal command name the
+    project itself configured. `None`/blank (no `ci.full` configured, so
+    nothing is forbidden mid-cycle) is a no-op.
+
+    Dropping no real check: the PR's own GitHub Actions CI runs `ci.full`
+    on every push regardless of what this stage's review demands
+    (`gh_review.py`'s CI-watch path already covers a real failure there),
+    so demoting here only removes a duplicate, locally-forbidden demand
+    for something a different path already verifies."""
+    if not forbidden_command:
+        return result, []
+    demoted = [
+        f for f in result.findings
+        if f.disposition is Disposition.MUST_FIX and _requests_forbidden_command(f, forbidden_command=forbidden_command)
+    ]
+    if not demoted:
+        return result, []
+    demoted_keys = {f.key() for f in demoted}
+    findings = [
+        replace(f, disposition=Disposition.ADVISORY) if f.key() in demoted_keys else f
+        for f in result.findings
+    ]
+    return replace(result, findings=findings), demoted
+
+
 # The literal markers an external-skill KV block always carries. Presence of
 # either is what makes output KV -- nothing is inferred from role names.
 _KV_MARKER_RE = re.compile(r"^(?:BLOCKING_JSON=|NON_BLOCKING_JSON=|=== .+ RESULT ===)", re.MULTILINE)

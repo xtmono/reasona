@@ -220,6 +220,41 @@ def test_audit_runs_on_the_final_audit_model(tmp_path, rust_dev_prompts):
     assert seen["model"] == "opus"  # resolved["final_audit"]
 
 
+#: 61-dev's plan 61 PR 11 report: the final audit demanded `make ci` -- this
+#: project's configured `ci.full` -- while dev's own dispatch prompt forbids
+#: running anything but `ci.fast`. `finding_adapter.demote_forbidden_ci_
+#: findings()` has its own unit coverage (`tests/test_finding_adapter.py`);
+#: this is the wiring into `run_final_audit()` itself.
+_FORBIDDEN_CI_MUST_FIX = """\
+MUST_FIX:
+- [MEDIUM] PR body
+  || contract: CONTRIBUTING.md requires make ci evidence for the whole change.
+  || scenario: the body only shows an earlier HEAD's make ci result.
+  || fix: run make ci at the current HEAD and record the actual result.
+
+VERDICT: FAIL
+"""
+
+
+def test_a_must_fix_demanding_the_forbidden_ci_full_command_never_blocks_the_audit(tmp_path, rust_dev_prompts):
+    (tmp_path / ".reasona").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(
+        "ci:\n  fast: cargo check\n  full: make ci\n", encoding="utf-8",
+    )
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=parse_text_contract(_FORBIDDEN_CI_MUST_FIX),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    assert passed, reason
+
+
 def test_audit_role_picks_up_a_mid_call_model_switch_via_a_fresh_local_session(
     tmp_path, rust_dev_prompts,
 ):

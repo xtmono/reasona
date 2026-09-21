@@ -1069,6 +1069,31 @@ _PR_META_SUBJECTS = finding_adapter.PR_META_SUBJECTS
 _pr_meta_subject = finding_adapter.pr_meta_subject
 _pr_meta_fix_authorized = finding_adapter.pr_meta_fix_authorized
 
+#: Same aliasing reasoning as the PR-metadata block above --
+#: `finding_adapter.demote_forbidden_ci_findings()` is the single
+#: definition, used here for the final-audit MUST_FIX it demotes.
+_demote_forbidden_ci_findings = finding_adapter.demote_forbidden_ci_findings
+
+
+def _demote_forbidden_ci(
+    stage_name: str, cycle: int, result: ReviewResult, *, forbidden_command: str | None,
+) -> ReviewResult:
+    """`result`, with a MUST_FIX instructing dev to run `forbidden_command`
+    (this run's own `ci.full`) reclassified ADVISORY -- the final audit
+    dispatches under the SAME `ci.fast`-only gate its own fix-dispatch
+    prompt states, so a reviewer demanding the command that gate forbids
+    is asking for something dev structurally cannot do. Reported on this
+    stage's own console line, the same way `pr_cycle.py`'s PR-metadata
+    demotion already is."""
+    demoted_result, demoted = _demote_forbidden_ci_findings(result, forbidden_command=forbidden_command)
+    if demoted:
+        console.report(
+            stage_name,
+            f"final audit cycle {cycle}: demoted {len(demoted)} MUST_FIX to ADVISORY -- "
+            f"instructed a `{forbidden_command}` run this cycle's own CI gate forbids dev to make",
+        )
+    return demoted_result
+
 #: The item parser (`finding_adapter._ITEM_RE`) reads a backticked or
 #: emphasized location as a different path, so the line asks for it in
 #: plain text; a marker the gate cannot read would leave a real finding
@@ -2348,6 +2373,13 @@ def run_final_audit(
         dev_limits = config_file.resolve_limits(
             config_file.RUN_PLAN, project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
         )
+        # Read here, ahead of the fix-dispatch resolution further below
+        # (`ci_fast_command` et al.) -- `_demote_forbidden_ci()` needs it
+        # right after THIS cycle's audit dispatch, before `evaluate()` ever
+        # sees the result.
+        cycle_ci_full_command = config_file.resolve_ci_command(
+            "full", config_file.load_project(log_workdir), config_file.load_global(),
+        )
         models = resolve_models_fn() if resolve_models_fn is not None else resolved
         # `final_audit` DOES refresh here, unlike every other role in this
         # loop's earlier reasoning -- but a change is never handed straight
@@ -2400,6 +2432,10 @@ def run_final_audit(
                 result.error_detail = guard_result.detail
                 result.guard_tripped = True
         result.is_final_audit = True
+        if not result.guard_tripped:
+            result.review_result = _demote_forbidden_ci(
+                stage_name, cycle, result.review_result, forbidden_command=cycle_ci_full_command,
+            )
         # Fail closed on a description finding this cycle could not check:
         # with no current pair, a PASS that drops a previous PR-metadata
         # MUST_FIX is a verdict nobody could have reached, so the cycle is

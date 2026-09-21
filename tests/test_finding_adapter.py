@@ -9,6 +9,7 @@ from reasona.finding_adapter import (
     Severity,
     VerdictMismatch,
     convergent_keys,
+    demote_forbidden_ci_findings,
     demote_pr_meta_findings,
     merge,
     parse_kv_contract,
@@ -240,6 +241,118 @@ def test_demoting_leaves_an_unrelated_must_fix_in_the_same_batch_blocking():
     result = parse_text_contract(text)
 
     demoted_result, demoted = demote_pr_meta_findings(result, pr_url="")
+
+    assert len(demoted) == 1
+    assert demoted_result.gate() == "FIX_REQUIRED"
+    assert len(demoted_result.must_fix) == 1
+    assert demoted_result.must_fix[0].path == "src/session.rs"
+
+
+# --- demote_forbidden_ci_findings ---------------------------------------------
+#
+# 61-dev's plan 61/60 report: `final_phase.py`'s final-audit review repeatedly
+# demanded `make ci` -- the project's `ci.full` command -- as MUST_FIX evidence,
+# while dev's own dispatch prompt forbids running anything but `ci.fast`
+# ("[CI gate]: make ci-fast. Do not run a project-wide build/test yourself
+# before committing"). Measured on plan 61 PR 11: the same demand repeated
+# across three final-audit cycles, each declined by dev on exactly that
+# ground, with nothing that changed it. The real safety net (the PR's own
+# GitHub Actions CI) already runs `ci.full` on every push regardless of what
+# the review stage demands, so demoting this to ADVISORY drops no real check.
+
+FULL_CI_MUST_FIX = """\
+MUST_FIX:
+- [MEDIUM] PR body
+  || contract: CONTRIBUTING.md requires make ci evidence for the whole change.
+  || scenario: the body only shows an earlier HEAD's make ci result.
+  || fix: run make ci at the current HEAD and record the actual result.
+
+VERDICT: FAIL
+"""
+
+
+def test_a_must_fix_demanding_the_forbidden_full_ci_command_is_demoted():
+    result = parse_text_contract(FULL_CI_MUST_FIX)
+
+    demoted_result, demoted = demote_forbidden_ci_findings(result, forbidden_command="make ci")
+
+    assert demoted_result.must_fix == []
+    assert len(demoted_result.advisory) == 1
+    assert demoted_result.gate() != "FIX_REQUIRED"
+    assert len(demoted) == 1
+
+
+def test_the_match_is_case_insensitive():
+    text = FULL_CI_MUST_FIX.replace("run make ci", "Run MAKE CI")
+    result = parse_text_contract(text)
+
+    _, demoted = demote_forbidden_ci_findings(result, forbidden_command="make ci")
+
+    assert len(demoted) == 1
+
+
+def test_no_forbidden_command_configured_is_a_no_op():
+    result = parse_text_contract(FULL_CI_MUST_FIX)
+
+    demoted_result, demoted = demote_forbidden_ci_findings(result, forbidden_command=None)
+
+    assert demoted == []
+    assert demoted_result == result
+
+
+def test_a_finding_that_never_asks_to_run_it_is_left_alone():
+    """`fix` only carries the concrete instructed action -- a finding whose
+    `contract` happens to name the forbidden command while its `fix` asks
+    for something else entirely must not be demoted on that alone."""
+    text = """\
+MUST_FIX:
+- [MEDIUM] docs/contributing.md:12
+  || contract: the doc must describe when make ci is required.
+  || scenario: the section is missing entirely.
+  || fix: add a paragraph naming the required Makefile targets.
+
+VERDICT: FAIL
+"""
+    result = parse_text_contract(text)
+
+    demoted_result, demoted = demote_forbidden_ci_findings(result, forbidden_command="make ci")
+
+    assert demoted == []
+    assert demoted_result == result
+
+
+def test_a_partial_word_match_does_not_trigger_demotion():
+    """`forbidden_command="ci"` must not fire on `cicd.sh` or `unicity` --
+    only a whole-word occurrence of the configured command counts."""
+    text = """\
+MUST_FIX:
+- [MEDIUM] scripts/cicd.sh:4
+  || contract: cicd.sh must be executable.
+  || scenario: it lost its +x bit in the last commit.
+  || fix: run chmod +x scripts/cicd.sh and commit the mode change.
+
+VERDICT: FAIL
+"""
+    result = parse_text_contract(text)
+
+    demoted_result, demoted = demote_forbidden_ci_findings(result, forbidden_command="ci")
+
+    assert demoted == []
+    assert demoted_result == result
+
+
+def test_demoting_leaves_an_unrelated_must_fix_in_the_same_batch_blocking_too():
+    text = FULL_CI_MUST_FIX.replace(
+        "VERDICT: FAIL\n",
+        "- [HIGH] src/session.rs:142 rotate_token\n"
+        "  || contract: the previous refresh token must be rejected after rotation\n"
+        "  || scenario: two requests refresh successfully with the same token\n"
+        "  || fix: include the previous-token state in the atomic update condition\n\n"
+        "VERDICT: FAIL\n",
+    )
+    result = parse_text_contract(text)
+
+    demoted_result, demoted = demote_forbidden_ci_findings(result, forbidden_command="make ci")
 
     assert len(demoted) == 1
     assert demoted_result.gate() == "FIX_REQUIRED"

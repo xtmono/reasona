@@ -60,6 +60,17 @@ def test_make_plan_returns_nonzero_when_aborted(tmp_path, capsys):
     assert rc == 1
 
 
+def test_make_plan_refuses_a_second_run_already_in_progress(tmp_path, capsys):
+    from reasona import run_lock
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    with run_lock.acquire(tmp_path, "plan", "make-plan"):
+        rc = cli.main(["make-plan", str(plan), "--workdir", str(tmp_path)])
+    assert rc == 1
+    assert "already running against plan" in capsys.readouterr().err
+
+
 def test_review_flag_is_repeatable():
     parser = cli.build_parser()
     args = parser.parse_args(["make-plan", "plan.md", "--review", "claude:opus:high", "--review", "codex:gpt-5.6-sol"])

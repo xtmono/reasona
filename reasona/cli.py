@@ -470,7 +470,7 @@ def _unit_indexes(value: str | None) -> list[str] | None:
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
-        config_file, console, cycles_query, merge_ci, orchestrate, plan_report,
+        config_file, console, cycles_query, merge_ci, orchestrate, plan_report, run_lock,
     )
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
@@ -523,128 +523,143 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         return resolve_all(workdir=workdir, flags=flags, review_flags=review_flags)
 
     plan_name = Path(plan_file).stem
-    _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
-
-    upstream_warning = orchestrate.plan_upstream_warning(workdir, plan_file, base=opts["base"])
-    if upstream_warning:
-        print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
-
-    until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
-    accept_plan_change = _unit_indexes(args.accept_plan_change)
-    reject_plan_change = _unit_indexes(args.reject_plan_change)
-    for flag, value in (("--accept-plan-change", accept_plan_change), ("--reject-plan-change", reject_plan_change)):
-        if value == []:
-            print(f"reasona: {flag} needs at least one unit index (INDEX[,INDEX...])", file=sys.stderr)
-            return 1
-
-    # docs/plans/07-contract-gate.md PR 4: refused HERE, before
-    # `orchestrate.restart_units()` runs -- restart is an irreversible
-    # preparation step that discards the unfinished units' worktrees and
-    # ledger state, the very evidence a resolution reads. The same refusal
-    # raised inside `run_plan()`'s own startup would arrive after that
-    # evidence was already gone. Keyed on the flag being GIVEN, not on
-    # what it parsed to.
-    if args.restart and (accept_plan_change is not None or reject_plan_change is not None):
-        print(
-            "reasona: --restart cannot be combined with --accept-plan-change/--reject-plan-change -- "
-            "restart discards the worktree and ledger state a resolution reads. Resolve the hold "
-            "first (a plain re-run with one of those flags), then --restart if still needed.",
-            file=sys.stderr,
-        )
+    # Held for the rest of this function -- released in the matching
+    # `finally` at the bottom, right before the two `return`s. Entered via
+    # `__enter__`/`__exit__` directly, rather than a `with` block, so the
+    # large pre-existing body below (several of its own early returns)
+    # does not need re-indenting under it.
+    lock = run_lock.acquire(workdir, plan_name, "run-plan")
+    try:
+        lock.__enter__()
+    except run_lock.LockHeld as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
         return 1
 
-    # Restart is a PREPARATION step, not a run mode -- it discards the
-    # unfinished units and the run below then resumes normally, which is
-    # what lets it skip what already merged (`orchestrate.restart_units()`
-    # on why `resume` must stay on). Scoped to the units this run will
-    # actually execute: `--until-pr` names a closure, and discarding a
-    # worktree or closing a PR outside it is not what was asked for.
-    if args.restart:
+    try:
+        _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
+
+        upstream_warning = orchestrate.plan_upstream_warning(workdir, plan_file, base=opts["base"])
+        if upstream_warning:
+            print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
+
+        until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
+        accept_plan_change = _unit_indexes(args.accept_plan_change)
+        reject_plan_change = _unit_indexes(args.reject_plan_change)
+        for flag, value in (("--accept-plan-change", accept_plan_change), ("--reject-plan-change", reject_plan_change)):
+            if value == []:
+                print(f"reasona: {flag} needs at least one unit index (INDEX[,INDEX...])", file=sys.stderr)
+                return 1
+
+        # docs/plans/07-contract-gate.md PR 4: refused HERE, before
+        # `orchestrate.restart_units()` runs -- restart is an irreversible
+        # preparation step that discards the unfinished units' worktrees and
+        # ledger state, the very evidence a resolution reads. The same refusal
+        # raised inside `run_plan()`'s own startup would arrive after that
+        # evidence was already gone. Keyed on the flag being GIVEN, not on
+        # what it parsed to.
+        if args.restart and (accept_plan_change is not None or reject_plan_change is not None):
+            print(
+                "reasona: --restart cannot be combined with --accept-plan-change/--reject-plan-change -- "
+                "restart discards the worktree and ledger state a resolution reads. Resolve the hold "
+                "first (a plain re-run with one of those flags), then --restart if still needed.",
+                file=sys.stderr,
+            )
+            return 1
+
+        # Restart is a PREPARATION step, not a run mode -- it discards the
+        # unfinished units and the run below then resumes normally, which is
+        # what lets it skip what already merged (`orchestrate.restart_units()`
+        # on why `resume` must stay on). Scoped to the units this run will
+        # actually execute: `--until-pr` names a closure, and discarding a
+        # worktree or closing a PR outside it is not what was asked for.
+        if args.restart:
+            try:
+                units = orchestrate.resolve_plan_units(plan_text, workdir)
+                if until_pr:
+                    included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
+                    units = [u for u in units if u.index in included]
+            except PlanError as exc:
+                print(f"reasona: {exc}", file=sys.stderr)
+                return 1
+            orchestrate.restart_units(workdir, plan_name, units)
+
         try:
-            units = orchestrate.resolve_plan_units(plan_text, workdir)
-            if until_pr:
-                included = orchestrate.resolve_named_pr_closure(units, until_pr, flag_name="--until-pr")
-                units = [u for u in units if u.index in included]
+            result = orchestrate.run_plan(
+                workdir=workdir,
+                plan_name=plan_name,
+                plan_text=plan_text,
+                resolved=resolved,
+                rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
+                # `None`, not `opts["job"]` -- `job` is `config_file.LIVE_OPTIONS`,
+                # so the CLI takes `run_plan()`'s live-resolver branch and lets
+                # `_run_units_concurrently()` re-read it every round; `opts["job"]`
+                # above already validated `--job`/the env var/the config file at
+                # startup (a bad value is rejected here, not thirty minutes into
+                # the run), and `_pin_option_flags()` already pinned it so that
+                # live read still sees `--job` win.
+                job=None,
+                base=opts["base"],
+                head=opts["head"],
+                ship=not opts["no_ship"],
+                merge=not opts["no_ship"] and not opts["no_merge"],
+                until_pr=until_pr,
+                accept_plan_change=accept_plan_change,
+                reject_plan_change=reject_plan_change,
+                skip_dev=args.skip_dev,
+                dev_flag=flags.get("dev"),
+                policy_flags=flags,
+                gh_review_max_wait_seconds=args.gh_review_max_wait,
+                plan_path=plan_file,
+                resolve_models_fn=_resolve_models_fn,
+            )
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
-        orchestrate.restart_units(workdir, plan_name, units)
-
-    try:
-        result = orchestrate.run_plan(
-            workdir=workdir,
-            plan_name=plan_name,
-            plan_text=plan_text,
-            resolved=resolved,
-            rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
-            # `None`, not `opts["job"]` -- `job` is `config_file.LIVE_OPTIONS`,
-            # so the CLI takes `run_plan()`'s live-resolver branch and lets
-            # `_run_units_concurrently()` re-read it every round; `opts["job"]`
-            # above already validated `--job`/the env var/the config file at
-            # startup (a bad value is rejected here, not thirty minutes into
-            # the run), and `_pin_option_flags()` already pinned it so that
-            # live read still sees `--job` win.
-            job=None,
-            base=opts["base"],
-            head=opts["head"],
-            ship=not opts["no_ship"],
-            merge=not opts["no_ship"] and not opts["no_merge"],
-            until_pr=until_pr,
-            accept_plan_change=accept_plan_change,
-            reject_plan_change=reject_plan_change,
-            skip_dev=args.skip_dev,
-            dev_flag=flags.get("dev"),
-            policy_flags=flags,
-            gh_review_max_wait_seconds=args.gh_review_max_wait,
-            plan_path=plan_file,
-            resolve_models_fn=_resolve_models_fn,
-        )
-    except PlanError as exc:
-        print(f"reasona: {exc}", file=sys.stderr)
-        return 1
-    print(result.render(), file=sys.stderr)
-    # Plan-level teardown, after every unit has already reached a terminal
-    # outcome: what the plan promised that the repo never got, and what its
-    # units touched beyond their declared `files:`. Reports only -- it can
-    # neither block a merge (they already happened) nor change the exit
-    # code, matching dev-ralf's own *Teardown & final report* (§3.14.7).
-    # Re-read `plan_file` from disk rather than reusing the `plan_text` read
-    # at the top of this call: a unit can amend its own manifest entry
-    # mid-run (e.g. to declare a file it turned out to need), and that
-    # amendment lands in the SAME plan file on `main` once the unit ships --
-    # scoring scope/completeness against the stale in-memory copy would flag
-    # a self-correction the run itself already recorded as a violation.
-    try:
-        units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
-    except (PlanError, PlanFileNotFoundError):
-        units = []
-    print(
-        plan_report.build(
-            workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
-        ),
-        file=sys.stderr,
-    )
-    # Silent on an ordinary run -- printed only when some check reached
-    # green without taking part in it, which is the one case a reader of
-    # this report has to know about before trusting the greens above.
-    ci_events_line = cycles_query.ci_events_line(workdir)
-    if ci_events_line:
-        print(ci_events_line, file=sys.stderr)
-    # Last, because it is the only part of the teardown that can WAIT: the
-    # base branch's own CI on the final merge is still running when the run
-    # ends. Everything above is already on screen by the time this blocks.
-    print(
-        merge_ci.build(
-            workdir, result.outcomes,
-            wait_s=config_file.resolve_limit(
-                config_file.RUN_PLAN, "gh_review_max_wait_s",
-                project_cfg=config_file.load_project(workdir),
-                global_cfg=config_file.load_global(),
+        print(result.render(), file=sys.stderr)
+        # Plan-level teardown, after every unit has already reached a terminal
+        # outcome: what the plan promised that the repo never got, and what its
+        # units touched beyond their declared `files:`. Reports only -- it can
+        # neither block a merge (they already happened) nor change the exit
+        # code, matching dev-ralf's own *Teardown & final report* (§3.14.7).
+        # Re-read `plan_file` from disk rather than reusing the `plan_text` read
+        # at the top of this call: a unit can amend its own manifest entry
+        # mid-run (e.g. to declare a file it turned out to need), and that
+        # amendment lands in the SAME plan file on `main` once the unit ships --
+        # scoring scope/completeness against the stale in-memory copy would flag
+        # a self-correction the run itself already recorded as a violation.
+        try:
+            units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
+        except (PlanError, PlanFileNotFoundError):
+            units = []
+        print(
+            plan_report.build(
+                workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
             ),
-        ),
-        file=sys.stderr,
-    )
-    return 0 if result.passed else 1
+            file=sys.stderr,
+        )
+        # Silent on an ordinary run -- printed only when some check reached
+        # green without taking part in it, which is the one case a reader of
+        # this report has to know about before trusting the greens above.
+        ci_events_line = cycles_query.ci_events_line(workdir)
+        if ci_events_line:
+            print(ci_events_line, file=sys.stderr)
+        # Last, because it is the only part of the teardown that can WAIT: the
+        # base branch's own CI on the final merge is still running when the run
+        # ends. Everything above is already on screen by the time this blocks.
+        print(
+            merge_ci.build(
+                workdir, result.outcomes,
+                wait_s=config_file.resolve_limit(
+                    config_file.RUN_PLAN, "gh_review_max_wait_s",
+                    project_cfg=config_file.load_project(workdir),
+                    global_cfg=config_file.load_global(),
+                ),
+            ),
+            file=sys.stderr,
+        )
+        return 0 if result.passed else 1
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -774,7 +789,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     """`make-plan` -- the former standalone `reasona-plan run`, merged into
     this CLI. See `reasona.plan.orchestrate.run()`'s own docstring for
     the dev<->review(s)<->final-audit convergence loop this drives."""
-    from reasona import config_file, console
+    from reasona import config_file, console, run_lock
     from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
 
     _pin_limit_flags(args, config_file.MAKE_PLAN)
@@ -783,17 +798,23 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     opts = _resolved_options(args, config_file.MAKE_PLAN, workdir)
     console.set_enabled(not opts["quiet"])
     plan_path = Path(args.plan_file)
-    if plan_path.is_file():
-        # A missing plan_file is a graceful ABORT inside `plan_orchestrate.
-        # run()` itself (`plan_path_check.is_file()`) -- read it here only
-        # when it exists, so this dashboard convenience never turns that
-        # into an unhandled FileNotFoundError instead.
-        _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
-    result = plan_orchestrate.run(
-        args.plan_file, workdir=workdir,
-        dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
-        max_cycles=args.max_cycles, restart=args.restart,
-    )
+    try:
+        with run_lock.acquire(workdir, plan_path.stem, "make-plan"):
+            if plan_path.is_file():
+                # A missing plan_file is a graceful ABORT inside
+                # `plan_orchestrate.run()` itself (`plan_path_check.
+                # is_file()`) -- read it here only when it exists, so this
+                # dashboard convenience never turns that into an unhandled
+                # FileNotFoundError instead.
+                _maybe_start_dashboard(args, workdir, plan_path.stem, plan_path.read_text(encoding="utf-8"), mode="make-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
+            result = plan_orchestrate.run(
+                args.plan_file, workdir=workdir,
+                dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
+                max_cycles=args.max_cycles, restart=args.restart,
+            )
+    except run_lock.LockHeld as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     print(plan_report.render(result), file=sys.stderr)
     return 0 if result.passed else 1
 
@@ -814,7 +835,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
     docstring for why this is a new driver rather than `gh_pr.run_gh_pr()`
     called with a different unit."""
-    from reasona import config_file, ship_plan
+    from reasona import config_file, run_lock, ship_plan
     from reasona.model_config import resolve_all
 
     _pin_limit_flags(args, config_file.SHIP_PLAN)
@@ -834,11 +855,16 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     if not Path(plan_file).is_absolute():
         plan_file = str((workdir / plan_file).resolve())
     resolved = resolve_all(workdir=workdir, flags={"dev": args.dev} if args.dev else {})
-    result = ship_plan.run_ship_plan(
-        plan_file=plan_file, workdir=workdir, base=opts["base"],
-        merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
-        resolved=resolved, restart=args.restart,
-    )
+    try:
+        with run_lock.acquire(workdir, Path(plan_file).stem, "ship-plan"):
+            result = ship_plan.run_ship_plan(
+                plan_file=plan_file, workdir=workdir, base=opts["base"],
+                merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
+                resolved=resolved, restart=args.restart,
+            )
+    except run_lock.LockHeld as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     print(result.render(), file=sys.stderr)
     return 0 if result.passed else 1
 

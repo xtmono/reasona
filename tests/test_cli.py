@@ -117,6 +117,16 @@ def test_run_plan_normalizes_a_relative_plan_file_against_workdir(tmp_path, monk
     assert seen["plan_path"] == str((workdir / plan_rel).resolve())
 
 
+def test_run_plan_refuses_a_second_run_already_in_progress(tmp_path, capsys):
+    from reasona import run_lock
+
+    plan, workdir = _plan(tmp_path)
+    with run_lock.acquire(workdir, "plan", "run-plan"):
+        rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
+    assert rc == 1
+    assert "already running against plan" in capsys.readouterr().err
+
+
 def test_dashboard_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
     workdir = tmp_path / "target-repo"
     workdir.mkdir()
@@ -998,6 +1008,20 @@ def test_ship_plan_normalizes_a_relative_plan_file_against_workdir(tmp_path, mon
 
     assert rc == 0
     assert seen["plan_file"] == str((workdir / plan_rel).resolve())
+
+
+def test_ship_plan_refuses_a_second_run_already_in_progress(tmp_path, capsys):
+    from reasona import run_lock
+
+    plan = tmp_path / "plan.md"
+    plan.write_text("# irrelevant\n")
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    with run_lock.acquire(workdir, "plan", "ship-plan"):
+        rc = main(["ship-plan", str(plan), "--workdir", str(workdir)])
+    assert rc == 1
+    assert "already running against plan" in capsys.readouterr().err
 
 
 def test_ship_plan_dev_flag_reaches_model_resolution(tmp_path, monkeypatch):

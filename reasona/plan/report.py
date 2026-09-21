@@ -35,7 +35,11 @@ _ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
 _DECIDED = re.compile(r"\bdecided:\s*(.*)$", re.I | re.M)
 _OPTIONS_LINE = re.compile(r"^\s*-\s*Options?:\s*(.*)$", re.I)
 _DEFAULT_LINE = re.compile(r"^\s*-\s*Default(?:\s+if\s+unresolved)?:\s*(.*)$", re.I)
-_PR_MENTION = re.compile(r"\bPR\s+(\S+)\b")
+#: A digit run right after `PR` -- never a bare `\S+`, which also matches a
+#: Korean particle or trailing punctuation glued onto a real PR number in
+#: running Korean prose (`PR 27)과`, `PR 을`; 61-dev's report). `\b` after
+#: the digits keeps `PR 23-24` from being read as PR `23-24` rather than 23.
+_PR_MENTION = re.compile(r"\bPR\s*(\d+)\b")
 
 _ESCALATION_RANK = {"recurred": 0, "oscillat": 0, "conflict": 1, "code-depth": 2, "boundary": 2}
 
@@ -93,7 +97,7 @@ def _open_decision_entries(plan_text: str) -> list[dict]:
                 "escalated": bool(m),
                 "escalation_reason": m.group(1).strip() if m else "",
                 "key": km.group(1).strip() if km else None,
-                "reach": sorted({p for p in _PR_MENTION.findall(text)}),
+                "reach": sorted({p for p in _PR_MENTION.findall(text)}, key=int),
                 "options": options,
                 "default": default,
                 "decided": dm.group(1).strip() if dm else None,

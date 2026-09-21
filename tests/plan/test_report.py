@@ -265,6 +265,22 @@ def test_a_signature_on_a_continuation_line_never_reaches_the_entrys_label(prefi
     assert "plan-level|foo-bar" not in entries[0]["text"]
 
 
+def test_reach_only_counts_actual_pr_numbers_not_trailing_korean_particles():
+    """61-dev's report: a Korean sentence naming several PRs by number also
+    has "PR" immediately followed by a particle or closing punctuation
+    elsewhere in the same entry (`PR 로`, `PR 을`, `PR 28)은`) -- none of
+    those are PR references, and counting them inflates `reach`, which
+    ranking (`non_escalated.sort(key=lambda e: -len(e["reach"]))`) and the
+    rendered "gates this many PRs" both depend on."""
+    plan_text = VALID_PLAN + """
+## Open decisions (human)
+
+- [key: plan-level|reach-count] 이 결정은 PR 23, PR 27)과, PR 28, PR 28)은 PR 로 PR 을 결정한다.
+"""
+    entries = report._open_decision_entries(plan_text)
+    assert entries[0]["reach"] == ["23", "27", "28"]
+
+
 def test_an_entry_that_only_quotes_escalated_in_prose_is_not_an_escalation():
     """The SECOND reader of the `escalated:` tag agrees with `check_plan`'s:
     this plan's own `[key: legacy-signature-keys]` entry names the tag

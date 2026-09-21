@@ -11545,3 +11545,27 @@ with outcome `BLOCKED` and exactly one dev dispatch, never two. The existing
 `::test_a_finding_about_another_decision_is_not_dropped` is the negative case already in the suite: a
 second, previously-unseen decision surfacing at cycle 1 must still get its own fix cycle, and continues to
 converge (`CONVERGED`) rather than being mistaken for the same stuck recurrence.
+
+## 3.172 A Korean sentence naming PR numbers also feeds the extractor particles
+
+Measured on project-e (`61-dev`, plan 61, 2026-09-18): the same final report's `reach:` line read `(reach: PR 23,
+PR 27)과, PR 28, PR 28)은, PR 29, PR 로, PR 범위를, PR 을, PR 크기, PR 하나가, PR 하나로 -- gates this many
+PRs)`. `report.py`'s `_PR_MENTION` was `\bPR\s+(\S+)\b` -- any non-whitespace run after `PR `, with no
+requirement that it be a number. Running Korean prose puts a particle (`PR 을`, `PR 로`) or a closing
+paren carried over from an adjacent number (`PR 27)과`) right after the literal word "PR" as often as it
+puts a real PR number there, and `\S+` cannot tell the two apart. The inflated, duplicate-laden list feeds
+two things directly: `non_escalated.sort(key=lambda e: -len(e["reach"]))` (the ranking a human reads a
+decision's importance from) and the rendered "gates this many PRs" count itself -- both wrong on any entry
+whose prose happened to phrase a PR reference in a way this pattern also matched.
+
+**The fix is a narrower pattern, not a cleanup pass.** `_PR_MENTION` is now `\bPR\s*(\d+)\b` -- a digit run
+is the only thing that can follow, so a particle or trailing punctuation simply does not match at all,
+rather than matching and needing to be filtered back out afterward. `reach`'s dedup (`sorted({...})`) was
+already there; its sort key changed from plain string order (which read a two-digit PR as coming before a
+one-digit one, e.g. "10" < "9") to `key=int`, the ordering the ranking's reader actually expects.
+
+**Verification.**
+`tests/plan/test_report.py::test_reach_only_counts_actual_pr_numbers_not_trailing_korean_particles` feeds
+`_open_decision_entries()` the exact sentence shape from the incident and asserts `reach == ["23", "27",
+"28"]` -- confirmed failing against the old pattern (it also captured `"27)과"`, `"28)은"`, `"로"`, `"을"`,
+and more) before the fix.

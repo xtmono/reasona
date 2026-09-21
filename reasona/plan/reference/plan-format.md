@@ -295,7 +295,11 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    List anything uncovered — an uncovered resilience feature, test corpus, metric, or runbook is a
    silent scope loss. **Loop back to step 3 until nothing is uncovered.**
 6. **Verify parseability.** Run `reasona compile-plan <file>` → `plan valid: <n> unit(s)`, where `<n>`
-   equals the number of PRs you authored. Then run the **Invariants** checklist above.
+   equals the number of PRs you authored. Then run the **Invariants** checklist above. `compile-plan`
+   checks structure only — parsing, profile resolution, acceptance-file generation — never the Open
+   Decisions Gate above, and neither does `make-plan`'s own convergence loop. An undecided entry compiles
+   clean and converges clean; only `run-plan` refuses to dispatch a single unit while one remains, by
+   design — the gate belongs at the point real compute is about to be spent, not earlier.
 
 > To reformat an EXISTING free-form PRD (already decomposed into PRs) into this format, use the
 > **`reasona make-prd`** — it preserves the existing PRs and only restructures them. Authoring from an

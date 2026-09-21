@@ -302,6 +302,33 @@ def test_an_indented_table_under_an_entry_is_a_continuation_not_a_violation(tmp_
     assert r["open_decisions"]["decided"] == 1
 
 
+def test_a_key_shaped_like_a_dumped_signature_is_an_advisory(tmp_path):
+    """61-dev's report (project-e plan 61): a dev-authored `[key: ...]` value was a
+    dozen prose tokens joined with hyphens (`deliverable-manifest-개수-검증-
+    결과만-결함-계약-과제-나눈-남기`) instead of the short kebab-case slug
+    PLAN-FORMAT names -- a human reading Open decisions could not tell what
+    the entry was about without re-reading the plan's own prose."""
+    od = (
+        "\n## Open decisions (human)\n\n"
+        "- [key: plan-level|deliverable-manifest-count-check-result-only-defect-contract-task] "
+        "Does the split leave the manifest short of what the deliverable actually needs?\n"
+    )
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert any("does not look like a short kebab-case slug" in a for a in r["advisories"])
+
+
+def test_a_short_kebab_key_is_not_flagged(tmp_path):
+    od = "\n## Open decisions (human)\n\n- [key: rejection-delta] Does X inherit Y's contract?\n"
+    text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert not any("kebab-case slug" in a for a in r["advisories"])
+
+
 def test_a_well_formed_entry_is_counted_and_carries_its_key(tmp_path):
     od = "\n## Open decisions (human)\n\n- [key: plan-level|foo-bar] A real open question.\n  - Default: foo\n"
     text = _plan(_pr(1, "Add a feature"), _section(1, "Add a feature"), od)

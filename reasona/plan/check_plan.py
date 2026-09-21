@@ -78,10 +78,28 @@ _BLAST_RADIUS_CRATE_THRESHOLD = 3
 _OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
 _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
+_KEY_VALUE = re.compile(r"\[key:\s*([^\]]+)\]")
 _SIG_TAG = re.compile(r"^\s+(?:-\s+)?\[sig:\s*([^\]]+)\]", re.M)
 _ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
 _DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
 _OD_TABLE_ROW = re.compile(r"^\|.*\|\s*$")
+_KEBAB_SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+# A signature key (`finding_key.signature()`) is `scope|` plus up to 10
+# tokens joined with `-` -- a `[key: ...]` copied from one instead of named
+# fresh reads as a `|` (no slug carries one) or a segment count well past
+# what a human names something in one sitting. 6 is generous against every
+# real slug in this project's own plans (`legacy-signature-keys`,
+# `observability-followup-owner`: 3 segments each) while still catching a
+# dumped signature's dozen-token tail (61-dev's report: project-e plan 61).
+_KEY_SEGMENT_CAP = 6
+
+
+def _bad_key_shape(value: str) -> bool:
+    if "|" in value:
+        return True
+    if not _KEBAB_SLUG.match(value):
+        return True
+    return value.count("-") + 1 > _KEY_SEGMENT_CAP
 
 
 def _open_decisions(lines: list[str]) -> dict:
@@ -169,6 +187,15 @@ def _open_decisions(lines: list[str]) -> dict:
             )
         else:
             keys.append(m.group(0))
+            key_value = _KEY_VALUE.search(text).group(1).strip()
+            if _bad_key_shape(key_value):
+                adv.append(
+                    f"Open decisions: entry {blk[0].strip()[:48]!r}'s `[key: ...]` value "
+                    f"{key_value!r} does not look like a short kebab-case slug -- PLAN-FORMAT "
+                    "names this shape so a human skimming Open decisions can tell what an "
+                    "entry is about without re-reading its prose; the orchestrator's own "
+                    "matching key belongs in `[sig: ...]`, verbatim, never here"
+                )
         if m and _ESCALATED.search(text):
             sig_m = _SIG_TAG.search(text)
             if not sig_m:

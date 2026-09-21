@@ -11278,18 +11278,18 @@ titles -- the model completed the pattern the example set rather than the rule i
 
 **The fix keeps reasona out of the choice, and out of the prompt.** The illustrations are now in English --
 that alone stops a repo with no Korean convention of its own from inheriting one by example. The prompt
-does NOT also tell the dispatched role to go read `AGENTS.md`/`CLAUDE.md` for a stated language: every
-provider this project dispatches already loads its own repo's `AGENTS.md` (and Claude additionally loads
-`CLAUDE.md`) at the start of its own session, unprompted -- reasona repeating that instruction would be
-redundant at best and, if worded differently from what the role already read, a second authority to
-disagree with the first. The actual fix for "this repo wants a language other than the fallback" is to
-state it once, where every role already looks: `CONTRIBUTING.md` states the English convention, and
-`AGENTS.md`/`CLAUDE.md` both point at it. The two entry files are kept byte-identical on purpose -- same
-title, same wording, same `Read \`CONTRIBUTING.md\`` line -- rather than one importing it and the other
-merely mentioning it: two entry points that read differently would be two authorities that could drift
-apart, one per dispatched provider's own loader. Identical text is one fact stated twice by necessity
-(codex loads `AGENTS.md`, Claude loads `CLAUDE.md`, and this project dispatches both), corrected in one
-edit by keeping the files equal rather than by cross-referencing them.
+does NOT also tell the dispatched role to go read `AGENTS.md` for a stated language: every provider this
+project dispatches already loads its own repo's `AGENTS.md` at the start of its own session, unprompted --
+reasona repeating that instruction would be redundant at best and, if worded differently from what the role
+already read, a second authority to disagree with the first. The actual fix for "this repo wants a language
+other than the fallback" is to state it once, where every role already looks: `CONTRIBUTING.md` states the
+English convention, and `AGENTS.md` points at it.
+
+(2026-09-21 update: `CLAUDE.md` was a second, byte-identical copy of `AGENTS.md`, kept only because Claude
+Code at the time did not read `AGENTS.md` on its own -- codex loaded `AGENTS.md`, Claude loaded `CLAUDE.md`,
+and this project dispatches both, so the same text had to sit under both names. Claude Code now reads
+`AGENTS.md` directly, so the duplicate entry point was removed rather than kept in sync by hand -- one file,
+one authority, matching every other provider this project dispatches.)
 
 **Verification.** `tests/test_gh_pr.py::test_pr_summary_prompt_examples_carry_no_korean_text` greps the
 prompt for the Hangul block and requires no match.

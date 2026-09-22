@@ -1046,6 +1046,70 @@ def test_a_second_uncommitted_fix_blocks_and_says_where_the_work_is():
     assert "no-op" not in d.reason
 
 
+# --- a reviewer's stale MUST_FIX dev correctly declined (project-d plan
+# 01, PR 7, 2026-09-22) ------------------------------------------------------
+
+def test_a_reasoned_decline_of_every_finding_earns_one_reviewer_reconfirmation():
+    """Dev cannot commit a fix for a finding that does not describe the
+    current tree; declining it with a reason and making no commit reads,
+    to the plain no-op branch, exactly like doing nothing at all. One
+    bounded reconfirmation -- the SAME reviewer, told what dev said, looking
+    again at the CURRENT tree -- is earned before that block stands, the
+    same shape discard/uncommitted already earn."""
+    budget = FixBudget()
+    d = evaluate(
+        _result_with([_mf()]), budget, "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, declined_all=True,
+        round_num=1, cycle=7,
+    )
+    assert d.action == "recheck_declined"
+    assert "declined" in d.reason
+    assert budget.review_cycles == 1
+
+
+def test_a_second_reconfirmation_is_not_earned_twice():
+    """The bound: once the reviewer has already had its one look at the
+    current tree with dev's reasons in view, a SECOND unmoved cycle falls
+    through to the ordinary no-op fail -- the same account cannot buy a
+    second retry."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, declined_all=True, declined_retry_used=True,
+        round_num=1, cycle=8,
+    )
+    assert d.action == "fail"
+    assert "no-op" in d.reason
+
+
+def test_a_declined_finding_is_not_a_free_pass_when_dev_also_left_uncommitted_work():
+    """`declined_all` is checked AFTER discard/uncommitted, not instead of
+    them -- a fix that left files uncommitted (whether or not dev also
+    wrote a `not fixed:` line) still gets the more specific, cheaper
+    uncommitted retry first."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, declined_all=True,
+        last_fix_uncommitted=("src/lib.rs",),
+        round_num=1, cycle=3,
+    )
+    assert d.action == "spawn_fix"
+    assert "never committed" in d.reason
+
+
+def test_no_decline_is_still_the_plain_no_op():
+    """Negative case: `declined_all=False` (the default -- dev produced
+    nothing, or declined only some of the surviving findings) never earns
+    the reconfirmation; the plain no-op block fires on the first
+    occurrence exactly as before this branch existed."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True,
+        round_num=1, cycle=2,
+    )
+    assert d.action == "fail"
+    assert "no-op" in d.reason
+
+
 def test_a_clean_unchanged_tree_is_still_a_no_op_and_blames_no_remote():
     """The negative: nothing committed AND nothing left behind is the
     genuine no-op -- no work exists for a retry to name, so it still

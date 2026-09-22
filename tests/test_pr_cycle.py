@@ -4256,6 +4256,87 @@ def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_
     assert calls["fix"] == 2
 
 
+def test_a_declined_finding_with_no_commit_earns_one_reviewer_reconfirmation(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The project-d shape (plan 01, PR 7, 2026-09-22): a reviewer's
+    MUST_FIX no longer describes the tree, dev correctly declines it with a
+    reason, and the fix makes no commit. One bounded reviewer
+    reconfirmation is earned before the plain no-op fail -- and when the
+    reconfirming reviewer (told what dev said) reverses itself, the unit
+    proceeds instead of blocking on dev's honesty."""
+    repo = _repo_at(tmp_path)
+    prompts: list[str] = []
+    script = [parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
+              parse_text_contract(PASS_TEXT)]
+    calls = {"review": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "reviewer":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        prompts.append(prompt)
+        idx = calls["review"]
+        calls["review"] += 1
+        verdict = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text(
+        "- not fixed: src/a.rs:10 -- already deduplicated into boundary.rs, nothing to change\n"
+    )
+
+    def _declines_with_reason(**kw):
+        return RoleRunResult(
+            role="backend", cycle=kw["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=account_file,
+        )
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declines_with_reason)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 7", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["review"] == 3, "initial review, then exactly one reconfirmation, no more"
+    assert "already deduplicated into boundary.rs" in prompts[-1]
+    assert "src/a.rs:10" in prompts[-1]
+
+
+def test_a_second_unmoved_cycle_after_the_reconfirmation_fails_like_an_ordinary_no_op(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The bound: if the reconfirming reviewer holds its ground, the SAME
+    dev account cannot buy a second reconfirmation -- the unit fails on
+    the ordinary no-op reason, not a repeat of the addendum."""
+    repo = _repo_at(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- not fixed: src/a.rs:10 -- stale finding\n")
+
+    def _declines_with_reason(**kw):
+        return RoleRunResult(
+            role="backend", cycle=kw["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=account_file,
+        )
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declines_with_reason)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 7", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "FAIL"
+    assert "no-op" in result.reason
+
+
 def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The console line has to say WHAT was reverted: an uncommitted edit
     that the gate snapshotted is not "the fix commit", and the rescue ref

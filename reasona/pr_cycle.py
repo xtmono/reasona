@@ -1579,6 +1579,34 @@ def _build_recheck_prompt(recheck_profile_prompt: str, findings) -> str:
     )
 
 
+def _build_declined_addendum(declined: list[fix_account.AccountLine]) -> str:
+    """Appended to the review prompt for exactly ONE cycle -- the one
+    `cycle_gate.evaluate()`'s `recheck_declined` action earned
+    (docs/ARCHITECTURE.md's project-d entry). A plain re-run of the same
+    prompt reproduces the SAME reviewer's stale verdict byte-for-byte
+    (measured there); this gives it something new to react to -- dev's own
+    stated reasons, and an explicit instruction to check the CURRENT file
+    rather than trust its own prior read of it.
+
+    `""` when `declined` is empty: never expected in practice (the caller
+    only builds this after `declined_all` was True), but an addendum with
+    no reasons to show would read as a content-free instruction."""
+    if not declined:
+        return ""
+    lines = "\n".join(f"- {ln.location} -- {ln.reason}" for ln in declined)
+    return (
+        "\n\n---\n"
+        "Before repeating any MUST_FIX below, re-verify it against the file as it stands RIGHT "
+        "NOW. Dev declined every one of them last cycle with a stated reason and made no new "
+        "commit -- a plain repeat of your own prior finding would not be a re-check, it would "
+        "be the same claim read twice.\n\n"
+        f"Dev's stated reasons:\n{lines}\n\n"
+        "Open the cited file at the cited location and quote its current content before "
+        "deciding. Report the finding again only if that content still shows the defect; "
+        "otherwise drop it and say why dev's reason holds.\n"
+    )
+
+
 def _number_reviewer_elements(
     models: list[ResolvedModel],
 ) -> list[tuple[str, str, ResolvedModel, bool]]:
@@ -3124,6 +3152,22 @@ def run_pr_cycle(
         # `last_fix_uncommitted`.
         review_uncommitted: tuple[str, ...] = ()
         review_uncommitted_retry_used = False
+        # Dev's own account of the last fix dispatch, against the findings
+        # it was dispatched for -- `cycle_gate.evaluate()`'s `declined_all`.
+        # Never gates on its own say-so (`fix_account`'s own module
+        # docstring); it only decides whether a bounded reviewer
+        # reconfirmation is offered before the plain no-op fail. Reset once
+        # a real fix lands (`review_fix_landed` True): a stale account from
+        # a fix cycle back could otherwise outlive the fix it described.
+        review_declined_account: list[fix_account.AccountLine] = []
+        review_declined_retry_used = False
+        # Set the cycle a `recheck_declined` decision fires, consumed by
+        # the VERY NEXT cycle's own review dispatch (below) and cleared
+        # right after -- never persists across a resume, which is fine: a
+        # resumed run simply re-tries the ordinary no-op fail instead of
+        # replaying the one-time addendum, rather than risking a stale
+        # reconfirmation prompt surviving into an unrelated cycle.
+        declined_addendum = ""
         # `(session-store role, dispatched RoleRunResult.role)` pairs --
         # e.g. `("review", "reviewer")` vs `("recheck", "reviewer")` -- that
         # already spent their one session retry this STAGE -- role
@@ -3208,7 +3252,8 @@ def run_pr_cycle(
             # fix newly declared should surface its own prior history too,
             # not just reach the scope-check trailer with none.
             memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
-            review_profile_prompt = review_profile_base + memory_block + pr_context_block
+            review_profile_prompt = review_profile_base + memory_block + pr_context_block + declined_addendum
+            declined_addendum = ""  # consumed for exactly this one cycle
             recheck_profile_prompt = (
                 recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
             )
@@ -3369,6 +3414,14 @@ def run_pr_cycle(
             this_cycle_session_lost = {
                 (m.role, r.role) for r, m in dispatched if r.review_result.role_status is RoleStatus.SESSION_LOST
             }
+            # `cycle_gate.evaluate()`'s `declined_all` -- only meaningful
+            # when the tree truly did not move (mirrors `last_fix_discarded`/
+            # `last_fix_uncommitted` above): a landed fix's own account
+            # describes findings THIS cycle's fresh review has already
+            # superseded.
+            review_declined_all = not review_fix_landed and fix_account.all_declined(
+                result.review_result.must_fix, review_declined_account,
+            )
             decision = evaluate(
                 result.review_result, budget, "review", recurrence,
                 inconclusive_attempts=review_inconclusive,
@@ -3383,6 +3436,8 @@ def run_pr_cycle(
                 discard_retry_used=review_discard_retry_used,
                 last_fix_uncommitted=review_uncommitted,
                 uncommitted_retry_used=review_uncommitted_retry_used,
+                declined_all=review_declined_all,
+                declined_retry_used=review_declined_retry_used,
                 # Intersection, never subset -- a MIXED batch where role A
                 # already spent its retry and role B loses its session for
                 # the FIRST time in the SAME cycle must still abort on A's
@@ -3402,6 +3457,21 @@ def run_pr_cycle(
                 review_discard_retry_used = True
             if review_uncommitted and not review_discarded and decision.action == "spawn_fix":
                 review_uncommitted_retry_used = True
+            if decision.action == "recheck_declined":
+                review_declined_retry_used = True
+                declined_addendum = _build_declined_addendum(
+                    fix_account.declined_lines(review_declined_account)
+                )
+                console.report(
+                    stage_name or pr_title,
+                    f"review cycle {cycle}: dev declined every surviving finding with a reason "
+                    "and made no new commit -- reconfirming with the reviewer against the "
+                    "current tree once before failing",
+                )
+                _log_decision("review", cycle, decision)
+                _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
+                          scan_cycle=0, scope_suffix="")
+                continue  # re-run the SAME reviewer with dev's reasons in view, no dev dispatch
             if decision.action == "session_retry":
                 review_session_lost_retried |= this_cycle_session_lost
             _log_decision("review", cycle, decision)
@@ -3481,6 +3551,7 @@ def run_pr_cycle(
             post_fix_head = _head_sha(workdir)
             review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             review_uncommitted = fix_result.uncommitted_paths
+            review_declined_account = fix_account.account_lines(fix_result.raw_output_path, pending_confirm)
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.

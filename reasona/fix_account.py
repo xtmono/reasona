@@ -50,6 +50,7 @@ from __future__ import annotations
 import re
 from collections.abc import Collection
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from reasona.finding_adapter import Finding
 
@@ -438,3 +439,79 @@ def summarize(text: str, findings: list[Finding], advisory: list[Finding] | None
     their locations alone -- see `_paths()`."""
     dispatched = {f.path for f in findings + (advisory or [])}
     return reconcile(parse(text, dispatched), findings, advisory)
+
+
+def account_lines(raw_output_path: Path, must_fix: list[Finding]) -> list[AccountLine]:
+    """Every line of dev's account, `fixed:` and `not fixed:`, that names a
+    MUST_FIX in `must_fix`.
+
+    `[]` on an unreadable output: a missing account only means the caller
+    sees no reason, exactly as before. Takes a raw path rather than a
+    dispatch result so this module never has to import `pr_cycle`'s
+    `RoleRunResult` -- `pr_cycle` already imports THIS module, and a
+    reverse import would be circular."""
+    paths = {f.path for f in must_fix}
+    try:
+        text = raw_output_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [ln for ln in parse(text, paths).lines if paths.intersection(ln.paths)]
+
+
+def declined_lines(account: list[AccountLine]) -> list[AccountLine]:
+    """The `not fixed:` lines of `account` that carry a reason."""
+    return [ln for ln in account if ln.outcome == "not_fixed" and ln.reason]
+
+
+#: Most digits `_lines_named()` reads as a line number. `int()` refuses a
+#: string past Python's integer-string limit, and dev's account is free text.
+_LINE_DIGITS_MAX = 9
+
+
+def _lines_named(line: AccountLine, path: str) -> set[int]:
+    """The line numbers `line.location` gives `path`: `plan.md:14` names 14,
+    `a.md, plan.md:14` names 14 for `plan.md`, a bare `plan.md` names none.
+    A number longer than `_LINE_DIGITS_MAX` digits is no line number and
+    names nothing: account parsing never raises on malformed output."""
+    pattern = rf"(?<![\w./-]){re.escape(path)}:(\d{{1,{_LINE_DIGITS_MAX}}})(?![\w./-])"
+    return {int(n) for n in re.findall(pattern, line.location)}
+
+
+def _names_finding(line: AccountLine, finding: Finding, same_path: list[Finding]) -> bool:
+    """Whether `line`, which names `finding.path`, is an account of `finding`
+    itself. With one MUST_FIX at the path every line naming it is, whatever
+    line number dev wrote back. With several, only a line naming the exact
+    `path:line` the finding was sent as, and no other finding at the path
+    was sent as: a bare path, or a number the fix may have shifted, could be
+    any of them."""
+    if len(same_path) == 1:
+        return True
+    if finding.line is None or sum(f.line == finding.line for f in same_path) != 1:
+        return False
+    return finding.line in _lines_named(line, finding.path)
+
+
+def declined_finding(finding: Finding, must_fix: list[Finding], account: list[AccountLine]) -> bool:
+    """Whether `account` shows dev declined `finding`, that finding and no
+    other one in `must_fix`. It did when a `not fixed:` line carrying a
+    reason names it (`_names_finding()`) and no `fixed:` line does. Dev
+    writes back the line number after its own edit, which the fix has
+    usually moved, so `plan.md:14` accounts for a finding sent as
+    `plan.md:12` only when it is the one MUST_FIX at `plan.md`. Anything
+    else is ambiguous, and an ambiguous account marks nothing: a label
+    omitted is a fact not stated, a label wrongly marked is a false one."""
+    same_path = [f for f in must_fix if f.path == finding.path]
+    named = [ln for ln in account if finding.path in ln.paths and _names_finding(ln, finding, same_path)]
+    if any(ln.outcome == "fixed" for ln in named):
+        return False
+    return any(ln.outcome == "not_fixed" and ln.reason for ln in named)
+
+
+def all_declined(must_fix: list[Finding], account: list[AccountLine]) -> bool:
+    """True when `must_fix` is non-empty and dev declined EVERY finding in
+    it, unambiguously and each with a stated reason (`declined_finding()`).
+    A single unaccounted, ambiguous, or reason-less finding is enough to
+    make this False -- the caller (`cycle_gate.evaluate()`'s `declined_all`)
+    only ever earns a bounded reviewer reconfirmation from this, never a
+    pass, so it costs nothing to keep this strict."""
+    return bool(must_fix) and all(declined_finding(f, must_fix, account) for f in must_fix)

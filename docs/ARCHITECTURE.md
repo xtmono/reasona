@@ -11737,3 +11737,50 @@ and_section()` already does, and passes it through. `tests/plan/test_doc_move_ch
 regression (plan document committed, containing its own `files:` manifest line for the checked doc, is
 never flagged) alongside a negative case (a genuinely different external file referencing the same doc is
 still flagged even when the plan also mentions it).
+
+## 3.179 A reviewer's stale MUST_FIX and dev's honest decline both blocked the unit
+
+project-d reported (plan `01-heuristic-port-to-rust-plan`, PR 7, 2026-09-22): a reviewer's MUST_FIX
+cited `crates/project-d/src/labels/label_rules.rs:416`'s `is_repeated`, `ascii_digits`, `is_mask` et al. as
+duplicates of helpers already in two sibling files -- true of an EARLIER cycle's tree, but a prior cycle
+had already moved every one of them into `boundary.rs` and deleted the copies. Dev correctly declined the
+finding each cycle with a reason (`- not fixed: ... -- already deduplicated into boundary.rs`) and made no
+new commit, since there was nothing left to fix. `cycle_gate.evaluate()`'s `unchanged_since_last_fix`
+branch read that exactly like a lazy no-op: `_message()`'s escape hatches (widen `files:`, fix the
+reference, land a prerequisite PR) all target a genuinely broken reference, none of which existed here, so
+the unit was one `stop-the-world` fail away with nothing dev could do differently. A plain re-run of the
+same reviewer prompt reproduced the SAME wrong verdict byte-for-byte (`main-c6-review2-out_claude_opus_
+high.prev1.txt` matched the fresh output) -- so a bare retry could never have closed this on its own.
+
+**Considered and rejected.** Trusting dev's own `not fixed: -- <why>` enough to PASS the unit outright was
+never on the table -- `fix_account.py`'s own module docstring: "trusting it enough to ACT on it would hand
+the builder a way to declare its own work done." The fix instead earns dev's account exactly one thing: a
+bounded RE-VERIFICATION by the REVIEWER itself, against the CURRENT tree, with dev's stated reasons in
+view -- the same "one bounded retry" shape `last_fix_discarded`/`last_fix_uncommitted` already use, applied
+to a third cause of an unmoved `HEAD`.
+
+**Fix.** `cycle_gate.evaluate()` gained `declined_all`/`declined_retry_used`. Checked inside
+`unchanged_since_last_fix`, AFTER discard/uncommitted (both explain a real change attempt this does not)
+and BEFORE the plain no-op fail: when every surviving MUST_FIX was declined with a reason
+(`fix_account.all_declined()`, itself built from `declined_finding()`/`account_lines()`/`declined_lines()`
+-- moved here from `final_phase.py`'s own private copies so `pr_cycle.py`'s review loop and
+`run_final_audit()` share one definition of "dev declined this finding" instead of two), the gate returns
+`recheck_declined` once (spending budget like any other cycle) rather than failing. `pr_cycle.py`'s review
+loop treats it like `inconclusive_retry`/`session_retry` -- no dev dispatch, `continue` -- but first builds
+`_build_declined_addendum()`: dev's stated reasons appended to the VERY NEXT cycle's review prompt, with an
+explicit instruction to quote the current file's actual content at the cited location before repeating the
+finding. That is the one thing a plain re-run could not supply, and it is what makes the reconfirmation a
+real re-check rather than the same question asked twice. `declined_retry_used` bounds it exactly once per
+unit, matching `discard_retry_used`/`uncommitted_retry_used`; a second unmoved cycle after the
+reconfirmation falls through to the ordinary no-op fail.
+
+**Scope.** Wired into `pr_cycle.py`'s REVIEW loop only, matching the reported incident -- the scan loop
+(bugbot+compliance) shares `cycle_gate.evaluate()` and could in principle hit the identical shape, but its
+two-scanner, docs-only-branching dispatch structure is different enough that threading the same addendum
+through it is a separate change, not yet made; a scan-stage recurrence of this report would be the trigger
+to do it. `tests/test_cycle_gate.py` adds the gate-level cases (reconfirmation earned once, not earned
+twice, discard/uncommitted still take priority, no decline is still a plain no-op);
+`tests/test_pr_cycle.py` adds the end-to-end review-loop case (a declined MUST_FIX earns one
+reconfirmation whose prompt carries dev's reason, and a reviewer that reverses itself on that reconfirmation
+lets the unit pass; a reviewer that holds its ground fails on the ordinary no-op reason, not a second
+retry).

@@ -1915,22 +1915,13 @@ def _audit_cycle_prompt(
 
 
 def _account_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_account.AccountLine]:
-    """Every line of dev's account, `fixed:` and `not fixed:`, that names a
-    MUST_FIX.
-
-    `[]` on an unreadable output: a missing account only means the next
-    cycle sees no reason, exactly as before."""
-    paths = {f.path for f in must_fix}
-    try:
-        text = fix.raw_output_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    return [ln for ln in fix_account.parse(text, paths).lines if paths.intersection(ln.paths)]
+    return fix_account.account_lines(fix.raw_output_path, must_fix)
 
 
-def _declined_lines(account: list[fix_account.AccountLine]) -> list[fix_account.AccountLine]:
-    """The `not fixed:` lines of `account` that carry a reason."""
-    return [ln for ln in account if ln.outcome == "not_fixed" and ln.reason]
+#: Shared with `pr_cycle.py`'s review loop (`cycle_gate.evaluate()`'s own
+#: `declined_all`) -- moved to `fix_account.py` so neither module owns a
+#: private copy of what "dev declined this finding" means.
+_declined_lines = fix_account.declined_lines
 
 
 def _listed_location(f: Finding) -> str:
@@ -2009,48 +2000,9 @@ def _save_final_audit_clean_sha(
 _FINAL_AUDIT_FIXES_KEY = "final_audit_fixes"
 
 
-#: Most digits `_lines_named()` reads as a line number. `int()` refuses a
-#: string past Python's integer-string limit, and dev's account is free text.
-_LINE_DIGITS_MAX = 9
-
-
-def _lines_named(line: fix_account.AccountLine, path: str) -> set[int]:
-    """The line numbers `line.location` gives `path`: `plan.md:14` names 14,
-    `a.md, plan.md:14` names 14 for `plan.md`, a bare `plan.md` names none.
-    A number longer than `_LINE_DIGITS_MAX` digits is no line number and
-    names nothing: account parsing never raises on malformed output."""
-    pattern = rf"(?<![\w./-]){re.escape(path)}:(\d{{1,{_LINE_DIGITS_MAX}}})(?![\w./-])"
-    return {int(n) for n in re.findall(pattern, line.location)}
-
-
-def _names_finding(line: fix_account.AccountLine, finding: Finding, same_path: list[Finding]) -> bool:
-    """Whether `line`, which names `finding.path`, is an account of `finding`
-    itself. With one MUST_FIX at the path every line naming it is, whatever
-    line number dev wrote back. With several, only a line naming the exact
-    `path:line` the finding was sent as, and no other finding at the path
-    was sent as: a bare path, or a number the fix may have shifted, could be
-    any of them."""
-    if len(same_path) == 1:
-        return True
-    if finding.line is None or sum(f.line == finding.line for f in same_path) != 1:
-        return False
-    return finding.line in _lines_named(line, finding.path)
-
-
-def _declined_finding(finding: Finding, must_fix: list[Finding], account: list[fix_account.AccountLine]) -> bool:
-    """Whether `account` shows dev declined `finding`, that finding and no
-    other one in `must_fix`. It did when a `not fixed:` line carrying a
-    reason names it (`_names_finding()`) and no `fixed:` line does. Dev
-    writes back the line number after its own edit, which the fix has
-    usually moved, so `plan.md:14` accounts for a finding sent as
-    `plan.md:12` only when it is the one MUST_FIX at `plan.md`. Anything
-    else is ambiguous, and an ambiguous account marks nothing: a label
-    omitted is a fact not stated, a label wrongly marked is a false one."""
-    same_path = [f for f in must_fix if f.path == finding.path]
-    named = [ln for ln in account if finding.path in ln.paths and _names_finding(ln, finding, same_path)]
-    if any(ln.outcome == "fixed" for ln in named):
-        return False
-    return any(ln.outcome == "not_fixed" and ln.reason for ln in named)
+#: Moved to `fix_account.py` (`declined_finding()`) so `pr_cycle.py`'s
+#: review loop can share it -- `cycle_gate.evaluate()`'s own `declined_all`.
+_declined_finding = fix_account.declined_finding
 
 
 def _save_final_audit_fix(

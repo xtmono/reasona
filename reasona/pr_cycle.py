@@ -3013,12 +3013,13 @@ def run_pr_cycle(
     # recent GENUINELY NEW decline recorded, waiting for a second one to
     # match it; `_doc_move_settled[doc]` is the fingerprint two matching
     # declines in a row confirmed, from then on reported ADVISORY instead
-    # of MUST_FIX; `_doc_move_account_seen[doc]` is the `id()` of the
-    # `review_settled_account` object already folded into `_doc_move_
-    # pending`/`_doc_move_settled` for that doc, so a `recheck_settled`
-    # cycle re-running this function against the SAME stale account (no
-    # new dev dispatch happened) is never mistaken for a second,
-    # independent decline.
+    # of MUST_FIX; `_doc_move_account_seen[doc]` is the `review_settled_
+    # account_seq` (a monotonic dispatch counter, NOT `id(review_settled_
+    # account)` -- see that variable's own comment on why) already folded
+    # into `_doc_move_pending`/`_doc_move_settled` for that doc, so a
+    # `recheck_settled` cycle re-running this function against the SAME
+    # stale account (no new dev dispatch happened) is never mistaken for
+    # a second, independent decline.
     #
     # The first two are restored from `resumed` and re-checkpointed by
     # `_snapshot()` alongside everything else this loop already persists
@@ -3104,7 +3105,7 @@ def run_pr_cycle(
                 )
             except (OSError, ValueError):
                 plan_path_relative = None
-        account_id = id(review_settled_account)
+        account_seq = review_settled_account_seq
         new_findings: list[Finding] = []
         raised = 0
         downgraded = 0
@@ -3116,7 +3117,7 @@ def run_pr_cycle(
                 _doc_move_pending.pop(doc, None)
                 continue
             fingerprint = doc_move_check.diff_fingerprint(workdir, base_branch, doc)
-            if account_id != _doc_move_initial_account_id and _doc_move_account_seen.get(doc) != account_id:
+            if account_seq > 0 and _doc_move_account_seen.get(doc) != account_seq:
                 reason = _doc_move_decline_reason(doc, review_settled_account)
                 if reason is not None and _doc_move_pending.get(doc) == (fingerprint, reason):
                     _doc_move_settled[doc] = fingerprint
@@ -3124,7 +3125,7 @@ def run_pr_cycle(
                     _doc_move_pending[doc] = (fingerprint, reason)
                 else:
                     _doc_move_pending.pop(doc, None)
-                _doc_move_account_seen[doc] = account_id
+                _doc_move_account_seen[doc] = account_seq
             settled = _doc_move_settled.get(doc) == fingerprint
             disposition = Disposition.ADVISORY if settled else Disposition.MUST_FIX
             if settled:
@@ -3281,14 +3282,24 @@ def run_pr_cycle(
         # outlive the fix it described, but the guard below only ever
         # reads this when `review_fix_landed` is False anyway.
         review_settled_account: list[fix_account.AccountLine] = []
-        # `_add_doc_move_findings()`'s own marker for "no dev dispatch has
-        # happened yet THIS run" -- an empty, never-yet-dispatched account
-        # is not the same fact as "a dispatch happened and named nothing
-        # for this doc," and conflating the two wiped a genuinely restored
-        # `_doc_move_pending` entry (from `resumed`, a prior process) on
-        # this run's very first cycle, before any dispatch of its own could
-        # possibly have produced the reset that logic is for.
-        _doc_move_initial_account_id = id(review_settled_account)
+        # `_add_doc_move_findings()`'s own count of REAL dev dispatches
+        # this run has made -- 0 means "no dispatch happened yet THIS
+        # run," which is not the same fact as "a dispatch happened and
+        # named nothing for this doc" (conflating the two wiped a
+        # genuinely restored `_doc_move_pending` entry, from `resumed`, on
+        # this run's very first cycle). A monotonic counter, incremented
+        # once right where `review_settled_account` itself is reassigned
+        # below, rather than `id(review_settled_account)`: that list is a
+        # small, short-lived object freshly allocated and immediately
+        # garbage-collected every dispatch, and CPython is free to hand
+        # the NEXT one the SAME address a just-freed one held -- measured
+        # directly (62-dev, project-e plan 62 PR 8, 2026-09-23): dev repeated
+        # the identical reason across four SEPARATE dispatches (c17, c18,
+        # c20, c22) and `doc_move_settled` still never populated, which an
+        # `id()` collision reading a genuinely new dispatch as "already
+        # seen" explains and a string-mismatch theory does not -- 62-dev's
+        # own pasted `reason` values were byte-identical across all four.
+        review_settled_account_seq = 0
         review_settled_retry_used = False
         # Set the cycle a `recheck_settled` decision fires, consumed by
         # the VERY NEXT cycle's own review dispatch (below) and cleared
@@ -3679,6 +3690,7 @@ def run_pr_cycle(
             review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             review_uncommitted = fix_result.uncommitted_paths
             review_settled_account = fix_account.account_lines(fix_result.raw_output_path, pending_confirm)
+            review_settled_account_seq += 1
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.

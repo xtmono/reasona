@@ -11991,3 +11991,35 @@ seeds the ledger with one decline from a "prior process" (written directly, not 
 `run_pr_cycle()` call, since the fact under test is what THIS run does with it), then runs a fresh
 `run_pr_cycle()` that declines the same diff with the same reason exactly once and reaches PASS on that
 one dispatch alone -- proving the streak actually resumed rather than restarted. Full suite green (3976).
+
+## 3.185 §3.184's own account-seen guard used `id()` on an object CPython recycles
+
+62-dev retried PR 8 against §3.184 (ledger persistence) and still hit stop-the-world at cycle 24 --
+progress this time: `doc_move_pending` correctly survived every restart, but `doc_move_settled` stayed
+empty even though 62-dev's own pasted raw dev output showed the identical reason string across FOUR
+separate dispatches (c17, c18, c20, c22). A same-reason mismatch theory (LLM prose rarely repeats itself
+verbatim) was the first suspect and was ruled out directly against 62-dev's own data before looking
+further: the four reason strings were byte-identical.
+
+**Root cause.** `_doc_move_account_seen[doc]` was keyed on `id(review_settled_account)` to tell a
+`recheck_settled` reconfirmation (re-running `_add_doc_move_findings()` against the SAME stale account, no
+new dispatch) apart from a genuinely new dispatch. `review_settled_account` is reassigned to a fresh,
+small, short-lived list every real dispatch (`fix_account.account_lines(...)`), and the previous list
+becomes unreferenced garbage the moment it is replaced -- CPython's allocator is free to hand the very
+next similarly-sized object the SAME memory address a just-freed one held. A later, genuinely NEW
+dispatch's account can therefore collide with an EARLIER cycle's `id()`, reading as "already observed" and
+silently skipping the very comparison that would have settled it -- exactly the shape that explains four
+consecutive identical declines never reaching `doc_move_settled`, and that a string-mismatch theory could
+not.
+
+**Fix.** Replaced `id(review_settled_account)` with `review_settled_account_seq`, a plain `int` incremented
+by exactly 1 at the one call site `review_settled_account` itself is reassigned -- deterministic, immune to
+address reuse, and (unlike `id()`) meaningful across a process restart's fresh `0` starting value, which is
+what the existing "no dispatch yet this run" check (`_doc_move_initial_account_id`, now `account_seq > 0`)
+already needed anyway.
+
+**Verification.** No new test: the existing `test_doc_move_finding_downgrades_after_two_independent_
+matching_declines` already exercises the exact contract this fixes (two genuinely separate dispatches
+settling a decline), and an `id()`-reuse defect is a CPython allocator timing detail a unit test cannot
+reliably force either way -- the counter is a strictly more correct mechanism for the same already-tested
+behavior, not new behavior needing its own case. Full suite green (3976).

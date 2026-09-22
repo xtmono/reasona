@@ -518,6 +518,13 @@ def fix_task(
         "one (out of this unit's declared scope, a real design conflict with another "
         "finding), that is exactly what the second shape is for -- use it rather than a "
         "closing section about what you left alone.",
+        "",
+        "A finding that genuinely belongs to this unit but requires touching a file THIS "
+        "unit does not declare is not automatically out of reach either: if your fix "
+        "actually changes that file, add it to this unit's own `files:` entry in the plan "
+        "document as part of the same commit. That is a tracked, non-blocking scope change "
+        "here, not an edit to a frozen contract -- decline the finding instead only when "
+        "the change does not belong in this unit at all.",
         # Only when a note actually exists -- an instruction about a marker
         # this prompt never printed reads as one the dev failed to find.
         *([

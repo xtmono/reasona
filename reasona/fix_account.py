@@ -491,27 +491,67 @@ def _names_finding(line: AccountLine, finding: Finding, same_path: list[Finding]
     return finding.line in _lines_named(line, finding.path)
 
 
-def declined_finding(finding: Finding, must_fix: list[Finding], account: list[AccountLine]) -> bool:
-    """Whether `account` shows dev declined `finding`, that finding and no
-    other one in `must_fix`. It did when a `not fixed:` line carrying a
-    reason names it (`_names_finding()`) and no `fixed:` line does. Dev
-    writes back the line number after its own edit, which the fix has
-    usually moved, so `plan.md:14` accounts for a finding sent as
-    `plan.md:12` only when it is the one MUST_FIX at `plan.md`. Anything
-    else is ambiguous, and an ambiguous account marks nothing: a label
-    omitted is a fact not stated, a label wrongly marked is a false one."""
+def _named_lines(finding: Finding, must_fix: list[Finding], account: list[AccountLine]) -> list[AccountLine]:
+    """Every line of `account` that is unambiguously an account OF `finding`
+    itself, and no other one in `must_fix` -- shared by `declined_finding()`
+    and `settled_finding()`. Dev writes back the line number after its own
+    edit, which the fix has usually moved, so `plan.md:14` accounts for a
+    finding sent as `plan.md:12` only when it is the one MUST_FIX at
+    `plan.md`. Anything else is ambiguous, and an ambiguous account marks
+    nothing: a label omitted is a fact not stated, a label wrongly marked
+    is a false one."""
     same_path = [f for f in must_fix if f.path == finding.path]
-    named = [ln for ln in account if finding.path in ln.paths and _names_finding(ln, finding, same_path)]
+    return [ln for ln in account if finding.path in ln.paths and _names_finding(ln, finding, same_path)]
+
+
+def declined_finding(finding: Finding, must_fix: list[Finding], account: list[AccountLine]) -> bool:
+    """Whether `account` shows dev declined `finding`: a `not fixed:` line
+    carrying a reason names it (`_named_lines()`) and no `fixed:` line
+    does."""
+    named = _named_lines(finding, must_fix, account)
     if any(ln.outcome == "fixed" for ln in named):
         return False
     return any(ln.outcome == "not_fixed" and ln.reason for ln in named)
+
+
+def settled_finding(finding: Finding, must_fix: list[Finding], account: list[AccountLine]) -> bool:
+    """Whether `account` shows dev considers `finding` SETTLED -- declined
+    with a reason (`declined_finding()`), OR claimed `fixed:` -- with
+    neither claim contradicted by the other kind of line for the same
+    finding.
+
+    Broader than `declined_finding()` on purpose: a `fixed: <path> --
+    already satisfies prior contract` claim with no new commit reads, to
+    the caller's own no-op gate, exactly like a declined one -- dev
+    believes nothing further needs doing here either way, and the tree
+    the gate re-checks did not move regardless of which word dev used.
+    Real incident (project-d plan 01, PR 7, 2026-09-22): dev marked the
+    blocking finding `fixed: ... -- also satisfies prior contract` (the
+    consolidation had already landed in an earlier cycle's commit) rather
+    than `not fixed:`, and `declined_finding()` alone read that as an
+    unaccounted finding, never earning the reconfirmation a declined one
+    would have. Never trusts the `fixed:` claim itself -- same as
+    `declined_finding()`, this only ever feeds a bounded REVIEWER
+    reconfirmation (`cycle_gate.evaluate()`'s `all_settled`), never a pass."""
+    named = _named_lines(finding, must_fix, account)
+    fixed = any(ln.outcome == "fixed" for ln in named)
+    declined = any(ln.outcome == "not_fixed" and ln.reason for ln in named)
+    return fixed or declined
 
 
 def all_declined(must_fix: list[Finding], account: list[AccountLine]) -> bool:
     """True when `must_fix` is non-empty and dev declined EVERY finding in
     it, unambiguously and each with a stated reason (`declined_finding()`).
     A single unaccounted, ambiguous, or reason-less finding is enough to
-    make this False -- the caller (`cycle_gate.evaluate()`'s `declined_all`)
+    make this False."""
+    return bool(must_fix) and all(declined_finding(f, must_fix, account) for f in must_fix)
+
+
+def all_settled(must_fix: list[Finding], account: list[AccountLine]) -> bool:
+    """True when `must_fix` is non-empty and dev's account settles EVERY
+    finding in it (`settled_finding()`) -- declined with a reason, or
+    claimed fixed. A single unaccounted or ambiguous finding is enough to
+    make this False -- the caller (`cycle_gate.evaluate()`'s `all_settled`)
     only ever earns a bounded reviewer reconfirmation from this, never a
     pass, so it costs nothing to keep this strict."""
-    return bool(must_fix) and all(declined_finding(f, must_fix, account) for f in must_fix)
+    return bool(must_fix) and all(settled_finding(f, must_fix, account) for f in must_fix)

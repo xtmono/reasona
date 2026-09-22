@@ -4256,6 +4256,52 @@ def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_
     assert calls["fix"] == 2
 
 
+def test_a_fixed_claim_with_no_commit_also_earns_one_reviewer_reconfirmation(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The gap project-d's later report found in the fix above: dev
+    marked the SAME blocking finding `fixed: ... -- already satisfies
+    prior contract` (an earlier cycle's commit already did the work)
+    instead of declining it, and made no new commit either way. The
+    reconfirmation is earned the same way `fix_account.all_settled()`
+    covers both an account's `fixed:` claim and a reasoned decline."""
+    repo = _repo_at(tmp_path)
+    prompts: list[str] = []
+    script = [parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
+              parse_text_contract(PASS_TEXT)]
+    calls = {"review": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "reviewer":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        prompts.append(prompt)
+        idx = calls["review"]
+        calls["review"] += 1
+        verdict = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- fixed: src/a.rs:10 -- also satisfies prior contract\n")
+
+    def _claims_already_fixed(**kw):
+        return RoleRunResult(
+            role="backend", cycle=kw["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=account_file,
+        )
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _claims_already_fixed)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 7", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["review"] == 3, "initial review, then exactly one reconfirmation, no more"
+    assert "also satisfies prior contract" in prompts[-1]
+
+
 def test_a_declined_finding_with_no_commit_earns_one_reviewer_reconfirmation(
     tmp_path, rust_dev_prompts, monkeypatch,
 ):

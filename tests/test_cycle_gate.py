@@ -1059,10 +1059,10 @@ def test_a_reasoned_decline_of_every_finding_earns_one_reviewer_reconfirmation()
     budget = FixBudget()
     d = evaluate(
         _result_with([_mf()]), budget, "review", RecurrenceTracker(), 0,
-        unchanged_since_last_fix=True, declined_all=True,
+        unchanged_since_last_fix=True, all_settled_by_account=True,
         round_num=1, cycle=7,
     )
-    assert d.action == "recheck_declined"
+    assert d.action == "recheck_settled"
     assert "declined" in d.reason
     assert budget.review_cycles == 1
 
@@ -1074,21 +1074,37 @@ def test_a_second_reconfirmation_is_not_earned_twice():
     second retry."""
     d = evaluate(
         _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
-        unchanged_since_last_fix=True, declined_all=True, declined_retry_used=True,
+        unchanged_since_last_fix=True, all_settled_by_account=True, settled_retry_used=True,
         round_num=1, cycle=8,
     )
     assert d.action == "fail"
     assert "no-op" in d.reason
 
 
+def test_a_fixed_claim_with_no_reason_also_earns_the_reconfirmation():
+    """The gap `fix_account.all_settled()` closes over `all_declined()`:
+    dev marked the blocking finding `fixed: ... -- already satisfies prior
+    contract` (the consolidation had already landed in an earlier commit)
+    rather than declining it, and made no new commit either way. The gate
+    itself only ever sees `all_settled_by_account` as a caller-supplied
+    fact, so this test exercises the SAME branch a reasoned decline does --
+    the broadening lives in `fix_account.all_settled()`, not here."""
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, all_settled_by_account=True,
+        round_num=1, cycle=6,
+    )
+    assert d.action == "recheck_settled"
+
+
 def test_a_declined_finding_is_not_a_free_pass_when_dev_also_left_uncommitted_work():
-    """`declined_all` is checked AFTER discard/uncommitted, not instead of
+    """`all_settled_by_account` is checked AFTER discard/uncommitted, not instead of
     them -- a fix that left files uncommitted (whether or not dev also
     wrote a `not fixed:` line) still gets the more specific, cheaper
     uncommitted retry first."""
     d = evaluate(
         _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
-        unchanged_since_last_fix=True, declined_all=True,
+        unchanged_since_last_fix=True, all_settled_by_account=True,
         last_fix_uncommitted=("src/lib.rs",),
         round_num=1, cycle=3,
     )
@@ -1097,7 +1113,7 @@ def test_a_declined_finding_is_not_a_free_pass_when_dev_also_left_uncommitted_wo
 
 
 def test_no_decline_is_still_the_plain_no_op():
-    """Negative case: `declined_all=False` (the default -- dev produced
+    """Negative case: `all_settled_by_account=False` (the default -- dev produced
     nothing, or declined only some of the surviving findings) never earns
     the reconfirmation; the plain no-op block fires on the first
     occurrence exactly as before this branch existed."""

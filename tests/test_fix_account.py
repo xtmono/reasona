@@ -440,3 +440,95 @@ def test_a_declined_url_filed_description_finding_carries_its_reason():
     assert acct["not_fixed"] == 1
     assert acct["not_fixed_reasons"] == ["the PR-DESCRIPTION-FIX block was refused"]
     assert acct["reason_missing"] == 0
+
+
+def _line(outcome, location, paths, reason=None):
+    return fix_account.AccountLine(outcome=outcome, location=location, paths=paths, reason=reason)
+
+
+def test_declined_finding_is_true_for_a_reasoned_decline_and_no_fixed_line():
+    f = _finding()
+    account = [_line("not_fixed", "src/a.rs:10", ["src/a.rs"], "out of scope")]
+    assert fix_account.declined_finding(f, [f], account) is True
+
+
+def test_declined_finding_is_false_when_a_fixed_line_also_names_it():
+    f = _finding()
+    account = [
+        _line("not_fixed", "src/a.rs:10", ["src/a.rs"], "out of scope"),
+        _line("fixed", "src/a.rs:10", ["src/a.rs"]),
+    ]
+    assert fix_account.declined_finding(f, [f], account) is False
+
+
+def test_declined_finding_is_false_for_a_reasonless_decline():
+    f = _finding()
+    account = [_line("not_fixed", "src/a.rs:10", ["src/a.rs"])]
+    assert fix_account.declined_finding(f, [f], account) is False
+
+
+def test_settled_finding_is_true_for_a_fixed_claim_with_no_reason():
+    """project-d plan 01 PR 7 shape: dev marks the blocking finding
+    `fixed: ... -- already satisfies prior contract` rather than declining
+    it -- broader than `declined_finding()`, which reads this as
+    unaccounted."""
+    f = _finding()
+    account = [_line("fixed", "src/a.rs:10", ["src/a.rs"], "already satisfies prior contract")]
+    assert fix_account.declined_finding(f, [f], account) is False
+    assert fix_account.settled_finding(f, [f], account) is True
+
+
+def test_settled_finding_is_true_for_a_reasoned_decline_too():
+    f = _finding()
+    account = [_line("not_fixed", "src/a.rs:10", ["src/a.rs"], "out of scope")]
+    assert fix_account.settled_finding(f, [f], account) is True
+
+
+def test_settled_finding_is_false_when_unaccounted():
+    f = _finding()
+    assert fix_account.settled_finding(f, [f], []) is False
+
+
+def test_settled_finding_is_false_for_a_reasonless_decline():
+    """A bare `not fixed: <path>` with no reason settles nothing -- same
+    bar `declined_finding()` already holds MUST_FIX to."""
+    f = _finding()
+    account = [_line("not_fixed", "src/a.rs:10", ["src/a.rs"])]
+    assert fix_account.settled_finding(f, [f], account) is False
+
+
+def test_all_declined_requires_every_finding_reasoned_and_declined():
+    a, b = _finding("src/a.rs"), _finding("src/b.rs")
+    account = [
+        _line("not_fixed", "src/a.rs:10", ["src/a.rs"], "r1"),
+        _line("not_fixed", "src/b.rs:10", ["src/b.rs"], "r2"),
+    ]
+    assert fix_account.all_declined([a, b], account) is True
+
+
+def test_all_declined_is_false_when_one_finding_was_claimed_fixed():
+    a, b = _finding("src/a.rs"), _finding("src/b.rs")
+    account = [
+        _line("fixed", "src/a.rs:10", ["src/a.rs"], "already satisfies prior contract"),
+        _line("not_fixed", "src/b.rs:10", ["src/b.rs"], "r2"),
+    ]
+    assert fix_account.all_declined([a, b], account) is False
+
+
+def test_all_settled_is_true_with_a_mix_of_fixed_and_declined():
+    a, b = _finding("src/a.rs"), _finding("src/b.rs")
+    account = [
+        _line("fixed", "src/a.rs:10", ["src/a.rs"], "already satisfies prior contract"),
+        _line("not_fixed", "src/b.rs:10", ["src/b.rs"], "r2"),
+    ]
+    assert fix_account.all_settled([a, b], account) is True
+
+
+def test_all_settled_is_false_when_one_finding_is_unaccounted():
+    a, b = _finding("src/a.rs"), _finding("src/b.rs")
+    account = [_line("fixed", "src/a.rs:10", ["src/a.rs"])]
+    assert fix_account.all_settled([a, b], account) is False
+
+
+def test_all_settled_is_false_on_an_empty_must_fix_list():
+    assert fix_account.all_settled([], []) is False

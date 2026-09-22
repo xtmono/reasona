@@ -590,7 +590,7 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
 
 @dataclass
 class GateDecision:
-    action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "session_retry" | "recheck_declined" | "abort"
+    action: str  # "spawn_fix" | "spawn_fix_escalated" | "pass" | "fail" | "inconclusive_retry" | "session_retry" | "recheck_settled" | "abort"
     reason: str
     escalated_model: str | None = None
     # Which trigger produced an escalation -- worker.md's three
@@ -695,8 +695,8 @@ def evaluate(
     desc_fix_retry: bool = False,
     meta_landed: bool = False,
     session_retry_used: bool = False,
-    declined_all: bool = False,
-    declined_retry_used: bool = False,
+    all_settled_by_account: bool = False,
+    settled_retry_used: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -852,26 +852,33 @@ def evaluate(
     False, so a caller that never lost a session never
     has to think about it.
 
-    `declined_all`, inside the same unchanged branch and checked AFTER
+    `all_settled_by_account`, inside the same unchanged branch and checked AFTER
     discard/uncommitted (both explain a real change attempt that
-    `declined_all` does not), is the caller's own fact that dev declined
-    EVERY finding `result.must_fix` still holds, each with a stated reason
-    (`fix_account.all_declined()`), and still made no new commit. Dev's own
-    account never gates on its say-so (`fix_account`'s own module
-    docstring: "trusting it enough to ACT on it would hand the builder a
-    way to declare its own work done") -- what this earns is not a pass,
-    only ONE bounded re-look by the REVIEWER itself against the CURRENT
-    tree, with dev's stated reasons in view. Real incident (project-d
-    plan 01, PR 7, 2026-09-22): a reviewer's MUST_FIX cited a line and a
-    helper that a prior cycle had already deduplicated away, dev correctly
-    declined it with a reason each cycle, and a plain re-run reproduced the
-    reviewer's byte-identical stale output -- there was no way to reach a
-    genuine re-verification without a prompt that gives the reviewer
-    something new to react to. `declined_retry_used` bounds it exactly as
-    `discard_retry_used`/`uncommitted_retry_used` bound theirs: the SAME
-    dev account is never spent twice, so a reviewer that reconfirms its own
-    finding against the addendum still ends the stage on the ordinary
-    no-op fail below, not on a second reconfirmation loop.
+    `all_settled_by_account` does not), is the caller's own fact that dev's account
+    SETTLES every finding `result.must_fix` still holds -- declined with a
+    stated reason, or claimed `fixed:` -- and still made no new commit
+    (`fix_account.all_settled()`). Dev's own account never gates on its
+    say-so (`fix_account`'s own module docstring: "trusting it enough to
+    ACT on it would hand the builder a way to declare its own work done")
+    -- what this earns is not a pass, only ONE bounded re-look by the
+    REVIEWER itself against the CURRENT tree, with dev's stated account in
+    view. Real incident (project-d plan 01, PR 7, 2026-09-22): a
+    reviewer's MUST_FIX cited a line and a helper that a prior cycle had
+    already deduplicated away. dev's first several cycles declined it with
+    a reason (`declined_finding()` alone would have caught this), but a
+    later cycle instead wrote `fixed: ... -- also satisfies prior
+    contract` -- true, but no new commit followed, since the consolidation
+    had already landed -- and that phrasing alone made this branch miss
+    what was, to the gate, the identical unmoved-tree fact
+    (`fix_account.all_settled()`'s own docstring). A plain re-run
+    reproduced the reviewer's byte-identical stale output either way --
+    there was no way to reach a genuine re-verification without a prompt
+    that gives the reviewer something new to react to. `settled_retry_used`
+    bounds it exactly as `discard_retry_used`/`uncommitted_retry_used`
+    bound theirs: the SAME dev account is never spent twice, so a reviewer
+    that reconfirms its own finding against the addendum still ends the
+    stage on the ordinary no-op fail below, not on a second reconfirmation
+    loop.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -1015,13 +1022,14 @@ def evaluate(
                 "work is still in the worktree, uncommitted; another dispatch would "
                 "repeat the omission",
             )
-        if declined_all and not declined_retry_used:
+        if all_settled_by_account and not settled_retry_used:
             budget.spend(stage)
             return GateDecision(
-                "recheck_declined",
-                f"{prefix}, and dev declined every surviving finding with a reason and made no "
-                "new commit -- reconfirming with the reviewer against the current tree once, "
-                "with dev's stated reasons in view, before failing",
+                "recheck_settled",
+                f"{prefix}, and dev's account settles every surviving finding (declined with a "
+                "reason, or claimed fixed) and made no new commit -- reconfirming with the "
+                "reviewer against the current tree once, with dev's stated account in view, "
+                "before failing",
             )
         if not meta_landed:
             return GateDecision(

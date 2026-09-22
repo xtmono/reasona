@@ -155,6 +155,19 @@ def test_fix_prompt_demands_every_finding_be_addressed_or_accounted_for():
     assert "fixed:" in prompt and "not fixed:" in prompt
 
 
+def test_fix_prompt_tells_dev_widening_files_is_a_sanctioned_scope_remedy():
+    """project-d plan 01, PR 7 (2026-09-22): dev declined a genuinely
+    in-scope finding because widening this unit's own `files:` reads to
+    dev as editing a frozen plan document, when reasona already tracks
+    that live and non-blocking (`plan_contract.py`'s `unit-files` tier is
+    REPORTED, never BLOCKING). The only instruction dev's fix prompt gave
+    it was to decline anything out of declared scope -- nothing told it
+    widening was an option at all."""
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    assert "files:" in prompt
+    assert "not an edit to a frozen contract" in prompt
+
+
 def test_fix_prompt_with_no_advisory_carries_no_advisory_section():
     prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
     assert "ADVISORY" not in prompt

@@ -427,6 +427,70 @@ def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_d
     assert result.verdict == "FAIL"
 
 
+def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_prompts):
+    """62-dev incident (project-e plan 62 PR 8, 2026-09-23): the two-declines
+    streak lived only in `run_pr_cycle()`'s own local dicts, never in the
+    ledger `_snapshot()` already checkpoints everything else to. Every
+    retry there was a genuinely NEW `reasona run-plan` process, not a
+    resume inside one long-lived run, so the in-memory-only streak reset
+    to zero each time and could never reach its second decline.
+    `_doc_move_pending`/`_doc_move_settled` must round-trip through
+    `ledger.save_progress()`/`load_progress()` the same way `budget` and
+    `review_convergence` already do."""
+    from reasona import ledger
+    from reasona.plan import doc_move_check
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place")
+
+    fingerprint = doc_move_check.diff_fingerprint(tmp_path, "base", "docs/deployment.md")
+    reason = "table cell reworded, path reference unaffected"
+
+    # What a PRIOR process's `_doc_move_pending` held in memory at the
+    # moment it ended -- one genuine decline against this exact diff,
+    # never reaching the second before that process went away. Written
+    # directly rather than produced by an earlier `run_pr_cycle()` call:
+    # the fact under test is what THIS run does with it, not how it got
+    # there.
+    ledger.save_progress(
+        tmp_path, "plan", "pr-1",
+        {
+            "phase": "review", "review_cycle": 0, "route": "FULL",
+            "pending_confirm": [], "scan_cycle": 0, "scope_suffix": "",
+            "doc_move_pending": {"docs/deployment.md": [fingerprint, reason]},
+        },
+    )
+
+    calls = {"backend": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            account_file = tmp_path / "fix-out.txt"
+            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=account_file)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["backend"] == 1, "one more decline in THIS process completes the pair the last one started"
+
+
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()

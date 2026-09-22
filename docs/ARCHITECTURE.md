@@ -11955,3 +11955,39 @@ dispatches, both declining the same reworded doc with the same reason while a re
 keeps HEAD moving between them, settle it to ADVISORY and reach PASS) and `test_doc_move_finding_stays_
 must_fix_when_declines_disagree` (two dispatches with two DIFFERENT reasons never settle it, and the
 stage fails on review-budget exhaustion instead). Full suite green (3975).
+
+## 3.184 §3.183's own streak lived only in memory -- lost on every process restart
+
+62-dev retried PR 8 against §3.183 and hit stop-the-world again at cycle 22, with the ledger's
+`pending_confirm` still showing every finding as MUST_FIX -- none downgraded. Diagnosed correctly by
+62-dev, from the operational pattern rather than the code: each retry was a genuinely NEW `reasona
+run-plan` process (their own interventions -- broad `files:` widening attempts, manual restarts -- had
+already forced several), never a resume inside one long-lived run, so `_doc_move_pending`/
+`_doc_move_settled` (plain local dicts in `run_pr_cycle()`) reset to empty every time. Two independent
+declines across two SEPARATE processes could never accumulate; each process's own first decline was
+permanently stuck at "first," never reaching "second."
+
+**Fix.** Both dicts now round-trip through the SAME ledger checkpoint (`ledger.save_progress()`/
+`load_progress()`) `budget`, `review_convergence`, and `manifest_fingerprint` already use for exactly this
+reason -- `_snapshot()` gained `doc_move_pending`/`doc_move_settled` keys (JSON-safe: the pending value's
+tuple serializes as a two-element list, restored back to a tuple on load), and their initial values are
+now `resumed.get(...)` reads instead of bare `{}`. `_doc_move_account_seen` (the `id()`-based guard against
+double-counting a `recheck_settled` reconfirmation) stays in-memory-only and unpersisted on purpose: it
+exists to catch a stale account reused WITHIN one process, and a resumed process's very first
+`_add_doc_move_findings()` call always sees a genuinely fresh, not-yet-dispatched `review_settled_account`
+regardless of the restart, so there is no equivalent stale-account risk left for it to guard against
+across one.
+
+That fresh-account fact needed its own new guard, though: without one, this run's very first cycle
+--`review_settled_account` still empty, no dispatch of its own has happened yet -- read as "a dispatch
+happened and named nothing for this doc" and wiped the JUST-RESTORED `_doc_move_pending` entry before this
+run's own first decline could ever reach it. `_doc_move_initial_account_id` (captured immediately after
+`review_settled_account`'s own declaration) marks that pristine, pre-dispatch object so `_add_doc_move_
+findings()` skips the observe-and-reset step entirely while it is still current, leaving a restored
+pending/settled state untouched until a genuine dispatch of this run's own actually happens.
+
+**Verification.** `tests/test_pr_cycle.py` adds `test_doc_move_decline_streak_survives_a_process_restart`:
+seeds the ledger with one decline from a "prior process" (written directly, not produced by an earlier
+`run_pr_cycle()` call, since the fact under test is what THIS run does with it), then runs a fresh
+`run_pr_cycle()` that declines the same diff with the same reason exactly once and reaches PASS on that
+one dispatch alone -- proving the streak actually resumed rather than restarted. Full suite green (3976).

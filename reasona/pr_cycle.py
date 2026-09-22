@@ -3019,8 +3019,26 @@ def run_pr_cycle(
     # cycle re-running this function against the SAME stale account (no
     # new dev dispatch happened) is never mistaken for a second,
     # independent decline.
-    _doc_move_pending: dict[str, tuple[str, str]] = {}
-    _doc_move_settled: dict[str, str] = {}
+    #
+    # The first two are restored from `resumed` and re-checkpointed by
+    # `_snapshot()` alongside everything else this loop already persists
+    # (`budget`, `review_convergence`, ...) -- a 62-dev incident (project-e plan
+    # 62 PR 8, 2026-09-23) measured what an in-memory-only version of this
+    # state costs: each retry there was a genuinely NEW `reasona run-plan`
+    # process (not a resume inside one long-lived run), so the streak reset
+    # to zero every time and never reached its second decline. Kept per
+    # `run_pr_cycle()` call, not per `reasona.yaml`, since it is purely a
+    # fact about THIS unit's own history, not configuration.
+    # `_doc_move_account_seen` is deliberately NOT persisted -- it exists
+    # only to tell a `recheck_settled` reconfirmation (no new dispatch)
+    # apart from a genuinely new one WITHIN one process, and a resumed
+    # process's first call always has a genuinely fresh (pristine, not yet
+    # dispatched) `review_settled_account` regardless, so there is no
+    # stale-account risk left for it to guard against across the restart.
+    _doc_move_pending: dict[str, tuple[str, str]] = {
+        doc: tuple(v) for doc, v in resumed.get("doc_move_pending", {}).items()
+    }
+    _doc_move_settled: dict[str, str] = dict(resumed.get("doc_move_settled", {}))
     _doc_move_account_seen: dict[str, int] = {}
 
     def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
@@ -3098,7 +3116,7 @@ def run_pr_cycle(
                 _doc_move_pending.pop(doc, None)
                 continue
             fingerprint = doc_move_check.diff_fingerprint(workdir, base_branch, doc)
-            if _doc_move_account_seen.get(doc) != account_id:
+            if account_id != _doc_move_initial_account_id and _doc_move_account_seen.get(doc) != account_id:
                 reason = _doc_move_decline_reason(doc, review_settled_account)
                 if reason is not None and _doc_move_pending.get(doc) == (fingerprint, reason):
                     _doc_move_settled[doc] = fingerprint
@@ -3211,6 +3229,8 @@ def run_pr_cycle(
             review_inconclusive=review_inconclusive, scan_inconclusive=scan_inconclusive,
             recurrence=recurrence.to_dict(),
             manifest_fingerprint=_manifest_fingerprint(files, pr_section),
+            doc_move_pending={doc: list(v) for doc, v in _doc_move_pending.items()},
+            doc_move_settled=dict(_doc_move_settled),
         )
 
     try:
@@ -3261,6 +3281,14 @@ def run_pr_cycle(
         # outlive the fix it described, but the guard below only ever
         # reads this when `review_fix_landed` is False anyway.
         review_settled_account: list[fix_account.AccountLine] = []
+        # `_add_doc_move_findings()`'s own marker for "no dev dispatch has
+        # happened yet THIS run" -- an empty, never-yet-dispatched account
+        # is not the same fact as "a dispatch happened and named nothing
+        # for this doc," and conflating the two wiped a genuinely restored
+        # `_doc_move_pending` entry (from `resumed`, a prior process) on
+        # this run's very first cycle, before any dispatch of its own could
+        # possibly have produced the reset that logic is for.
+        _doc_move_initial_account_id = id(review_settled_account)
         review_settled_retry_used = False
         # Set the cycle a `recheck_settled` decision fires, consumed by
         # the VERY NEXT cycle's own review dispatch (below) and cleared

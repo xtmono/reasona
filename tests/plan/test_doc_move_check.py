@@ -174,3 +174,39 @@ def test_non_doc_files_are_never_checked(tmp_path):
     plan.write_text(PLAN_TEMPLATE.format(files="src/lib.rs"))
 
     assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_diff_removes_content_true_when_a_line_is_deleted(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    _git(repo, "commit", "-aqm", "move the section out")
+
+    assert doc_move_check.diff_removes_content(repo, "base", "docs/deployment.md") is True
+
+
+def test_diff_removes_content_false_for_a_pure_addition(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n\nmore content\n")
+    _git(repo, "commit", "-aqm", "append, nothing removed")
+
+    assert doc_move_check.diff_removes_content(repo, "base", "docs/deployment.md") is False
+
+
+def test_diff_removes_content_fails_open_on_an_unresolvable_base(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    _commit_all(repo)
+
+    assert doc_move_check.diff_removes_content(repo, "no-such-branch", "docs/deployment.md") is True

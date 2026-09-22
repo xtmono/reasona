@@ -288,6 +288,38 @@ def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_d
     assert any(r.role == "backend" for r in result.role_results)
 
 
+def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_prompts):
+    """62-dev report (project-e plan 62 PR 8, 2026-09-22): a unit only appended a
+    row to a table already referenced-by-path from 336 files repo-wide (no
+    line removed, nothing moved) and still hit the same synthetic MUST_FIX
+    every cycle, un-fixable since there was nothing to change -- dev
+    correctly declined it with a reason every cycle, but the finding is
+    regenerated from the live diff, not from reviewer judgment, so no
+    account-based reconfirmation can ever clear it. An external path
+    reference can only go dangling when content actually leaves the doc;
+    a pure addition leaves every existing line (and therefore every anchor
+    an external file might reference) exactly where it was."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n\nmore content\n")
+    _git(tmp_path, "commit", "-aqm", "append a row, nothing removed")
+
+    script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1  # no synthetic finding -- nothing was removed
+
+
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()

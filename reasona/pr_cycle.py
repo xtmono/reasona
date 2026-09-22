@@ -3008,17 +3008,25 @@ def run_pr_cycle(
 
     def _add_doc_move_findings(cycle: int, result: ReviewResult) -> ReviewResult:
         """`result`, plus a synthetic MUST_FIX for a doc THIS unit's own diff
-        (`base_branch`..HEAD) actually touched whose path some other,
+        (`base_branch`..HEAD) actually REMOVED content from
+        (`doc_move_check.diff_removes_content()`) whose path some other,
         un-declared file still references -- `doc_move_check.check_unit()`'s
         own docstring covers why this is the safety net for `make-plan`'s
         ADVISORY pass, and why widening `files:` is still available as a fix
         even here (not the "already merged, no cheaper fix left" case
-        `final_phase._report_undeclared_files()` covers). `base_branch=None`
+        `final_phase._report_undeclared_files()` covers). A doc this unit
+        only added to or edited in place, with nothing removed, cannot have
+        orphaned an external path reference -- see `diff_removes_content()`'s
+        own docstring for the incident this excludes. `base_branch=None`
         (a caller that never gave one) is a no-op -- there is no diff to
         scope the check to."""
         if not base_branch:
             return result
         touched = ci_gate.changed_files(Path(workdir), base_branch)
+        move_risk = {
+            doc for doc in files
+            if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
+        }
         plan_path_relative = None
         if plan_path:
             try:
@@ -3029,7 +3037,7 @@ def run_pr_cycle(
                 plan_path_relative = None
         new_findings = [
             Finding(disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
-            for doc in files if doc in touched
+            for doc in move_risk
             for h in doc_move_check.check_unit(
                 pr_title, files, workdir, only_docs={doc}, plan_path=plan_path_relative,
             )

@@ -82,6 +82,50 @@ def _referencers(
     return sorted(hits)
 
 
+def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -> bool:
+    """True when `doc_path`'s own diff between `base_branch` and `HEAD`
+    contains at least one deleted line.
+
+    An external file's reference to `doc_path` names the doc's PATH, not
+    a specific line inside it -- the reference only goes dangling when
+    content actually leaves the doc (moved elsewhere, or deleted outright).
+    A pure addition or in-place edit (a table gets a new row, a paragraph
+    gets reworded without shrinking) leaves every existing line, and
+    therefore every anchor an external file might reference, exactly
+    where it was.
+
+    Real incident (62-dev report, project-e plan 62 PR 8, 2026-09-22): a unit
+    only appended to `docs/glossary.md` and 18 other heavily cross-
+    referenced docs (336 referencing files repo-wide) and hit
+    `pr_cycle.py`'s synthetic MUST_FIX every cycle for 17 cycles straight
+    -- un-fixable, since nothing had actually moved. dev correctly
+    declined it with a reason every cycle, but the finding is
+    RE-COMPUTED from the live diff every cycle by `pr_cycle.
+    _add_doc_move_findings()`, not read from the reviewer's own judgment,
+    so `fix_account.all_settled()`'s one-time reviewer reconfirmation
+    (`cycle_gate.py`'s `recheck_settled`) can never clear it either -- the
+    only fix is to stop synthesizing the finding when nothing was removed.
+
+    A `git diff` failure (not a git repo, `base_branch` unreachable) fails
+    OPEN (returns True, i.e. "assume content may have moved") -- the same
+    safe default `ci_gate.classify_change()` uses for an unresolvable
+    `base_branch`: an unnecessary MUST_FIX costs one cycle of judgment, a
+    suppressed real one ships a dangling reference."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--unified=0", f"{base_branch}...HEAD", "--", doc_path],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    if result.returncode not in (0, 1):
+        return True
+    return any(
+        line.startswith("-") and not line.startswith("---")
+        for line in result.stdout.splitlines()
+    )
+
+
 def _message(pr_label: str, doc: str, referencers: list[str]) -> str:
     plural = len(referencers) != 1
     return (

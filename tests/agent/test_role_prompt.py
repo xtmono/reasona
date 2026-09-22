@@ -168,6 +168,18 @@ def test_fix_prompt_tells_dev_widening_files_is_a_sanctioned_scope_remedy():
     assert "not an edit to a frozen contract" in prompt
 
 
+def test_fix_prompt_scopes_the_widening_to_the_files_entry_only():
+    """project-d plan 01, PR 8 (2026-09-22): the widening sentence above
+    told dev it could add a file to `files:` "as part of the same commit",
+    and dev read that as license to also edit the plan unit's own Rollback
+    prose in that same commit -- final_audit then reverted BOTH the
+    sanctioned manifest line and the prose together, since nothing told it
+    to keep them apart. The prompt must say the sanction covers the
+    manifest line only."""
+    prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
+    assert "not its surrounding prose" in prompt
+
+
 def test_fix_prompt_with_no_advisory_carries_no_advisory_section():
     prompt = role_prompt.build_fix_prompt(pr_title="t", findings=[_finding()])
     assert "ADVISORY" not in prompt

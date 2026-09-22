@@ -524,7 +524,9 @@ def fix_task(
         "actually changes that file, add it to this unit's own `files:` entry in the plan "
         "document as part of the same commit. That is a tracked, non-blocking scope change "
         "here, not an edit to a frozen contract -- decline the finding instead only when "
-        "the change does not belong in this unit at all.",
+        "the change does not belong in this unit at all. The sanction covers that one "
+        "manifest line, not its surrounding prose -- touch only the `files:` entry itself, "
+        "never this unit's Rollback/Design/other prose, even in the same commit.",
         # Only when a note actually exists -- an instruction about a marker
         # this prompt never printed reads as one the dev failed to find.
         *([

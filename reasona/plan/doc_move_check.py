@@ -82,6 +82,24 @@ def _referencers(
     return sorted(hits)
 
 
+def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
+    """Raw `git diff --unified=0 base...HEAD -- doc_path` output, or `None`
+    on any git failure (not a git repo, `base_branch` unreachable, a timed
+    out process) -- shared by `diff_removes_content()` and
+    `diff_fingerprint()`, the two callers that each need a different
+    failure default from the same underlying command."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(workdir), "diff", "--unified=0", f"{base_branch}...HEAD", "--", doc_path],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    return result.stdout
+
+
 def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -> bool:
     """True when `doc_path`'s own diff between `base_branch` and `HEAD`
     contains at least one deleted line.
@@ -111,19 +129,32 @@ def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -
     safe default `ci_gate.classify_change()` uses for an unresolvable
     `base_branch`: an unnecessary MUST_FIX costs one cycle of judgment, a
     suppressed real one ships a dangling reference."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(workdir), "diff", "--unified=0", f"{base_branch}...HEAD", "--", doc_path],
-            capture_output=True, text=True, timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    if result.returncode not in (0, 1):
+    text = _diff_text(workdir, base_branch, doc_path)
+    if text is None:
         return True
     return any(
         line.startswith("-") and not line.startswith("---")
-        for line in result.stdout.splitlines()
+        for line in text.splitlines()
     )
+
+
+def diff_fingerprint(workdir: str | Path, base_branch: str, doc_path: str) -> str:
+    """The exact diff text `diff_removes_content()` inspected for
+    `doc_path` -- for a caller that needs to tell whether the SAME diff
+    dev already gave a reason for is still the one in front of it, or a
+    later edit changed what is being judged (`pr_cycle.
+    _add_doc_move_findings()`'s own two-consecutive-declines settling: see
+    that function's docstring).
+
+    Never `None` -- an unreadable diff fingerprints as the empty string,
+    the one value two separate unreadable calls always agree on, so a
+    caller comparing fingerprints across cycles reads "still can't tell"
+    consistently rather than as a spurious change. `diff_removes_content()`
+    reads that same unreadable case as `True` (fail open, block); this
+    reads it as an inert fingerprint instead, since a caller that never
+    gets a real diff to compare can never legitimately reach two matching
+    ones either."""
+    return _diff_text(workdir, base_branch, doc_path) or ""
 
 
 def _message(pr_label: str, doc: str, referencers: list[str]) -> str:

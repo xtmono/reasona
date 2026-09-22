@@ -210,3 +210,47 @@ def test_diff_removes_content_fails_open_on_an_unresolvable_base(tmp_path):
     _commit_all(repo)
 
     assert doc_move_check.diff_removes_content(repo, "no-such-branch", "docs/deployment.md") is True
+
+
+def test_diff_fingerprint_matches_across_calls_when_the_diff_is_unchanged(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(repo, "commit", "-aqm", "reword in place")
+
+    first = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
+    second = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
+    assert first == second
+    assert first != ""
+
+
+def test_diff_fingerprint_changes_when_a_later_edit_removes_more(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n\nkeep\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n\nkeep\n")
+    _git(repo, "commit", "-aqm", "reword in place")
+    before = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
+
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(repo, "commit", "-aqm", "remove another line")
+    after = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
+
+    assert before != after
+
+
+def test_diff_fingerprint_is_empty_on_an_unresolvable_base(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    _commit_all(repo)
+
+    assert doc_move_check.diff_fingerprint(repo, "no-such-branch", "docs/deployment.md") == ""

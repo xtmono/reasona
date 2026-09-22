@@ -320,6 +320,113 @@ def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_
     assert result.review_cycles == 1  # no synthetic finding -- nothing was removed
 
 
+def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp_path, rust_dev_prompts):
+    """62-dev's own follow-up (project-e plan 62 PR 8, 2026-09-22): even with
+    `diff_removes_content()` in place, a replace-in-place reword (delete
+    the old text, add the new text on the same line) still contains a
+    deleted line, so it still trips the synthetic finding every cycle --
+    un-fixable, since the external reference never actually depended on
+    the exact wording. dev keeps a REAL, unrelated MUST_FIX moving HEAD
+    each cycle (so the gate's own `unchanged_since_last_fix`/
+    `recheck_settled` machinery never engages) while genuinely declining
+    the doc-move finding, with the same reason, on two SEPARATE
+    dispatches. The second one settles it -- ADVISORY from then on,
+    letting the unit reach PASS."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
+
+    review_script = [
+        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
+    ]
+    calls = {"review": 0, "backend": 0}
+    reason = "table cell reworded, path reference is to the doc itself, unaffected"
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            idx = calls["review"]
+            calls["review"] += 1
+            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
+            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            account_file = tmp_path / f"fix-out-{n}.txt"
+            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
+            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
+            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=account_file,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["backend"] == 2, "exactly two independent dev dispatches -- the second settles it"
+
+
+def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_dev_prompts):
+    """The mirror of the test above: two independent dispatches that decline
+    the SAME diff with two DIFFERENT reasons never settle it -- the
+    conservative bound is "the identical reason twice," not "declined
+    twice." The finding keeps re-raising as MUST_FIX until the review
+    budget itself is exhausted."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
+
+    calls = {"backend": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                  raw_output_path=Path("/dev/null"))
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            account_file = tmp_path / f"fix-out-{n}.txt"
+            account_file.write_text(f"not fixed: docs/deployment.md -- reason number {n}\n")
+            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
+            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=account_file,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict == "FAIL"
+
+
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()

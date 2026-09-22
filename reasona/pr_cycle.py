@@ -3006,8 +3006,36 @@ def run_pr_cycle(
             )
         return demoted_result
 
+    # `_add_doc_move_findings()`'s own two-consecutive-declines settling
+    # state, keyed by doc path -- see that function's docstring. All three
+    # live for the whole unit's review stage, never reset mid-run:
+    # `_doc_move_pending[doc]` is the (diff fingerprint, reason) dev's most
+    # recent GENUINELY NEW decline recorded, waiting for a second one to
+    # match it; `_doc_move_settled[doc]` is the fingerprint two matching
+    # declines in a row confirmed, from then on reported ADVISORY instead
+    # of MUST_FIX; `_doc_move_account_seen[doc]` is the `id()` of the
+    # `review_settled_account` object already folded into `_doc_move_
+    # pending`/`_doc_move_settled` for that doc, so a `recheck_settled`
+    # cycle re-running this function against the SAME stale account (no
+    # new dev dispatch happened) is never mistaken for a second,
+    # independent decline.
+    _doc_move_pending: dict[str, tuple[str, str]] = {}
+    _doc_move_settled: dict[str, str] = {}
+    _doc_move_account_seen: dict[str, int] = {}
+
+    def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
+        """The `-- <why>` dev gave declining `doc`'s synthetic finding, or
+        `None` when no such reasoned `not fixed:` line names it. A single
+        Finding per doc, never sent with more than one at the same path,
+        so a bare path match (unlike `fix_account._named_lines()`'s own
+        `path:line` disambiguation) is unambiguous here."""
+        return next(
+            (ln.reason for ln in account if doc in ln.paths and ln.outcome == "not_fixed" and ln.reason),
+            None,
+        )
+
     def _add_doc_move_findings(cycle: int, result: ReviewResult) -> ReviewResult:
-        """`result`, plus a synthetic MUST_FIX for a doc THIS unit's own diff
+        """`result`, plus a synthetic finding for a doc THIS unit's own diff
         (`base_branch`..HEAD) actually REMOVED content from
         (`doc_move_check.diff_removes_content()`) whose path some other,
         un-declared file still references -- `doc_move_check.check_unit()`'s
@@ -3019,7 +3047,30 @@ def run_pr_cycle(
         orphaned an external path reference -- see `diff_removes_content()`'s
         own docstring for the incident this excludes. `base_branch=None`
         (a caller that never gave one) is a no-op -- there is no diff to
-        scope the check to."""
+        scope the check to.
+
+        `check_unit()`'s own path-string heuristic cannot tell a
+        replace-in-place reword (a config key's old name deleted, its new
+        one added on the same line) from a genuine section move, so a
+        unit that only ever rewords a heavily
+        cross-referenced doc can never clear this finding by editing it
+        further (62-dev report, project-e plan 62 PR 8, 2026-09-22: 18 of 19
+        such findings survived `diff_removes_content()` for 8 cycles
+        straight, each with dev declining it with a reason, since there
+        was nothing left to fix). Once dev has independently declined
+        THIS EXACT diff (`diff_fingerprint()`) with the SAME reason on two
+        SEPARATE dispatches -- never merely observed twice, a
+        `recheck_settled` reconfirmation re-runs this function against the
+        same stale account with no new dispatch in between, and does not
+        count -- this stops re-raising the finding as MUST_FIX and reports
+        it ADVISORY instead. One dev account is never trusted alone
+        (`fix_account.py`'s own module docstring); two independent
+        dispatches repeating the identical claim against an unchanged
+        diff is dev re-confirming its own account on a tree a reviewer
+        already had a full cycle to react to between them, not a single
+        unverified say-so. Any later edit that changes the doc's own diff
+        resets this for that doc -- the exemption covers only the diff
+        state dev actually explained twice, never the doc going forward."""
         if not base_branch:
             return result
         touched = ci_gate.changed_files(Path(workdir), base_branch)
@@ -3035,20 +3086,51 @@ def run_pr_cycle(
                 )
             except (OSError, ValueError):
                 plan_path_relative = None
-        new_findings = [
-            Finding(disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
-            for doc in move_risk
-            for h in doc_move_check.check_unit(
+        account_id = id(review_settled_account)
+        new_findings: list[Finding] = []
+        raised = 0
+        downgraded = 0
+        for doc in move_risk:
+            hits = doc_move_check.check_unit(
                 pr_title, files, workdir, only_docs={doc}, plan_path=plan_path_relative,
             )
-        ]
+            if not hits:
+                _doc_move_pending.pop(doc, None)
+                continue
+            fingerprint = doc_move_check.diff_fingerprint(workdir, base_branch, doc)
+            if _doc_move_account_seen.get(doc) != account_id:
+                reason = _doc_move_decline_reason(doc, review_settled_account)
+                if reason is not None and _doc_move_pending.get(doc) == (fingerprint, reason):
+                    _doc_move_settled[doc] = fingerprint
+                elif reason is not None:
+                    _doc_move_pending[doc] = (fingerprint, reason)
+                else:
+                    _doc_move_pending.pop(doc, None)
+                _doc_move_account_seen[doc] = account_id
+            settled = _doc_move_settled.get(doc) == fingerprint
+            disposition = Disposition.ADVISORY if settled else Disposition.MUST_FIX
+            if settled:
+                downgraded += len(hits)
+            else:
+                raised += len(hits)
+            new_findings.extend(
+                Finding(disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
+                for h in hits
+            )
+        if downgraded:
+            console.report(
+                stage_name or pr_title,
+                f"{cycle}: downgraded {downgraded} doc-move finding(s) to ADVISORY -- dev "
+                "independently declined the identical diff with the same reason twice in a row",
+            )
+        if raised:
+            console.report(
+                stage_name or pr_title,
+                f"{cycle}: {raised} doc-move reference finding(s) -- a doc this PR touched is "
+                "still referenced by path outside its own files:",
+            )
         if not new_findings:
             return result
-        console.report(
-            stage_name or pr_title,
-            f"{cycle}: {len(new_findings)} doc-move reference finding(s) -- a doc this PR touched is "
-            "still referenced by path outside its own files:",
-        )
         return replace(result, findings=result.findings + new_findings)
 
     def _log_decision(stage: str, cycle: int, decision) -> None:

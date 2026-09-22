@@ -12023,3 +12023,44 @@ matching_declines` already exercises the exact contract this fixes (two genuinel
 settling a decline), and an `id()`-reuse defect is a CPython allocator timing detail a unit test cannot
 reliably force either way -- the counter is a strictly more correct mechanism for the same already-tested
 behavior, not new behavior needing its own case. Full suite green (3976).
+
+## 3.186 dev's own files: widening sanction never reached the roles that judge it
+
+Three project-d reports (plan 01, pr-8/pr-11/pr-13, 2026-09-22/23) converged on the same gap. §3.180's
+`fix_task()` sentence tells DEV that widening this unit's own `files:` manifest line is a sanctioned, non-
+blocking scope correction -- but nothing tells the REVIEW side the same thing, and every review-shaped role
+independently judges the diff against project convention (`review.md`'s own item (1), `final_audit.md`'s
+"complete diff" sweep). pr-8: `final_audit` flagged the widening (alongside a genuine prose violation) and
+dev's revert took both out together (§3.182 already fixed dev's OWN over-reach there, but not this). pr-11:
+`review` AND `reviewer_2`, independently, both cited the SAME target-repo convention ("merged plan is
+archive, plan edits are trunk-only") against the identical manifest line dev had just correctly widened,
+and dev reverted its own valid fix in direct response. pr-13 is the sharpest case: `final_audit` itself
+alternated between citing that convention (revert) and citing plan_contract's own "supported rescoping
+procedure" (widen) across four straight cycles, each with a freshly-worded `contract` text and a new
+`key` -- the recurrence/escalation guard tracks findings by key, so four genuinely different-looking
+findings at the same location evaded it entirely, and the unit only settled by landing on "reverted" when
+its final cycle happened to end there. A different final cycle would have shipped the widened state
+instead -- purely a coin flip either way, not a resolved contradiction.
+
+**Fix.** The same exception `fix_task()`'s dev-side sentence states now appears on every role that judges
+the diff against project convention: `review.md`'s item-1 compliance paragraph, `recheck.md`'s CONFIRM
+step (a re-confirmed finding must not read the fix's own manifest addition as a new violation), and
+`final_audit.md`'s "second, independent pass" paragraph (reinstated from §3.182's own reverted attempt --
+that revert was correct given pr-9's silence as the ONLY evidence available at the time, but pr-8/11/13
+together now show `final_audit` genuinely does flag a manifest-only widening when the diff happens to
+include one; pr-9/10's clean passes were the reviewer simply not reaching that line that cycle, not
+evidence the check already knew to permit it). All four sentences name the concrete remedy project-d's
+own pr-13 report asked for explicitly ("what is the supported rescoping procedure"): add the file to this
+unit's own `files:` entry in the same commit -- never revert, never flag as a policy violation. `bugbot.md`
+and `compliance.md` are unchanged: bugbot never judges project convention, and compliance's own poc-scope
+paragraph already states this exact remedy (`agent/plan-rules.md §3`'s own text, quoted verbatim in an
+earlier entry).
+
+The second pr-13 observation (differently-worded MUST_FIX text at the same location evading key-based
+convergence tracking) is a genuine, separate gap in `RecurrenceTracker`'s own design, deliberately NOT
+addressed here -- it would touch the recurrence/escalation machinery broadly, not just this one contract
+question, and deserves its own review rather than riding in on this fix.
+
+**Verification.** `tests/test_prompt_profile.py` adds
+`test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation`, parametrized over
+`review`/`recheck`/`final_audit` × both profiles (6 cases). Full suite green (3982).

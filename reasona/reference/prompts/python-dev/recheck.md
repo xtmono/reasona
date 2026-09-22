@@ -29,6 +29,12 @@ raise style, naming, documentation, or coverage observations about code the
 fix did not touch -- if it was acceptable before this fix, it is out of scope
 now.
 
+If a finding you are confirming names the plan document, and the fix
+answered it by adding a file to THIS unit's own `files:` entry, that is a
+sanctioned, tracked scope correction, never a violation of a convention
+treating a merged plan as an archive -- confirm the finding resolved,
+never report the addition itself as a new one.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 

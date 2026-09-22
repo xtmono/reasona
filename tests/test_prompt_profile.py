@@ -64,6 +64,26 @@ def test_every_reviewer_shaped_prompt_states_the_output_shape_up_front_too(profi
     assert front_idx < back_idx
 
 
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ["review", "recheck", "final_audit"])
+def test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation(profile, role):
+    """project-d plan 01 (2026-09-22/23): `role_prompt.fix_task()` (§3.180)
+    told dev that widening this unit's own `files:` entry is a sanctioned,
+    tracked scope correction, but nothing told the REVIEW side the same
+    thing. `review`/`reviewer_2` and `final_audit` each independently
+    judged the identical edit a violation of "merged plan is archive,
+    trunk-only" project convention (pr-8, pr-11) and told dev to revert
+    it -- pr-13 then oscillated four straight cycles because `final_audit`
+    itself alternated between "widen" and "revert" contract text with a
+    fresh `key` each cycle, evading the recurrence/escalation guard
+    entirely. Every review-side role that judges the diff against project
+    convention needs the same exception dev's own prompt already has."""
+    text = resolve_prompt(role, profile=profile)
+    assert text is not None
+    assert "files:" in text
+    assert "sanctioned" in text
+
+
 def test_project_local_beats_global(tmp_path, monkeypatch):
     fake_home = tmp_path / "fake-home"
     (fake_home / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)

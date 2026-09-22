@@ -32,6 +32,15 @@ conflict for the implementer spends a full cycle to reach the same
 rejection (compatibility aliases, duplicate registration, deprecated shims
 and the like, wherever this project bans them).
 
+One exception to (1) specifically: a unit's own `files:` manifest-line
+addition, in the plan document, for a file this unit's own diff genuinely
+touches, is a sanctioned, tracked scope correction -- never a violation of
+any convention treating a merged plan as an archive. That convention
+protects the plan's descriptive prose and other units' own sections, not
+this one line. The supported remedy for a file a unit's diff touches
+without declaring is exactly this addition, in the same commit -- do not
+report it as a policy violation, and do not ask dev to revert it.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 

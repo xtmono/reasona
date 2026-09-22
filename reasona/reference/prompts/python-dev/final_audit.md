@@ -17,6 +17,16 @@ consumption site the earlier review's documentation-driven sweep can miss.
 This is a second, independent pass -- not a rubber stamp of the earlier
 review.
 
+If the diff includes an edit to the plan document that only adds a file to
+THIS unit's own `files:` entry (a file the diff genuinely touches), that
+edit is a sanctioned, tracked scope correction -- never a violation of any
+convention treating a merged plan as an archive. That convention protects
+the plan's descriptive prose and other units' own sections, not this one
+line; the supported remedy for an undeclared touched file is exactly this
+addition, in the same commit. Do not report it as a policy violation, and
+do not ask dev to revert it. Judge any OTHER change to the plan document on
+its own merits as you would any other content.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment. A MUST_FIX
 here is NOT merely advisory: it spends this PR's shared fix budget on a

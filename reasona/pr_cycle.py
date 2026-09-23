@@ -212,6 +212,12 @@ class ModelUnavailableAbort(Exception):
         self.completed: list[tuple[RoleRunResult, ResolvedModel]] = []
 
 
+#: The ledger `progress` key `run_pr_cycle()` checkpoints its settled
+#: doc-move findings under (`_add_doc_move_findings()`), read back by
+#: `final_phase.run_final_audit()` to have the audit re-judge them.
+DOC_MOVE_SETTLED_DETAIL_KEY = "doc_move_settled_detail"
+
+
 @dataclass
 class CycleResult:
     verdict: str  # "PASS" | "PASS_WITH_NOTES" | "FAIL" | "ABORT" | "INCONCLUSIVE" | "STOPPED"
@@ -3041,6 +3047,16 @@ def run_pr_cycle(
     }
     _doc_move_settled: dict[str, str] = dict(resumed.get("doc_move_settled", {}))
     _doc_move_account_seen: dict[str, int] = {}
+    # What the settling itself rested on, per currently-settled doc: dev's
+    # own reason and the files outside this unit that name the doc. No
+    # reviewer ever judged a settled finding, so `final_phase.
+    # run_final_audit()` reads this back from the ledger and has the audit
+    # check each reference still holds -- a "verify manually" tag on an
+    # ADVISORY line is one a person reading a long report skims past.
+    # Persisted with the other two; pruned below whenever a doc stops being
+    # settled, so the audit is never asked about a diff state that no
+    # longer exists.
+    _doc_move_settled_detail: dict[str, dict] = dict(resumed.get(DOC_MOVE_SETTLED_DETAIL_KEY, {}))
 
     def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
         """The `-- <why>` dev gave declining `doc`'s synthetic finding, or
@@ -3109,6 +3125,7 @@ def run_pr_cycle(
         new_findings: list[Finding] = []
         raised = 0
         downgraded = 0
+        still_settled: set[str] = set()
         for doc in move_risk:
             hits = doc_move_check.check_unit(
                 pr_title, files, workdir, only_docs={doc}, plan_path=plan_path_relative,
@@ -3121,6 +3138,13 @@ def run_pr_cycle(
                 reason = _doc_move_decline_reason(doc, review_settled_account)
                 if reason is not None and _doc_move_pending.get(doc) == (fingerprint, reason):
                     _doc_move_settled[doc] = fingerprint
+                    _doc_move_settled_detail[doc] = {
+                        "reason": reason,
+                        "referencers": doc_move_check.referencers(
+                            Path(workdir), doc, set(files),
+                            exclude={plan_path_relative} if plan_path_relative else None,
+                        ),
+                    }
                 elif reason is not None:
                     _doc_move_pending[doc] = (fingerprint, reason)
                 else:
@@ -3129,6 +3153,7 @@ def run_pr_cycle(
             settled = _doc_move_settled.get(doc) == fingerprint
             disposition = Disposition.ADVISORY if settled else Disposition.MUST_FIX
             if settled:
+                still_settled.add(doc)
                 downgraded += len(hits)
             else:
                 raised += len(hits)
@@ -3144,6 +3169,8 @@ def run_pr_cycle(
                 )
                 for h in hits
             )
+        for doc in set(_doc_move_settled_detail) - still_settled:
+            del _doc_move_settled_detail[doc]
         if downgraded:
             console.report(
                 stage_name or pr_title,
@@ -3240,6 +3267,7 @@ def run_pr_cycle(
             manifest_fingerprint=_manifest_fingerprint(files, pr_section),
             doc_move_pending={doc: list(v) for doc, v in _doc_move_pending.items()},
             doc_move_settled=dict(_doc_move_settled),
+            **{DOC_MOVE_SETTLED_DETAIL_KEY: dict(_doc_move_settled_detail)},
         )
 
     try:

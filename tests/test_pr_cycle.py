@@ -405,7 +405,9 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
         if role == "backend":
             n = calls["backend"]
             calls["backend"] += 1
-            account_file = tmp_path / f"fix-out-{n}.txt"
+            # Outside the repo: a file inside it that names the doc would count
+            # as one more referencer.
+            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out-{n}.txt"
             account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
             (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
             _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
@@ -418,12 +420,17 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
 
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn,
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
         files=["docs/deployment.md"], base_branch="base",
     )
 
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
     assert calls["backend"] == 2, "exactly two independent dev dispatches -- the second settles it"
+    # What `final_phase.run_final_audit()` reads to have the audit verify
+    # this settling, since no reviewer ever judged it.
+    from reasona import ledger
+    detail = ledger.load_progress(tmp_path, "plan", "pr-1")["doc_move_settled_detail"]
+    assert detail == {"docs/deployment.md": {"reason": reason, "referencers": ["config.yaml"]}}
 
 
 def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(tmp_path, rust_dev_prompts):
@@ -536,11 +543,13 @@ def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_d
 
     result = run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn,
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
         files=["docs/deployment.md"], base_branch="base",
     )
 
     assert result.verdict == "FAIL"
+    from reasona import ledger
+    assert not (ledger.load_progress(tmp_path, "plan", "pr-1") or {}).get("doc_move_settled_detail")
 
 
 def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_prompts):

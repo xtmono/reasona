@@ -254,3 +254,34 @@ def test_diff_fingerprint_is_empty_on_an_unresolvable_base(tmp_path):
     _commit_all(repo)
 
     assert doc_move_check.diff_fingerprint(repo, "no-such-branch", "docs/deployment.md") == ""
+
+
+def test_reference_lines_quotes_each_referencing_line_with_its_location(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "config.yaml").write_text("key: 1\n# see docs/deployment.md#ports\n")
+    _commit_all(repo)
+
+    lines = doc_move_check.reference_lines(repo, "docs/deployment.md", ["config.yaml"], limit=10)
+
+    assert lines == ["config.yaml:2: # see docs/deployment.md#ports"]
+
+
+def test_reference_lines_skips_a_longer_path_and_stops_at_the_limit(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
+    (repo / "a.md").write_text(
+        "see old/docs/deployment.md\n"
+        "see docs/deployment.md one\n"
+        "see docs/deployment.md two\n"
+        "see docs/deployment.md three\n"
+    )
+    _commit_all(repo)
+
+    lines = doc_move_check.reference_lines(repo, "docs/deployment.md", ["a.md"], limit=2)
+
+    assert lines == ["a.md:2: see docs/deployment.md one", "a.md:3: see docs/deployment.md two"]

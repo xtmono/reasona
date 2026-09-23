@@ -107,6 +107,7 @@ from reasona import finding_adapter
 from reasona.finding_adapter import Finding, ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
+    DOC_MOVE_SETTLED_DETAIL_KEY,
     RoleRunResult,
     _gate_fix,
     _head_sha,
@@ -116,6 +117,7 @@ from reasona.pr_cycle import (
     _uncommitted_notice,
     run_role,
 )
+from reasona.plan import doc_move_check
 from reasona.prompt_profile import resolve_prompt
 from reasona.ship_gate import GateOutcome, ShipDecision
 from reasona.squash import SquashMessage
@@ -1263,6 +1265,54 @@ def _pr_meta_trailer(pr_url: str | None, meta: tuple[str, str] | None) -> str:
     return f"[PR title]: {title}\n[PR body]:\n{body}\n{_PR_META_AUDITABLE_LINE}\n"
 
 
+#: Referencing lines quoted per settled doc. A heavily cited doc
+#: (`docs/glossary.md`, 115 referencing files in the measured case) would
+#: otherwise swamp the audit prompt.
+_SETTLED_DOC_MOVE_LINE_LIMIT = 10
+
+
+def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
+    """The audit's own check of every doc-move finding dev alone settled.
+
+    `pr_cycle._add_doc_move_findings()` downgrades a doc-move MUST_FIX to
+    ADVISORY once dev declines the identical diff twice with the same
+    reason -- the finding is synthesized from the diff, so no reviewer ever
+    judged it and dev's own account is the only evidence the downgrade
+    rests on. A "verify manually" tag on an ADVISORY line in a long final
+    report is one a person reading it skims past, so the audit is asked to
+    make that judgment instead: here is the doc, dev's reason, and what
+    each referencing file actually says about it. A reference that points
+    at content the edited doc no longer has becomes an ordinary MUST_FIX
+    at the referencing file, and every existing fix path applies to it.
+
+    `""` when nothing was settled."""
+    if not detail:
+        return ""
+    lines = [
+        "[Settled doc-move findings]: this unit's diff removes lines from each doc below, "
+        "and files outside this unit's `files:` name that doc by path. The review stage "
+        "raised that as a MUST_FIX and downgraded it to ADVISORY only because dev declined "
+        "it twice with the same reason -- no reviewer has judged it. For each doc, check "
+        "that every reference quoted below still points at content the edited doc still "
+        "has (a section, a term, a config key). If one does not, report a MUST_FIX at the "
+        "REFERENCING file's path naming what it points at; if every reference holds, "
+        "report nothing for that doc.",
+    ]
+    for doc, entry in sorted(detail.items()):
+        referencers = [r for r in entry.get("referencers") or [] if isinstance(r, str)]
+        lines.append(
+            f"- {doc} (dev's reason: {entry.get('reason') or '(none recorded)'}; "
+            f"{len(referencers)} referencing file(s))"
+        )
+        quoted = doc_move_check.reference_lines(
+            workdir, doc, referencers, limit=_SETTLED_DOC_MOVE_LINE_LIMIT,
+        )
+        lines.extend(f"  - {q}" for q in quoted)
+        if len(quoted) >= _SETTLED_DOC_MOVE_LINE_LIMIT:
+            lines.append(f"  - (first {_SETTLED_DOC_MOVE_LINE_LIMIT} references shown)")
+    return "\n".join(lines) + "\n"
+
+
 def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
     findings: list[Finding],
@@ -1869,6 +1919,7 @@ _DECLINED_HEADER = "Dev declined these previous MUST_FIX, each with a reason:"
 def _audit_cycle_prompt(
     prompt: str, *, cycle: int, prev_must: list, resumed: bool, pr_meta_trailer: str = "",
     pr_meta_state: _PrMetaState, prev_declined: list[fix_account.AccountLine] = (),
+    settled_doc_move_trailer: str = "",
 ) -> str:
     """The whole-PR audit on cycle 1; a confirmation pass after that.
 
@@ -1904,9 +1955,14 @@ def _audit_cycle_prompt(
     never saw why dev declined, so a finding dev CANNOT satisfy -- e.g. one
     demanding a project-wide build the CI gate forbids dev to run -- came
     back unchanged, the fix no-op'd, and the unit blocked.
+
+    `settled_doc_move_trailer` (`_settled_doc_move_trailer()`) rides cycle 1
+    only: it asks for a check, and cycle 2+ must not hunt again -- a
+    reference the full audit found broken comes back through `prev_must`
+    like any other finding.
     """
     if cycle == 1:
-        return f"{prompt}{pr_meta_trailer}"
+        return f"{prompt}{pr_meta_trailer}{settled_doc_move_trailer}"
 
     listed = "\n".join(f"- {_listed_location(f)}" for f in prev_must) or "(none)"
     follow_up = (
@@ -2319,6 +2375,11 @@ def run_final_audit(
     # Dev's reasoned `not fixed:` lines from the last fix dispatch, for the
     # next cycle's follow-up -- see `_audit_cycle_prompt()`.
     prev_declined: list[fix_account.AccountLine] = []
+    settled_doc_move_trailer = _settled_doc_move_trailer(
+        workdir,
+        ((ledger.load_progress(log_workdir, plan_name, stage_name) or {}).get(DOC_MOVE_SETTLED_DETAIL_KEY) or {})
+        if plan_name else {},
+    )
     while True:
         cycle += 1
         # Checked before this cycle's own audit dispatch below -- see
@@ -2383,6 +2444,7 @@ def run_final_audit(
             pr_meta_trailer=_pr_meta_trailer(cycle_pr_url, cycle_pr_meta),
             pr_meta_state=_PrMetaState.ABSENT if cycle_pr_meta is None else _PrMetaState.PRESENT,
             prev_declined=prev_declined,
+            settled_doc_move_trailer=settled_doc_move_trailer,
         )
         console.report(stage_name, f"final audit: dispatching cycle {cycle}")
         guard_before = worktree_guard.capture(workdir)

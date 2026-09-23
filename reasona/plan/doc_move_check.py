@@ -42,7 +42,7 @@ _DOC_EXTS = (".md", ".rst", ".adoc")
 
 def _candidate_files(workdir: Path, doc_path: str) -> list[str]:
     """Files `git grep` reports as containing `doc_path` as a literal
-    substring -- a fast, cheap prefilter; `_referencers()` re-checks each
+    substring -- a fast, cheap prefilter; `referencers()` re-checks each
     one at a token boundary before trusting it. Empty (never raises) when
     `workdir` is not a git repository or nothing matches."""
     try:
@@ -64,7 +64,7 @@ def _boundary_pattern(doc_path: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(doc_path)}(?![A-Za-z0-9_.-])")
 
 
-def _referencers(
+def referencers(
     workdir: Path, doc_path: str, declared: set[str], *, exclude: set[str] | None = None,
 ) -> list[str]:
     excluded = declared | (exclude or set())
@@ -80,6 +80,31 @@ def _referencers(
         if pattern.search(text):
             hits.append(rel)
     return sorted(hits)
+
+
+def reference_lines(workdir: str | Path, doc_path: str, files: list[str], *, limit: int) -> list[str]:
+    """`path:line: text` for each line in `files` that names `doc_path` at
+    a token boundary, in file order, at most `limit` of them.
+
+    The evidence a judge needs to decide whether a reference still holds:
+    WHAT each file says about the doc (a section name, a config key), not
+    merely that it mentions the path. A heavily cited doc has hundreds of
+    referencers, so the caller caps it."""
+    workdir = Path(workdir)
+    pattern = _boundary_pattern(doc_path)
+    out: list[str] = []
+    for rel in files:
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not pattern.search(line):
+                continue
+            out.append(f"{rel}:{number}: {line.strip()}")
+            if len(out) >= limit:
+                return out
+    return out
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
@@ -157,11 +182,11 @@ def diff_fingerprint(workdir: str | Path, base_branch: str, doc_path: str) -> st
     return _diff_text(workdir, base_branch, doc_path) or ""
 
 
-def _message(pr_label: str, doc: str, referencers: list[str]) -> str:
-    plural = len(referencers) != 1
+def _message(pr_label: str, doc: str, refs: list[str]) -> str:
+    plural = len(refs) != 1
     return (
         f"{pr_label}'s files: declares the existing doc `{doc}`, which "
-        f"{', '.join(referencers)} reference{'' if plural else 's'} by path but "
+        f"{', '.join(refs)} reference{'' if plural else 's'} by path but "
         "does not declare in this PR's own files -- if this PR moves or removes content out of "
         f"`{doc}`, add {'them' if plural else 'it'} to `files:` here (and fix the reference), or add a "
         "prerequisite PR that repoints the reference first."
@@ -195,10 +220,10 @@ def check_unit(
     for f in candidates:
         if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
             continue
-        referencers = _referencers(workdir, f, declared, exclude=exclude)
-        if not referencers:
+        refs = referencers(workdir, f, declared, exclude=exclude)
+        if not refs:
             continue
-        advisories.append(_message(pr_label, f, referencers))
+        advisories.append(_message(pr_label, f, refs))
     return advisories
 
 

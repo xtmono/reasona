@@ -117,6 +117,35 @@ def test_gh_failing_outright_is_unknown_rather_than_green():
     assert got.state == merge_ci.UNKNOWN
 
 
+def test_gh_missing_from_path_ends_the_wait_immediately():
+    """project-d report (plan 01, 2026-09-23): `gh` went missing from
+    `PATH` mid-run. `_shell.run()`'s own `FileNotFoundError` handling
+    returns exactly `(127, "", "gh: not found on PATH")` -- a fact that
+    cannot change between polls within this one process, unlike a
+    transient network failure the wait exists to ride out. The old code
+    folded this into the same `UNKNOWN`-forever-retried bucket as "gh ran
+    but had nothing to say yet" and polled for the FULL `wait_s` (1200s in
+    the real incident) before returning the identical `UNKNOWN` it could
+    have returned instantly."""
+    clock = [0.0]
+    calls = {"n": 0}
+
+    def _missing(cmd, workdir, *, timeout=0, retries=0):
+        calls["n"] += 1
+        return 127, "", "gh: not found on PATH"
+
+    got = merge_ci.verdict(
+        Path("."), "pr-18", "abc12345",
+        wait_s=1200, poll_s=15, run_fn=_missing,
+        sleep_fn=lambda s: clock.__setitem__(0, clock[0] + s),
+        monotonic_fn=lambda: clock[0],
+    )
+
+    assert got.state == merge_ci.UNKNOWN
+    assert calls["n"] == 1  # one attempt, not one every 15s until the deadline
+    assert clock[0] == 0.0  # never slept
+
+
 # ── verdict: the wait ───────────────────────────────────────────────────
 
 

@@ -75,14 +75,30 @@ class MergeCiVerdict:
         return self.state == SUCCESS
 
 
-def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> list[dict] | None:
-    """This commit's workflow runs, or `None` when `gh` could not answer.
+#: `_shell._once()`'s own `FileNotFoundError` handling, verbatim: exit 127,
+#: stderr `"{argv[0]}: not found on PATH"`. Distinguishing it from every
+#: other non-zero `gh` failure is the whole point of `_rows()`'s second
+#: return value -- this one fact cannot change between polls within the
+#: same process (the run's inherited `PATH` is fixed for its lifetime), so
+#: it is the one `UNKNOWN` cause the wait loop must never retry.
+_GH_NOT_FOUND_CODE = 127
+
+
+def _gh_missing(code: int, err: str) -> bool:
+    return code == _GH_NOT_FOUND_CODE and "not found on PATH" in err
+
+
+def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> tuple[list[dict] | None, bool]:
+    """This commit's workflow runs, or `None` when `gh` could not answer --
+    paired with whether `gh` itself is missing from `PATH` (see
+    `_gh_missing()`).
 
     `None` and `[]` are different answers -- "we do not know" versus "there
     are none" -- but both render as `UNKNOWN`, so the distinction only
-    matters to the wait loop, which keeps polling through either.
+    matters to the wait loop, which keeps polling through either UNLESS
+    `gh` is missing outright.
     """
-    code, out, _ = run_fn(
+    code, out, err = run_fn(
         [
             "gh", "run", "list", "--commit", sha, "--limit", "20",
             "--json", "name,status,conclusion,url",
@@ -90,13 +106,15 @@ def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> list[dict] | None
         workdir,
         timeout=timeout,
     )
+    if _gh_missing(code, err):
+        return None, True
     if code != 0 or not out.strip():
-        return None
+        return None, False
     try:
         parsed = json.loads(out)
     except json.JSONDecodeError:
-        return None
-    return parsed if isinstance(parsed, list) else None
+        return None, False
+    return (parsed if isinstance(parsed, list) else None), False
 
 
 def _state(rows: list[dict] | None) -> tuple[str, tuple[str, ...], str | None]:
@@ -138,14 +156,22 @@ def verdict(
     `wait_s=0` reads once and reports whatever is there -- including
     `PENDING`, which is an honest answer for a run still going rather than
     something to be resolved.
+
+    Ends immediately, without spending any of `wait_s`, the moment `gh`
+    itself turns out to be missing from `PATH` (`_rows()`'s own
+    `_gh_missing` flag) -- real incident (project-d, plan 01,
+    2026-09-23): `gh` went missing mid-run, and this loop polled the full
+    `wait_s` (1200s, `gh_review_max_wait_s`) before returning the exact
+    same `UNKNOWN` it could have returned on the first attempt, holding
+    this process (and the plan's own run lock) silent and unresponsive
+    the whole time.
     """
     run_fn = run_fn or _shell.run
     deadline = monotonic_fn() + max(0.0, wait_s)
     while True:
-        state, failed, url = _state(
-            _rows(workdir, merge_sha, run_fn=run_fn, timeout=gh_timeout)
-        )
-        if state in (SUCCESS, FAILURE) or monotonic_fn() >= deadline:
+        rows, gh_missing = _rows(workdir, merge_sha, run_fn=run_fn, timeout=gh_timeout)
+        state, failed, url = _state(rows)
+        if state in (SUCCESS, FAILURE) or gh_missing or monotonic_fn() >= deadline:
             return MergeCiVerdict(stage_name, merge_sha, state, failed, url)
         sleep_fn(min(poll_s, max(0.0, deadline - monotonic_fn())))
 

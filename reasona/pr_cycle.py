@@ -3133,7 +3133,15 @@ def run_pr_cycle(
             else:
                 raised += len(hits)
             new_findings.extend(
-                Finding(disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None, raw=h)
+                Finding(
+                    disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None,
+                    note=(
+                        f"{h} -- dev independently declined this identical diff with the same "
+                        "reason on two separate dispatches; verify manually, since this was never "
+                        "a reviewer's own judgment call to reconfirm"
+                    ) if settled else h,
+                    raw=h,
+                )
                 for h in hits
             )
         if downgraded:

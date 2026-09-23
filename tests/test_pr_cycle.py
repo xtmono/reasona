@@ -288,6 +288,52 @@ def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_d
     assert any(r.role == "backend" for r in result.role_results)
 
 
+def test_a_doc_move_finding_carries_its_message_into_the_fix_prompt(tmp_path, rust_dev_prompts):
+    """`role_prompt._render_findings()` renders `Finding.note`, never
+    `Finding.raw` -- a doc-move Finding built with only `raw=h` set
+    (as this one originally was) reaches dev as a bare `- [MEDIUM]
+    docs/deployment.md` with no contract, scenario, fix, or note at all.
+    Several real dev declines across the project-d/62-dev reports read
+    exactly like a model reacting to that empty shape ("empty finding (no
+    contract/scenario/fix); nothing actionable without inventing an
+    issue") -- `check_unit()`'s own message, the one actual explanation of
+    what is wrong, was computed and then never handed to dev at all."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n")
+    _git(tmp_path, "commit", "-aqm", "move the section out")
+
+    prompts: list[str] = []
+    script = [parse_text_contract(PASS_TEXT), ReviewResult(role_status=RoleStatus.COMPLETE),
+              parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if role == "backend":
+            prompts.append(prompt)
+            (Path(workdir) / "config.yaml").write_text("# see docs/index.md instead\n")
+            _git(workdir, "commit", "-aqm", "repoint the reference")
+        result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert len(prompts) == 1
+    assert "docs/deployment.md" in prompts[0]
+    assert "config.yaml" in prompts[0]  # check_unit()'s own message names the referencer
+
+
 def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_prompts):
     """62-dev report (project-e plan 62 PR 8, 2026-09-22): a unit only appended a
     row to a table already referenced-by-path from 336 files repo-wide (no
@@ -378,6 +424,76 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
 
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
     assert calls["backend"] == 2, "exactly two independent dev dispatches -- the second settles it"
+
+
+def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(tmp_path, rust_dev_prompts):
+    """62-dev's own follow-up question after the fix above shipped: once a
+    doc-move finding downgrades to ADVISORY, does anything distinguish it
+    from an ordinary ADVISORY item in whatever surface later reads it --
+    or does it read exactly like a routine completeness/scope note, easy
+    to miss the one time dev's two declines were both wrong? The finding's
+    `note` (not just `raw`, which nothing renders into a prompt --
+    `role_prompt._render_findings()` reads `note`) carries an explicit
+    "verify manually" flag once settled, visible wherever this finding is
+    surfaced again -- here, in a THIRD dev fix dispatch's own prompt, once
+    the settled ADVISORY rides along with a still-open unrelated
+    MUST_FIX."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
+
+    review_script = [
+        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
+        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
+    ]
+    calls = {"review": 0, "backend": 0}
+    prompts: list[str] = []
+    reason = "table cell reworded, path reference is to the doc itself, unaffected"
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            idx = calls["review"]
+            calls["review"] += 1
+            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
+            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            prompts.append(prompt)
+            account_file = tmp_path / f"fix-out-{n}.txt"
+            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
+            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
+            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=account_file,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["backend"] == 3
+    # The FIRST two dispatches never see it settled yet -- only the third
+    # (dispatched from the cycle the second decline settled it) carries the
+    # flag, riding along as an ADVISORY beside the still-open unrelated
+    # MUST_FIX.
+    assert "verify manually" not in prompts[0]
+    assert "verify manually" not in prompts[1]
+    assert "verify manually" in prompts[2]
 
 
 def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_dev_prompts):

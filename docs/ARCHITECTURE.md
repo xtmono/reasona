@@ -12064,3 +12064,72 @@ question, and deserves its own review rather than riding in on this fix.
 **Verification.** `tests/test_prompt_profile.py` adds
 `test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation`, parametrized over
 `review`/`recheck`/`final_audit` × both profiles (6 cases). Full suite green (3982).
+
+## 3.187 A settled doc-move finding read like an ordinary ADVISORY, and its own MUST_FIX was empty
+
+62-dev's follow-up, after plan 62 PR 8 fully shipped: once §3.183's two-declines settling downgrades a
+doc-move finding to ADVISORY, nothing distinguishes it from a routine completeness/scope note in whatever
+surface reads it later -- exactly the one case that should stand out (dev's own account settled it, not a
+reviewer's judgment) reads as the least remarkable item on the list. Investigating this surfaced a second,
+more consequential defect in the same finding: `role_prompt._render_findings()` renders `Finding.note`,
+never `Finding.raw`, and `_add_doc_move_findings()` has only ever set `raw=h`, `note` left `None` --
+meaning every doc-move MUST_FIX has always reached dev as a bare `- [MEDIUM] docs/deployment.md`, no
+contract, scenario, fix, or explanation at all. Several real dev declines across the project-d/62-dev
+reports read exactly like a model reacting to that empty shape (`docs/glossary.md -- empty finding (no
+contract/scenario/fix); nothing actionable without inventing an issue`) -- `check_unit()`'s own message,
+the one real explanation of what is wrong, was computed and then never handed to dev.
+
+**Fix.** `_add_doc_move_findings()` now sets `note=h` (keeping `raw=h` too, since nothing reads `raw` for
+rendering but other code may still parse it) so dev actually sees the check_unit message. A settled finding's
+`note` additionally gets an explicit flag appended: "dev independently declined this identical diff with
+the same reason on two separate dispatches; verify manually, since this was never a reviewer's own
+judgment call to reconfirm" -- visible wherever the finding is surfaced again (a later fix prompt's
+ADVISORY section, `role_prompt.build_fix_prompt()`'s own `advisory=` parameter).
+
+**Verification.** `tests/test_pr_cycle.py` adds `test_a_doc_move_finding_carries_its_message_into_the_
+fix_prompt` (a raised MUST_FIX's message reaches the actual fix prompt dev receives) and
+`test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced` (the flag appears only once
+settled, in a THIRD dev dispatch's prompt, riding along beside a still-open unrelated MUST_FIX -- absent
+from the first two dispatches' prompts). Full suite green.
+
+## 3.188 A `gh` PATH failure blocked silently, and 20 more minutes of silence followed it
+
+Two project-d reports, same underlying cause. `mise` upgraded `gh` mid-run and deleted the old install
+directory the run's own inherited `PATH` still pointed at.
+
+**Symptom 1 -- the BLOCKED reason gave no recovery hint.** `final_phase.gh_available()` correctly blocked
+pr-18 and cascaded 9 dependents to `skipped` (working as designed -- `_blocking_dependency()` reads any
+non-`shipped` status the same way, and the ledger-based resume this cascade exists to protect DID work:
+re-running the same command after fixing `PATH` resumed exactly at pr-18, pr-1..17 stayed shipped). But the
+reason string alone (`"gh CLI is not on PATH"`) told the operator nothing about that resume path -- they
+had to already know this pipeline's own recovery behavior to use it. Per the operator's own instruction, a
+run-plan-startup preflight was NOT added (external tools like `gh` vary per project, and a fixed preflight
+list is itself a maintenance burden with limited value); the reason string alone was extended instead.
+
+**Symptom 2 -- the SAME cause looked like a hang, not a block.** After the plan's own summary and `plan
+report` printed, the process appeared to sit for minutes with no output, CPU idle, holding the plan's own
+run lock (rejecting a concurrent resume attempt as "already running") -- indistinguishable from a genuine
+stall from the outside, since `ps` showed a live, non-zombie process. Root-caused directly by project-d
+in the code before I could: `cli.py`'s teardown calls `merge_ci.build()`, whose `verdict()` polls `gh run
+list` for up to `gh_review_max_wait_s` (1200s in the real incident) waiting for the LAST merge's post-merge
+CI to conclude. `_shell.run()`'s own `FileNotFoundError` handling already returns a distinguishable
+`(127, "", "gh: not found on PATH")` for a genuinely missing binary, but `_rows()` folded that into the
+exact same `None` -> `UNKNOWN` bucket as "gh ran but had no answer yet" (a transient case the wait loop
+exists to ride out), so the loop kept polling a fact that cannot change within the process's own lifetime
+(the inherited `PATH` is fixed) for the entire window before returning the identical `UNKNOWN` it could
+have returned on the very first attempt.
+
+**Fix.** `merge_ci._rows()` now returns `(rows_or_None, gh_missing)`, `gh_missing` set by a new
+`_gh_missing(code, err)` matching `_shell.run()`'s own exact missing-binary shape; `verdict()`'s wait loop
+exits immediately when `gh_missing` is true, spending none of `wait_s`. `final_phase.gh_available()`'s two
+reason strings ("gh CLI is not on PATH" / "gh is not authenticated (...)") both gained a shared suffix
+naming the recovery: "fix this and re-run the same command; the ledger resumes from here". A separate
+pre-wait console notice (so an operator watching live output sees the wait starting, not just its
+eventual result) was considered and deliberately deferred -- `merge_ci.build()`'s own contract is "compute
+the whole report, return it once," and printing something BEFORE that return needs its own print call
+inside this module rather than the caller's existing `print(merge_ci.build(...))`, a real interface change
+outside this fix's actual scope (the reported hang, not general UX polish).
+
+**Verification.** `tests/test_merge_ci.py` adds `test_gh_missing_from_path_ends_the_wait_immediately`
+(1200s `wait_s`, one `run_fn` call, zero seconds slept) and `tests/test_final_phase.py` adds
+`test_gh_unavailable_reason_tells_the_operator_the_run_resumes`. Full suite green (3986).

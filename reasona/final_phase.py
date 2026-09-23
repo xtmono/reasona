@@ -174,6 +174,21 @@ class TailResult:
 _run = _shell.run  # see reasona/_shell.py -- shared across every git/gh caller
 
 
+#: Appended to every reason `gh_available()` returns -- this BLOCKED
+#: outcome is an environment problem checked fresh on every unit's own
+#: ship attempt (this function's own docstring), not a stall in the code
+#: this pipeline reviewed, so the recovery is never "start over": the
+#: ledger already recorded every earlier unit's shipped state, and a
+#: plain re-run of the same `run-plan` command picks up exactly where
+#: this one left off. Measured (project-d, plan 01, 2026-09-23): `gh`
+#: went missing from `PATH` mid-run (a `mise` upgrade deleted the old
+#: install dir the run's own inherited `PATH` still pointed at), and the
+#: BLOCKED reason alone gave the operator no hint that fixing the
+#: environment and re-running was the whole recovery -- they had to
+#: already know this pipeline's own resume behavior to try it.
+_GH_UNAVAILABLE_SUFFIX = " -- fix this and re-run the same command; the ledger resumes from here"
+
+
 def gh_available(workdir: Path) -> str | None:
     """None when `gh` is usable, else the reason it is not.
 
@@ -182,10 +197,13 @@ def gh_available(workdir: Path) -> str | None:
     create a PR has spent an audit for nothing.
     """
     if shutil.which("gh") is None:
-        return "gh CLI is not on PATH"
+        return "gh CLI is not on PATH" + _GH_UNAVAILABLE_SUFFIX
     code, _, err = _run(["gh", "auth", "status"], workdir, timeout=30, retries=2)
     if code != 0:
-        return f"gh is not authenticated ({err.strip().splitlines()[0] if err.strip() else 'auth status failed'})"
+        return (
+            f"gh is not authenticated ({err.strip().splitlines()[0] if err.strip() else 'auth status failed'})"
+            + _GH_UNAVAILABLE_SUFFIX
+        )
     return None
 
 

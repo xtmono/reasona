@@ -3292,6 +3292,22 @@ def test_missing_gh_blocks_before_an_audit_is_spent(tmp_path, monkeypatch):
     assert r.status == BLOCKED and "not on PATH" in r.reason
 
 
+def test_gh_unavailable_reason_tells_the_operator_the_run_resumes(tmp_path, monkeypatch):
+    """project-d report (plan 01, 2026-09-23): `mise` updated `gh` mid-run
+    and deleted the old install directory the run's own inherited `PATH`
+    still pointed at, blocking pr-18 and cascading 9 dependents to
+    `skipped`. The environment fix and resume (`ledger` picks up exactly
+    where it left off) worked -- but the BLOCKED reason text itself gave no
+    hint that a plain re-run of the same command was the recovery path,
+    which is the one piece of information an operator staring at this
+    reason mid-incident actually needs."""
+    monkeypatch.setattr(final_phase.shutil, "which", lambda cmd: None)
+    reason = final_phase.gh_available(tmp_path)
+    assert reason is not None
+    assert "not on PATH" in reason
+    assert "re-run" in reason
+
+
 def test_a_non_conflict_sync_failure_blocks(tmp_path, monkeypatch):
     """A fetch failure (no conflicting paths to point dev at) is not
     something a dev-fix can resolve -- unlike a real conflict, it still

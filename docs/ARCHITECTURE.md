@@ -12247,3 +12247,38 @@ commit message still never reaches the base branch.
 
 **Verification.** `tests/test_prompt_profile.py`: all five reviewer roles in both profiles. Full suite
 green (4017).
+
+## 3.193 A gh-review fix may widen its own manifest; final_audit judges the widening
+
+62-dev, project-e plan 62 PR 13 (2026-09-24): PR 13's extended test exposed a race in `crates/target-audit/src/
+sink.rs`, a file the unit never declared. Every gh-review CI fix made the same correct change there,
+and `gh_review.FixScope` discarded it twice, since its `declared` side is the run's startup snapshot
+of the plan. The review stage already lets dev widen `files:` (§3.180) because it re-reads the
+worktree's plan every cycle; gh-review read neither the live manifest nor told dev it could widen.
+
+The scope guard exists for target-repo plan 57 -- a `labeler` fix rewrote the workflow file
+and reached the PR as the unit's own work. Trusting dev alone brings that back; blocking outright
+leaves a plan that missed one file stuck. The operator's call: allow the widening, and have a
+reviewer judge it.
+
+- **Allow.** `FixScope.live` (from `final_phase._live_manifest()`, wrapping `pr_cycle.
+  _current_unit_manifest()`) re-reads this unit's `files:` from the worktree after each fix, plus the
+  plan document path where the widening is written. `FixScope.split()` returns what stays out of scope
+  and what is in only because the fix declared it. A file the fix touched but did not declare is still
+  discarded. `_current_unit_manifest()`'s own guard already refuses a declared file the unit's diff
+  never touched. The fix prompt carries `_WIDEN_NOTICE` when `live` is set.
+- **Record.** A pushed widening lands in the unit ledger (`ledger.record_widened_files()`, its own
+  top-level key, cleared by `--restart` with the rest of the unit ledger): path, fix commit, cycle.
+- **Judge.** gh-review runs before the final phase's `final_audit`. Its cycle 1 gets
+  `_widened_files_trailer()` beside the settled doc-move trailer (the shared parameter is now
+  `cycle1_checks`): for each file, is the change needed for that fix, and within the unit's purpose?
+  Either failing is a MUST_FIX at that path to revert the change and its `files:` entry, carried by
+  the ordinary fix/confirm path. The plan 57 shape fails the first question and never reaches main.
+
+A widening fix is already on the PR branch when the audit judges it -- gh-review pushes each fix -- so
+a revert shows up as a follow-up commit on the PR, never on main.
+
+**Verification.** `tests/test_gh_review.py`: a declared widening is pushed and recorded; an undeclared
+file beside it is still discarded; the notice appears only when `live` is set.
+`tests/test_final_phase.py`: trailer rendering and empty case, `run_final_audit()` reading the ledger
+into the prompt, `_live_manifest()` reading the worktree plan. Full suite green (4025).

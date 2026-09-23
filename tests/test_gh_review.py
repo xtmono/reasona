@@ -3040,6 +3040,57 @@ def test_a_gh_review_fix_inside_the_pr_or_its_declared_files_is_pushed(tmp_path,
     assert "src/new.rs" in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
 
 
+def test_a_gh_review_fix_may_widen_its_own_manifest_and_the_widening_is_recorded(tmp_path, monkeypatch):
+    """62-dev, project-e plan 62 PR 13 (2026-09-24): the PR's own extended test
+    exposed a race in a file the unit never declared. Every fix was
+    discarded, since the scope was the run's startup manifest. A file the
+    fix adds to this unit's CURRENT `files:` is pushed, and recorded for
+    `final_audit` to judge -- the plan 57 case is caught there instead."""
+    from reasona import ledger
+
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+    scope = gh_review.FixScope(
+        changed=frozenset({"a.txt"}), declared=("src/",), live=lambda: ("src/", "lib/sink.rs"),
+    )
+
+    _push_fix(work, tmp_path, monkeypatch, _dev_touching("a.txt", "lib/sink.rs"), scope=scope,
+              plan_name="plan", stage_name="pr-13", log_workdir=tmp_path)
+
+    assert "lib/sink.rs" in _run_git(origin, "ls-tree", "-r", "--name-only", branch).split()
+    recorded = ledger.read_widened_files(tmp_path, "plan", "pr-13")
+    assert [r["path"] for r in recorded] == ["lib/sink.rs"]
+    assert recorded[0]["commit"]
+
+
+def test_a_widening_fix_still_cannot_touch_a_file_it_did_not_declare(tmp_path, monkeypatch):
+    work, _ = _clone_with_origin(tmp_path)
+    scope = gh_review.FixScope(
+        changed=frozenset({"a.txt"}), declared=("src/",), live=lambda: ("src/", "lib/sink.rs"),
+    )
+    with pytest.raises(gh_review.FixOutOfScope) as caught:
+        _push_fix(work, tmp_path, monkeypatch,
+                  _dev_touching("lib/sink.rs", ".github/workflows/labeler.yaml"), scope=scope)
+    assert caught.value.paths == [".github/workflows/labeler.yaml"]
+
+
+def test_a_widenable_scope_tells_dev_how_to_widen(tmp_path, monkeypatch):
+    work, _ = _clone_with_origin(tmp_path)
+    prompts: list[str] = []
+
+    def _dev(*, workdir, role, cycle, prompt, **_):
+        prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    scope = gh_review.FixScope(changed=frozenset({"a.txt"}), declared=(), live=lambda: ())
+    _push_fix(work, tmp_path, monkeypatch, _dev, scope=scope)
+    _push_fix(work, tmp_path, monkeypatch, _dev, scope=_SCOPE)
+    assert "files:" in prompts[0] and "audit" in prompts[0]
+    assert "files:" not in prompts[1]
+
+
 def _dispatch_out_of_scope_on(call: int, scopes: list):
     """A `_dispatch_fix_and_push()` whose `call`-th dispatch strays outside
     the PR; the others land a commit and leave one backlog note."""

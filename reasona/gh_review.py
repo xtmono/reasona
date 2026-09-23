@@ -184,11 +184,12 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, plan_compile
+from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _head_sha, _uncommitted_paths, run_role
@@ -727,6 +728,19 @@ _FIXED_BULLETS_FRONT_NOTICE = (
 )
 
 
+# A fix for a check may genuinely need a file the plan did not list (the
+# PR's own test exposing a defect elsewhere). Allowed through this unit's
+# own manifest, and judged afterwards -- `FixScope.live`.
+_WIDEN_NOTICE = (
+    "\n\nScope: touch only files this PR already changes or this unit's `files:` "
+    "declares. If the fix cannot be made without another file, add that file to THIS "
+    "unit's own `files:` entry in the plan document, in the same commit -- that one "
+    "manifest line only. A file you edit without declaring it is discarded, not pushed, "
+    "and every file you add this way is judged by a later audit, which asks for it to be "
+    "reverted unless the fix needs it and it belongs to this unit's purpose."
+)
+
+
 def _parse_fixed_bullets(text: str) -> list[str]:
     """Extract `FIXED:` lines the fixing dispatch wrote per
     `_FIXED_BULLETS_INSTRUCTION`. Returns `[]` -- never raises -- when the
@@ -881,11 +895,28 @@ class FixScope:
 
     changed: frozenset[str]
     declared: tuple[str, ...]
+    #: This unit's CURRENT `files:` (plus the plan document), re-read from
+    #: the worktree after each fix. `None` -- no widening. A path only this
+    #: covers is a widening: pushed, and recorded for `final_audit` to
+    #: judge, since no reviewer saw it (62-dev, project-e plan 62 PR 13: the
+    #: PR's own test exposed a race in an undeclared file, and every fix
+    #: for it was discarded against the startup manifest).
+    live: Callable[[], Sequence[str]] | None = None
 
     def outside(self, paths: list[str]) -> list[str]:
         return sorted(
             p for p in paths if p not in self.changed and not plan_compile.covers(p, list(self.declared))
         )
+
+    def split(self, paths: list[str]) -> tuple[list[str], list[str]]:
+        """`(outside, widened)`: what the fix may not push, and what it
+        pushes only because it declared it."""
+        outside = self.outside(paths)
+        if not outside or self.live is None:
+            return outside, []
+        live = list(self.live())
+        widened = [p for p in outside if plan_compile.covers(p, live)]
+        return [p for p in outside if p not in widened], widened
 
 
 class FixOutOfScope(Exception):
@@ -1007,6 +1038,8 @@ def _dispatch_fix_and_push(
     # Full SHA -- what `ci_gate.fold_uncommitted()` compares HEAD against.
     fold_base = _head_sha(workdir)
 
+    if scope is not None and scope.live is not None:
+        prompt += _WIDEN_NOTICE
     result = run_role_fn(
         workdir=workdir, role="backend", title=f"{pr_title} -- gh-review fix c{cycle}",
         phase="gh",
@@ -1040,8 +1073,9 @@ def _dispatch_fix_and_push(
 
     # Checked on the commits the push would carry, after the fold: a file
     # left uncommitted never leaves this worktree.
+    widened: list[str] = []
     if scope is not None and fold_base:
-        outside = scope.outside(_committed_since(workdir, fold_base))
+        outside, widened = scope.split(_committed_since(workdir, fold_base))
         if outside:
             kept, _ = ci_gate.pin_and_reset(workdir, fold_base)
             raise FixOutOfScope(outside, kept, result)
@@ -1053,6 +1087,12 @@ def _dispatch_fix_and_push(
     _, sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
     post_sha = sha_out.strip()
     landed_new_commit = bool(post_sha) and post_sha != pre_fix_head
+    if widened:
+        console.report(pr_title, f"gh-review fix c{cycle}: widened files: with {name_paths(widened)}")
+        if plan_name and stage_name:
+            ledger.record_widened_files(
+                log_workdir or workdir, plan_name, stage_name, widened, commit=post_sha, cycle=cycle,
+            )
     if landed_new_commit:
         # Charged per FIX_COMMIT, to the `review` stage -- see the module
         # docstring. `can_spend` was already satisfied by `gh_review_cap()`
@@ -1191,6 +1231,9 @@ def run_gh_review(
     #: what the PR already changes (`FixScope`). `None` -- ship-plan, whose
     #: fix role checks its own commit -- checks nothing.
     declared_files: list[str] | None = None,
+    #: This unit's live manifest -- `FixScope.live`. `None` keeps the scope
+    #: at `declared_files`.
+    live_manifest: Callable[[], Sequence[str]] | None = None,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -1207,7 +1250,7 @@ def run_gh_review(
     rundir = Path(rundir)
     # Taken before any fix: what the PR changes now is what its review saw.
     fix_scope = (
-        FixScope(frozenset(ci_gate.changed_files(workdir, base)), tuple(declared_files))
+        FixScope(frozenset(ci_gate.changed_files(workdir, base)), tuple(declared_files), live_manifest)
         if declared_files is not None else None
     )
     owner_repo = owner_repo_from_pr_url(pr_url)

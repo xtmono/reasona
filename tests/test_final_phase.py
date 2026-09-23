@@ -8584,11 +8584,11 @@ def test_the_settled_doc_move_trailer_rides_only_the_full_audit_cycle():
     again -- a check the full audit already ran does not belong there."""
     first = final_phase._audit_cycle_prompt(
         "BASE", cycle=1, prev_must=[], resumed=False,
-        pr_meta_state=final_phase._PrMetaState.ABSENT, settled_doc_move_trailer="SETTLED\n",
+        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="SETTLED\n",
     )
     follow_up = final_phase._audit_cycle_prompt(
         "BASE", cycle=2, prev_must=[], resumed=False,
-        pr_meta_state=final_phase._PrMetaState.ABSENT, settled_doc_move_trailer="SETTLED\n",
+        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="SETTLED\n",
     )
     assert "SETTLED" in first
     assert "SETTLED" not in follow_up
@@ -8616,3 +8616,71 @@ def test_run_final_audit_reads_the_settled_doc_moves_from_the_ledger(tmp_path, r
 
     assert passed is True, reason
     assert "config.yaml:2: # see docs/deployment.md#ports" in audit_prompts[0]
+
+
+_WIDENED = [{"path": "crates/target-audit/src/sink.rs", "commit": "1b344c08", "cycle": 2}]
+
+
+def test_widened_files_trailer_asks_the_audit_to_judge_each_file():
+    """62-dev, project-e plan 62 PR 13 (2026-09-24): a gh-review fix may now add
+    a file to its own `files:`. No reviewer judged that -- the audit
+    decides whether each one is needed and within the unit's purpose."""
+    trailer = final_phase._widened_files_trailer(_WIDENED)
+    assert "crates/target-audit/src/sink.rs" in trailer and "1b344c08" in trailer
+    assert "MUST_FIX" in trailer and "revert" in trailer
+
+
+def test_no_widened_files_means_no_trailer():
+    assert final_phase._widened_files_trailer([]) == ""
+
+
+def test_run_final_audit_reads_the_widened_files_from_the_ledger(tmp_path, rust_dev_prompts, monkeypatch):
+    from reasona import ledger
+
+    _init_repo(tmp_path)
+    ledger.record_widened_files(tmp_path, "plan", "pr-1", ["crates/target-audit/src/sink.rs"], commit="1b344c08", cycle=2)
+    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: None)
+    audit_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audit_prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn, plan_name="plan",
+    )
+
+    assert passed is True, reason
+    assert "crates/target-audit/src/sink.rs (commit 1b344c08)" in audit_prompts[0]
+
+
+def test_live_manifest_reads_the_worktrees_widened_entry_and_the_plan_path(tmp_path):
+    """What `run_final_stage()` hands gh-review as `FixScope.live`: this
+    unit's CURRENT `files:` from the worktree's plan -- not the run's
+    startup snapshot -- plus the plan document, where the widening lands."""
+    from reasona.plan_compile import PRUnit
+
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.write_text(
+        "---\nplan: p\npr_units:\n"
+        '  - index: "13"\n    title: "x"\n    files: [src/a.rs, src/sink.rs]\n'
+        "---\n\n## PR 13: x\n\n- [ ] x\n"
+    )
+    unit = PRUnit(index="13", title="x", files=["src/a.rs"], section="x")
+
+    read = final_phase._live_manifest(tmp_path, tmp_path, "docs/plans/p.md", unit, "pr-13", "base")
+
+    assert read is not None
+    got = read()
+    assert "docs/plans/p.md" in got and "src/a.rs" in got
+
+
+def test_no_plan_means_no_live_manifest(tmp_path):
+    from reasona.plan_compile import PRUnit
+
+    unit = PRUnit(index="1", title="x", files=[], section="x")
+    assert final_phase._live_manifest(tmp_path, tmp_path, None, unit, "pr-1", "base") is None

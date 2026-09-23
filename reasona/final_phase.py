@@ -84,6 +84,7 @@ import posixpath
 import re
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -114,6 +115,7 @@ from reasona.pr_cycle import (
     _missing_prompt_reason,
     _report_unmoved_head,
     _run_dev_fix,
+    _current_unit_manifest,
     _uncommitted_notice,
     run_role,
 )
@@ -1313,6 +1315,53 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _live_manifest(
+    workdir: Path, log_workdir: Path, plan_path: str | None, unit, stage_name: str, base: str,
+) -> Callable[[], list[str]] | None:
+    """What a gh-review fix may widen its scope to (`gh_review.FixScope.
+    live`): this unit's `files:` as its worktree's plan now reads, plus the
+    plan document itself, where that widening is written. `None` without
+    a plan -- nothing to widen."""
+    if not plan_path:
+        return None
+    absolute = Path(plan_path) if Path(plan_path).is_absolute() else log_workdir / plan_path
+    try:
+        relative = str(absolute.resolve().relative_to(log_workdir.resolve()))
+    except (OSError, ValueError):
+        return None
+
+    def read() -> list[str]:
+        files, _ = _current_unit_manifest(
+            workdir=workdir, log_workdir=log_workdir, plan_path=str(absolute), pr_index=unit.index,
+            stage_name=stage_name, base_branch=base,
+            fallback_files=list(unit.files), fallback_section=unit.section,
+        )
+        return [*(files or []), relative]
+
+    return read
+
+
+def _widened_files_trailer(entries: list[dict]) -> str:
+    """The audit's own check of every file a gh-review fix added to this
+    unit's `files:` (`gh_review.FixScope.live`). The review stage never saw
+    those changes, and dev alone decided the file was needed -- the plan 57
+    case (a `labeler` fix rewriting the workflow file) is what this judges.
+    `""` when nothing was added."""
+    if not entries:
+        return ""
+    lines = [
+        "[Files added during gh-review]: after the review stage, dev added each file below "
+        "to this unit's `files:` while fixing a failing CI check or a review bot's finding, "
+        "so no reviewer has judged it. For each, read what its commit changed there and "
+        "decide (1) whether that fix needs the change, and (2) whether it belongs to this "
+        "unit's purpose. If either does not hold, report a MUST_FIX at that file's path "
+        "asking dev to revert the change and remove its `files:` entry; if both hold, "
+        "report nothing for it.",
+    ]
+    lines.extend(f"- {e['path']} (commit {e['commit']})" for e in entries)
+    return "\n".join(lines) + "\n"
+
+
 def _apply_description_fix(
     workdir: Path, raw_output: str, *, pr_url: str, current: tuple[str, str] | None,
     findings: list[Finding],
@@ -1919,7 +1968,7 @@ _DECLINED_HEADER = "Dev declined these previous MUST_FIX, each with a reason:"
 def _audit_cycle_prompt(
     prompt: str, *, cycle: int, prev_must: list, resumed: bool, pr_meta_trailer: str = "",
     pr_meta_state: _PrMetaState, prev_declined: list[fix_account.AccountLine] = (),
-    settled_doc_move_trailer: str = "",
+    cycle1_checks: str = "",
 ) -> str:
     """The whole-PR audit on cycle 1; a confirmation pass after that.
 
@@ -1956,13 +2005,13 @@ def _audit_cycle_prompt(
     demanding a project-wide build the CI gate forbids dev to run -- came
     back unchanged, the fix no-op'd, and the unit blocked.
 
-    `settled_doc_move_trailer` (`_settled_doc_move_trailer()`) rides cycle 1
-    only: it asks for a check, and cycle 2+ must not hunt again -- a
+    `cycle1_checks` (`_settled_doc_move_trailer()`, `_widened_files_trailer()`)
+    rides cycle 1 only: it asks for a check, and cycle 2+ must not hunt again -- a
     reference the full audit found broken comes back through `prev_must`
     like any other finding.
     """
     if cycle == 1:
-        return f"{prompt}{pr_meta_trailer}{settled_doc_move_trailer}"
+        return f"{prompt}{pr_meta_trailer}{cycle1_checks}"
 
     listed = "\n".join(f"- {_listed_location(f)}" for f in prev_must) or "(none)"
     follow_up = (
@@ -2375,10 +2424,12 @@ def run_final_audit(
     # Dev's reasoned `not fixed:` lines from the last fix dispatch, for the
     # next cycle's follow-up -- see `_audit_cycle_prompt()`.
     prev_declined: list[fix_account.AccountLine] = []
-    settled_doc_move_trailer = _settled_doc_move_trailer(
+    cycle1_checks = _settled_doc_move_trailer(
         workdir,
         ((ledger.load_progress(log_workdir, plan_name, stage_name) or {}).get(DOC_MOVE_SETTLED_DETAIL_KEY) or {})
         if plan_name else {},
+    ) + _widened_files_trailer(
+        ledger.read_widened_files(log_workdir, plan_name, stage_name) if plan_name else [],
     )
     while True:
         cycle += 1
@@ -2444,7 +2495,7 @@ def run_final_audit(
             pr_meta_trailer=_pr_meta_trailer(cycle_pr_url, cycle_pr_meta),
             pr_meta_state=_PrMetaState.ABSENT if cycle_pr_meta is None else _PrMetaState.PRESENT,
             prev_declined=prev_declined,
-            settled_doc_move_trailer=settled_doc_move_trailer,
+            cycle1_checks=cycle1_checks,
         )
         console.report(stage_name, f"final audit: dispatching cycle {cycle}")
         guard_before = worktree_guard.capture(workdir)
@@ -3596,6 +3647,7 @@ def run_final_stage(
     workdir = Path(workdir)
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
+    live_manifest = _live_manifest(workdir, log_workdir, plan_path, unit, stage_name, base)
 
     def _marked(
         blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
@@ -3857,7 +3909,7 @@ def run_final_stage(
         workdir=workdir, repo_workdir=log_workdir, pr_url=url, pr_num=gh_pr_result.pr_num, pr_title=pr_title,
         resolved=resolved, rundir=rundir, budget=budget, max_wait_seconds=gh_review_max_wait_seconds,
         base=base, resolve_models_fn=resolve_models_fn,
-        stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files),
+        stage_name=stage_name, plan_name=plan_name, declared_files=list(unit.files), live_manifest=live_manifest,
         # Seeded from what `origin` ACTUALLY holds, never from local HEAD --
         # `initial_head_sha`'s own contract is "the sha the caller knows it
         # just pushed", and local HEAD is not that whenever `run_gh_pr()`
@@ -4057,7 +4109,7 @@ def run_final_stage(
                 pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
                 max_wait_seconds=gh_review_max_wait_seconds, base=base,
                 resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
-                initial_head_sha=_head_sha(workdir), declared_files=list(unit.files),
+                initial_head_sha=_head_sha(workdir), declared_files=list(unit.files), live_manifest=live_manifest,
             )
             dispatches = dispatches + post_push_review.dispatches
             if not post_push_review.passed:
@@ -4388,7 +4440,7 @@ def run_final_stage(
                         pr_title=pr_title, resolved=resolved, rundir=rundir, budget=budget,
                         max_wait_seconds=gh_review_max_wait_seconds, base=base,
                         resolve_models_fn=resolve_models_fn, stage_name=stage_name, plan_name=plan_name,
-                        initial_head_sha=_head_sha(workdir), declared_files=list(unit.files),
+                        initial_head_sha=_head_sha(workdir), declared_files=list(unit.files), live_manifest=live_manifest,
                     )
                     dispatches = dispatches + resync_review.dispatches
                     if not resync_review.passed:

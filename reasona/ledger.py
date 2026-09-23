@@ -319,6 +319,30 @@ def read_contract_listing(workdir: str | Path, plan_name: str, stage_name: str) 
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_CONTRACT_LISTING_KEY)
 
 
+# --- unit-level: files a gh-review fix added to its own manifest -------------
+
+_WIDENED_KEY = "gh_review_widened"
+
+
+def record_widened_files(
+    workdir: str | Path, plan_name: str, stage_name: str, paths: list[str], *, commit: str, cycle: int,
+) -> None:
+    """Record files a pushed gh-review fix added to this unit's `files:`, for
+    `final_phase.run_final_audit()` to judge -- no reviewer saw them. One
+    entry per path; a later fix to the same path replaces its entry."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    entries = {e["path"]: e for e in data.get(_WIDENED_KEY, [])}
+    for p in paths:
+        entries[p] = {"path": p, "commit": commit, "cycle": cycle}
+    data[_WIDENED_KEY] = list(entries.values())
+    _write(path, data)
+
+
+def read_widened_files(workdir: str | Path, plan_name: str, stage_name: str) -> list[dict]:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_WIDENED_KEY, [])
+
+
 # --- clearing (--restart) ----------------------------------------------------
 
 #: The `progress` keys that BOUND a unit rather than locate it -- the shared

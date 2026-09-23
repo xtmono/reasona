@@ -12230,3 +12230,20 @@ recheck and final_audit (both profiles) now judge a `files:` entry by the net di
 unseen finding still fails. `tests/test_pr_cycle.py`: a new finding on an unmoved tree is dispatched and
 the unit passes; reworded declines settle; a diff change between declines keeps MUST_FIX.
 `tests/test_prompt_profile.py`: the net-diff rule in all six prompts. Full suite green (4009).
+
+## 3.192 Every reviewer-side prompt leaves commit messages alone
+
+§3.190 put "commit messages are out of scope" in `final_audit.md` only. project-d pr-23 (2026-09-23):
+the review stage raised three MUST_FIX against local commits' subjects and bodies, read by the reviewer
+from `CONTRIBUTING.md` §6 on its own; dev declined them under §3.190's no-rewrite rule, and the unit
+failed as a no-op at cycle 3. The same asymmetry §3.186 fixed for `files:` widening: a rule on dev's
+side with nothing on the reviewer's.
+
+The paragraph now sits in review, recheck, compliance, bugbot and final_audit (both profiles), and
+says why a contributor guide's commit rules do not apply: the squash message is reasona's own, and
+dev never rewrites an existing commit, so the finding can only be declined. Scoping dev's rule to
+"already pushed" instead was rejected: dev cannot tell which commits are pushed, and a reworded
+commit message still never reaches the base branch.
+
+**Verification.** `tests/test_prompt_profile.py`: all five reviewer roles in both profiles. Full suite
+green (4017).

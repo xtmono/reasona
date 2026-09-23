@@ -34,9 +34,10 @@ after an earlier one removed it.
 
 Individual commit messages are out of scope: the PR is squash-merged
 with a commit message reasona builds itself, so no single commit's message
-reaches the base branch. Do not report a commit message as a finding --
-rewording a commit that is already on the PR branch rewrites its history,
-and the pre-merge push then refuses it.
+reaches the base branch. Do not report a commit message as a finding, even
+where a contributor guide sets rules for it -- dev never rewrites an
+existing commit (the PR branch may already hold it, and a rewritten history
+is refused at push), so such a finding can only be declined.
 
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment. A MUST_FIX

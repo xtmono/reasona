@@ -98,13 +98,16 @@ def test_review_side_prompts_judge_files_entries_by_the_net_diff(profile, role):
 
 
 @pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
-def test_final_audit_does_not_judge_commit_messages(profile):
+@pytest.mark.parametrize("role", ["review", "recheck", "compliance", "bugbot", "final_audit"])
+def test_reviewer_prompts_do_not_judge_commit_messages(profile, role):
     """project-d pr-20 (2026-09-23): `final_audit` reported a pushed
     commit's message body as a finding, and dev amended that commit --
-    the pre-merge push was then refused as a non-fast-forward. The PR is
-    squash-merged with a message reasona builds, so no single commit's
-    message reaches the base branch."""
-    text = resolve_prompt("final_audit", profile=profile)
+    the pre-merge push was then refused as a non-fast-forward. pr-23: the
+    review stage raised the same kind of finding from CONTRIBUTING.md on
+    its own, dev declined it under the no-rewrite rule, and the unit
+    failed as a no-op. The PR is squash-merged with a message reasona
+    builds, so no single commit's message reaches the base branch."""
+    text = resolve_prompt(role, profile=profile)
     assert text is not None
     assert "commit message" in text
     assert "squash" in text

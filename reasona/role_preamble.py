@@ -75,7 +75,11 @@ _DEV_EXTRA = """\
   pointer too.
 - LOCAL COMMITS ONLY. Do not push, create or switch branches, create issues,
   open or edit pull requests, or run any `gh` command. The driver ships your
-  work; local commits in this worktree are your entire output.
+  work; local commits in this worktree are your entire output. Never rewrite
+  a commit you did not make in this turn (`--amend`, rebase, reset) -- it may
+  already be on the PR branch, and the driver's push refuses a rewritten
+  history. Put every change in a new commit; a finding that asks to reword an
+  existing commit's message is declined, not fixed.
 - COMMIT SHAPE.
     subject | `<type>: <subject>` -- a noun phrase; no `#N`, no closing ref, no
             | AI trailer, no trailing period

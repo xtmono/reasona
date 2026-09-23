@@ -1048,7 +1048,7 @@ def _dispatch_fix_and_push(
 
     code, _, err = _shell.run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
-        return result, fixed_bullets, deferred_bullets, "", False, err.strip()[:200]
+        return result, fixed_bullets, deferred_bullets, "", False, _shell.brief(err, 200)
 
     _, sha_out, _ = _shell.run(["git", "rev-parse", "--short", "HEAD"], workdir, timeout=30)
     post_sha = sha_out.strip()
@@ -1090,7 +1090,7 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _shell.run(["git", "fetch", remote, "--quiet"], workdir, timeout=60, retries=2)
     if code != 0:
-        return f"dev agent error: git fetch {remote} failed: {err.strip()[:200]}"
+        return f"dev agent error: git fetch {remote} failed: {_shell.brief(err, 200)}"
 
     code, out, err = _shell.run(["git", "rev-list", "--count", f"HEAD..{base}"], workdir, timeout=30)
     if code != 0:

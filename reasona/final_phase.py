@@ -241,7 +241,7 @@ def sync_main(workdir: Path, *, base: str = "origin/main") -> tuple[bool, str]:
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _run(["git", "fetch", remote], workdir, retries=2)
     if code != 0:
-        return False, f"git fetch {remote} failed: {err.strip()[:200]}"
+        return False, f"git fetch {remote} failed: {_shell.brief(err, 200)}"
 
     code, out, err = _run(["git", "merge", "--no-edit", base], workdir)
     if code == 0:
@@ -632,7 +632,7 @@ def push_backup(
         ["git", "push", "--force", "origin", f"HEAD:{ref}"], workdir, timeout=180, retries=2,
     )
     if code != 0:
-        detail = f"backup mirror to {ref} failed after {label}: {err.strip()[:160]}"
+        detail = f"backup mirror to {ref} failed after {label}: {_shell.brief(err, 160)}"
         console.report(stage_name or "final", detail)
         return False, detail
     return True, f"mirrored to {ref}"
@@ -671,7 +671,7 @@ def fast_forward_base(repo_root: Path, *, base: str = "origin/main") -> tuple[bo
 
     code, _, err = _run(["git", "fetch", remote], repo_root, timeout=180, retries=2)
     if code != 0:
-        return False, f"git fetch {remote} failed: {err.strip()[:160]}"
+        return False, f"git fetch {remote} failed: {_shell.brief(err, 160)}"
 
     code, current, _ = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], repo_root, timeout=30)
     if code != 0:
@@ -717,7 +717,7 @@ def remote_head(workdir: Path) -> tuple[str | None, str]:
         return None, "could not resolve this worktree's branch name"
     code, out, err = _run(["git", "ls-remote", "origin", branch], workdir, timeout=60, retries=2)
     if code != 0:
-        return None, f"git ls-remote failed: {err.strip()[:160]}"
+        return None, f"git ls-remote failed: {_shell.brief(err, 160)}"
     if not out.strip():
         return None, f"origin has no branch {branch}"
     return out.split()[0], branch
@@ -742,7 +742,7 @@ def is_up_to_date(workdir: Path, *, base: str = "origin/main") -> tuple[bool, st
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _run(["git", "fetch", remote], workdir, retries=2)
     if code != 0:
-        return False, f"git fetch {remote} failed: {err.strip()[:200]}"
+        return False, f"git fetch {remote} failed: {_shell.brief(err, 200)}"
 
     code, out, err = _run(["git", "merge-base", "--is-ancestor", base, "HEAD"], workdir)
     if code == 0:
@@ -772,7 +772,7 @@ def sync_head_to_remote(workdir: Path) -> tuple[bool, str]:
         return False, "could not resolve this worktree's branch name"
     code, _, err = _run(["git", "fetch", "origin", branch], workdir, timeout=120, retries=2)
     if code != 0:
-        return False, f"git fetch origin {branch} failed: {err.strip()[:160]}"
+        return False, f"git fetch origin {branch} failed: {_shell.brief(err, 160)}"
     code, _, err = _run(["git", "merge", "--ff-only", f"origin/{branch}"], workdir, timeout=60)
     if code != 0:
         return False, f"git merge --ff-only origin/{branch} failed: {err.strip()[:160]}"
@@ -1534,7 +1534,7 @@ def create_pr(
 
     code, _, err = _run(["git", "push", "-u", "origin", "HEAD"], workdir, timeout=180, retries=2)
     if code != 0:
-        return None, f"git push failed: {err.strip()[:200]}"
+        return None, f"git push failed: {_shell.brief(err, 200)}"
 
     cmd = ["gh", "pr", "create", "--title", title, "--body", body or title]
     if head:
@@ -4031,7 +4031,7 @@ def run_final_stage(
             code, _, err = _run(["git", "push", "origin", "HEAD"], workdir, timeout=180, retries=2)
             if code != 0:
                 return _blocked(
-                    f"pre-merge push failed -- refusing to merge a stale remote: {err.strip()[:200]}",
+                    f"pre-merge push failed -- refusing to merge a stale remote: {_shell.brief(err, 200)}",
                     pr_url=url, squash_message=msg, final_audit=audit,
                     role_results=dispatches, ship_decision=decision,
                 )

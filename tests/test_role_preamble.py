@@ -79,3 +79,11 @@ def test_every_kind_is_told_to_read_agents_md():
     prior state this test used to assert."""
     for kind in ("dev", "review", "doc"):
         assert "AGENTS.md" in role_preamble.preamble(kind), f"{kind} is missing AGENTS.md"
+
+
+def test_dev_role_may_not_rewrite_a_commit_it_did_not_make():
+    """project-d pr-20 (2026-09-23): a final_audit fix amended a commit
+    gh-pr had already pushed, and the pre-merge push was refused as a
+    non-fast-forward."""
+    p = role_preamble.preamble("dev")
+    assert "--amend" in p and "new commit" in p

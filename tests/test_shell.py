@@ -124,3 +124,32 @@ def test_backoff_grows_between_attempts(monkeypatch, tmp_path):
     _shell.run(["gh", "pr", "view"], tmp_path, retries=2)
     assert len(slept) == 2
     assert slept[1] > slept[0]
+
+
+_REJECTED_PUSH = (
+    "Warning: Permanently added 'github.com' (ED25519) to the list of known hosts.\n"
+    "To github.com:org/project-d.git\n"
+    " ! [rejected]        HEAD -> issue/43-driver-license-kr (non-fast-forward)\n"
+    "error: failed to push some refs to 'github.com:org/project-d.git'\n"
+    "hint: Updates were rejected because the tip of your current branch is behind\n"
+    "hint: its remote counterpart. If you want to integrate the remote changes,\n"
+    "hint: use 'git pull' before pushing again.\n"
+)
+
+
+def test_brief_keeps_the_rejection_an_ssh_warning_used_to_push_out():
+    """project-d pr-20 (2026-09-23): the blocked reason read only the
+    SSH known-hosts warning -- `[:200]` spent its budget on noise and cut
+    the `[rejected] ... (non-fast-forward)` line that named the cause."""
+    got = _shell.brief(_REJECTED_PUSH, 200)
+    assert "[rejected]" in got and "non-fast-forward" in got
+    assert "Permanently added" not in got and "hint:" not in got
+    assert len(got) <= 200
+
+
+def test_brief_leaves_a_plain_error_as_it_was():
+    assert _shell.brief("  fatal: not a git repository\n", 200) == "fatal: not a git repository"
+
+
+def test_brief_still_caps_at_the_limit():
+    assert _shell.brief("x" * 500, 160) == "x" * 160

@@ -92,6 +92,21 @@ def is_transient(code: int, stdout: str, stderr: str) -> bool:
     return bool(_TRANSIENT_RE.search(stderr or ""))
 
 
+#: Lines a network git call prints around its real answer: ssh's
+#: known-hosts notice ahead of it, git's own advice after it.
+_NOISE_RE = re.compile(r"^(Warning: Permanently added .*|hint:.*)$", re.MULTILINE)
+
+
+def brief(err: str, limit: int) -> str:
+    """`err` cut to `limit` characters for a one-line reason, noise first.
+
+    A plain `[:limit]` spent its whole budget on the ssh warning a fresh
+    `known_hosts` prints, and cut the `[rejected] ... (non-fast-forward)`
+    line that named the cause (project-d pr-20, 2026-09-23)."""
+    kept = "\n".join(line for line in _NOISE_RE.sub("", err).splitlines() if line.strip())
+    return kept.strip()[:limit]
+
+
 def _once(cmd: list[str], workdir: Path, timeout: int) -> tuple[int, str, str]:
     try:
         p = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=timeout)

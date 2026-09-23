@@ -666,7 +666,7 @@ def _take_over_branch(workdir: Path, head: str) -> tuple[bool, str]:
     """
     code, out, err = _shell.run(["git", "fetch", "origin", f"{head}:{head}"], workdir, timeout=120, retries=2)
     if code != 0:
-        reason = f"git fetch origin {head}:{head} failed: {(err or out).strip()[:200]}"
+        reason = f"git fetch origin {head}:{head} failed: {_shell.brief(err or out, 200)}"
         if _branch_exists_locally(workdir, head):
             return False, f"local branch {head!r} has diverged from the PR's remote head -- refusing to force-move it ({reason})"
         return False, reason
@@ -735,7 +735,7 @@ def _fetch_base(workdir: Path, base: str) -> tuple[bool, str]:
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, out, err = _shell.run(["git", "fetch", remote], workdir, timeout=120, retries=2)
     if code != 0:
-        return False, f"git fetch {remote} failed: {(err or out).strip()[:200]}"
+        return False, f"git fetch {remote} failed: {_shell.brief(err or out, 200)}"
     return True, "fetched"
 
 
@@ -916,7 +916,7 @@ def _push_branch(workdir: Path, branch: str) -> tuple[bool, str]:
     """
     code, out, err = _shell.run(["git", "push", "-u", "origin", f"HEAD:{branch}"], workdir, timeout=180, retries=2)
     if code != 0:
-        return False, f"git push failed: {(err or out).strip()[:200]}"
+        return False, f"git push failed: {_shell.brief(err or out, 200)}"
     return True, "pushed"
 
 

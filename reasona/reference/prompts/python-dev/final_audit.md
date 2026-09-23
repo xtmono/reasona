@@ -27,6 +27,12 @@ addition, in the same commit. Do not report it as a policy violation, and
 do not ask dev to revert it. Judge any OTHER change to the plan document on
 its own merits as you would any other content.
 
+Individual commit messages are out of scope: the PR is squash-merged
+with a commit message reasona builds itself, so no single commit's message
+reaches the base branch. Do not report a commit message as a finding --
+rewording a commit that is already on the PR branch rewrites its history,
+and the pre-merge push then refuses it.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment. A MUST_FIX
 here is NOT merely advisory: it spends this PR's shared fix budget on a

@@ -84,6 +84,19 @@ def test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation
     assert "sanctioned" in text
 
 
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+def test_final_audit_does_not_judge_commit_messages(profile):
+    """project-d pr-20 (2026-09-23): `final_audit` reported a pushed
+    commit's message body as a finding, and dev amended that commit --
+    the pre-merge push was then refused as a non-fast-forward. The PR is
+    squash-merged with a message reasona builds, so no single commit's
+    message reaches the base branch."""
+    text = resolve_prompt("final_audit", profile=profile)
+    assert text is not None
+    assert "commit message" in text
+    assert "squash" in text
+
+
 def test_project_local_beats_global(tmp_path, monkeypatch):
     fake_home = tmp_path / "fake-home"
     (fake_home / ".reasona" / "prompts" / "rust-dev").mkdir(parents=True)

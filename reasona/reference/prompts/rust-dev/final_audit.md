@@ -27,6 +27,11 @@ addition, in the same commit. Do not report it as a policy violation, and
 do not ask dev to revert it. Judge any OTHER change to the plan document on
 its own merits as you would any other content.
 
+Judge a `files:` entry by the net diff against the base branch
+(`git diff origin/main...HEAD`), never by one commit: an entry the base
+already declares is not an addition, even when a later commit restored it
+after an earlier one removed it.
+
 Individual commit messages are out of scope: the PR is squash-merged
 with a commit message reasona builds itself, so no single commit's message
 reaches the base branch. Do not report a commit message as a finding --

@@ -697,6 +697,8 @@ def evaluate(
     session_retry_used: bool = False,
     all_settled_by_account: bool = False,
     settled_retry_used: bool = False,
+    unseen_findings: bool = False,
+    unseen_retry_used: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -879,6 +881,15 @@ def evaluate(
     that reconfirms its own finding against the addendum still ends the
     stage on the ordinary no-op fail below, not on a second reconfirmation
     loop.
+
+    `unseen_findings`, inside the same unchanged branch, is the caller's
+    fact that `result.must_fix` holds a finding the previous fix dispatch
+    never received. "Another dispatch would repeat the same no-op" is only
+    true of findings that dispatch was given. Real incident (62-dev, project-e
+    plan 62 PR 8, 2026-09-23): a restart's FULL re-review raised two new
+    MUST_FIX on the unmoved tree, and the unit failed on them before dev
+    ever saw them. `unseen_retry_used` bounds it like the retries above --
+    a reviewer rewording the same finding every cycle still ends here.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -1021,6 +1032,14 @@ def evaluate(
                 f"but never committed ({named}), after a retry that named them -- the "
                 "work is still in the worktree, uncommitted; another dispatch would "
                 "repeat the omission",
+            )
+        if unseen_findings and not unseen_retry_used:
+            budget.spend(stage)
+            return GateDecision(
+                "spawn_fix",
+                f"{prefix}, and the previous fix cycle made no new commit, but this verdict "
+                "holds finding(s) that fix never received -- dispatching once so dev sees them "
+                "before failing",
             )
         if all_settled_by_account and not settled_retry_used:
             budget.spend(stage)

@@ -85,6 +85,19 @@ def test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation
 
 
 @pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ["review", "recheck", "final_audit"])
+def test_review_side_prompts_judge_files_entries_by_the_net_diff(profile, role):
+    """62-dev (project-e plan 62 PR 8, 2026-09-23): one commit removed two
+    authoring-time `files:` entries, a reviewer asked for them back, a
+    later commit restored them -- and a reviewer then read that commit
+    alone as "declares a file this PR never edits." Against the base the
+    two lines never changed."""
+    text = resolve_prompt(role, profile=profile)
+    assert text is not None
+    assert "net diff" in text
+
+
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
 def test_final_audit_does_not_judge_commit_messages(profile):
     """project-d pr-20 (2026-09-23): `final_audit` reported a pushed
     commit's message body as a finding, and dev amended that commit --

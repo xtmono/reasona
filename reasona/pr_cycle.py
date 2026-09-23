@@ -3016,9 +3016,9 @@ def run_pr_cycle(
     # state, keyed by doc path -- see that function's docstring. All three
     # live for the whole unit's review stage, never reset mid-run:
     # `_doc_move_pending[doc]` is the (diff fingerprint, reason) dev's most
-    # recent GENUINELY NEW decline recorded, waiting for a second one to
-    # match it; `_doc_move_settled[doc]` is the fingerprint two matching
-    # declines in a row confirmed, from then on reported ADVISORY instead
+    # recent GENUINELY NEW decline recorded, waiting for a second decline
+    # of the same fingerprint; `_doc_move_settled[doc]` is the fingerprint
+    # two declines in a row confirmed, from then on reported ADVISORY instead
     # of MUST_FIX; `_doc_move_account_seen[doc]` is the `review_settled_
     # account_seq` (a monotonic dispatch counter, NOT `id(review_settled_
     # account)` -- see that variable's own comment on why) already folded
@@ -3093,17 +3093,21 @@ def run_pr_cycle(
         such findings survived `diff_removes_content()` for 8 cycles
         straight, each with dev declining it with a reason, since there
         was nothing left to fix). Once dev has independently declined
-        THIS EXACT diff (`diff_fingerprint()`) with the SAME reason on two
+        THIS EXACT diff (`diff_fingerprint()`) with a reason on two
         SEPARATE dispatches -- never merely observed twice, a
         `recheck_settled` reconfirmation re-runs this function against the
         same stale account with no new dispatch in between, and does not
         count -- this stops re-raising the finding as MUST_FIX and reports
         it ADVISORY instead. One dev account is never trusted alone
         (`fix_account.py`'s own module docstring); two independent
-        dispatches repeating the identical claim against an unchanged
-        diff is dev re-confirming its own account on a tree a reviewer
-        already had a full cycle to react to between them, not a single
-        unverified say-so. Any later edit that changes the doc's own diff
+        dispatches declining an unchanged diff is dev re-confirming its
+        own account on a tree a reviewer already had a full cycle to react
+        to between them, not a single unverified say-so. The wording need
+        not match: requiring a byte-identical reason never settled 62-dev's
+        project-e plan 62 PR 8 (2026-09-23), where c32 and c33 gave the same
+        substance in different words -- and `final_audit` re-judges every
+        settled doc against its referencing lines anyway
+        (`final_phase._settled_doc_move_trailer()`). Any later edit that changes the doc's own diff
         resets this for that doc -- the exemption covers only the diff
         state dev actually explained twice, never the doc going forward."""
         if not base_branch:
@@ -3136,7 +3140,8 @@ def run_pr_cycle(
             fingerprint = doc_move_check.diff_fingerprint(workdir, base_branch, doc)
             if account_seq > 0 and _doc_move_account_seen.get(doc) != account_seq:
                 reason = _doc_move_decline_reason(doc, review_settled_account)
-                if reason is not None and _doc_move_pending.get(doc) == (fingerprint, reason):
+                pending = _doc_move_pending.get(doc)
+                if reason is not None and pending is not None and pending[0] == fingerprint:
                     _doc_move_settled[doc] = fingerprint
                     _doc_move_settled_detail[doc] = {
                         "reason": reason,
@@ -3161,8 +3166,8 @@ def run_pr_cycle(
                 Finding(
                     disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None,
                     note=(
-                        f"{h} -- dev independently declined this identical diff with the same "
-                        "reason on two separate dispatches; verify manually, since this was never "
+                        f"{h} -- dev independently declined this identical diff on two "
+                        "separate dispatches; verify manually, since this was never "
                         "a reviewer's own judgment call to reconfirm"
                     ) if settled else h,
                     raw=h,
@@ -3175,7 +3180,7 @@ def run_pr_cycle(
             console.report(
                 stage_name or pr_title,
                 f"{cycle}: downgraded {downgraded} doc-move finding(s) to ADVISORY -- dev "
-                "independently declined the identical diff with the same reason twice in a row",
+                "independently declined the identical diff twice in a row",
             )
         if raised:
             console.report(
@@ -3337,6 +3342,8 @@ def run_pr_cycle(
         # own pasted `reason` values were byte-identical across all four.
         review_settled_account_seq = 0
         review_settled_retry_used = False
+        # `cycle_gate.evaluate()`'s `unseen_findings` bound.
+        review_unseen_retry_used = False
         # Set the cycle a `recheck_settled` decision fires, consumed by
         # the VERY NEXT cycle's own review dispatch (below) and cleared
         # right after -- never persists across a resume, which is fine: a
@@ -3598,6 +3605,12 @@ def run_pr_cycle(
             review_all_settled = not review_fix_landed and fix_account.all_settled(
                 result.review_result.must_fix, review_settled_account,
             )
+            # Findings the last fix dispatch (`pending_confirm`) was never
+            # given -- see `cycle_gate.evaluate()`'s `unseen_findings`.
+            dispatched_keys = {f.key() for f in pending_confirm}
+            review_unseen = not review_fix_landed and any(
+                f.key() not in dispatched_keys for f in result.review_result.must_fix
+            )
             decision = evaluate(
                 result.review_result, budget, "review", recurrence,
                 inconclusive_attempts=review_inconclusive,
@@ -3614,6 +3627,8 @@ def run_pr_cycle(
                 uncommitted_retry_used=review_uncommitted_retry_used,
                 all_settled_by_account=review_all_settled,
                 settled_retry_used=review_settled_retry_used,
+                unseen_findings=review_unseen,
+                unseen_retry_used=review_unseen_retry_used,
                 # Intersection, never subset -- a MIXED batch where role A
                 # already spent its retry and role B loses its session for
                 # the FIRST time in the SAME cycle must still abort on A's
@@ -3633,6 +3648,9 @@ def run_pr_cycle(
                 review_discard_retry_used = True
             if review_uncommitted and not review_discarded and decision.action == "spawn_fix":
                 review_uncommitted_retry_used = True
+            if (review_unseen and not review_discarded and not review_uncommitted
+                    and decision.action == "spawn_fix"):
+                review_unseen_retry_used = True
             if decision.action == "recheck_settled":
                 review_settled_retry_used = True
                 settled_addendum = _build_settled_addendum(review_settled_account)

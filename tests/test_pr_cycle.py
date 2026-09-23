@@ -375,7 +375,7 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
     the exact wording. dev keeps a REAL, unrelated MUST_FIX moving HEAD
     each cycle (so the gate's own `unchanged_since_last_fix`/
     `recheck_settled` machinery never engages) while genuinely declining
-    the doc-move finding, with the same reason, on two SEPARATE
+    the doc-move finding, with a reason, on two SEPARATE
     dispatches. The second one settles it -- ADVISORY from then on,
     letting the unit reach PASS."""
     _git(tmp_path, "init", "-q", "-b", "main")
@@ -503,12 +503,12 @@ def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(t
     assert "verify manually" in prompts[2]
 
 
-def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_dev_prompts):
-    """The mirror of the test above: two independent dispatches that decline
-    the SAME diff with two DIFFERENT reasons never settle it -- the
-    conservative bound is "the identical reason twice," not "declined
-    twice." The finding keeps re-raising as MUST_FIX until the review
-    budget itself is exhausted."""
+def test_doc_move_finding_settles_when_the_declines_are_reworded(tmp_path, rust_dev_prompts):
+    """62-dev (project-e plan 62 PR 8, 2026-09-23): dev declined the same diff on
+    c32 and c33 with the same substance in different words, and the
+    byte-identical-reason rule never settled it. Two separate dispatches
+    declining the SAME diff settle it whatever the wording; the most
+    recent reason is what `final_audit` is shown."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
@@ -533,6 +533,53 @@ def test_doc_move_finding_stays_must_fix_when_declines_disagree(tmp_path, rust_d
             account_file = tmp_path / f"fix-out-{n}.txt"
             account_file.write_text(f"not fixed: docs/deployment.md -- reason number {n}\n")
             (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
+            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=account_file,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    from reasona import ledger
+    detail = ledger.load_progress(tmp_path, "plan", "pr-1")["doc_move_settled_detail"]
+    assert detail["docs/deployment.md"]["reason"] == "reason number 1"
+
+
+def test_doc_move_finding_stays_must_fix_when_the_diff_changes_between_declines(tmp_path, rust_dev_prompts):
+    """The bound that remains: each decline must be of the SAME diff. A
+    dispatch that edits the doc again gives the next one a different diff
+    to judge, so the streak restarts and the finding stays MUST_FIX."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
+
+    calls = {"backend": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                  raw_output_path=Path("/dev/null"))
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            account_file = tmp_path / f"fix-out-{n}.txt"
+            account_file.write_text(f"not fixed: docs/deployment.md -- reason number {n}\n")
+            (Path(workdir) / "docs" / "deployment.md").write_text(f"# Deployment\n\nnew text {n}\n")
             _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
             return RoleRunResult(
                 role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
@@ -4709,6 +4756,52 @@ def test_a_second_unmoved_cycle_after_the_reconfirmation_fails_like_an_ordinary_
 
     assert result.verdict == "FAIL"
     assert "no-op" in result.reason
+
+
+def test_a_new_finding_on_an_unmoved_tree_is_dispatched_before_failing(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """62-dev (project-e plan 62 PR 8, 2026-09-23): a restart's FULL re-review
+    raised MUST_FIX the previous fix never received, on the tree that fix
+    left unmoved, and the unit failed as "the same no-op" without dev ever
+    seeing them. The new finding gets one dispatch first."""
+    repo = _repo_at(tmp_path)
+    new_finding = MUST_FIX_TEXT.replace(
+        "\nVERDICT: FAIL\n",
+        "- [MEDIUM] src/b.rs:3 bar\n  || contract: c2\n  || scenario: s2\n  || fix: f2\n\nVERDICT: FAIL\n",
+    )
+    script = [parse_text_contract(MUST_FIX_TEXT), parse_text_contract(new_finding),
+              parse_text_contract(PASS_TEXT)]
+    calls = {"review": 0, "fix": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role != "reviewer":
+            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                                 raw_output_path=Path("/dev/null"))
+        idx = calls["review"]
+        calls["review"] += 1
+        verdict = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- not fixed: src/a.rs:10 -- stale finding\n")
+
+    def _declines(**kw):
+        calls["fix"] += 1
+        return RoleRunResult(
+            role="backend", cycle=kw["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=account_file,
+        )
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declines)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 8", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert calls["fix"] == 2
 
 
 def test_a_reverted_uncommitted_fix_says_so_on_the_console(tmp_path, rust_dev_prompts, monkeypatch):

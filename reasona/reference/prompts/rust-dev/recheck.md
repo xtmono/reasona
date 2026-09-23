@@ -35,6 +35,11 @@ sanctioned, tracked scope correction, never a violation of a convention
 treating a merged plan as an archive -- confirm the finding resolved,
 never report the addition itself as a new one.
 
+Judge a `files:` entry by the net diff against the base branch
+(`git diff origin/main...HEAD`), never by one commit: an entry the base
+already declares is not an addition, even when a later commit restored it
+after an earlier one removed it.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 

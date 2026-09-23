@@ -1275,8 +1275,8 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
     """The audit's own check of every doc-move finding dev alone settled.
 
     `pr_cycle._add_doc_move_findings()` downgrades a doc-move MUST_FIX to
-    ADVISORY once dev declines the identical diff twice with the same
-    reason -- the finding is synthesized from the diff, so no reviewer ever
+    ADVISORY once dev declines the identical diff on two separate
+    dispatches -- the finding is synthesized from the diff, so no reviewer ever
     judged it and dev's own account is the only evidence the downgrade
     rests on. A "verify manually" tag on an ADVISORY line in a long final
     report is one a person reading it skims past, so the audit is asked to
@@ -1292,7 +1292,7 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
         "[Settled doc-move findings]: this unit's diff removes lines from each doc below, "
         "and files outside this unit's `files:` name that doc by path. The review stage "
         "raised that as a MUST_FIX and downgraded it to ADVISORY only because dev declined "
-        "it twice with the same reason -- no reviewer has judged it. For each doc, check "
+        "it on two separate dispatches -- no reviewer has judged it. For each doc, check "
         "that every reference quoted below still points at content the edited doc still "
         "has (a section, a term, a config key). If one does not, report a MUST_FIX at the "
         "REFERENCING file's path naming what it points at; if every reference holds, "

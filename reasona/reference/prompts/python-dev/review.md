@@ -41,6 +41,11 @@ this one line. The supported remedy for a file a unit's diff touches
 without declaring is exactly this addition, in the same commit -- do not
 report it as a policy violation, and do not ask dev to revert it.
 
+Judge a `files:` entry by the net diff against the base branch
+(`git diff origin/main...HEAD`), never by one commit: an entry the base
+already declares is not an addition, even when a later commit restored it
+after an earlier one removed it.
+
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 

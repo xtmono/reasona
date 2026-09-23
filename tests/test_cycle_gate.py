@@ -1191,3 +1191,39 @@ def test_every_stage_reports_its_position_in_one_spelling():
     # name is a loop that cannot print where it stands.
     for stage in ("review", "scan", "final", "sync", "ship", "cycle0"):
         assert budget.position(stage).startswith(f"({stage} ")
+
+
+# --- a finding the previous fix never received (62-dev, project-e plan 62 PR 8,
+# 2026-09-23) ------------------------------------------------------------------
+
+def test_a_finding_the_last_fix_never_saw_earns_one_dispatch_on_an_unmoved_tree():
+    """A restart's FULL re-review raised two new MUST_FIX on a tree the
+    previous fix left unmoved. "Another dispatch would repeat the same
+    no-op" is false for a finding that dispatch never received."""
+    budget = FixBudget()
+    d = evaluate(
+        _result_with([_mf()]), budget, "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, unseen_findings=True,
+        round_num=1, cycle=34,
+    )
+    assert d.action == "spawn_fix"
+    assert "never received" in d.reason
+    assert budget.review_cycles == 1
+
+
+def test_an_unseen_finding_retry_is_not_earned_twice():
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, unseen_findings=True, unseen_retry_used=True,
+        round_num=1, cycle=35,
+    )
+    assert d.action == "fail"
+    assert "no-op" in d.reason
+
+
+def test_without_unseen_findings_an_unmoved_tree_still_fails():
+    d = evaluate(
+        _result_with([_mf()]), FixBudget(), "review", RecurrenceTracker(), 0,
+        unchanged_since_last_fix=True, round_num=1, cycle=34,
+    )
+    assert d.action == "fail"

@@ -41,6 +41,9 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
    external decision / cross-artifact conflict / unknown-fact TBD present anywhere in the plan (none left
    buried in prose only). A decision the human must make that is hidden in the body is a BLOCKING
    omission. The section is expected — not a stub.
+   An entry carrying `moot: <why>` is dev's note that the operator's decision may no longer apply;
+   the entry stays until the operator removes it. Never ask for its `decided:` or the entry to be
+   removed, restored or changed.
 
 5. ESCALATED-ITEM AUDIT — for each `## Open decisions (human)` entry tagged `escalated:`: a defensible
    either-way JUDGMENT or a genuine reviewer conflict is the human's — do NOT re-raise it as BLOCKING

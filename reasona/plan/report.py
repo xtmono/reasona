@@ -19,6 +19,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from reasona import open_decisions
 from reasona.plan.check_plan import check
 from reasona.plan.orchestrate import RunPaths, RunResult
 
@@ -251,6 +252,13 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
     if decided:
         lines.append("Already decided:")
         lines += [f"  - {e['text']} -- decided: {e['decided']}" for e in decided]
+    moot = open_decisions.moot_entries(plan_text)
+    if moot:
+        # dev may not remove an operator decision (`open_decisions.
+        # restore_operator_decisions()`); whether a moot one goes is the
+        # operator's call, made on the plan file after this run.
+        lines.append("Decisions dev judged no longer apply (the operator decides whether to remove each entry):")
+        lines += [f"  - [key: {key}] -- {reason}" for key, reason in moot]
     if not entries and ("TBD" in plan_text or "assumption" in plan_text.lower()):
         lines.append("Human decisions: section is absent/empty but the plan body still carries TBDs/assumptions -- this is a mis-authoring the reviewers should have caught.")
 

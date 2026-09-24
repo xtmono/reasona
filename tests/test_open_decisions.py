@@ -4,6 +4,8 @@ from reasona.open_decisions import (
     DecisionEditError,
     decision_keys_cited,
     entry_summary,
+    moot_entries,
+    restore_operator_decisions,
     strip_self_decided,
     take_decisions,
     undecided_entries,
@@ -301,3 +303,71 @@ def test_a_finding_in_the_section_naming_no_key_cites_nothing():
 
 def test_a_plan_without_the_section_cites_nothing():
     assert decision_keys_cited(PLAN_NO_SECTION, 1, "`[sandbox-cli-gate]` is undecided") == ()
+
+
+
+# --- the operator's decisions survive dev (62-1-dev, project-e plan 62-1) -----------
+#
+# Consolidation split a PR and dropped the operator's `decided: (ii)` from the
+# run's copy. dev noticed and wrote it back; `strip_self_decided()`, judging
+# only against the copy it had just lost it from, reverted that as a fresh
+# decision two cycles running, and the run BLOCKED.
+
+_OPERATOR_DECIDED = _UNDECIDED_ENTRY + "  - decided: (ii) -- the operator's own choice\n"
+
+
+def test_restoring_the_operators_own_choice_is_not_self_deciding():
+    after = _UNDECIDED_ENTRY + "  - decided: (ii) -- restored\n"
+
+    cleaned, stripped = strip_self_decided(_UNDECIDED_ENTRY, after, operator=_OPERATOR_DECIDED)
+
+    assert stripped == []
+    assert cleaned == after
+
+
+def test_a_choice_other_than_the_operators_is_still_stripped():
+    after = _UNDECIDED_ENTRY + "  - decided: (i) -- dev's own idea\n"
+
+    _, stripped = strip_self_decided(_UNDECIDED_ENTRY, after, operator=_OPERATOR_DECIDED)
+
+    assert stripped == ["retry-cap"]
+
+
+def test_a_dropped_operator_decision_is_restored():
+    restored_text, restored = restore_operator_decisions(_OPERATOR_DECIDED, _UNDECIDED_ENTRY)
+
+    assert restored == ["retry-cap"]
+    assert "decided: (ii) -- the operator's own choice" in restored_text
+
+
+def test_a_changed_operator_decision_is_put_back():
+    changed = _UNDECIDED_ENTRY + "  - decided: (i) -- dev changed it\n"
+
+    restored_text, restored = restore_operator_decisions(_OPERATOR_DECIDED, changed)
+
+    assert restored == ["retry-cap"]
+    assert "decided: (ii)" in restored_text and "decided: (i)" not in restored_text
+
+
+def test_a_removed_operator_entry_is_put_back_whole():
+    empty_section = PLAN_NO_SECTION + "\n## Open decisions (human)\n"
+
+    restored_text, restored = restore_operator_decisions(_OPERATOR_DECIDED, empty_section)
+
+    assert restored == ["retry-cap"]
+    assert "[key: retry-cap]" in restored_text and "decided: (ii)" in restored_text
+
+
+def test_an_intact_or_undecided_operator_entry_restores_nothing():
+    assert restore_operator_decisions(_OPERATOR_DECIDED, _OPERATOR_DECIDED) == (_OPERATOR_DECIDED, [])
+    assert restore_operator_decisions(_UNDECIDED_ENTRY, _UNDECIDED_ENTRY) == (_UNDECIDED_ENTRY, [])
+
+
+def test_a_moot_note_keeps_the_decision_and_is_listed():
+    """dev may think a decision no longer applies; deleting it is the
+    operator's call. dev's `moot:` note is what the operator reads."""
+    noted = _OPERATOR_DECIDED + "  - moot: PR 3 was split into PR 4/5 and neither cites the doc\n"
+
+    assert restore_operator_decisions(_OPERATOR_DECIDED, noted) == (noted, [])
+    assert moot_entries(noted) == [("retry-cap", "PR 3 was split into PR 4/5 and neither cites the doc")]
+    assert moot_entries(_OPERATOR_DECIDED) == []

@@ -1016,7 +1016,7 @@ def _commit_worktree(paths: RunPaths, message: str) -> None:
     )
 
 
-def _revert_self_decided(paths: RunPaths, before_text: str) -> tuple[str, ...]:
+def _revert_self_decided(paths: RunPaths, before_text: str, operator_text: str) -> tuple[str, ...]:
     """Undo any `decided:` `make-plan`'s own dev role just added to
     `paths.plan_file` relative to `before_text` (the plan as it stood right
     before dispatching dev this turn) -- the 57-dev/plan-10 report:
@@ -1024,12 +1024,26 @@ def _revert_self_decided(paths: RunPaths, before_text: str) -> tuple[str, ...]:
     stops dev from taking it unattended. Reported immediately via
     `console.report()` (this run's own real-time channel) so an operator
     watching the run sees it as it happens, not only in the eventual
-    summary."""
+    summary.
+
+    `operator_text` is the operator's own plan as it stood before the
+    dispatch. A decision it records is neither something dev can make
+    (writing it back is allowed) nor something dev can take away (a
+    dropped or changed one is put back) -- `open_decisions.
+    restore_operator_decisions()`."""
     current = paths.plan_file.read_text(encoding="utf-8")
-    cleaned, stripped = open_decisions.strip_self_decided(before_text, current)
+    cleaned, stripped = open_decisions.strip_self_decided(before_text, current, operator=operator_text)
+    cleaned, restored = open_decisions.restore_operator_decisions(operator_text, cleaned)
+    if cleaned != current:
+        paths.plan_file.write_text(cleaned, encoding="utf-8")
+    if restored:
+        console.report(
+            paths.plan_name,
+            f"dev dropped or changed the operator's decision for [key: {'], [key: '.join(restored)}] "
+            "-- restored, only the operator decides",
+        )
     if not stripped:
         return ()
-    paths.plan_file.write_text(cleaned, encoding="utf-8")
     console.report(
         paths.plan_name,
         f"dev wrote decided: on its own for [key: {'], [key: '.join(stripped)}] -- reverted, only the operator decides",
@@ -1041,6 +1055,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     # `consolidate()` always dispatches at cycle 0, and its own RESULT-FAIL
     # retry below deliberately reuses this ONE group across both attempts.
     before_text = paths.plan_file.read_text(encoding="utf-8")
+    operator_text = paths.operator_plan_file.read_text(encoding="utf-8")
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
             rundir=paths.logdir, phase="main", cycle="c0", kind="dev", suffix=("consolidate",),
@@ -1056,7 +1071,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
-    dr.self_decided_reverted = _revert_self_decided(paths, before_text)
+    dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
     _commit_worktree(paths, "make-plan: consolidation pass")
     return dr
 
@@ -1081,6 +1096,7 @@ def dev_fix(
         raise ValueError("dev_fix(from_final_review=True) requires pass_number")
     phase, naming_cycle = ("final", pass_number) if from_final_review else ("main", cycle)
     before_text = paths.plan_file.read_text(encoding="utf-8")
+    operator_text = paths.operator_plan_file.read_text(encoding="utf-8")
     group = run_artifacts.build_group(
         run_artifacts.DispatchDescriptor(
             rundir=paths.logdir, phase=phase, cycle=f"c{naming_cycle}", kind="dev",
@@ -1095,7 +1111,7 @@ def dev_fix(
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
-    dr.self_decided_reverted = _revert_self_decided(paths, before_text)
+    dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
     dr.plan_unchanged = paths.plan_file.read_text(encoding="utf-8") == before_text
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")
     return dr
@@ -1789,9 +1805,22 @@ def _finish_converged(paths: RunPaths) -> list[str]:
         )
 
     try:
+        revision = paths.plan_file.read_text(encoding="utf-8")
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
-        shutil.copy(paths.plan_file, paths.operator_plan_file)
+            # The revision replaces the operator's file whole. A decision
+            # the operator wrote there while the run went, with no dev
+            # dispatch after it to carry it over, would go with it (62-1-dev,
+            # project-e plan 62-1) -- put every one back first.
+            revision, restored = open_decisions.restore_operator_decisions(
+                paths.operator_plan_file.read_text(encoding="utf-8"), revision,
+            )
+            if restored:
+                warnings.append(
+                    f"kept the operator's decision for [key: {'], [key: '.join(restored)}] "
+                    "that the run's revision did not carry"
+                )
+        paths.operator_plan_file.write_text(revision, encoding="utf-8")
         worktree.remove_run_worktree(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE)
     except OSError as exc:
         raise AbortRun(

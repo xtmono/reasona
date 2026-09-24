@@ -522,3 +522,17 @@ def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):
     merge_trigger = " ".join(p.split())
     assert "same files for the same purpose AND landing one deliverable between them" in merge_trigger
     assert "GOAL 2 WINS OVER GOAL 1" in p
+
+
+
+@pytest.mark.parametrize("template", ["consolidate.md", "dev_fix.md", "review.md", "final_review.md"])
+def test_plan_prompts_route_a_moot_decision_to_the_operator(template):
+    """62-1-dev, project-e plan 62-1: consolidation dropped an operator decision.
+    dev never removes one; a decision it thinks no longer applies gets a
+    `moot:` note, and reviewers leave that call to the operator."""
+    text = (
+        resources.files("reasona.plan.reference.prompts")
+        .joinpath("rust-plan", template)
+        .read_text(encoding="utf-8")
+    )
+    assert "moot:" in text

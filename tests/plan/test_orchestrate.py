@@ -3280,6 +3280,64 @@ def test_dev_fix_leaves_an_operator_made_decision_alone(tmp_path, monkeypatch):
     assert "decided: exponential" in paths.plan_file.read_text(encoding="utf-8")
 
 
+def test_dev_fix_restores_an_operator_decision_dev_dropped(tmp_path, monkeypatch):
+    """62-1-dev, project-e plan 62-1: consolidation split a PR and the run's copy
+    lost the operator's `decided:`. dev never takes a decision away."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    decided_section = _SECTION.replace(
+        "  - Default if unresolved: none\n", "  - Default if unresolved: none\n  - decided: exponential\n",
+    )
+    plan.write_text(VALID_PLAN + decided_section, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        paths.plan_file.write_text(text.replace("  - decided: exponential\n", ""), encoding="utf-8")
+        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert "decided: exponential" in paths.plan_file.read_text(encoding="utf-8")
+
+
+def test_dev_fix_lets_dev_write_back_the_operators_own_decision(tmp_path, monkeypatch):
+    """The run's copy already lost the decision before this turn; dev
+    restoring the operator's choice is not dev deciding."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    decided_section = _SECTION.replace(
+        "  - Default if unresolved: none\n", "  - Default if unresolved: none\n  - decided: exponential\n",
+    )
+    plan.write_text(VALID_PLAN + decided_section, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    paths.plan_file.write_text(VALID_PLAN + _SECTION, encoding="utf-8")
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        paths.plan_file.write_text(
+            text.replace("  - Default if unresolved: none\n",
+                         "  - Default if unresolved: none\n  - decided: exponential\n"),
+            encoding="utf-8",
+        )
+        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    dr = orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    assert dr.self_decided_reverted == ()
+    assert "decided: exponential" in paths.plan_file.read_text(encoding="utf-8")
+
+
 def test_dev_fix_from_final_review_requires_a_pass_number(tmp_path):
     """Without this, a caller that forgets `pass_number` would silently
     reach `DispatchDescriptor(cycle="cNone", ...)` -- a non-empty `cycle`
@@ -3450,14 +3508,14 @@ def test_a_delivery_failure_on_convergence_aborts_cleanly_instead_of_crashing(tm
 
     monkeypatch.setattr(orchestrate, "dispatch_role", fake)
 
-    real_copy = orchestrate.shutil.copy
+    real_write = Path.write_text
 
-    def failing_copy(src, dst):
-        if Path(dst) == plan:
+    def failing_write(self, *a, **kw):
+        if self == plan:
             raise OSError("simulated: destination is read-only")
-        return real_copy(src, dst)
+        return real_write(self, *a, **kw)
 
-    monkeypatch.setattr(orchestrate.shutil, "copy", failing_copy)
+    monkeypatch.setattr(Path, "write_text", failing_write)
     result = orchestrate.run(str(plan), workdir=repo, max_cycles=8)
 
     assert result.outcome == "ABORT"
@@ -4410,3 +4468,24 @@ SCOPE: n/a
     result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
     assert result.outcome == "CONVERGED"
     assert result.cycles == 2
+
+
+def test_copy_back_keeps_a_decision_the_operator_made_during_the_run(tmp_path):
+    """62-1-dev, project-e plan 62-1: an operator decision vanished from the
+    delivered plan. The copy-back wrote the run's revision over the
+    operator's file whole, so a `decided:` the operator added while the
+    run went -- one no dev dispatch followed -- was lost without a word."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    plan.write_text(VALID_PLAN + _SECTION, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    plan.write_text(
+        VALID_PLAN + _SECTION.replace(
+            "  - Default if unresolved: none\n", "  - Default if unresolved: none\n  - decided: exponential\n",
+        ),
+        encoding="utf-8",
+    )
+
+    orchestrate._finish_converged(paths)
+
+    assert "decided: exponential" in plan.read_text(encoding="utf-8")

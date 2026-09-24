@@ -25,6 +25,11 @@ Standing rules while revising:
 - WRITE THE PLAN SO IT SURVIVES OTHER PLANS MERGING — the PLAN-FORMAT block above states the rule
   (`DRIFT DISCIPLINE`), its substitutions, and what still blocks despite them; this line does not
   repeat them. Apply it to every edit you make this cycle, not only where a finding names it.
+- NEVER remove or change an Open-decisions entry's `decided:` line, or the entry itself -- the operator
+  made that decision, and reasona restores it if you do. When you split, merge or renumber PRs, keep
+  the decision and update the entry's prose to name the new PRs. If a decision no longer applies at
+  all, add a continuation line `  - moot: <why>` to the entry; the operator reads it in the run report
+  and decides whether the entry goes.
 - Maintain a final `## Open decisions (human)` section that COLLECTS every unresolved external decision,
   cross-artifact conflict (the plan's policy vs a spec/test-matrix/source it derives from), and
   unknown-fact TBD. NEVER bury a TBD/assumption/conflict silently in prose; surface it here so the human

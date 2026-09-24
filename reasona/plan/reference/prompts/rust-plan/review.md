@@ -97,6 +97,9 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    `[key: ...]` NAME is spelled — it may be re-spelled freely. Its `[sig: ...]` VALUE, when the entry is
    escalated, is different: it is the orchestrator's own key, copied verbatim, and rewriting THAT is what
    breaks the match the orchestrator makes on it.
+   An entry carrying `moot: <why>` is dev's note that the operator's decision may no longer apply;
+   the entry stays until the operator removes it. Never ask for its `decided:` or the entry to be
+   removed, restored or changed.
 
 8. SECURITY-SENSITIVE INFO — the plan body must not carry a concrete IP address, hostname, username,
    password, API key/token, or other credential. Grep for the giveaway shapes yourself (dotted-quad /

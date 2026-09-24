@@ -198,7 +198,7 @@ def _decide(entry: str, decided: str) -> str:
     return "\n".join(lines)
 
 
-def strip_self_decided(before: str, after: str) -> tuple[str, list[str]]:
+def strip_self_decided(before: str, after: str, *, operator: str = "") -> tuple[str, list[str]]:
     """`after`, with `decided:` removed from every entry `make-plan`'s own
     dev role added it to THIS turn -- one `before` (the plan text as it
     stood right before dev's dispatch) shows with no `decided:` of its own,
@@ -212,16 +212,98 @@ def strip_self_decided(before: str, after: str) -> tuple[str, list[str]]:
     prose changed -- that is a reword, a different contract
     (`take_decisions()`'s), not a fresh decision to catch here.
 
+    `operator` is the operator's own plan. Writing back the choice it
+    already records for a key is restoring the operator's decision, not
+    making one: 62-1-dev (project-e plan 62-1) saw consolidation drop
+    `decided: (ii)` from the run's copy, dev restore it, and this function
+    revert that restore -- `before` no longer had it -- two cycles running.
+
     Returns `after` unchanged and an empty list when dev decided nothing."""
     already_decided = {
         m.group(1) for e in _entries(before) if (m := _KEY_VALUE.search(e)) and _DECIDED.search(e)
     }
+    operator_choices = {key: _choice(value) for key, (_, value) in _decided_by_key(operator).items()}
     stripped: list[str] = []
     cleaned = after
     for entry in _entries(after):
         key, decided = _KEY_VALUE.search(entry), _DECIDED.search(entry)
         if not key or not decided or key.group(1) in already_decided:
             continue
+        value = _DECIDED_VALUE.search(entry)
+        if value and operator_choices.get(key.group(1)) == _choice(value.group(1)):
+            continue
         stripped.append(key.group(1))
         cleaned = cleaned.replace(entry, _undecided(entry), 1)
     return cleaned, sorted(stripped)
+
+
+_MOOT_VALUE = re.compile(r"^\s+(?:-\s+)?moot:\s*(.*\S)", re.I | re.MULTILINE)
+
+
+def _choice(decided_value: str) -> str:
+    """The choice a `decided:` value names, without its justification:
+    `(ii) -- the operator's own choice` -> `(ii)`."""
+    return decided_value.split()[0] if decided_value.split() else ""
+
+
+def _decided_by_key(plan_text: str) -> dict[str, tuple[str, str]]:
+    """`{key: (entry, decided value)}` for every decided entry."""
+    out: dict[str, tuple[str, str]] = {}
+    for entry in _entries(plan_text):
+        key, value = _KEY_VALUE.search(entry), _DECIDED_VALUE.search(entry)
+        if key and value:
+            out[key.group(1)] = (entry, value.group(1))
+    return out
+
+
+def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str]]:
+    """`after` with every decision `operator` records put back, and the keys
+    that needed it: a `decided:` dropped or changed, or the whole entry
+    removed. The mirror of `strip_self_decided()` -- dev neither adds a
+    decision nor takes one away (62-1-dev, project-e plan 62-1: consolidation
+    dropped `decided: (ii)` while splitting a PR). A decision dev thinks
+    no longer applies stays, with dev's `moot:` note beside it
+    (`moot_entries()`) for the operator to act on."""
+    restored: list[str] = []
+    text = after
+    current = {
+        m.group(1): entry for entry in _entries(after) if (m := _KEY_VALUE.search(entry))
+    }
+    for key, (operator_entry, value) in _decided_by_key(operator).items():
+        entry = current.get(key)
+        if entry is None:
+            text = _append_entry(text, operator_entry)
+            restored.append(key)
+            continue
+        now = _DECIDED_VALUE.search(entry)
+        if now and _choice(now.group(1)) == _choice(value):
+            continue
+        text = text.replace(entry, _decide(entry, value), 1)
+        restored.append(key)
+    return text, sorted(restored)
+
+
+def _append_entry(plan_text: str, entry: str) -> str:
+    """`plan_text` with `entry` as the last entry of its Open-decisions
+    section, the section added at the end when it has none."""
+    lines = plan_text.splitlines()
+    span = _section_span(lines)
+    if span is None:
+        return plan_text.rstrip("\n") + "\n\n## Open decisions (human)\n\n" + entry + "\n"
+    _, end = span
+    while end > 0 and not lines[end - 1].strip():
+        end -= 1
+    lines[end:end] = entry.split("\n")
+    return "\n".join(lines) + ("\n" if plan_text.endswith("\n") else "")
+
+
+def moot_entries(plan_text: str) -> list[tuple[str, str]]:
+    """`(key, reason)` for every entry dev marked `moot: <reason>` -- a
+    decision it judged no longer applies, left for the operator to remove
+    or keep."""
+    out = []
+    for entry in _entries(plan_text):
+        key, moot = _KEY_VALUE.search(entry), _MOOT_VALUE.search(entry)
+        if key and moot:
+            out.append((key.group(1), moot.group(1)))
+    return out

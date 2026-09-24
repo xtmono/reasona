@@ -453,3 +453,24 @@ def test_a_decided_escalation_is_neither_ranked_nor_counted_as_rework(tmp_path, 
     assert "[2]" not in text
     assert "decided question 0 -- decided: yes" in text
     assert "0 escalated of 1 open decision" in text
+
+
+def test_a_moot_note_is_listed_for_the_operator(tmp_path):
+    """62-1-dev, project-e plan 62-1: dev may not remove an operator decision; one
+    it thinks no longer applies is marked `moot:` and listed here, where
+    the operator decides whether to delete the entry."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + "\n## Open decisions (human)\n\n"
+        "- [key: citation-scope] Which docs may cite the audit spec?\n"
+        "  - decided: (ii)\n"
+        "  - moot: PR 3 was split into PR 4/5 and neither cites the spec\n",
+        encoding="utf-8",
+    )
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    text = report.render(orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths))
+
+    assert "citation-scope" in text and "PR 3 was split into PR 4/5" in text
+    assert "operator" in text

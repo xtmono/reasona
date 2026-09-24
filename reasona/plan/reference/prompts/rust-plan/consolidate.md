@@ -45,6 +45,11 @@ Standing rules (same as any plan revision):
   it reads as a merge candidate under goal 1 unless you count deliverables first.
 - NEVER drop scope. A finding that conflicts with scope gets resolved in prose (or recorded as an Open
   decision), never silently dropped.
+- NEVER remove or change an Open-decisions entry's `decided:` line, or the entry itself -- the operator
+  made that decision, and reasona restores it if you do. When you split, merge or renumber PRs, keep
+  the decision and update the entry's prose to name the new PRs. If a decision no longer applies at
+  all, add a continuation line `  - moot: <why>` to the entry; the operator reads it in the run report
+  and decides whether the entry goes.
 - Keep every invariant in the PLAN-FORMAT block above intact after every edit. The block is the list; it
   is not re-enumerated here.
 - NEVER force a merge that bundles unrelated work into one un-reviewable PR, and NEVER split a PR in a

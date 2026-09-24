@@ -429,7 +429,7 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
     # What `final_phase.run_final_audit()` reads to have the audit verify
     # this settling, since no reviewer ever judged it.
     from reasona import ledger
-    detail = ledger.load_progress(tmp_path, "plan", "pr-1")["doc_move_settled_detail"]
+    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
     assert detail == {"docs/deployment.md": {"reason": reason, "referencers": ["config.yaml"]}}
 
 
@@ -548,7 +548,7 @@ def test_doc_move_finding_settles_when_the_declines_are_reworded(tmp_path, rust_
     )
 
     from reasona import ledger
-    detail = ledger.load_progress(tmp_path, "plan", "pr-1")["doc_move_settled_detail"]
+    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
     assert detail["docs/deployment.md"]["reason"] == "reason number 1"
 
 
@@ -596,7 +596,7 @@ def test_doc_move_finding_stays_must_fix_when_the_diff_changes_between_declines(
 
     assert result.verdict == "FAIL"
     from reasona import ledger
-    assert not (ledger.load_progress(tmp_path, "plan", "pr-1") or {}).get("doc_move_settled_detail")
+    assert not ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
 
 
 def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_prompts):

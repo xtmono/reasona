@@ -98,6 +98,17 @@ def test_review_side_prompts_judge_files_entries_by_the_net_diff(profile, role):
 
 
 @pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ["compliance", "bugbot"])
+def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
+    """§3.193/§3.194 let a gh-review fix widen its own scope when the fix
+    needs the file -- and "make the check pass" can be met by weakening
+    the check itself. The bots that re-read that fix name it a defect."""
+    text = resolve_prompt(role, profile=profile)
+    assert text is not None
+    assert "weaken" in text and "#[ignore]" in text
+
+
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
 @pytest.mark.parametrize("role", ["review", "recheck", "compliance", "bugbot", "final_audit"])
 def test_reviewer_prompts_do_not_judge_commit_messages(profile, role):
     """project-d pr-20 (2026-09-23): `final_audit` reported a pushed

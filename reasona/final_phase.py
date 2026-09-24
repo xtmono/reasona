@@ -108,7 +108,6 @@ from reasona import finding_adapter
 from reasona.finding_adapter import Finding, ReviewResult, RoleStatus
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import (
-    DOC_MOVE_SETTLED_DETAIL_KEY,
     RoleRunResult,
     _gate_fix,
     _head_sha,
@@ -1267,13 +1266,7 @@ def _pr_meta_trailer(pr_url: str | None, meta: tuple[str, str] | None) -> str:
     return f"[PR title]: {title}\n[PR body]:\n{body}\n{_PR_META_AUDITABLE_LINE}\n"
 
 
-#: Referencing lines quoted per settled doc. A heavily cited doc
-#: (`docs/glossary.md`, 115 referencing files in the measured case) would
-#: otherwise swamp the audit prompt.
-_SETTLED_DOC_MOVE_LINE_LIMIT = 10
-
-
-def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
+def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict], *, base: str) -> str:
     """The audit's own check of every doc-move finding dev alone settled.
 
     `pr_cycle._add_doc_move_findings()` downgrades a doc-move MUST_FIX to
@@ -1287,6 +1280,10 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
     at content the edited doc no longer has becomes an ordinary MUST_FIX
     at the referencing file, and every existing fix path applies to it.
 
+    Only the references that can be broken are quoted, and all of them
+    (`doc_move_check.suspect_references()`): a first-10-lines cap on a doc
+    with 115 referencing files left the rest unchecked.
+
     `""` when nothing was settled."""
     if not detail:
         return ""
@@ -1294,24 +1291,22 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict]) -> str:
         "[Settled doc-move findings]: this unit's diff removes lines from each doc below, "
         "and files outside this unit's `files:` name that doc by path. The review stage "
         "raised that as a MUST_FIX and downgraded it to ADVISORY only because dev declined "
-        "it on two separate dispatches -- no reviewer has judged it. For each doc, check "
-        "that every reference quoted below still points at content the edited doc still "
-        "has (a section, a term, a config key). If one does not, report a MUST_FIX at the "
-        "REFERENCING file's path naming what it points at; if every reference holds, "
-        "report nothing for that doc.",
+        "it on two separate dispatches -- no reviewer has judged it. Every referencing line "
+        "was checked mechanically; the lines quoted below are ALL of those that point into "
+        "the doc (an anchor, a section number, a heading or name) at something it no longer "
+        "has in that form. Check every one: if the content moved or was renamed and the "
+        "reference no longer finds it, report a MUST_FIX at the REFERENCING file's path "
+        "naming what it points at; if it still resolves, report nothing for it.",
     ]
     for doc, entry in sorted(detail.items()):
         referencers = [r for r in entry.get("referencers") or [] if isinstance(r, str)]
+        suspects, total = doc_move_check.suspect_references(workdir, base, doc, referencers)
         lines.append(
             f"- {doc} (dev's reason: {entry.get('reason') or '(none recorded)'}; "
-            f"{len(referencers)} referencing file(s))"
+            f"{total} referencing line(s) in {len(referencers)} file(s), "
+            f"{len(suspects)} pointing at removed content)"
         )
-        quoted = doc_move_check.reference_lines(
-            workdir, doc, referencers, limit=_SETTLED_DOC_MOVE_LINE_LIMIT,
-        )
-        lines.extend(f"  - {q}" for q in quoted)
-        if len(quoted) >= _SETTLED_DOC_MOVE_LINE_LIMIT:
-            lines.append(f"  - (first {_SETTLED_DOC_MOVE_LINE_LIMIT} references shown)")
+        lines.extend(f"  - {q}" for q in suspects)
     return "\n".join(lines) + "\n"
 
 
@@ -1364,7 +1359,11 @@ def _widened_files_trailer(entries: list[dict]) -> str:
         "lies outside this unit's purpose (a defect this PR's own tests exposed in existing "
         "code): do not ask for it to be reverted, since that returns the defect to the base "
         "branch; report an ADVISORY at that path naming it an out-of-unit defect fix instead. "
-        "Judge the change itself on its merits as you would any other.",
+        "A change that makes the check pass by weakening the check itself is never needed "
+        "by a fix -- deleting or loosening an assertion, marking a test `#[ignore]`/skipped, "
+        "relaxing a threshold, or editing CI workflow/config to drop or soften a job: report "
+        "it as a MUST_FIX to revert. Judge the change itself on its merits as you would any "
+        "other.",
     ]
     lines.extend(f"- {e['path']} (commit {e['commit']})" for e in entries)
     return "\n".join(lines) + "\n"
@@ -2434,8 +2433,8 @@ def run_final_audit(
     prev_declined: list[fix_account.AccountLine] = []
     cycle1_checks = _settled_doc_move_trailer(
         workdir,
-        ((ledger.load_progress(log_workdir, plan_name, stage_name) or {}).get(DOC_MOVE_SETTLED_DETAIL_KEY) or {})
-        if plan_name else {},
+        ledger.read_settled_doc_moves(log_workdir, plan_name, stage_name) if plan_name else {},
+        base=base,
     ) + _widened_files_trailer(
         ledger.read_widened_files(log_workdir, plan_name, stage_name) if plan_name else [],
     )

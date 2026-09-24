@@ -8567,7 +8567,7 @@ def test_settled_doc_move_trailer_quotes_each_reference_for_the_audit(tmp_path):
     reference still points at content the doc still has."""
     _settled_doc_move_repo(tmp_path)
 
-    trailer = final_phase._settled_doc_move_trailer(tmp_path, _SETTLED_DETAIL)
+    trailer = final_phase._settled_doc_move_trailer(tmp_path, _SETTLED_DETAIL, base="origin/main")
 
     assert "docs/deployment.md" in trailer
     assert "table cell reworded, path reference unaffected" in trailer
@@ -8576,7 +8576,7 @@ def test_settled_doc_move_trailer_quotes_each_reference_for_the_audit(tmp_path):
 
 
 def test_no_settled_doc_move_means_no_trailer(tmp_path):
-    assert final_phase._settled_doc_move_trailer(tmp_path, {}) == ""
+    assert final_phase._settled_doc_move_trailer(tmp_path, {}, base="origin/main") == ""
 
 
 def test_the_settled_doc_move_trailer_rides_only_the_full_audit_cycle():
@@ -8599,7 +8599,7 @@ def test_run_final_audit_reads_the_settled_doc_moves_from_the_ledger(tmp_path, r
 
     _init_repo(tmp_path)
     _settled_doc_move_repo(tmp_path)
-    ledger.save_progress(tmp_path, "plan", "pr-1", {"doc_move_settled_detail": _SETTLED_DETAIL})
+    ledger.save_settled_doc_moves(tmp_path, "plan", "pr-1", _SETTLED_DETAIL)
     monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: None)
     audit_prompts: list[str] = []
 
@@ -8695,3 +8695,8 @@ def test_no_plan_means_no_live_manifest(tmp_path):
 
     unit = PRUnit(index="1", title="x", files=[], section="x")
     assert final_phase._live_manifest(tmp_path, tmp_path, None, unit, "pr-1", "base") is None
+
+
+def test_widened_files_trailer_treats_a_weakened_check_as_no_fix():
+    trailer = final_phase._widened_files_trailer(_WIDENED)
+    assert "weaken" in trailer and "#[ignore]" in trailer

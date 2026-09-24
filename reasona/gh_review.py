@@ -737,7 +737,8 @@ _WIDEN_NOTICE = (
     "unit's own `files:` entry in the plan document, in the same commit -- that one "
     "manifest line only. A file you edit without declaring it is discarded, not pushed, "
     "and every file you add this way is judged by a later audit, which asks for it to be "
-    "reverted unless the fix needs it."
+    "reverted unless the fix needs it. Weakening the check itself (an assertion, an ignore/"
+    "skip, a threshold, a CI job) is never what a fix needs."
 )
 
 

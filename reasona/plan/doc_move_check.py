@@ -82,17 +82,56 @@ def referencers(
     return sorted(hits)
 
 
-def reference_lines(workdir: str | Path, doc_path: str, files: list[str], *, limit: int) -> list[str]:
-    """`path:line: text` for each line in `files` that names `doc_path` at
-    a token boundary, in file order, at most `limit` of them.
+_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
+_SECTION_NUMBER_RE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
+_LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)")
+_BACKTICK_RE = re.compile(r"`([^`\n]{3,120})`")
 
-    The evidence a judge needs to decide whether a reference still holds:
-    WHAT each file says about the doc (a section name, a config key), not
-    merely that it mentions the path. A heavily cited doc has hundreds of
-    referencers, so the caller caps it."""
+
+def _slug(heading: str) -> str:
+    """GitHub's anchor for a heading: `## 2.1 Ports` -> `21-ports`."""
+    return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
+
+
+def _removed_terms(workdir: Path, base_branch: str, doc_path: str, current: str) -> set[str]:
+    """Headings and backticked names the doc's own diff deleted and the doc
+    no longer contains anywhere -- what a reference could still be naming."""
+    diff = _diff_text(workdir, base_branch, doc_path) or ""
+    removed = "\n".join(
+        line[1:] for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")
+    )
+    terms = set(_HEADING_RE.findall(removed)) | set(_BACKTICK_RE.findall(removed))
+    return {t for t in terms if len(t) >= 3 and t not in current}
+
+
+def suspect_references(
+    workdir: str | Path, base_branch: str, doc_path: str, files: list[str],
+) -> tuple[list[str], int]:
+    """`(suspects, total)`: every line in `files` that names `doc_path` and
+    points at content the doc no longer has, as `path:line: text`, and how
+    many lines name `doc_path` at all.
+
+    A reference that names only the path cannot dangle while the doc
+    exists; one that points INTO it can -- a `#anchor` no heading still
+    produces, a `§N` no heading still carries, or a heading or backticked
+    name this diff deleted. Never capped: 62-dev's project-e plan 62 PR 8 doc had
+    115 referencing files, and a judge shown the first 10 lines of that
+    list checks 10 lines. Filtering to the lines that can actually be
+    broken is what keeps the complete list short enough to read."""
     workdir = Path(workdir)
+    try:
+        current = (workdir / doc_path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        current = ""
+    headings = _HEADING_RE.findall(current)
+    slugs = {_slug(h) for h in headings}
+    numbers = {m.group(1) for h in headings if (m := _LEADING_NUMBER_RE.match(h.strip()))}
+    removed = _removed_terms(workdir, base_branch, doc_path, current)
     pattern = _boundary_pattern(doc_path)
-    out: list[str] = []
+    anchor = re.compile(rf"{re.escape(doc_path)}#([^\s)\]>`'\"]+)")
+
+    suspects: list[str] = []
+    total = 0
     for rel in files:
         try:
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
@@ -101,10 +140,15 @@ def reference_lines(workdir: str | Path, doc_path: str, files: list[str], *, lim
         for number, line in enumerate(text.splitlines(), start=1):
             if not pattern.search(line):
                 continue
-            out.append(f"{rel}:{number}: {line.strip()}")
-            if len(out) >= limit:
-                return out
-    return out
+            total += 1
+            dangling = (
+                any(frag.lower() not in slugs for frag in anchor.findall(line))
+                or any(n not in numbers for n in _SECTION_NUMBER_RE.findall(line))
+                or any(term in line for term in removed)
+            )
+            if dangling:
+                suspects.append(f"{rel}:{number}: {line.strip()}")
+    return suspects, total
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:

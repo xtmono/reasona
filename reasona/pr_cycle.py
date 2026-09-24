@@ -212,12 +212,6 @@ class ModelUnavailableAbort(Exception):
         self.completed: list[tuple[RoleRunResult, ResolvedModel]] = []
 
 
-#: The ledger `progress` key `run_pr_cycle()` checkpoints its settled
-#: doc-move findings under (`_add_doc_move_findings()`), read back by
-#: `final_phase.run_final_audit()` to have the audit re-judge them.
-DOC_MOVE_SETTLED_DETAIL_KEY = "doc_move_settled_detail"
-
-
 @dataclass
 class CycleResult:
     verdict: str  # "PASS" | "PASS_WITH_NOTES" | "FAIL" | "ABORT" | "INCONCLUSIVE" | "STOPPED"
@@ -3056,7 +3050,9 @@ def run_pr_cycle(
     # Persisted with the other two; pruned below whenever a doc stops being
     # settled, so the audit is never asked about a diff state that no
     # longer exists.
-    _doc_move_settled_detail: dict[str, dict] = dict(resumed.get(DOC_MOVE_SETTLED_DETAIL_KEY, {}))
+    _doc_move_settled_detail: dict[str, dict] = (
+        dict(ledger.read_settled_doc_moves(log_workdir, plan_name, stage_name)) if plan_name and resumed else {}
+    )
 
     def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
         """The `-- <why>` dev gave declining `doc`'s synthetic finding, or
@@ -3272,8 +3268,9 @@ def run_pr_cycle(
             manifest_fingerprint=_manifest_fingerprint(files, pr_section),
             doc_move_pending={doc: list(v) for doc, v in _doc_move_pending.items()},
             doc_move_settled=dict(_doc_move_settled),
-            **{DOC_MOVE_SETTLED_DETAIL_KEY: dict(_doc_move_settled_detail)},
         )
+        if plan_name:
+            ledger.save_settled_doc_moves(log_workdir, plan_name, stage_name, dict(_doc_move_settled_detail))
 
     try:
         # --- Review cycles, max 8 -- worker.md -> *Develop & review* ---

@@ -12300,3 +12300,40 @@ an out-of-unit defect fix, so the final report still names the scope departure. 
 
 **Verification.** `tests/test_final_phase.py`: the trailer keeps a needed out-of-unit fix as
 ADVISORY. Full suite green (4026).
+
+## 3.195 Guarding the relaxations: weakened checks, every suspect reference, a closing review list
+
+Most changes since §3.180 relaxed a rule to unblock a real run: `files:` widening sanctioned for review
+(§3.186) and for gh-review fixes (§3.193/§3.194), doc-move findings settled by dev's own declines
+(§3.183/§3.191), commit messages out of review (§3.192). The operator's concern: each relaxation is a
+place dev's wrong work could now pass. Three guards, one per gap.
+
+**A. A fix that weakens the check is no fix.** §3.194 reverts a widened file only when the fix does not
+need it -- and "make the check pass" is met by weakening the check. `_widened_files_trailer()`,
+compliance and bugbot (both profiles) name the shapes -- an assertion deleted or loosened, a test
+`#[ignore]`d or skipped, a threshold relaxed, a CI job dropped or softened -- as a MUST_FIX; gh-review's
+`_WIDEN_NOTICE` tells dev the same up front.
+
+**B. Every reference that can break, uncapped.** §3.189 quoted a settled doc's first 10 referencing
+lines; glossary had 115 referencing files. Lifting the cap alone would hand the audit hundreds of
+lines to skim. `doc_move_check.suspect_references()` (replacing `reference_lines()`) checks every
+referencing line mechanically: a path-only reference cannot dangle while the doc exists, so only a line
+pointing INTO the doc is suspect -- a `#anchor` no current heading slug produces, a `§N` no current
+heading carries, or a heading or backticked name the doc's own diff deleted and the doc no longer has.
+All suspects go to the audit, no cap; the trailer states the total and suspect counts per doc.
+
+**C. A closing list of agent-only judgments.** `plan_report.human_review()`, appended to the plan report
+at the end of `run-plan`: per unit, each gh-review widening, each settled doc-move with dev's reason, and
+each `files:` rewrite from the contract listing. Settled doc-move detail moved out of `progress` into its
+own ledger key (`ledger.save_settled_doc_moves()`), since `clear_progress()` drops a shipped unit's
+checkpoint before the report runs; `pr_cycle.DOC_MOVE_SETTLED_DETAIL_KEY` is gone with it. It is restored
+only on a resume, so a fresh start never inherits a previous attempt's detail.
+
+Rejected: re-allowing commit-message findings before the first push (reword is safe there) -- low value,
+since main only keeps the reasona-built squash message.
+
+**Verification.** `tests/test_prompt_profile.py`: compliance/bugbot reject a weakened check.
+`tests/test_final_phase.py`: the widened trailer names weakening; the settled trailer runs on
+`suspect_references()`. `tests/plan/test_doc_move_check.py`: anchor/section/removed-name suspects, no
+cap at 40, a longer path skipped. `tests/test_plan_report.py`: `human_review()` lists all three kinds
+and says "nothing" when empty. Full suite green (4034).

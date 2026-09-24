@@ -603,3 +603,32 @@ def test_a_name_spelled_differently_in_the_code_is_present(tmp_path):
     r = plan_report.completeness(tmp_path, [_unit(section="Add `generated_by`, `at_240_gate` and `never_written`.")])
 
     assert r.absent == {"1": ["never_written"]}
+
+
+def test_human_review_lists_every_agent_only_judgment(tmp_path):
+    """§3.183/§3.193 let agents settle what no reviewer judged: a doc-move
+    dev declined twice, a file a gh-review fix added to its own `files:`,
+    and a unit's own `files:` rewrite. Each is listed at the end of a run
+    so a person can check the agents' call."""
+    from reasona import ledger
+
+    ledger.record_widened_files(tmp_path, "plan", "pr-13", ["crates/sink.rs"], commit="89f4bd1a", cycle=2)
+    ledger.save_settled_doc_moves(
+        tmp_path, "plan", "pr-8", {"docs/glossary.md": {"reason": "edited in place", "referencers": []}},
+    )
+    ledger.save_contract_listing(tmp_path, "plan", "pr-25", {"blocking": [], "reported": [{
+        "category": "unit-files", "provenance": "commit: f282054 fix: align shim layout",
+    }]})
+    outcomes = [_outcome(s, [], []) for s in ("pr-8", "pr-13", "pr-25", "pr-26")]
+
+    out = plan_report.human_review(tmp_path, outcomes, plan_name="plan")
+
+    assert "pr-13" in out and "crates/sink.rs" in out and "89f4bd1a" in out
+    assert "pr-8" in out and "docs/glossary.md" in out and "edited in place" in out
+    assert "pr-25" in out and "f282054" in out
+    assert "pr-26" not in out
+
+
+def test_human_review_says_so_when_nothing_needs_a_look(tmp_path):
+    out = plan_report.human_review(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan")
+    assert "nothing" in out

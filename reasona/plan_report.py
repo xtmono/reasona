@@ -35,7 +35,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import final_phase, plan_compile, worktree
+from reasona import final_phase, ledger, plan_compile, worktree
 
 # Backtick-quoted spans are how a plan document names a concrete artifact.
 # Bounded length so a backticked prose sentence is not mistaken for an
@@ -571,6 +571,38 @@ def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -
     return "\n".join(lines)
 
 
+def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
+    """What an agent alone decided during the run, per unit, for a person to
+    check afterwards: a doc-move finding settled by dev's own declines
+    (`pr_cycle._add_doc_move_findings()`), a file a gh-review fix added to
+    its own `files:` (`gh_review.FixScope.live`) -- both then judged by
+    `final_audit` -- and a unit's own `files:` rewrite. Each relaxation
+    that let the run proceed without a reviewer's call is named here, so
+    none of them passes unseen. Never raises past `build()`."""
+    lines = ["for human review (agents decided these alone; nothing here blocked a merge):"]
+    for outcome in outcomes:
+        stage = outcome.stage_name
+        for entry in ledger.read_widened_files(workdir, plan_name, stage):
+            lines.append(
+                f"  {stage}: gh-review fix added {entry['path']} to files: "
+                f"(commit {entry['commit']}); final_audit judged it"
+            )
+        for doc, detail in sorted(ledger.read_settled_doc_moves(workdir, plan_name, stage).items()):
+            lines.append(
+                f"  {stage}: doc-move finding on {doc} settled by dev's own declines "
+                f"({detail.get('reason') or 'no reason recorded'}); final_audit checked its references"
+            )
+        listing = ledger.read_contract_listing(workdir, plan_name, stage) or {}
+        for entry in (listing.get("blocking") or []) + (listing.get("reported") or []):
+            if entry.get("category") == "unit-files":
+                lines.append(
+                    f"  {stage}: files: entries added or removed ({entry.get('provenance') or 'no commit recorded'})"
+                )
+    if len(lines) == 1:
+        lines.append("  nothing -- every judgment in this run had a reviewer")
+    return "\n".join(lines)
+
+
 def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None = None) -> str:
     """`completeness` + `scope_divergence`, rendered. Never raises.
 
@@ -580,9 +612,13 @@ def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None 
     """
     try:
         plan_name = Path(plan_path).stem if plan_path is not None else None
-        return render(
+        outcomes = list(outcomes)
+        report = render(
             completeness(workdir, units, plan_path=plan_path),
             scope_divergence(outcomes, workdir=workdir, plan_name=plan_name),
         )
+        if plan_name is None:
+            return report
+        return f"{report}\n{human_review(workdir, outcomes, plan_name=plan_name)}"
     except Exception as exc:  # noqa: BLE001 -- reporting only, never fatal
         return f"plan report: skipped ({type(exc).__name__}: {exc})"

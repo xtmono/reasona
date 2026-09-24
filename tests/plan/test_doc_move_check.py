@@ -256,32 +256,55 @@ def test_diff_fingerprint_is_empty_on_an_unresolvable_base(tmp_path):
     assert doc_move_check.diff_fingerprint(repo, "no-such-branch", "docs/deployment.md") == ""
 
 
-def test_reference_lines_quotes_each_referencing_line_with_its_location(tmp_path):
+def _edited_doc_repo(tmp_path, referencing: str):
+    """A repo whose `base` branch has the full doc, and whose HEAD removed
+    the `## Ports` section (heading, `PORT_TABLE` term, §2.1)."""
     repo = tmp_path / "repo"
     _init_repo(repo)
     (repo / "docs").mkdir()
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
-    (repo / "config.yaml").write_text("key: 1\n# see docs/deployment.md#ports\n")
-    _commit_all(repo)
-
-    lines = doc_move_check.reference_lines(repo, "docs/deployment.md", ["config.yaml"], limit=10)
-
-    assert lines == ["config.yaml:2: # see docs/deployment.md#ports"]
-
-
-def test_reference_lines_skips_a_longer_path_and_stops_at_the_limit(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    (repo / "docs").mkdir()
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
-    (repo / "a.md").write_text(
-        "see old/docs/deployment.md\n"
-        "see docs/deployment.md one\n"
-        "see docs/deployment.md two\n"
-        "see docs/deployment.md three\n"
+    (repo / "docs" / "deployment.md").write_text(
+        "# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Ports\nsee `PORT_TABLE`\n"
     )
+    (repo / "a.md").write_text(referencing)
     _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n")
+    _commit_all(repo)
+    return repo
 
-    lines = doc_move_check.reference_lines(repo, "docs/deployment.md", ["a.md"], limit=2)
 
-    assert lines == ["a.md:2: see docs/deployment.md one", "a.md:3: see docs/deployment.md two"]
+def test_suspect_references_flag_only_what_points_at_removed_content(tmp_path):
+    """62-dev, project-e plan 62 PR 8: a settled doc had 115 referencing files, and
+    the audit was shown the first 10 lines. A path-only reference cannot
+    dangle while the doc exists; only one pointing INTO it can. Those are
+    found mechanically, and every one of them is returned."""
+    repo = _edited_doc_repo(tmp_path, (
+        "see docs/deployment.md\n"
+        "see docs/deployment.md#11-build\n"
+        "see docs/deployment.md#21-ports\n"
+        "see docs/deployment.md §2.1\n"
+        "see docs/deployment.md for `PORT_TABLE`\n"
+    ))
+
+    suspects, total = doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"])
+
+    assert total == 5
+    assert suspects == [
+        "a.md:3: see docs/deployment.md#21-ports",
+        "a.md:4: see docs/deployment.md §2.1",
+        "a.md:5: see docs/deployment.md for `PORT_TABLE`",
+    ]
+
+
+def test_suspect_references_are_never_capped(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "".join(f"docs/deployment.md#21-ports {n}\n" for n in range(40)))
+
+    suspects, total = doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"])
+
+    assert len(suspects) == total == 40
+
+
+def test_suspect_references_skip_a_longer_path(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see old/docs/deployment.md#21-ports\n")
+
+    assert doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"]) == ([], 0)

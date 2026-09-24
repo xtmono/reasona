@@ -319,6 +319,27 @@ def read_contract_listing(workdir: str | Path, plan_name: str, stage_name: str) 
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_CONTRACT_LISTING_KEY)
 
 
+# --- unit-level: doc-move findings dev's own declines settled ---------------
+
+_SETTLED_DOC_MOVES_KEY = "doc_move_settled_detail"
+
+
+def save_settled_doc_moves(workdir: str | Path, plan_name: str, stage_name: str, detail: dict) -> None:
+    """`pr_cycle._add_doc_move_findings()`'s settled docs, each with dev's
+    reason and its referencing files. Its own top-level key, not a field of
+    `progress`: `final_phase.run_final_audit()` judges them, and the run's
+    closing report (`plan_report.human_review()`) lists them after
+    `clear_progress()` has dropped the checkpoint of a shipped unit."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_SETTLED_DOC_MOVES_KEY] = detail
+    _write(path, data)
+
+
+def read_settled_doc_moves(workdir: str | Path, plan_name: str, stage_name: str) -> dict:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_SETTLED_DOC_MOVES_KEY, {})
+
+
 # --- unit-level: files a gh-review fix added to its own manifest -------------
 
 _WIDENED_KEY = "gh_review_widened"

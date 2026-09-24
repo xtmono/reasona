@@ -8630,6 +8630,17 @@ def test_widened_files_trailer_asks_the_audit_to_judge_each_file():
     assert "MUST_FIX" in trailer and "revert" in trailer
 
 
+def test_widened_files_trailer_keeps_a_needed_fix_outside_the_units_purpose():
+    """62-dev, project-e plan 62 PR 13 (2026-09-24): the audit reverted a
+    gh-review fix for a race PR 8 had introduced, because the fix lay
+    outside PR 13's purpose -- and the flaky test then failed on main.
+    Only a change the fix does not need is reverted; a needed one outside
+    the unit's purpose is kept and reported as ADVISORY."""
+    trailer = final_phase._widened_files_trailer(_WIDENED)
+    assert "ADVISORY" in trailer
+    assert "do not ask for it to be reverted" in trailer
+
+
 def test_no_widened_files_means_no_trailer():
     assert final_phase._widened_files_trailer([]) == ""
 

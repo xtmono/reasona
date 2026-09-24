@@ -12282,3 +12282,21 @@ a revert shows up as a follow-up commit on the PR, never on main.
 file beside it is still discarded; the notice appears only when `live` is set.
 `tests/test_final_phase.py`: trailer rendering and empty case, `run_final_audit()` reading the ledger
 into the prompt, `_live_manifest()` reading the worktree plan. Full suite green (4025).
+
+## 3.194 The audit reverts a widened file only when the fix does not need it
+
+§3.193's trailer asked two questions per widened file -- does the fix need the change, and does it
+belong to the unit's purpose -- and asked for a revert when either failed. 62-dev, project-e plan 62 PR 13
+(2026-09-24): the gh-review fix for a race in `crates/target-audit/src/sink.rs` passed the first and
+failed the second, since the race came from PR 8 (`8f045ded`), not PR 13. The audit had it reverted;
+the flaky test then passed PR 13's own CI and failed on main right after the merge. Reverting a
+needed fix returns a real defect to the base branch.
+
+The revert now keys on the first question alone. A change the fix does not need (the plan 57 shape:
+an unrelated rewrite riding along) is a MUST_FIX to revert. A needed change outside the unit's
+purpose -- a defect the PR's own tests exposed in existing code -- is kept and reported ADVISORY as
+an out-of-unit defect fix, so the final report still names the scope departure. The gh-review
+`_WIDEN_NOTICE` says the same.
+
+**Verification.** `tests/test_final_phase.py`: the trailer keeps a needed out-of-unit fix as
+ADVISORY. Full suite green (4026).

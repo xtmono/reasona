@@ -1346,6 +1346,11 @@ def _widened_files_trailer(entries: list[dict]) -> str:
     unit's `files:` (`gh_review.FixScope.live`). The review stage never saw
     those changes, and dev alone decided the file was needed -- the plan 57
     case (a `labeler` fix rewriting the workflow file) is what this judges.
+
+    Only a change the fix does not need is reverted. Reverting a needed one
+    for lying outside the unit's purpose returned a real race to main (62-
+    dev, project-e plan 62 PR 13: the flaky test PR 8 added passed PR CI after
+    the revert and failed on main), so that case is reported ADVISORY.
     `""` when nothing was added."""
     if not entries:
         return ""
@@ -1353,10 +1358,13 @@ def _widened_files_trailer(entries: list[dict]) -> str:
         "[Files added during gh-review]: after the review stage, dev added each file below "
         "to this unit's `files:` while fixing a failing CI check or a review bot's finding, "
         "so no reviewer has judged it. For each, read what its commit changed there and "
-        "decide (1) whether that fix needs the change, and (2) whether it belongs to this "
-        "unit's purpose. If either does not hold, report a MUST_FIX at that file's path "
-        "asking dev to revert the change and remove its `files:` entry; if both hold, "
-        "report nothing for it.",
+        "decide whether that fix needs the change. If it does not -- an unrelated rewrite "
+        "riding along with the fix -- report a MUST_FIX at that file's path asking dev to "
+        "revert the change and remove its `files:` entry. If it does, keep it even when it "
+        "lies outside this unit's purpose (a defect this PR's own tests exposed in existing "
+        "code): do not ask for it to be reverted, since that returns the defect to the base "
+        "branch; report an ADVISORY at that path naming it an out-of-unit defect fix instead. "
+        "Judge the change itself on its merits as you would any other.",
     ]
     lines.extend(f"- {e['path']} (commit {e['commit']})" for e in entries)
     return "\n".join(lines) + "\n"

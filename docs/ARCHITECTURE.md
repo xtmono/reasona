@@ -12371,3 +12371,32 @@ parsed. `tests/plan/test_orchestrate.py`: `dev_fix()` restores a dropped decisio
 one; `_finish_converged()` keeps a mid-run operator decision (the delivery-failure test now fails the
 write, not the copy). `tests/plan/test_report.py`: moot entries listed. `tests/plan/test_roles.py`: the
 four prompts. Full suite green (4049).
+
+## 3.197 The run-plan doc-move finding names dangling lines, never a path mention
+
+62-1-dev, project-e plan 62-1 PR 2 (2026-09-24). Both reviewers passed at review cycles 5 and 6. The
+unit still failed at cycle 6 on the synthetic doc-move MUST_FIX (§3.168): `docs/observability/alert.md`'s
+diff deleted lines, and nine undeclared files named its path. None pointed at a section the diff
+removed. The PR only added sections, and every cited title existed. Three of the nine were merged plans
+under `docs/plans/`, which the target repository forbids editing. `suspect_references()` (§3.195) run
+on that tree finds 0 of 44 referencing lines. dev's decline could not settle it. The diff moved
+between declines, and once reviewers were clean the gate reconfirmed with them instead of
+dispatching dev a second time.
+
+- **Blocking only on a line that can dangle.** `doc_move_check.check_diff()` replaces the run-plan
+  hook's `check_unit(only_docs=)` call. It raises the lines `suspect_references()` flags: an anchor no
+  heading produces, a `§N` no heading carries, a removed heading or backticked name. The lines are
+  quoted in the finding. A path-only mention is not raised, because it cannot dangle while the doc
+  exists; whether its meaning went stale is left to the reviewers and final_audit. `check_unit()` stays
+  path-level for make-plan's ADVISORY pass, where no diff exists yet. `only_docs=` is removed; its only
+  caller was the hook.
+- **Plans beside the running plan are never referencers.** `referencers(..., plan_path=)` replaces
+  `exclude=` and skips the running plan and every file in its directory (`_is_plan_doc()`). A plan at
+  the repository root has no plan directory and excludes only itself. This applies to make-plan's
+  check, the run-plan hook, and the settled detail's referencer list.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: `check_diff()` quotes only the dangling line and
+is silent on a path-only mention; a sibling plan is skipped while a root plan excludes only itself.
+`tests/test_pr_cycle.py`: a path-only reference to an edited doc passes in one cycle; the existing
+doc-move tests now reference a removed section (`#boot-config`), and the fix prompt quotes the
+dangling line. Full suite green (4054).

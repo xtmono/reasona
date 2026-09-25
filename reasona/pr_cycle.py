@@ -3068,10 +3068,10 @@ def run_pr_cycle(
     def _add_doc_move_findings(cycle: int, result: ReviewResult) -> ReviewResult:
         """`result`, plus a synthetic finding for a doc THIS unit's own diff
         (`base_branch`..HEAD) actually REMOVED content from
-        (`doc_move_check.diff_removes_content()`) whose path some other,
-        un-declared file still references -- `doc_move_check.check_unit()`'s
-        own docstring covers why this is the safety net for `make-plan`'s
-        ADVISORY pass, and why widening `files:` is still available as a fix
+        (`doc_move_check.diff_removes_content()`) that some line in an
+        un-declared file still points at (`doc_move_check.check_diff()`) --
+        that module's own docstring covers why this is the safety net for
+        `make-plan`'s ADVISORY pass, and why widening `files:` is still available as a fix
         even here (not the "already merged, no cheaper fix left" case
         `final_phase._report_undeclared_files()` covers). A doc this unit
         only added to or edited in place, with nothing removed, cannot have
@@ -3080,7 +3080,9 @@ def run_pr_cycle(
         (a caller that never gave one) is a no-op -- there is no diff to
         scope the check to.
 
-        `check_unit()`'s own path-string heuristic cannot tell a
+        `check_diff()`'s own line heuristic can still flag a line whose
+        match is incidental -- and before it existed, a path-only check
+        could not tell a
         replace-in-place reword (a config key's old name deleted, its new
         one added on the same line) from a genuine section move, so a
         unit that only ever rewords a heavily
@@ -3127,9 +3129,10 @@ def run_pr_cycle(
         downgraded = 0
         still_settled: set[str] = set()
         for doc in move_risk:
-            hits = doc_move_check.check_unit(
-                pr_title, files, workdir, only_docs={doc}, plan_path=plan_path_relative,
+            hit = doc_move_check.check_diff(
+                pr_title, files, workdir, base_branch, doc, plan_path=plan_path_relative,
             )
+            hits = [hit] if hit else []
             if not hits:
                 _doc_move_pending.pop(doc, None)
                 continue
@@ -3142,8 +3145,7 @@ def run_pr_cycle(
                     _doc_move_settled_detail[doc] = {
                         "reason": reason,
                         "referencers": doc_move_check.referencers(
-                            Path(workdir), doc, set(files),
-                            exclude={plan_path_relative} if plan_path_relative else None,
+                            Path(workdir), doc, set(files), plan_path=plan_path_relative,
                         ),
                     }
                 elif reason is not None:
@@ -3181,8 +3183,8 @@ def run_pr_cycle(
         if raised:
             console.report(
                 stage_name or pr_title,
-                f"{cycle}: {raised} doc-move reference finding(s) -- a doc this PR touched is "
-                "still referenced by path outside its own files:",
+                f"{cycle}: {raised} doc-move reference finding(s) -- a line outside this PR's "
+                "files: points at content its diff removed",
             )
         if not new_findings:
             return result

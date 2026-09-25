@@ -308,3 +308,54 @@ def test_suspect_references_skip_a_longer_path(tmp_path):
     repo = _edited_doc_repo(tmp_path, "see old/docs/deployment.md#21-ports\n")
 
     assert doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"]) == ([], 0)
+
+
+def test_check_diff_names_only_the_lines_pointing_at_removed_content(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\nsee docs/deployment.md#21-ports\n")
+
+    message = doc_move_check.check_diff("PR 1", ["docs/deployment.md"], repo, "base", "docs/deployment.md")
+
+    assert message is not None
+    assert "a.md:2: see docs/deployment.md#21-ports" in message
+    assert "a.md:1:" not in message
+
+
+def test_check_diff_is_silent_when_every_reference_names_only_the_path(tmp_path):
+    """62-1-dev, project-e plan 62-1 PR 2: nine files named the doc by path, none
+    pointed into removed content, and the unit failed on the finding."""
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\n")
+
+    assert doc_move_check.check_diff("PR 1", ["docs/deployment.md"], repo, "base", "docs/deployment.md") is None
+
+
+def _plans_repo(tmp_path):
+    """`docs/plans/` holds the running plan and a merged one that cites the
+    doc's `## Ports` section; `notes.md` outside it cites the same."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## Ports\nkept\n")
+    (repo / "docs" / "plans" / "60-merged.md").write_text("see docs/deployment.md#ports\n")
+    (repo / "notes.md").write_text("see docs/deployment.md#ports\n")
+    _commit_all(repo)
+    return repo
+
+
+def test_a_sibling_plan_document_is_never_a_referencer(tmp_path):
+    """62-1-dev, project-e plan 62-1 PR 2: merged plans under `docs/plans/` were
+    named as files to add, and the repository forbids editing them."""
+    repo = _plans_repo(tmp_path)
+
+    refs = doc_move_check.referencers(
+        repo, "docs/deployment.md", {"docs/deployment.md"}, plan_path="docs/plans/62-1-running.md",
+    )
+
+    assert refs == ["notes.md"]
+
+
+def test_a_plan_at_the_repository_root_excludes_only_itself(tmp_path):
+    repo = _plans_repo(tmp_path)
+
+    refs = doc_move_check.referencers(repo, "docs/deployment.md", {"docs/deployment.md"}, plan_path="plan.md")
+
+    assert refs == ["docs/plans/60-merged.md", "notes.md"]

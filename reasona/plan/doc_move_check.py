@@ -14,19 +14,28 @@ Two call sites share this module's `check_unit()`, at different severities:
 - `plan.orchestrate._advisory_findings()` (`check()`, the whole-plan form)
   runs at `make-plan` time, ADVISORY -- the plan is still a draft, so a
   false positive costs the author one line of judgment.
-- `pr_cycle.run_pr_cycle()`'s own review-cycle hook runs per unit, scoped to
-  the docs THIS unit's diff actually touched (`only_docs=`), BLOCKING -- the
-  safety net for whatever the ADVISORY pass missed or a unit added after
-  make-plan converged. Still not an expensive fix even here: widen this
-  unit's own `files:` while also fixing the reference (`docs/plans/
-  11-plan-self-correction.md`'s own REPORTED-tier self-correction, not a
-  HOLD), or land a prerequisite PR that repoints it first -- see
-  `_message()`.
+- `pr_cycle.run_pr_cycle()`'s own review-cycle hook calls `check_diff()`
+  per doc THIS unit's diff touched, BLOCKING -- the safety net for whatever
+  the ADVISORY pass missed or a unit added after make-plan converged. Once
+  a diff exists it raises only the referencing lines that point at content
+  the diff removed (`suspect_references()`): a path-only mention cannot
+  dangle while the doc exists, and raising one blocked project-e plan 62-1 PR 2
+  (2026-09-24) on nine such files. Still not an expensive fix even here:
+  widen this unit's own `files:` while also fixing the reference
+  (`docs/plans/11-plan-self-correction.md`'s own REPORTED-tier
+  self-correction, not a HOLD), or land a prerequisite PR that repoints it
+  first -- see `_message()`.
 
-Path-string level only, deliberately: no attempt is made to identify WHICH
-section a unit removes -- the doc's own path, matched at a token boundary so
-a longer path that merely contains it (`docs/deployment.md.bak`,
+`check_unit()` stays at path-string level: at make-plan time there is no
+diff to say which section moves. The doc's path is matched at a token
+boundary so a longer path that merely contains it (`docs/deployment.md.bak`,
 `old/docs/deployment.md`) is not mistaken for a live pointer to it.
+
+Plan documents in the running plan's own directory are never referencers
+(`_is_plan_doc()`): the running plan restates the doc as authoring, and a
+merged one is a record the target repository may forbid editing (project-e
+`agent/agent-guide.md`) -- naming it as a file to add leaves dev nothing it
+may do.
 """
 
 from __future__ import annotations
@@ -64,14 +73,24 @@ def _boundary_pattern(doc_path: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![A-Za-z0-9_./-]){re.escape(doc_path)}(?![A-Za-z0-9_.-])")
 
 
+def _is_plan_doc(rel: str, plan_path: str | None) -> bool:
+    """`rel` is the running plan, or a plan beside it. A plan at the
+    repository root has no plan directory, so only itself matches."""
+    if not plan_path:
+        return False
+    if rel == plan_path:
+        return True
+    plan_dir = Path(plan_path).parent
+    return plan_dir != Path(".") and Path(rel).parent == plan_dir
+
+
 def referencers(
-    workdir: Path, doc_path: str, declared: set[str], *, exclude: set[str] | None = None,
+    workdir: Path, doc_path: str, declared: set[str], *, plan_path: str | None = None,
 ) -> list[str]:
-    excluded = declared | (exclude or set())
     pattern = _boundary_pattern(doc_path)
     hits = []
     for rel in _candidate_files(workdir, doc_path):
-        if rel in excluded:
+        if rel in declared or _is_plan_doc(rel, plan_path):
             continue
         try:
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
@@ -237,17 +256,36 @@ def _message(pr_label: str, doc: str, refs: list[str]) -> str:
     )
 
 
-def check_unit(
-    pr_label: str, files: list[str], workdir: str | Path, *,
-    only_docs: set[str] | None = None, plan_path: str | None = None,
-) -> list[str]:
-    """One advisory string per doc in `files` (or, when `only_docs` is
-    given, per doc in that narrower set -- `pr_cycle.py`'s own run-plan
-    hook passes the docs THIS unit's diff actually touched) that some file
-    outside `files` still references by path.
+def _diff_message(pr_label: str, doc: str, suspects: list[str]) -> str:
+    lines = "\n".join(f"  {s}" for s in suspects)
+    return (
+        f"{pr_label}'s diff removed content from `{doc}` that these lines outside this PR's own "
+        f"files: still point at:\n{lines}\n"
+        "Add each file to `files:` here and fix the reference, or add a prerequisite PR that "
+        "repoints it first. A line that does not point at removed content is declined, not fixed."
+    )
 
-    `only_docs` never widens the check beyond `files`; it only narrows
-    which of the unit's own declared docs get checked.
+
+def check_diff(
+    pr_label: str, files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
+    plan_path: str | None = None,
+) -> str | None:
+    """The blocking message for `doc`, a doc in `files` this unit's diff
+    edited, or `None` when no line outside `files` points at content the
+    diff removed (`suspect_references()`). `plan_path` as `check_unit()`."""
+    workdir = Path(workdir)
+    if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
+        return None
+    refs = referencers(workdir, doc, set(files), plan_path=plan_path)
+    suspects, _ = suspect_references(workdir, base_branch, doc, refs)
+    return _diff_message(pr_label, doc, suspects) if suspects else None
+
+
+def check_unit(
+    pr_label: str, files: list[str], workdir: str | Path, *, plan_path: str | None = None,
+) -> list[str]:
+    """One advisory string per doc in `files` that some file outside
+    `files` still references by path.
 
     `plan_path` (relative to `workdir`), when given, is never itself
     counted as a referencer. The plan document that describes this very
@@ -255,16 +293,15 @@ def check_unit(
     line, a sibling PR's manifest line that also declares it, an Item
     instructing the doc be edited -- none of which is a dangling pointer
     left behind by a move; it is the plan authoring itself, not shipped
-    state (project-d incident, 2026-09-21)."""
+    state (project-d incident, 2026-09-21). Other plans in its directory
+    are skipped too (`_is_plan_doc()`)."""
     workdir = Path(workdir)
     declared = set(files)
-    exclude = {plan_path} if plan_path else None
-    candidates = files if only_docs is None else [f for f in files if f in only_docs]
     advisories = []
-    for f in candidates:
+    for f in files:
         if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
             continue
-        refs = referencers(workdir, f, declared, exclude=exclude)
+        refs = referencers(workdir, f, declared, plan_path=plan_path)
         if not refs:
             continue
         advisories.append(_message(pr_label, f, refs))

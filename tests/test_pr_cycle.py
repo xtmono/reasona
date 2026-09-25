@@ -246,8 +246,8 @@ def test_a_dangling_doc_reference_blocks_review_as_a_safety_net(tmp_path, rust_d
     actually touched."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
@@ -300,8 +300,8 @@ def test_a_doc_move_finding_carries_its_message_into_the_fix_prompt(tmp_path, ru
     what is wrong, was computed and then never handed to dev at all."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
@@ -331,7 +331,7 @@ def test_a_doc_move_finding_carries_its_message_into_the_fix_prompt(tmp_path, ru
 
     assert len(prompts) == 1
     assert "docs/deployment.md" in prompts[0]
-    assert "config.yaml" in prompts[0]  # check_unit()'s own message names the referencer
+    assert "config.yaml:1: # see docs/deployment.md#boot-config" in prompts[0]  # the dangling line itself
 
 
 def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_prompts):
@@ -366,6 +366,33 @@ def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_
     assert result.review_cycles == 1  # no synthetic finding -- nothing was removed
 
 
+def test_no_doc_move_finding_when_references_name_only_the_path(tmp_path, rust_dev_prompts):
+    """62-1-dev, project-e plan 62-1 PR 2 (2026-09-24): the unit removed lines
+    from a doc that nine files named by path, none of them pointing at a
+    section it removed. Both reviewers passed; the finding alone failed
+    the unit at review cycle 6. A path-only reference cannot dangle while
+    the doc exists."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nnew content\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place")
+
+    script = [parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT), parse_text_contract(PASS_TEXT)]
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stub_role_fn(script=script),
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+
+
 def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp_path, rust_dev_prompts):
     """62-dev's own follow-up (project-e plan 62 PR 8, 2026-09-22): even with
     `diff_removes_content()` in place, a replace-in-place reword (delete
@@ -380,14 +407,14 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
     letting the unit reach PASS."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
     _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
 
     review_script = [
@@ -447,14 +474,14 @@ def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(t
     MUST_FIX."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
     _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
 
     review_script = [
@@ -511,14 +538,14 @@ def test_doc_move_finding_settles_when_the_declines_are_reworded(tmp_path, rust_
     recent reason is what `final_audit` is shown."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
     _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
 
     calls = {"backend": 0}
@@ -558,14 +585,14 @@ def test_doc_move_finding_stays_must_fix_when_the_diff_changes_between_declines(
     to judge, so the streak restarts and the finding stays MUST_FIX."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
     _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
 
     calls = {"backend": 0}
@@ -614,12 +641,12 @@ def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_p
 
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
     _git(tmp_path, "commit", "-aqm", "reword in place")
 
     fingerprint = doc_move_check.diff_fingerprint(tmp_path, "base", "docs/deployment.md")
@@ -666,8 +693,8 @@ def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_p
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nold content\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md\n")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold content\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-qm", "base")
     _git(tmp_path, "branch", "base")

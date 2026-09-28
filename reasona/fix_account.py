@@ -48,6 +48,7 @@ evidence to make yet. Measure first.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -116,6 +117,14 @@ _PATH_SPLIT_RE = re.compile(r"\s*,\s*")
 #: a model emits varies by project and by run.
 _PATHISH_RE = re.compile(r"[./]")
 
+#: A heading dev puts over one disposition's account, alone on its line:
+#: `## MUST_FIX`, `MUST_FIX:`, `**ADVISORY**`. Seen in project-d pr-6
+#: bugbot c1 and project-e plan 62-1 PR 2; no prompt asks for it.
+_SECTION_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?\**\s*(?P<name>must[\s_-]*fix|advisory)\s*\**\s*:?\s*\**\s*$",
+    re.IGNORECASE,
+)
+
 #: The verdict `fix_task()` asks for on a finding carrying a §3.42 note.
 _PRIOR_RELATED = re.compile(r"also\s+satisfies\s+prior\s+contract", re.IGNORECASE)
 _PRIOR_UNRELATED = re.compile(r"prior\s+contract\s+unrelated", re.IGNORECASE)
@@ -132,6 +141,9 @@ class AccountLine:
     paths: list[str] = field(default_factory=list)
     reason: str | None = None  # the `-- <why>` half of a `not fixed:` line
     prior_verdict: str | None = None  # "related" | "unrelated" | None
+    # "must_fix" | "advisory" when the line sits under dev's own heading
+    # for that disposition (`_SECTION_RE`), else None.
+    section: str | None = None
 
 
 @dataclass
@@ -241,7 +253,11 @@ def parse(text: str, dispatched: Collection[str] = ()) -> ParsedAccount:
     """
     lines: list[AccountLine] = []
     counters = 0
+    section = None
     for raw in text.splitlines():
+        if heading := _SECTION_RE.match(raw):
+            section = "advisory" if heading.group("name").lower() == "advisory" else "must_fix"
+            continue
         m = _ACCOUNT_RE.match(raw)
         if not m:
             continue
@@ -267,26 +283,30 @@ def parse(text: str, dispatched: Collection[str] = ()) -> ParsedAccount:
             paths=paths,
             reason=tail or None,
             prior_verdict=_prior_verdict(tail),
+            section=section,
         ))
     return ParsedAccount(lines=lines, counters=counters)
 
 
 def _classify_lines(
-    lines: list[AccountLine], must_fix_paths: set[str], advisory_paths: set[str],
+    lines: list[AccountLine], must_fix: list[Finding], advisory: list[Finding],
 ) -> dict[str, list[AccountLine]]:
     """Exclusive per-line classification into `"must_fix"`/`"advisory"`/
     `"unclassified"` -- never more than one bucket for the same line.
+    Splitting one line across two buckets (an earlier version did)
+    pollutes the separation `by_disposition` exists to provide.
 
-    A path carrying BOTH a MUST_FIX and an ADVISORY finding classifies as
-    `"must_fix"`, not both. Splitting a single ambiguous line across two
-    buckets (an earlier version of this function did) pollutes the very
-    separation `by_disposition` exists to provide: a genuinely blocking
-    decline could inflate the ADVISORY bucket's numbers with an event
-    that was never really an advisory one. Ported from `target-dev-plugins`'
-    own `by_disposition()` (`102f844`), which classifies the same way for
-    the same stated reason: "blocking dominates, and the alternative
-    would let an advisory in the same file mask a declined blocking
-    finding."
+    A line naming a path only MUST_FIX carries is `"must_fix"`. A line
+    whose path BOTH lists carry is decided by dev's own heading over it
+    (`AccountLine.section`), else by the order `fix_task()` asks for --
+    the MUST_FIX account first: at each such path, the first N lines are
+    `"must_fix"`, N being the MUST_FIX findings there, and the rest
+    `"advisory"`. Path alone cannot tell them apart: `PR title` and
+    `PR body` both cut to `PR`, and one file carries both kinds. Reading
+    every such line as `"must_fix"` (the `target-dev-plugins` port, `102f844`)
+    counted project-d's reason-less ADVISORY lines as MUST_FIX
+    `reason_missing` in 30 cycles of one plan, and let an ADVISORY line
+    account for a MUST_FIX dev never mentioned.
 
     `"unclassified"` -- a path naming neither -- is `extra_paths`'
     per-line mirror: that field names the PATHS, this bucket carries
@@ -294,14 +314,23 @@ def _classify_lines(
     keeps of the identical set (its own `unclassified` bucket, this
     project's own `extra_paths`).
     """
+    must_fix_paths = {f.path for f in must_fix}
+    advisory_paths = {f.path for f in advisory}
+    quota = Counter(f.path for f in must_fix)
     buckets: dict[str, list[AccountLine]] = {"must_fix": [], "advisory": [], "unclassified": []}
     for ln in lines:
-        if any(p in must_fix_paths for p in ln.paths):
-            buckets["must_fix"].append(ln)
+        shared = [p for p in ln.paths if p in must_fix_paths and p in advisory_paths]
+        if any(p in must_fix_paths and p not in advisory_paths for p in ln.paths):
+            bucket = "must_fix"
+        elif shared:
+            bucket = ln.section or ("must_fix" if quota[shared[0]] > 0 else "advisory")
+            if bucket == "must_fix":
+                quota[shared[0]] -= 1
         elif any(p in advisory_paths for p in ln.paths):
-            buckets["advisory"].append(ln)
+            bucket = "advisory"
         else:
-            buckets["unclassified"].append(ln)
+            bucket = "unclassified"
+        buckets[bucket].append(ln)
     return buckets
 
 
@@ -309,8 +338,8 @@ def _bucket(bucket_lines: list[AccountLine], findings: list[Finding], *, require
     """One disposition's own subset of the account -- `reconcile()`'s
     `by_disposition.must_fix`/`by_disposition.advisory`. `bucket_lines`
     is already exclusively classified (`_classify_lines()`) -- a
-    MUST_FIX/ADVISORY path collision was already resolved to MUST_FIX
-    there, never split across both buckets here.
+    MUST_FIX/ADVISORY path collision was already resolved there, never
+    split across both buckets here.
 
     `require_reason` -- only MUST_FIX's `not fixed:` demands a `-- <why>`
     (`fix_task()`'s own accounting instruction); ADVISORY's does not
@@ -395,7 +424,7 @@ def reconcile(parsed: ParsedAccount, findings: list[Finding], advisory: list[Fin
     all_findings = findings + advisory
     accounted = {f.key() for f in all_findings for ln in lines if _matches(ln, f)}
     finding_paths = {f.path for f in all_findings}
-    classified = _classify_lines(lines, {f.path for f in findings}, {f.path for f in advisory})
+    classified = _classify_lines(lines, findings, advisory)
     must_fix_bucket = _bucket(classified["must_fix"], findings, require_reason=True)
     return {
         "population": "mixed" if advisory else "must_fix",
@@ -441,9 +470,14 @@ def summarize(text: str, findings: list[Finding], advisory: list[Finding] | None
     return reconcile(parse(text, dispatched), findings, advisory)
 
 
-def account_lines(raw_output_path: Path, must_fix: list[Finding]) -> list[AccountLine]:
+def account_lines(
+    raw_output_path: Path, must_fix: list[Finding], advisory: Collection[Finding] = (),
+) -> list[AccountLine]:
     """Every line of dev's account, `fixed:` and `not fixed:`, that names a
-    MUST_FIX in `must_fix`.
+    MUST_FIX in `must_fix` -- minus the lines `_classify_lines()` gives
+    to `advisory`, the ADVISORY items dispatched alongside. Without that,
+    an ADVISORY `not fixed: X -- <why>` made a MUST_FIX at X that dev
+    never mentioned read as declined.
 
     `[]` on an unreadable output: a missing account only means the caller
     sees no reason, exactly as before. Takes a raw path rather than a
@@ -455,7 +489,9 @@ def account_lines(raw_output_path: Path, must_fix: list[Finding]) -> list[Accoun
         text = raw_output_path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return [ln for ln in parse(text, paths).lines if paths.intersection(ln.paths)]
+    advisory = list(advisory)
+    lines = parse(text, paths | {f.path for f in advisory}).lines
+    return [ln for ln in _classify_lines(lines, must_fix, advisory)["must_fix"] if paths.intersection(ln.paths)]
 
 
 def declined_lines(account: list[AccountLine]) -> list[AccountLine]:

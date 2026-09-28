@@ -3812,7 +3812,9 @@ def run_pr_cycle(
             post_fix_head = _head_sha(workdir)
             review_fix_landed = post_fix_head is None or post_fix_head != pre_fix_head
             review_uncommitted = fix_result.uncommitted_paths
-            review_settled_account = fix_account.account_lines(fix_result.raw_output_path, pending_confirm)
+            review_settled_account = fix_account.account_lines(
+                fix_result.raw_output_path, pending_confirm, result.review_result.advisory,
+            )
             review_settled_account_seq += 1
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)

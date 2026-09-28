@@ -2044,8 +2044,10 @@ def _audit_cycle_prompt(
     return f"{prompt}{pr_meta_trailer}\n\n---\n{follow_up}{stale}"
 
 
-def _account_lines(fix: RoleRunResult, must_fix: list[Finding]) -> list[fix_account.AccountLine]:
-    return fix_account.account_lines(fix.raw_output_path, must_fix)
+def _account_lines(
+    fix: RoleRunResult, must_fix: list[Finding], advisory: list[Finding],
+) -> list[fix_account.AccountLine]:
+    return fix_account.account_lines(fix.raw_output_path, must_fix, advisory)
 
 
 #: Shared with `pr_cycle.py`'s review loop (`cycle_gate.evaluate()`'s own
@@ -2857,7 +2859,7 @@ def run_final_audit(
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
         )
-        account = _account_lines(fix, result.review_result.must_fix)
+        account = _account_lines(fix, result.review_result.must_fix, result.review_result.advisory)
         prev_declined = _declined_lines(account)
 
         # The two head reads bound the fix: `pre_fix_head` was read before

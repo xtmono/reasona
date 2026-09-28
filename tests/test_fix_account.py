@@ -281,11 +281,10 @@ def test_omitting_advisory_entirely_keeps_the_pre_351_shape():
 # --- a shared path resolves to MUST_FIX, never both -----------------------
 
 def test_a_path_shared_by_must_fix_and_advisory_counts_only_in_must_fix():
-    """Ported from `target-dev-plugins`' own `by_disposition()` (`102f844`):
-    splitting one ambiguous line across both buckets would let an
-    ADVISORY item's "fixed" claim also credit a MUST_FIX finding at the
-    same path it never actually addressed -- blocking dominates instead,
-    the conservative reading of an inherently ambiguous signal."""
+    """One line at a shared path goes to one bucket, never both: splitting
+    it would let an ADVISORY item's "fixed" claim also credit a MUST_FIX
+    finding at the same path. With no heading, the first line at the path
+    is the MUST_FIX account, the order `fix_task()` asks for."""
     same_path = "src/shared.rs"
     mf = _finding(path=same_path)
     adv = _advisory(path=same_path)
@@ -295,6 +294,91 @@ def test_a_path_shared_by_must_fix_and_advisory_counts_only_in_must_fix():
     # The MUST_FIX finding is accounted for; the ADVISORY one at the same
     # path is NOT -- the line was given wholly to must_fix, not split.
     assert acct["by_disposition"]["advisory"]["unaccounted"] == [adv.key()]
+
+
+def _pr_meta(symbol, disposition):
+    return Finding(
+        disposition=disposition, severity=Severity.LOW, path="PR", line=None, symbol=symbol,
+        contract="c", scenario="s", fix="f",
+    )
+
+
+def test_a_shared_path_splits_by_the_prompts_order_without_headings():
+    """project-d pr-22 final c1: `PR title` (MUST_FIX) and `PR body`
+    (ADVISORY) both cut to path `PR`, so dev's reason-less ADVISORY line
+    was counted a MUST_FIX `reason_missing` and the ADVISORY item left
+    unaccounted. The prompt asks for the MUST_FIX account first."""
+    text = (
+        "- fixed: crates/project-d/tests/boundary.rs\n"
+        "- fixed: PR title\n\n"
+        "- not fixed: PR body\n"
+    )
+    mf = [_finding(path="crates/project-d/tests/boundary.rs"), _pr_meta("title", Disposition.MUST_FIX)]
+    adv = [_pr_meta("body", Disposition.ADVISORY)]
+
+    acct = fix_account.summarize(text, mf, advisory=adv)
+
+    assert acct["by_disposition"]["must_fix"] == {"fixed": 2, "not_fixed": 0, "unaccounted": [], "reason_missing": 0}
+    assert acct["by_disposition"]["advisory"] == {"fixed": 0, "not_fixed": 1, "unaccounted": []}
+
+
+def test_a_shared_path_follows_dev_s_own_section_headings():
+    """project-d pr-6 bugbot c1: one file carried a MUST_FIX and many
+    ADVISORY items; dev split its account under `## MUST_FIX` and
+    `## ADVISORY`, and every reason-less ADVISORY line was counted a
+    MUST_FIX `reason_missing`."""
+    path = "crates/project-d/src/labels/frn_kr.rs"
+    text = (
+        "## MUST_FIX\n\n"
+        f"- fixed: {path}\n\n"
+        "## ADVISORY\n\n"
+        f"- fixed: {path}\n"
+        f"- not fixed: {path}\n"
+        f"- not fixed: {path}\n"
+    )
+    adv = [_advisory(path=path, note=f"n{i}") for i in range(3)]
+
+    acct = fix_account.summarize(text, [_finding(path=path)], advisory=adv)
+
+    assert acct["by_disposition"]["must_fix"]["fixed"] == 1
+    assert acct["by_disposition"]["must_fix"]["reason_missing"] == 0
+    assert acct["by_disposition"]["advisory"]["not_fixed"] == 2
+
+
+def test_an_advisory_section_never_accounts_for_a_must_fix_at_the_same_path():
+    path = "src/shared.rs"
+    text = f"MUST_FIX:\n\nADVISORY:\n- not fixed: {path}\n"
+    mf = _finding(path=path)
+
+    acct = fix_account.summarize(text, [mf], advisory=[_advisory(path=path)])
+
+    assert acct["by_disposition"]["must_fix"]["unaccounted"] == [mf.key()]
+
+
+def test_an_advisory_decline_never_settles_a_must_fix_at_the_same_path(tmp_path):
+    """The gate-side reader: an ADVISORY `not fixed: X -- why` made an
+    unaccounted MUST_FIX at X read as declined."""
+    path = "src/shared.rs"
+    out = tmp_path / "out.txt"
+    out.write_text(f"## ADVISORY\n- not fixed: {path} -- style only\n")
+    mf = _finding(path=path)
+
+    account = fix_account.account_lines(out, [mf], [_advisory(path=path)])
+
+    assert account == []
+    assert not fix_account.all_settled([mf], account)
+
+
+def test_a_must_fix_decline_still_reaches_the_gate_beside_advisory_lines(tmp_path):
+    path = "src/shared.rs"
+    out = tmp_path / "out.txt"
+    out.write_text(f"- not fixed: {path} -- out of scope\n- not fixed: {path}\n")
+    mf = _finding(path=path)
+
+    account = fix_account.account_lines(out, [mf], [_advisory(path=path)])
+
+    assert [ln.reason for ln in account] == ["out of scope"]
+    assert fix_account.all_declined([mf], account)
 
 
 def test_a_line_naming_neither_populations_bucket_is_unclassified():

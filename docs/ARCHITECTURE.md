@@ -12429,3 +12429,41 @@ re-judges the lines (§3.189, §3.195). Its trailer and the ADVISORY note now na
 and gets a clean, completed review settles the doc, with dev's reason in the ledger. A reviewer that
 raises the line keeps the doc open through the reconfirmation cycle. An INCONCLUSIVE reconfirmation
 settles nothing. Each negative test fails with its guard removed. Full suite green (4057).
+
+## 3.199 An account line at a path both dispositions share goes by dev's heading, then by order
+
+project-d, plan 01. The report covers pr-22 final c1 and pr-6 bugbot c1, and 30 cycles with
+`reason_missing > 0` in all. `fix_account._classify_lines()` bucketed a line by its path alone, and a
+path carrying both a MUST_FIX and an ADVISORY finding always went to MUST_FIX.
+- **pr-22:** `PR title` (MUST_FIX) and `PR body` (ADVISORY) both cut to path `PR`. dev's reason-less
+  `not fixed: PR body` became a MUST_FIX `reason_missing`, and the ADVISORY item was left
+  `unaccounted`.
+- **pr-6:** dev put ten reason-less ADVISORY lines under its own `## ADVISORY` heading for a file
+  that also carried a MUST_FIX. All ten counted as MUST_FIX.
+
+The console warned about missing reasons that no rule asked for, and `by_disposition` skewed both
+ways. The gate-side reader `account_lines()` has the same flaw in the other direction: an ADVISORY
+`not fixed: X -- <why>` made a MUST_FIX at X that dev never mentioned read as declined. That earns a
+reviewer reconfirmation, never a pass.
+
+- **The heading first.** `parse()` records the `MUST_FIX` / `ADVISORY` heading a line sits under
+  (`AccountLine.section`, `_SECTION_RE`: `## MUST_FIX`, `ADVISORY:`, `**MUST_FIX**`).
+- **Then the prompt's order.** `fix_task()` asks for the MUST_FIX account first. At a shared path,
+  the first N lines are MUST_FIX, where N is the number of MUST_FIX findings there; the rest are
+  ADVISORY. A line naming a path only MUST_FIX carries is still MUST_FIX.
+- **The gate reads the same split.** `account_lines()` takes the dispatched ADVISORY list and
+  returns only MUST_FIX-classified lines. `pr_cycle` and `final_phase` pass it.
+
+Symbol matching was rejected: file-path accounts rarely carry one (pr-6 wrote bare paths). A
+disposition marker on every line was also rejected: it is a new format demand on dev, and this very
+account is already measured to be followed only in part. Past `cycles.jsonl` rows are left as
+recorded. The raw dev outputs they came from are kept, so they can be recomputed for analysis.
+
+**Verification.** `tests/test_fix_account.py` covers five cases:
+- the pr-22 shape splits by order;
+- the pr-6 shape follows the headings;
+- an ADVISORY heading never accounts for a MUST_FIX at the same path;
+- `account_lines()` drops an ADVISORY decline;
+- a MUST_FIX decline beside an ADVISORY line still reaches the gate.
+
+Full suite green (4062).

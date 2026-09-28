@@ -137,14 +137,21 @@ _REJECTED_PUSH = (
 )
 
 
-def test_brief_keeps_the_rejection_an_ssh_warning_used_to_push_out():
-    """project-d pr-20 (2026-09-23): the blocked reason read only the
-    SSH known-hosts warning -- `[:200]` spent its budget on noise and cut
-    the `[rejected] ... (non-fast-forward)` line that named the cause."""
+def test_brief_drops_the_ssh_warning_and_git_hints():
     got = _shell.brief(_REJECTED_PUSH, 200)
     assert "[rejected]" in got and "non-fast-forward" in got
     assert "Permanently added" not in got and "hint:" not in got
     assert len(got) <= 200
+
+
+def test_brief_puts_the_rejection_on_the_first_line():
+    """project-d pr-20 (2026-09-23): the blocked reason held the
+    `[rejected] ... (non-fast-forward)` line, but a reader shown its first
+    line saw the SSH warning, and once that was dropped, the remote URL."""
+    first = _shell.brief(_REJECTED_PUSH, 200).splitlines()
+    assert first[0].startswith("! [rejected]")
+    assert first[1].startswith("error: failed to push")
+    assert first[2] == "To github.com:org/project-d.git"
 
 
 def test_brief_leaves_a_plain_error_as_it_was():

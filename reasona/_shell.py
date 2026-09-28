@@ -97,14 +97,23 @@ def is_transient(code: int, stdout: str, stderr: str) -> bool:
 _NOISE_RE = re.compile(r"^(Warning: Permanently added .*|hint:.*)$", re.MULTILINE)
 
 
-def brief(err: str, limit: int) -> str:
-    """`err` cut to `limit` characters for a one-line reason, noise first.
+#: Lines that name why a git call failed: a refused ref (` ! [rejected]`,
+#: ` ! [remote rejected]`) and git's own `error:`/`fatal:`.
+_CAUSE_RE = re.compile(r"^\s*(?:!\s|error:|fatal:)")
 
-    A plain `[:limit]` spent its whole budget on the ssh warning a fresh
-    `known_hosts` prints, and cut the `[rejected] ... (non-fast-forward)`
-    line that named the cause (project-d pr-20, 2026-09-23)."""
-    kept = "\n".join(line for line in _NOISE_RE.sub("", err).splitlines() if line.strip())
-    return kept.strip()[:limit]
+
+def brief(err: str, limit: int) -> str:
+    """`err` as a reason of at most `limit` characters: noise dropped, the
+    lines naming the cause first, the rest after in their own order.
+
+    A reason is often read by its first line alone (a run summary, a
+    grep). project-d pr-20 (2026-09-23) held the `[rejected] ...
+    (non-fast-forward)` line, but its first line was ssh's known-hosts
+    warning, and with that dropped it would have been `To <remote>`."""
+    lines = [line for line in _NOISE_RE.sub("", err).splitlines() if line.strip()]
+    causes = [line for line in lines if _CAUSE_RE.match(line)]
+    rest = [line for line in lines if not _CAUSE_RE.match(line)]
+    return "\n".join(line.strip() for line in causes + rest)[:limit]
 
 
 def _once(cmd: list[str], workdir: Path, timeout: int) -> tuple[int, str, str]:

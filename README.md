@@ -123,7 +123,7 @@ of starting fresh (`reasona/session_store.py` persists the id). See
 the decision history.
 
 ```bash
-uv run --extra test pytest tests/
+uv run --extra test pytest -n auto tests/
 ```
 
 ## Layout
@@ -172,7 +172,7 @@ reasona/
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
     model_config.py                   plan's own dev/review[]/final_audit resolver, separate defaults/env namespace
     reference/                        packaged plan-format.md + prompts/rust-plan/*.md
-tests/                      pytest, ~800 cases (tests/plan/ mirrors reasona/plan/)
+tests/                      pytest, ~4000 cases (tests/plan/ mirrors reasona/plan/)
 ```
 
 ## Run-log naming

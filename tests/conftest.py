@@ -135,6 +135,33 @@ def _isolated_provider_config_roots(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-config-root")))
 
 
+#: What `gh` does inside the suite: fail at once, the way the real binary
+#: fails in a tmp repository with no GitHub remote.
+_GH_STUB = """#!/bin/sh
+echo "gh: not available in the test suite (tests/conftest.py)" >&2
+exit 1
+"""
+
+
+@pytest.fixture(scope="session")
+def _gh_stub_dir(tmp_path_factory):
+    stub_dir = tmp_path_factory.mktemp("gh-stub")
+    gh = stub_dir / "gh"
+    gh.write_text(_GH_STUB)
+    gh.chmod(0o755)
+    return stub_dir
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gh(monkeypatch, _gh_stub_dir):
+    """Put a failing `gh` first on PATH. Code paths no test stubs reached
+    the developer's real `gh` about 490 times a run (`gh pr list`, `gh pr
+    view`), each a real process start and, given a GitHub remote, a real
+    API call. A test that needs `gh` stubs the call site or puts its own
+    `gh` on PATH, which overrides this one."""
+    monkeypatch.setenv("PATH", f"{_gh_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+
 @pytest.fixture
 def no_global_gitignore(monkeypatch, tmp_path_factory):
     """Hide this machine's own git config and global excludes. A developer

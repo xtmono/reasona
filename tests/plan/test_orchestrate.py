@@ -2958,6 +2958,69 @@ def test_run_ends_on_a_refused_operator_edit_before_dispatching_anything(tmp_pat
     assert "only `decided:`" in result.reason
 
 
+def _git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True).stdout
+
+
+def test_a_resume_refuses_a_decision_written_only_into_the_runs_copy(tmp_path):
+    """62-1-dev, project-e plan 62-1: the operator wrote `decided: (i)` into the
+    run worktree's copy. Nothing protects a decision there -- the final
+    reviewer called it unexplained, dev removed it, and the delivered plan
+    had none. The run says where a decision goes instead."""
+    repo, plan, paths = _resumable(tmp_path)
+    paths.plan_file.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    with pytest.raises(orchestrate.AbortRun, match=r"\[key: retry\].*write it into"):
+        orchestrate.setup(resumed)
+
+
+def test_a_resume_accepts_a_decision_the_runs_last_commit_holds(tmp_path):
+    repo, plan, paths = _resumable(tmp_path)
+    paths.plan_file.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+    _git(paths.worktree, "add", "-A")
+    _git(paths.worktree, "commit", "-q", "-m", "make-plan: dev fix (cycle 1)")
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(resumed)
+
+    assert "decided: exponential" in resumed.plan_file.read_text(encoding="utf-8")
+
+
+def test_a_resume_commits_the_operators_decision_on_its_own(tmp_path):
+    """Left uncommitted, the operator's decision showed in the next
+    reviewer's `git diff` and then inside dev's commit, as dev's."""
+    repo, plan, paths = _resumable(tmp_path)
+    (paths.worktree / "scratch.txt").write_text("dev's leftover\n", encoding="utf-8")
+    plan.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    resumed = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(resumed)
+
+    assert _git(resumed.worktree, "log", "-1", "--format=%s") == "make-plan: operator decisions [key: retry]\n"
+    assert _git(resumed.worktree, "status", "--porcelain") == "?? scratch.txt\n"
+
+
+def test_plan_reviewers_are_told_the_operators_decided_keys(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN + "\n## Open decisions (human)\n\n- [key: operator-picked] Which?\n  - decided: (i)\n", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    prompts = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        prompts.append(prompt)
+        return review_fail("anything", ref="plan.md:1")
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    model = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.review_all(paths=paths, reviewers=[model], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    orchestrate.final_review(paths=paths, final_model=model, pass_number=1, prior=None, dev_changes=None)
+
+    assert len(prompts) == 2
+    assert all("decided these keys: `operator-picked`" in p for p in prompts)
+
+
 def test_setup_creates_the_run_worktree_with_the_plan_document_inside_it(tmp_path):
     repo, plan = _git_repo_with_plan(tmp_path)
 

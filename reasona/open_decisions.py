@@ -256,6 +256,24 @@ def _decided_by_key(plan_text: str) -> dict[str, tuple[str, str]]:
     return out
 
 
+def decided_keys(plan_text: str) -> list[str]:
+    """Every key `plan_text` carries a `decided:` for."""
+    return sorted(_decided_by_key(plan_text))
+
+
+def unbacked_decisions(text: str, *backers: str) -> list[str]:
+    """Keys `text` decides with a choice no `backer` records for them --
+    a decision that came from none of them (62-1-dev, project-e plan 62-1: one
+    typed into the run's copy rather than the operator's file)."""
+    backed = [
+        {key: _choice(value) for key, (_, value) in _decided_by_key(backer).items()} for backer in backers
+    ]
+    return sorted(
+        key for key, (_, value) in _decided_by_key(text).items()
+        if not any(b.get(key) == _choice(value) for b in backed)
+    )
+
+
 def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str]]:
     """`after` with every decision `operator` records put back, and the keys
     that needed it: a `decided:` dropped or changed, or the whole entry

@@ -536,3 +536,21 @@ def test_plan_prompts_route_a_moot_decision_to_the_operator(template):
         .read_text(encoding="utf-8")
     )
     assert "moot:" in text
+
+
+@pytest.mark.parametrize("build", ["review", "final"])
+def test_plan_review_prompts_name_the_operators_decided_keys(tmp_path, build):
+    """62-1-dev, project-e plan 62-1: the final reviewer saw an operator decision
+    as new in the diff, beside an `escalated:` line still reading as
+    pending, and asked for it removed. Nothing told it who decided."""
+    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    if build == "review":
+        named = review_prompt(cycle=0, operator_decided=["citation-scope", "plan34-alert-routes"], **common)
+        bare = review_prompt(cycle=0, **common)
+    else:
+        named = final_review_prompt(pass_number=1, operator_decided=["citation-scope", "plan34-alert-routes"], **common)
+        bare = final_review_prompt(pass_number=1, **common)
+
+    assert "`citation-scope`, `plan34-alert-routes`" in named
+    assert "escalated:" in named
+    assert "plan34-alert-routes" not in bare

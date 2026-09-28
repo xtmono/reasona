@@ -874,7 +874,9 @@ def setup(paths: RunPaths) -> list[str]:
     if not existed:
         wt_plan_file.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(paths.operator_plan_file, wt_plan_file)
-    elif paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
+    else:
+        _refuse_run_copy_decisions(paths, wt_plan_file)
+    if existed and paths.operator_plan_file.read_text(encoding="utf-8") != paths.draft_orig.read_text(encoding="utf-8"):
         warnings += _take_operator_decisions(paths, wt_plan_file)
     paths.plan_file = wt_plan_file
     return warnings
@@ -901,7 +903,34 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
         ) from exc
     wt_plan_file.write_text(revised, encoding="utf-8")
     shutil.copy(paths.operator_plan_file, paths.draft_orig)
-    return [f"took the decision(s) on {', '.join(keys)} from {paths.operator_plan_file}"] if keys else []
+    if not keys:
+        return []
+
+    # A commit of its own: left uncommitted, the next reviewer's `git diff`
+    # and then dev's own commit showed the decision as dev's (62-1-dev).
+    _commit_worktree(paths, f"make-plan: operator decisions [key: {'], [key: '.join(keys)}]", only=wt_plan_file)
+    return [f"took the decision(s) on {', '.join(keys)} from {paths.operator_plan_file}"]
+
+
+def _refuse_run_copy_decisions(paths: RunPaths, wt_plan_file: Path) -> None:
+    """Raise `AbortRun` when the run's copy decides a key with a choice
+    neither the operator's file nor the run's last commit records -- one
+    typed into the copy itself. Nothing protects a decision there: 62-1-dev
+    (project-e plan 62-1) wrote `decided: (i)` into it, the final reviewer called
+    it unexplained, dev removed it, and the delivered plan had none."""
+    rel = wt_plan_file.relative_to(paths.worktree)
+    committed = subprocess.run(
+        ["git", "show", f"HEAD:{rel.as_posix()}"], cwd=str(paths.worktree),
+        capture_output=True, text=True, timeout=30, check=False,
+    ).stdout
+    keys = open_decisions.unbacked_decisions(
+        wt_plan_file.read_text(encoding="utf-8"), paths.operator_plan_file.read_text(encoding="utf-8"), committed,
+    )
+    if keys:
+        raise AbortRun(
+            f"the run's copy {wt_plan_file} decides [key: {'], [key: '.join(keys)}] and {paths.operator_plan_file} "
+            f"does not -- a decision there is not protected; write it into {paths.operator_plan_file} and resume"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -990,7 +1019,7 @@ def _require_conclusive_dev(
         raise AbortRun(f"dev INCONCLUSIVE after {attempts} attempts at {_spec(dev_model)}: {what} -- {text}")
 
 
-def _commit_worktree(paths: RunPaths, message: str) -> None:
+def _commit_worktree(paths: RunPaths, message: str, *, only: Path | None = None) -> None:
     """Commit whatever the dev role just wrote inside `paths.worktree`, so
     a per-reviewer worktree branched off it (`_make_reviewer_worktree()`)
     -- created via a plain `git worktree add --detach`, which only ever
@@ -1006,12 +1035,16 @@ def _commit_worktree(paths: RunPaths, message: str) -> None:
     non-zero; that is not an error worth surfacing here). The fallback
     guard matters here specifically: under it, `paths.worktree` IS
     `paths.repo_root`, the operator's own checkout, and committing into it
-    would land dev-authored writes directly on the operator's real branch."""
+    would land dev-authored writes directly on the operator's real branch.
+
+    `only` limits the commit to one file (`_take_operator_decisions()`: an
+    operator decision, never a dev leftover beside it)."""
     if not _has_run_worktree(paths):
         return
-    subprocess.run(["git", "add", "-A"], cwd=str(paths.worktree), capture_output=True, text=True, timeout=30, check=False)
+    pathspec = ["--", str(only)] if only else []
+    subprocess.run(["git", "add", "-A", *pathspec], cwd=str(paths.worktree), capture_output=True, text=True, timeout=30, check=False)
     subprocess.run(
-        ["git", "commit", "-q", "-m", message], cwd=str(paths.worktree),
+        ["git", "commit", "-q", "-m", message, *pathspec], cwd=str(paths.worktree),
         capture_output=True, text=True, timeout=30, check=False,
     )
 
@@ -1182,6 +1215,7 @@ def review_all(
 ) -> ReviewAllResult:
     prior = prior or [None] * len(reviewers)
     use_worktrees = len(reviewers) > 1 and paths.is_git_repo
+    operator_decided = open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8"))
 
     def _one(i: int, model: ResolvedModel) -> ReviewResult:
         p = prior[i] if i < len(prior) else None
@@ -1195,6 +1229,7 @@ def review_all(
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
             result_path=str(group.out), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
+            operator_decided=operator_decided,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
         try:
@@ -1347,6 +1382,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
     prompt = roles.final_review_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
         result_path=str(group.out), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
+        operator_decided=open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8")),
     )
     warnings: list[str] = []
     # STEP-scoped guard, same shape as `review_all()`'s -- a single-role

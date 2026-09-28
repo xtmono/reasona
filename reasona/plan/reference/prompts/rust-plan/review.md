@@ -100,6 +100,9 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    An entry carrying `moot: <why>` is dev's note that the operator's decision may no longer apply;
    the entry stays until the operator removes it. Never ask for its `decided:` or the entry to be
    removed, restored or changed.
+   The operator decided these keys: $operator_decided. Each one's `decided:` is the operator's, whatever a
+   diff or a commit shows about who wrote it; never ask for it to be removed or changed. An `escalated:`
+   line beside it records why the entry was escalated, not a decision still pending.
 
 8. SECURITY-SENSITIVE INFO — the plan body must not carry a concrete IP address, hostname, username,
    password, API key/token, or other credential. Grep for the giveaway shapes yourself (dotted-quad /

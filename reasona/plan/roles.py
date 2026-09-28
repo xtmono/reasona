@@ -21,6 +21,7 @@ handoff).
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from importlib import resources
@@ -247,9 +248,15 @@ def _final_confirm_regression_block(*, workdir: str | Path, profile: str, prior:
     return Template(template).substitute(prior_findings=prior_findings, dev_changes=dev_changes or "(no CHANGES reported)")
 
 
+def _operator_decided(keys: Sequence[str]) -> str:
+    """`keys` as review.md/final_review.md's `$operator_decided` names them."""
+    return ", ".join(f"`{k}`" for k in keys) or "none"
+
+
 def review_prompt(
     *, plan_file: str, repo_root: str, cycle: int, result_path: str, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
+    operator_decided: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("review", workdir=workdir, profile=profile)
     confirm_block = ""
@@ -258,6 +265,7 @@ def review_prompt(
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         cycle=cycle, result_path=result_path, confirm_regression_block=confirm_block,
+        operator_decided=_operator_decided(operator_decided),
     ), "review")
 
 
@@ -321,6 +329,7 @@ def dev_fix_prompt(
 def final_review_prompt(
     *, plan_file: str, repo_root: str, pass_number: int, result_path: str, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
+    operator_decided: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("final_review", workdir=workdir, profile=profile)
     confirm_block = ""
@@ -329,4 +338,5 @@ def final_review_prompt(
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         pass_number=pass_number, result_path=result_path, confirm_regression_block=confirm_block,
+        operator_decided=_operator_decided(operator_decided),
     ), "review")

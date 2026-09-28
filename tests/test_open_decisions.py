@@ -2,12 +2,14 @@ import pytest
 
 from reasona.open_decisions import (
     DecisionEditError,
+    decided_keys,
     decision_keys_cited,
     entry_summary,
     moot_entries,
     restore_operator_decisions,
     strip_self_decided,
     take_decisions,
+    unbacked_decisions,
     undecided_entries,
 )
 
@@ -371,3 +373,28 @@ def test_a_moot_note_keeps_the_decision_and_is_listed():
     assert restore_operator_decisions(_OPERATOR_DECIDED, noted) == (noted, [])
     assert moot_entries(noted) == [("retry-cap", "PR 3 was split into PR 4/5 and neither cites the doc")]
     assert moot_entries(_OPERATOR_DECIDED) == []
+
+
+# --- a decision written into the run's copy (62-1-dev, project-e plan 62-1) --------
+#
+# The operator wrote `decided: (i)` into the run worktree's copy, not their own
+# file. The final reviewer read it as dev's unexplained decision, dev removed
+# it, and nothing put it back: only the operator's file is restored from.
+
+
+def test_a_decision_no_backer_records_is_unbacked():
+    run_copy = _UNDECIDED_ENTRY + "  - decided: (i) -- typed into the run's copy\n"
+
+    assert unbacked_decisions(run_copy, _UNDECIDED_ENTRY, _OPERATOR_DECIDED) == ["retry-cap"]
+
+
+def test_a_decision_one_backer_records_is_backed():
+    run_copy = _UNDECIDED_ENTRY + "  - decided: (ii) -- restored\n"
+
+    assert unbacked_decisions(run_copy, _UNDECIDED_ENTRY, _OPERATOR_DECIDED) == []
+    assert unbacked_decisions(_UNDECIDED_ENTRY, _UNDECIDED_ENTRY) == []
+
+
+def test_decided_keys_names_every_decided_entry():
+    assert decided_keys(_OPERATOR_DECIDED) == ["retry-cap"]
+    assert decided_keys(_UNDECIDED_ENTRY) == []

@@ -44,6 +44,9 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
    An entry carrying `moot: <why>` is dev's note that the operator's decision may no longer apply;
    the entry stays until the operator removes it. Never ask for its `decided:` or the entry to be
    removed, restored or changed.
+   The operator decided these keys: $operator_decided. Each one's `decided:` is the operator's, whatever a
+   diff or a commit shows about who wrote it; never ask for it to be removed or changed. An `escalated:`
+   line beside it records why the entry was escalated, not a decision still pending.
 
 5. ESCALATED-ITEM AUDIT — for each `## Open decisions (human)` entry tagged `escalated:`: a defensible
    either-way JUDGMENT or a genuine reviewer conflict is the human's — do NOT re-raise it as BLOCKING

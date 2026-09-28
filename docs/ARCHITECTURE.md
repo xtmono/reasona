@@ -12349,6 +12349,8 @@ the run BLOCKED. Second, on the next run: `[key: plan34-alert-routes]`'s `decide
 the delivered plan without any log line. The guard only ever stopped dev ADDING a decision; nothing
 stopped one being taken away, and `_finish_converged()` copied the revision over the operator's file
 whole.
+(The second case's cause as first stated -- the copy-back overwriting the operator's file -- was
+wrong; §3.201 has the measured one. (b) and (c) still stand for the first case.)
 
 - **(a) Writing back the operator's choice is not deciding.** `strip_self_decided(..., operator=)`
   lets a `decided:` stand when the operator's own plan records the same choice for that key (the
@@ -12501,3 +12503,32 @@ that amends an existing commit ends with that commit as HEAD's parent. `tests/te
 amending gh-review fix still pushes as a fast-forward. `tests/test_shell.py`: the measured rejection's
 first line is `! [rejected]`.
 Full suite green (4069).
+
+## 3.201 Reviewers know the operator's decisions; the run's copy takes none
+
+62-1-dev, project-e plan 62-1 (2026-09-28), correcting §3.196's second case. The operator wrote
+`decided: (i)` for `[key: plan34-alert-routes]` into the run worktree's copy, not their own file. The
+final reviewer ran `git diff` in the worktree and saw that line as a change of this fix. The entry's
+`escalated:` line still read as pending. The prompt named no operator decision. The reviewer called it
+an unexplained decision, dev removed it, and `restore_operator_decisions()` could not put it back: it
+restores only from the operator's file, which never had the key. The copy-back played no part.
+
+- **(a) A resume refuses a decision only the run's copy holds.** `setup()` calls
+  `_refuse_run_copy_decisions()` on every resume. `open_decisions.unbacked_decisions()` lists keys the
+  copy decides with a choice neither the operator's file nor the worktree's `HEAD` records. Any such
+  key raises `AbortRun`, naming the key and the operator's file to write it into. Adopting the copy's
+  decision was rejected: it would open a second way in for decisions.
+- **(b) A decision taken on resume is its own commit.** `_take_operator_decisions()` commits the plan
+  file alone as `make-plan: operator decisions [key: ...]` (`_commit_worktree(..., only=)`). Left
+  uncommitted, it showed in the next reviewer's `git diff` and then inside dev's commit.
+- **(c) Reviewers are told who decided.** review.md and final_review.md carry `$operator_decided`: the
+  keys the operator's file decides (`open_decisions.decided_keys()`), read at each dispatch. Their
+  `decided:` is not to be removed or changed, and an `escalated:` line beside one records why the entry
+  was escalated, not a pending decision.
+
+**Verification.** `tests/test_open_decisions.py`: an unbacked decision listed, a backed one not,
+`decided_keys()`. `tests/plan/test_orchestrate.py`: a resume refuses a decision typed into the copy and
+accepts one the worktree committed; a taken decision is its own commit and a dev leftover stays
+uncommitted; `review_all()` and `final_review()` name the operator's keys. `tests/plan/test_roles.py`: both
+prompts render the keys, and `none` without them.
+Full suite green (4078).

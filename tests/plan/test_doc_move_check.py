@@ -313,11 +313,13 @@ def test_suspect_references_skip_a_longer_path(tmp_path):
 def test_check_diff_names_only_the_lines_pointing_at_removed_content(tmp_path):
     repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\nsee docs/deployment.md#21-ports\n")
 
-    message = doc_move_check.check_diff("PR 1", ["docs/deployment.md"], repo, "base", "docs/deployment.md")
+    suspects = doc_move_check.check_diff(["docs/deployment.md"], repo, "base", "docs/deployment.md")
 
-    assert message is not None
-    assert "a.md:2: see docs/deployment.md#21-ports" in message
-    assert "a.md:1:" not in message
+    assert suspects == ["a.md:2: see docs/deployment.md#21-ports"]
+    assert doc_move_check.suspect_file(suspects[0]) == "a.md"
+    assert "a.md:2: see docs/deployment.md#21-ports" in doc_move_check.diff_message(
+        "PR 1", "docs/deployment.md", suspects,
+    )
 
 
 def test_check_diff_is_silent_when_every_reference_names_only_the_path(tmp_path):
@@ -325,7 +327,7 @@ def test_check_diff_is_silent_when_every_reference_names_only_the_path(tmp_path)
     pointed into removed content, and the unit failed on the finding."""
     repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\n")
 
-    assert doc_move_check.check_diff("PR 1", ["docs/deployment.md"], repo, "base", "docs/deployment.md") is None
+    assert doc_move_check.check_diff(["docs/deployment.md"], repo, "base", "docs/deployment.md") == []
 
 
 def _plans_repo(tmp_path):

@@ -12400,3 +12400,32 @@ is silent on a path-only mention; a sibling plan is skipped while a root plan ex
 `tests/test_pr_cycle.py`: a path-only reference to an edited doc passes in one cycle; the existing
 doc-move tests now reference a removed section (`#boot-config`), and the fix prompt quotes the
 dangling line. Full suite green (4054).
+
+## 3.198 Reviewers shown the suspect lines can settle a declined doc move
+
+§3.197's second defect. The two-decline settling (§3.183, §3.191) waits for dev to decline the same diff on
+a second dispatch. That dispatch rarely comes: once dev declines and the reviewers are clean, the gate
+takes `recheck_settled` and reconfirms with the reviewers instead of dispatching dev. On project-e plan 62-1
+PR 2 that reconfirmation ran, and one reviewer explicitly confirmed dev's decline. The driver still
+re-added the finding, and the unit failed.
+
+Silence alone is not taken as confirmation, because the reviewers never raised the synthetic finding
+and the settled addendum asks only about their own. Instead, `_doc_move_question()` appends to that
+one-cycle addendum each open doc dev declined on its current diff, with dev's reason and every suspect
+line. It asks reviewers to raise a MUST_FIX at any line that points at content the doc no longer has.
+The doc settles when all of these hold:
+
+- the reconfirmation's reviewers all completed (`RoleStatus.COMPLETE`);
+- the doc's diff is still the one asked about;
+- no reviewer MUST_FIX names the doc or a suspect line's file. A loosely parsed path keeps its
+  `:line`, so the comparison strips it.
+
+Settling records the same ledger detail as the two-decline path (`_settle_doc_move()`), so final_audit
+re-judges the lines (§3.189, §3.195). Its trailer and the ADVISORY note now name either basis.
+`doc_move_check.check_diff()` returns the suspect lines; `diff_message()` renders them and
+`suspect_file()` names each one's file.
+
+**Verification.** `tests/test_pr_cycle.py` covers three cases. A reconfirmation that quotes the line
+and gets a clean, completed review settles the doc, with dev's reason in the ledger. A reviewer that
+raises the line keeps the doc open through the reconfirmation cycle. An INCONCLUSIVE reconfirmation
+settles nothing. Each negative test fails with its guard removed. Full suite green (4057).

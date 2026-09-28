@@ -1291,7 +1291,7 @@ def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict], *, base: s
         "[Settled doc-move findings]: this unit's diff removes lines from each doc below, "
         "and files outside this unit's `files:` name that doc by path. The review stage "
         "raised that as a MUST_FIX and downgraded it to ADVISORY only because dev declined "
-        "it on two separate dispatches -- no reviewer has judged it. Every referencing line "
+        "it twice, or the reviewers shown its lines raised none -- judge it anyway. Every referencing line "
         "was checked mechanically; the lines quoted below are ALL of those that point into "
         "the doc (an anchor, a section number, a heading or name) at something it no longer "
         "has in that form. Check every one: if the content moved or was renamed and the "

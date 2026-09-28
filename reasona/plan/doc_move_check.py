@@ -256,7 +256,7 @@ def _message(pr_label: str, doc: str, refs: list[str]) -> str:
     )
 
 
-def _diff_message(pr_label: str, doc: str, suspects: list[str]) -> str:
+def diff_message(pr_label: str, doc: str, suspects: list[str]) -> str:
     lines = "\n".join(f"  {s}" for s in suspects)
     return (
         f"{pr_label}'s diff removed content from `{doc}` that these lines outside this PR's own "
@@ -267,18 +267,23 @@ def _diff_message(pr_label: str, doc: str, suspects: list[str]) -> str:
 
 
 def check_diff(
-    pr_label: str, files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
+    files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
     plan_path: str | None = None,
-) -> str | None:
-    """The blocking message for `doc`, a doc in `files` this unit's diff
-    edited, or `None` when no line outside `files` points at content the
-    diff removed (`suspect_references()`). `plan_path` as `check_unit()`."""
+) -> list[str]:
+    """The lines outside `files` that point at content this unit's diff
+    removed from `doc` (`suspect_references()`), empty when none does or
+    `doc` is not an existing doc. `plan_path` as `check_unit()`."""
     workdir = Path(workdir)
     if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
-        return None
+        return []
     refs = referencers(workdir, doc, set(files), plan_path=plan_path)
-    suspects, _ = suspect_references(workdir, base_branch, doc, refs)
-    return _diff_message(pr_label, doc, suspects) if suspects else None
+    return suspect_references(workdir, base_branch, doc, refs)[0]
+
+
+def suspect_file(suspect: str) -> str:
+    """The referencing file a `suspect_references()` line names:
+    `docs/a.md:12: text` -> `docs/a.md`."""
+    return suspect.split(":", 1)[0]
 
 
 def check_unit(

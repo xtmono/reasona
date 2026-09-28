@@ -690,6 +690,97 @@ def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_p
     assert calls["backend"] == 1, "one more decline in THIS process completes the pair the last one started"
 
 
+def _declined_doc_move(tmp_path, *, reconfirm):
+    """A unit that renamed `## Boot config` while `config.yaml` still links
+    to it; every reviewer passes, dev declines the doc-move finding once
+    and commits nothing. `reconfirm(prompt)` answers the reviewer from the
+    first prompt that quotes the suspect line on, as a reviewer that raised
+    a line keeps raising it. Returns (result, reviewer prompts)."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "rename the section")
+
+    prompts: list[str] = []
+    asked = {"yet": False}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out.txt"
+            account_file.write_text("not fixed: docs/deployment.md -- the link still resolves\n")
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=account_file)
+        if role == "reviewer":
+            prompts.append(prompt)
+            asked["yet"] = asked["yet"] or "config.yaml:1:" in prompt
+            if asked["yet"]:
+                return RoleRunResult(role=role, cycle=cycle, review_result=reconfirm(prompt),
+                                     raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["docs/deployment.md"], base_branch="base",
+    )
+    return result, prompts
+
+
+def test_reviewers_shown_the_suspect_lines_settle_a_declined_doc_move(tmp_path, rust_dev_prompts):
+    """62-1-dev, project-e plan 62-1 PR 2 (2026-09-24): once dev declined, the gate
+    reconfirmed with the reviewers instead of dispatching dev again, so the
+    second decline the settling waited for never came and the unit failed
+    with both reviewers passing. The reconfirmation now quotes the suspect
+    lines and asks; reviewers that complete and raise nothing settle it."""
+    from reasona import ledger
+
+    result, prompts = _declined_doc_move(tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT))
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
+    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
+    assert detail["docs/deployment.md"]["reason"] == "the link still resolves"
+
+
+def test_a_reviewer_raising_a_suspect_line_keeps_the_doc_move_open(tmp_path, rust_dev_prompts, monkeypatch):
+    from reasona import console
+
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+    raised = (
+        "MUST_FIX:\n"
+        "- [MEDIUM] config.yaml:1 dangling link\n"
+        "  || contract: links resolve\n"
+        "  || scenario: #boot-config no longer exists\n"
+        "  || fix: link #boot-setup\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+    result, _ = _declined_doc_move(tmp_path, reconfirm=lambda _: parse_text_contract(raised))
+
+    assert result.verdict == "FAIL"
+    assert "config.yaml" in result.reason
+    # Cycle 3 is the reconfirmation the reviewer answered by raising the line.
+    assert not any(m.startswith("3: downgraded") for m in reports)
+
+
+def test_an_inconclusive_reconfirmation_never_settles_a_doc_move(tmp_path, rust_dev_prompts):
+    from reasona import ledger
+
+    result, _ = _declined_doc_move(
+        tmp_path, reconfirm=lambda _: ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
+    )
+
+    assert result.verdict != "PASS"
+    assert not ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
+
+
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()

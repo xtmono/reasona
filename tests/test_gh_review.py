@@ -2974,6 +2974,28 @@ def test_a_gh_review_fix_that_committed_everything_reports_nothing(tmp_path, mon
     assert not any("uncommitted" in line for line in lines)
 
 
+def test_a_gh_review_fix_that_amends_a_pushed_commit_still_pushes(tmp_path, monkeypatch):
+    """project-d pr-20: an amend of a commit already on the PR branch
+    made the push non-fast-forward. The fix's tree is recommitted on top
+    of where it started, and the push goes through."""
+    work, origin = _clone_with_origin(tmp_path)
+    branch = _run_git(work, "rev-parse", "--abbrev-ref", "HEAD")
+    before = _run_git(origin, "rev-parse", branch)
+
+    def _amend(*, workdir, role, cycle, **_):
+        (workdir / "a.txt").write_text("v2\n")
+        _run_git(workdir, "commit", "-qa", "--amend", "-m", "init, reworded")
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    lines = _push_fix(work, tmp_path, monkeypatch, _amend)
+
+    assert _run_git(origin, "rev-parse", f"{branch}^") == before
+    assert _run_git(origin, "show", f"{branch}:a.txt") == "v2"
+    assert any("rewrote history" in line for line in lines)
+
+
 def test_a_fix_role_that_commits_its_own_work_gets_nothing_folded(tmp_path, monkeypatch):
     """ship-plan's doc adapter commits exactly the ship-set and checks that
     commit carries nothing else. A fold after that check would amend a

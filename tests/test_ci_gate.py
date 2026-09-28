@@ -762,3 +762,59 @@ def test_gh_drops_every_local_gate(tmp_path):
 
 def test_no_ci_checks_key_keeps_every_local_gate(tmp_path):
     assert ci_gate.checks_skip(ci_gate.CiScope.BEFORE_PR, tmp_path) is None
+
+
+def _git_out(repo, *args):
+    return subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+def test_restore_history_recommits_an_amended_fix_on_top_of_its_start(tmp_path):
+    """project-d pr-20: a fix amended a commit already on the PR branch,
+    and the pre-merge push was refused as non-fast-forward. The rewrite is
+    caught where it happens: the fix's tree goes back on as a new commit."""
+    repo = _repo(tmp_path)
+    _commit(repo, "v2\n")
+    pre = _head(repo)
+    (repo / "b.txt").write_text("fix\n")
+    _git_out(repo, "add", "-A")
+    _git_out(repo, "commit", "-q", "--amend", "-m", "reworded")
+    rewritten = _head(repo)
+
+    kept = ci_gate.restore_history(repo, pre)
+
+    assert kept == rewritten
+    assert _git_out(repo, "rev-parse", "HEAD^") == pre
+    assert _git_out(repo, "rev-parse", "HEAD^{tree}") == _git_out(repo, "rev-parse", f"{rewritten}^{{tree}}")
+    assert _git_out(repo, "log", "-1", "--format=%s") == "reworded"
+    assert _git_out(repo, "rev-parse", f"{ci_gate.REWRITTEN_REF_PREFIX}/{rewritten}") == rewritten
+
+
+def test_restore_history_drops_a_message_only_rewrite(tmp_path):
+    repo = _repo(tmp_path)
+    _commit(repo, "v2\n")
+    pre = _head(repo)
+    _git_out(repo, "commit", "-q", "--amend", "-m", "reworded")
+
+    assert ci_gate.restore_history(repo, pre) is not None
+    assert _head(repo) == pre
+
+
+def test_restore_history_leaves_a_fix_built_on_its_start_alone(tmp_path):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "v2\n")
+    head = _head(repo)
+
+    assert ci_gate.restore_history(repo, pre) is None
+    assert _head(repo) == head
+
+
+def test_restore_history_leaves_an_unknown_start_alone(tmp_path):
+    repo = _repo(tmp_path)
+    head = _head(repo)
+
+    assert ci_gate.restore_history(repo, "0" * 40) is None
+    assert _head(repo) == head

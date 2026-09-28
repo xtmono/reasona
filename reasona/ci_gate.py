@@ -437,6 +437,43 @@ def fold_uncommitted(workdir: Path, pre_fix_head: str | None) -> bool:
     return _git(workdir, *_REASONA_IDENTITY, "commit", "--amend", "--no-edit") is not None
 
 
+#: Where `restore_history()` keeps the head a fix rewrote history into.
+REWRITTEN_REF_PREFIX = "refs/rewritten"
+
+
+def restore_history(workdir: Path, pre_fix_head: str | None) -> str | None:
+    """Put a fix that rewrote history back on top of where it started.
+    Returns the rewritten head, kept under `REWRITTEN_REF_PREFIX`, or
+    `None` when the fix built on `pre_fix_head` (or it cannot be told).
+
+    A fix that amends, rebases or resets below `pre_fix_head` leaves a
+    head the PR branch cannot fast-forward to. project-d pr-20 amended
+    a pushed commit on a reviewer's word about its message, and the
+    pre-merge push was refused -- the unit blocked, and an operator
+    force-pushed it by hand. The dev preamble forbids the rewrite; this is
+    what holds when a model does it anyway.
+
+    The fix's tree is kept, as one new commit on `pre_fix_head` carrying
+    the rewritten head's message: what dev changed survives, the history
+    under it does not change. A rewrite that changed only a message leaves
+    nothing to commit, so HEAD is `pre_fix_head` again and the fix reads
+    as having made no commit. Runs before `fold_uncommitted()`, which
+    would otherwise amend the rewritten commit.
+    """
+    if not pre_fix_head or _git(workdir, "rev-parse", "--verify", "-q", f"{pre_fix_head}^{{commit}}") is None:
+        return None
+    head = _git(workdir, "rev-parse", "HEAD")
+    if not head or _git(workdir, "merge-base", "--is-ancestor", pre_fix_head, head) is not None:
+        return None
+    _git(workdir, "update-ref", f"{REWRITTEN_REF_PREFIX}/{head}", head)
+    if _git(workdir, "reset", "-q", "--soft", pre_fix_head) is None:
+        return None
+    # `--quiet` exits 1 on a difference, which `_git()` reads as None.
+    if _git(workdir, "diff", "--cached", "--quiet") is None:
+        _git(workdir, *_REASONA_IDENTITY, "commit", "-q", "-C", head)
+    return head
+
+
 def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: int) -> bool:
     """Run `command`, and fold whatever it changed into the fix commit that
     HEAD already holds. Returns whether anything changed.

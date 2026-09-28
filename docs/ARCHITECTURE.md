@@ -12191,8 +12191,9 @@ Two prompt rules close it:
 A `--force-with-lease` pre-merge push was considered and not adopted: it fixes every rewrite
 mechanically but makes an automatic remote-history overwrite the normal path.
 
-**The message.** `err.strip()[:200]` spent its budget on the ssh warning a fresh `known_hosts` prints
-and cut `! [rejected] ... (non-fast-forward)`. `_shell.brief()` drops that warning and git's `hint:`
+**The message.** The reason's first line was the ssh warning a fresh `known_hosts` prints. (This
+entry first said the 200-character cap cut `! [rejected] ... (non-fast-forward)`; it did not, see
+§3.200.) `_shell.brief()` drops that warning and git's `hint:`
 lines before capping. Applied to the network git call sites (fetch, ls-remote, push) in
 `final_phase.py`, `gh_review.py`, `ship_plan.py`; `gh` and local git sites keep the plain cap, since
 neither prints that noise.
@@ -12467,3 +12468,36 @@ recorded. The raw dev outputs they came from are kept, so they can be recomputed
 - a MUST_FIX decline beside an ADVISORY line still reaches the gate.
 
 Full suite green (4062).
+
+## 3.200 A fix that rewrites history is recommitted on top; a failure reason leads with its cause
+
+project-d, following up pr-20 (§3.190), with a correction first. The pr-20 reason recorded in
+`cycles.jsonl` did hold `! [rejected] ... (non-fast-forward)` within its 200 characters. The report
+read the multi-line reason by its first line, which was the ssh warning. `brief()` stays: dropping the
+warning is right. But the defect was the first line, not the cap.
+
+- **The rewrite rule was prompt text only.** Nothing checked that a fix built on where it started, so
+  an amend surfaced at the pre-merge push as a blocked unit and needed a manual force-push.
+  `ci_gate.restore_history(workdir, pre_fix_head)` checks `merge-base --is-ancestor`.
+  - When the check fails, it keeps the rewritten head under `refs/rewritten/<sha>` and does
+    `reset --soft pre_fix_head`. It then commits the fix's tree as one new commit carrying the
+    rewritten head's message (`commit -C`).
+  - The fix's changes survive, and the history below it does not move. A message-only rewrite
+    leaves nothing to commit, and the fix reads as having made none.
+  - It runs before `fold_uncommitted()`, which would otherwise amend the rewritten commit. Call
+    sites: `pr_cycle._gate_fix()` after the fix and after each CI round (review, scan, final audit
+    and ship fixes), and `gh_review._dispatch_fix_and_push()` before the push. Each rewrite is
+    reported on the console.
+  - Discard-and-redispatch was rejected: it costs a dispatch and throws away a fix whose only
+    defect was where it put its commit.
+- **The first line names the cause.** `brief()` now puts lines naming the cause first (`! [rejected]`,
+  `! [remote rejected]`, `error:`, `fatal:`), followed by the rest in their own order. Joining all
+  lines with ` | ` was rejected: it would change the shape of every reason at 13 call sites.
+
+**Verification.** `tests/test_ci_gate.py` covers four cases: an amended fix is recommitted with its
+tree and message, and the rewritten head is kept; a message-only amend leaves HEAD at the start; a
+fix built on its start is untouched; an unknown start is left alone. `tests/test_pr_cycle.py`: a fix
+that amends an existing commit ends with that commit as HEAD's parent. `tests/test_gh_review.py`: an
+amending gh-review fix still pushes as a fast-forward. `tests/test_shell.py`: the measured rejection's
+first line is `! [rejected]`.
+Full suite green (4069).

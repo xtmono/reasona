@@ -2427,6 +2427,17 @@ def _run_dev_fix(
     return result
 
 
+def _restore_history(workdir: Path, pre_fix_head: str | None, *, pr_title: str, what: str) -> None:
+    """`ci_gate.restore_history()`, said out loud when it acted."""
+    rewritten = ci_gate.restore_history(workdir, pre_fix_head)
+    if rewritten:
+        console.report(
+            pr_title,
+            f"{what}: rewrote history below its start -- its tree recommitted on top "
+            f"(rewritten head kept at {ci_gate.REWRITTEN_REF_PREFIX}/{rewritten})",
+        )
+
+
 def _gate_fix(
     result: RoleRunResult,
     *,
@@ -2456,6 +2467,7 @@ def _gate_fix(
     failure in rounds, and revert what the rounds could not save. Records
     the outcome on `result`. `what` names the fix in its reports
     (`"dev fix c3"`)."""
+    _restore_history(workdir, pre_fix_head, pr_title=pr_title, what=what)
     # What the fix left uncommitted joins its commit before anything reads
     # the tree -- here and not only inside the gate, because a unit with no
     # CI gate configured still pushes only commits (`ci_gate.fold_uncommitted()`).
@@ -2510,6 +2522,7 @@ def _gate_fix(
                 )
                 ci_fix_result.ci_fail_log = fail_log
                 result.ci_fix_rounds.append(ci_fix_result)
+                _restore_history(workdir, round_head, pr_title=pr_title, what=f"{what} CI round {round_num}")
 
             ci_run = ci_fix.run_rounds(
                 ci_run, rerun=lambda: _gate(round_head), dispatch=_ci_round,

@@ -192,7 +192,7 @@ from pathlib import Path
 from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, _head_sha, _uncommitted_paths, run_role
+from reasona.pr_cycle import RoleRunResult, _head_sha, _restore_history, _uncommitted_paths, run_role
 
 POLL_INTERVAL_SECONDS = 30
 #: A STALL budget (see `run_gh_review()`'s docstring), so this only needs to
@@ -1069,6 +1069,7 @@ def _dispatch_fix_and_push(
     fixed_bullets = _parse_fixed_bullets(text)
     deferred_bullets = _parse_deferred_bullets(text) if has_account else None
 
+    _restore_history(workdir, fold_base, pr_title=pr_title, what=f"gh-review fix c{cycle}")
     if fix_commit is FixCommit.FOLD:
         _fold_before_push(workdir, fold_base, pr_title=pr_title, cycle=cycle)
 

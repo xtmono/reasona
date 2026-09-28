@@ -803,6 +803,41 @@ def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, r
     assert result.review_cycles == 1
 
 
+def test_a_fix_that_amends_an_existing_commit_is_recommitted_on_top(tmp_path, rust_dev_prompts):
+    """project-d pr-20: the rule against rewriting existing commits was
+    prompt text only, and a fix's amend surfaced at the pre-merge push."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.rs").write_text("fn a() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "unit work")
+    start = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True,
+                           text=True, check=True).stdout.strip()
+    calls = {"n": 0}
+    script = [parse_text_contract(MUST_FIX_TEXT), None, parse_text_contract(PASS_TEXT)]
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        idx = calls["n"]
+        calls["n"] += 1
+        if role == "backend":
+            (Path(workdir) / "a.rs").write_text("fn a() { fixed() }\n")
+            _git(workdir, "commit", "-qa", "--amend", "-m", "unit work, reworded")
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        result = script[idx] if idx < len(script) and script[idx] else parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert result.verdict == "PASS", result.reason
+    parent = subprocess.run(["git", "rev-parse", "HEAD^"], cwd=tmp_path, capture_output=True,
+                            text=True, check=True).stdout.strip()
+    assert parent == start
+    assert (tmp_path / "a.rs").read_text() == "fn a() { fixed() }\n"
+
+
 def test_review_and_scan_cycles_report_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` carried nothing for
     the review/scan loops' own cycle boundaries -- the same gap

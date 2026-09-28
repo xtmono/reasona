@@ -349,7 +349,7 @@ def test_a_sibling_plan_document_is_never_a_referencer(tmp_path):
     repo = _plans_repo(tmp_path)
 
     refs = doc_move_check.referencers(
-        repo, "docs/deployment.md", {"docs/deployment.md"}, plan_path="docs/plans/62-1-running.md",
+        repo, "docs/deployment.md", ["docs/deployment.md"], plan_path="docs/plans/62-1-running.md",
     )
 
     assert refs == ["notes.md"]
@@ -358,6 +358,37 @@ def test_a_sibling_plan_document_is_never_a_referencer(tmp_path):
 def test_a_plan_at_the_repository_root_excludes_only_itself(tmp_path):
     repo = _plans_repo(tmp_path)
 
-    refs = doc_move_check.referencers(repo, "docs/deployment.md", {"docs/deployment.md"}, plan_path="plan.md")
+    refs = doc_move_check.referencers(repo, "docs/deployment.md", ["docs/deployment.md"], plan_path="plan.md")
 
     assert refs == ["docs/plans/60-merged.md", "notes.md"]
+
+
+def _runbook_repo(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs" / "runbook").mkdir(parents=True)
+    (repo / "docs" / "alert.md").write_text("# Alert\n")
+    (repo / "docs" / "runbook" / "on-call.md").write_text("see docs/alert.md#routing\n")
+    (repo / "notes.md").write_text("see docs/alert.md#routing\n")
+    _commit_all(repo)
+    return repo
+
+
+def test_a_file_under_a_declared_directory_or_glob_is_declared(tmp_path):
+    """62-1-dev, project-e plan 62-1 PR 2: `files:` declared `docs/runbook/`, and
+    the files under it were still named as referencers to add -- a finding
+    dev could not fix."""
+    repo = _runbook_repo(tmp_path)
+
+    for entry in ("docs/runbook/", "docs/runbook/*.md"):
+        refs = doc_move_check.referencers(repo, "docs/alert.md", ["docs/alert.md", entry])
+
+        assert refs == ["notes.md"], entry
+
+
+def test_a_directory_declaration_covers_nothing_outside_it(tmp_path):
+    repo = _runbook_repo(tmp_path)
+
+    refs = doc_move_check.referencers(repo, "docs/alert.md", ["docs/alert.md", "docs/run/", "docs/*.txt"])
+
+    assert refs == ["docs/runbook/on-call.md", "notes.md"]

@@ -45,6 +45,7 @@ import subprocess
 from pathlib import Path
 
 from reasona.plan import parse_plan
+from reasona.plan_compile import covers
 
 _DOC_EXTS = (".md", ".rst", ".adoc")
 
@@ -85,12 +86,16 @@ def _is_plan_doc(rel: str, plan_path: str | None) -> bool:
 
 
 def referencers(
-    workdir: Path, doc_path: str, declared: set[str], *, plan_path: str | None = None,
+    workdir: Path, doc_path: str, declared: list[str], *, plan_path: str | None = None,
 ) -> list[str]:
+    """Files outside `declared` that name `doc_path`. A file under a
+    declared directory or glob is declared (`covers()`): 62-1-dev, project-e
+    plan 62-1 PR 2 declared `docs/runbook/`, and its files were still
+    named as ones to add."""
     pattern = _boundary_pattern(doc_path)
     hits = []
     for rel in _candidate_files(workdir, doc_path):
-        if rel in declared or _is_plan_doc(rel, plan_path):
+        if covers(rel, declared) or _is_plan_doc(rel, plan_path):
             continue
         try:
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
@@ -276,7 +281,7 @@ def check_diff(
     workdir = Path(workdir)
     if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
         return []
-    refs = referencers(workdir, doc, set(files), plan_path=plan_path)
+    refs = referencers(workdir, doc, files, plan_path=plan_path)
     return suspect_references(workdir, base_branch, doc, refs)[0]
 
 
@@ -301,12 +306,11 @@ def check_unit(
     state (project-d incident, 2026-09-21). Other plans in its directory
     are skipped too (`_is_plan_doc()`)."""
     workdir = Path(workdir)
-    declared = set(files)
     advisories = []
     for f in files:
         if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
             continue
-        refs = referencers(workdir, f, declared, plan_path=plan_path)
+        refs = referencers(workdir, f, files, plan_path=plan_path)
         if not refs:
             continue
         advisories.append(_message(pr_label, f, refs))

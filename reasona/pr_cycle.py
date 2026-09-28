@@ -3087,7 +3087,7 @@ def run_pr_cycle(
         _doc_move_settled_detail[doc] = {
             "reason": reason,
             "referencers": doc_move_check.referencers(
-                Path(workdir), doc, set(files), plan_path=_plan_path_relative(),
+                Path(workdir), doc, files, plan_path=_plan_path_relative(),
             ),
         }
 

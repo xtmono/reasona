@@ -12532,3 +12532,19 @@ accepts one the worktree committed; a taken decision is its own commit and a dev
 uncommitted; `review_all()` and `final_review()` name the operator's keys. `tests/plan/test_roles.py`: both
 prompts render the keys, and `none` without them.
 Full suite green (4078).
+
+## 3.202 A doc-move referencer under a declared directory or glob is declared
+
+62-1-dev, project-e plan 62-1 PR 2 (2026-09-28), re-checking §3.197 on the failed tree. PR 2's `files:`
+declared `docs/runbook/`, and `doc_move_check.referencers()` still listed two files under it as
+undeclared referencers. It matched only a declared path exactly. No removed content was pointed at, so
+the result did not change. But a line under the directory that pointed at a removed section would have
+raised a MUST_FIX to add an already declared file to `files:`. dev cannot fix that, only decline it.
+
+`referencers()` now judges a file declared with `plan_compile.covers()`, the check final_phase and
+gh_review already use: the path itself, a directory above it, or a glob matching it. It takes the
+`files:` list rather than a set. `check_diff()`, `check_unit()` and `pr_cycle._settle_doc_move()` pass
+it unchanged.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: a file under a declared directory or glob is not
+a referencer; a directory or glob that does not reach the file leaves it one. Full suite green (4080).

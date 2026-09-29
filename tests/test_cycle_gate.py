@@ -591,74 +591,29 @@ def test_recurrence_tracker_clamps_an_out_of_range_escalation_count():
     assert RecurrenceTracker.from_dict({"escalated": 99}).escalation_count == MAX_ESCALATIONS
 
 
-def test_escalation_from_equals_escalation_to_fails_only_for_observed_recurrence():
-    """worker.md: when escalation_from == escalation_to verbatim, the
-    'escalated' dispatch is an identical re-run at the same tier -- no
-    capability increase. Skip it and go straight to the outcome a
-    NON-escalated fix would have reached. For observed_recurrence that
-    outcome is the key's second unresolved occurrence, i.e. immediate FAIL
-    (worker.md's own words), without spending the stage budget on the
-    wasted cycle."""
+@pytest.mark.parametrize("trigger", ["observed_recurrence", "cross_reviewer_convergence"])
+def test_escalation_follows_the_configured_model_even_when_it_matches_dev(trigger):
+    """Which model escalation uses is the operator's choice, even one no
+    stronger than dev (project-e plan 63: both `opus`, at different efforts). The
+    gate used to compare model names alone and FAIL a recurrence instead of
+    dispatching it."""
     tracker = RecurrenceTracker()
     f = _mf()
     budget = FixBudget()
-
-    tracker.record_cycle([f])  # cycle 1: establishes previous_keys
-    tracker.record_cycle([f])  # cycle 2: same key survived -> observed_recurrence
-    d = evaluate(
-        _result_with([f]), budget, "review", tracker, 0,
-        escalation_model="sonnet", dev_model="sonnet",
-    )
-    assert d.action == "fail"
-    assert "escalation_from == escalation_to" in d.reason
-    assert d.escalation_trigger == "observed_recurrence"  # still attributable
-    assert budget.review_cycles == 0  # the skipped cycle was never spent
-
-
-def test_escalation_from_equals_escalation_to_still_dispatches_a_normal_fix_for_convergence():
-    """The SAME guard for cross_reviewer_convergence (and, by the same
-    reasoning, scope_exceeded) does NOT fail the PR -- a non-escalated fix
-    reaching either trigger would have been an ordinary spawn_fix, never a
-    stop-the-world FAIL, so the tier-collision guard must fall through to
-    that instead of manufacturing a FAIL the trigger itself never implies."""
-    tracker = RecurrenceTracker()
-    f = _mf()
-    budget = FixBudget()
-
-    d = evaluate(
-        _result_with([f]), budget, "review", tracker, 0,
-        convergent_keys={f.key()}, escalation_model="sonnet", dev_model="sonnet",
-    )
-    assert d.action == "spawn_fix"
-    assert d.escalation_trigger == "cross_reviewer_convergence"  # still attributable
-    assert budget.review_cycles == 1  # a normal fix cycle WAS spent, unlike observed_recurrence
-
-
-def test_escalation_from_different_from_escalation_to_still_escalates():
-    tracker = RecurrenceTracker()
-    f = _mf()
-    budget = FixBudget()
-
     tracker.record_cycle([f])
+    if trigger == "observed_recurrence":
+        tracker.record_cycle([f])
+
     d = evaluate(
         _result_with([f]), budget, "review", tracker, 0,
-        convergent_keys={f.key()}, escalation_model="opus", dev_model="sonnet",
+        convergent_keys={f.key()} if trigger == "cross_reviewer_convergence" else None,
+        escalation_model="opus",
     )
+
     assert d.action == "spawn_fix_escalated"
+    assert d.escalated_model == "opus"
+    assert d.escalation_trigger == trigger
     assert budget.review_cycles == 1
-
-
-def test_omitting_dev_model_keeps_the_escalated_dispatch_unconditional():
-    """Existing callers that never pass `dev_model` see no behavior
-    change -- the comparison is opt-in."""
-    tracker = RecurrenceTracker()
-    f = _mf()
-    budget = FixBudget()
-
-    tracker.record_cycle([f])
-    d = evaluate(_result_with([f]), budget, "review", tracker, 0,
-                 convergent_keys={f.key()}, escalation_model="opus")
-    assert d.action == "spawn_fix_escalated"
 
 
 def test_desc_fix_retry_outranks_the_no_op_fast_fail():
@@ -697,24 +652,6 @@ def test_desc_fix_retry_outranks_observed_recurrence_even_when_escalations_are_e
 
     d = evaluate(
         _result_with([f]), budget, "final", tracker, 0, desc_fix_retry=True,
-    )
-    assert d.action == "spawn_fix"
-
-
-def test_desc_fix_retry_outranks_the_same_model_escalation_skip():
-    """`observed_recurrence` with `dev_model == escalation_model` normally
-    skips straight to `fail` (no capability increase to offer) -- the OTHER
-    path that would otherwise swallow a `desc_fix_retry` cycle before its
-    reason ever reaches a prompt."""
-    tracker = RecurrenceTracker()
-    f = _mf()
-    budget = FixBudget()
-    tracker.record_cycle([f])
-    tracker.record_cycle([f])  # same key survives -> observed_recurrence
-
-    d = evaluate(
-        _result_with([f]), budget, "final", tracker, 0,
-        escalation_model="sonnet", dev_model="sonnet", desc_fix_retry=True,
     )
     assert d.action == "spawn_fix"
 
@@ -1241,19 +1178,19 @@ def _recurred(finding) -> RecurrenceTracker:
 
 @pytest.mark.parametrize(("declined", "retry_used", "action"), [
     (True, False, "recheck_settled"),
-    (True, True, "fail"),
-    (False, False, "fail"),
+    (True, True, "spawn_fix_escalated"),
+    (False, False, "spawn_fix_escalated"),
 ])
 def test_declined_doc_moves_after_a_landed_fix_ask_the_reviewers_first(declined, retry_used, action):
     """Dev's fix landed other findings and declined the driver's doc-move
     findings with a reason; both reviewers then passed. No reviewer ever
     judged those findings, so their recurrence is not a failed fix: they
     earn the one reconfirmation that shows the reviewers the suspect lines,
-    before recurrence can fail the unit on a same-model escalation."""
+    before recurrence escalates them."""
     finding = _mf(path="docs/axes.md")
     d = evaluate(
         _result_with([finding]), FixBudget(), "review", _recurred(finding), 0,
-        escalation_model="opus", dev_model="opus",
+        escalation_model="opus",
         doc_moves_declined=declined, settled_retry_used=retry_used,
         round_num=1, cycle=2,
     )

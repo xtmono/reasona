@@ -12832,3 +12832,27 @@ for the new finding.
 **Verification.** `tests/test_pr_cycle.py`: a landed fix that declined a doc move, followed by a
 reviewer's new MUST_FIX, on one model, now dispatches the fix and passes; before the change it failed with
 the plan 63 PR 15 message. Full suite green (4156).
+
+## 3.217 Escalation dispatches the configured `dev_escalation` whole
+
+Two defects kept an escalation from being the one the operator configured. project-e plan 63 runs `dev` and
+`dev_escalation` both on `opus`, at different efforts.
+
+- `cycle_gate.evaluate()` compared the two by model name alone (`dev_model == escalation_model`) and, when
+  they matched, skipped the escalated dispatch: `observed_recurrence` failed the unit at once, and the other
+  triggers ran an ordinary fix while still spending an escalation. Which model escalation uses is the
+  operator's choice, even one no stronger than `dev`, so the guard is deleted along with `evaluate()`'s
+  `dev_model` parameter and the three callers that passed it. An escalation now always dispatches.
+- `pr_cycle._run_dev_fix()` built the escalated model from `dev_escalation`'s model NAME and `dev`'s adapter
+  and effort, so `opus`/`low` escalated to `opus`/`low`, and a cross-vendor `dev_escalation` ran on dev's
+  tool. It now takes the resolved `dev_escalation` and dispatches it whole (only `role` is set to `dev`), from
+  both `pr_cycle` stages and `final_phase`.
+
+Deleted: `evaluate()`'s `dev_model` parameter and same-model branch, and the tests that pinned it
+(`tests/test_cycle_gate.py`'s four `escalation_from == escalation_to`/`dev_model` tests and the
+same-model `desc_fix_retry` test, `tests/test_escalation_triggers.py`'s convergence-trigger same-model test).
+
+**Verification.** `tests/test_escalation_triggers.py`: with `dev_escalation` on dev's model at `xhigh`,
+every escalated fix dispatches as `backend-escalated` at `xhigh` (before: `high`, dev's effort).
+`tests/test_cycle_gate.py`: recurrence and convergence escalate with the configured model. Full suite
+green (4153).

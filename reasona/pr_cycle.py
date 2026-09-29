@@ -2211,7 +2211,7 @@ def _run_dev_fix(
     pr_title: str,
     findings,
     dev_model: ResolvedModel,
-    escalated_model: str | None,
+    escalated_model: ResolvedModel | None,
     rundir: Path,
     cycle: int,
     run_role_fn,
@@ -2237,10 +2237,12 @@ def _run_dev_fix(
     budget: FixBudget | None = None,
     limits: dict | None = None,
 ) -> RoleRunResult:
-    """Dispatch one dev fix-cycle. `escalated_model` (from
-    `GateDecision.escalated_model`) overrides `dev_model.model` for exactly
-    this dispatch when set -- the bounded, logged, one-time escalation
-    `cycle_gate.evaluate()` already decided on, never a silent swap.
+    """Dispatch one dev fix-cycle. `escalated_model` -- the resolved
+    `dev_escalation`, passed when `GateDecision.escalated_model` is set --
+    replaces `dev_model` whole for exactly this dispatch: its adapter, model
+    and effort, as the operator configured them. The bounded, logged,
+    one-time escalation `cycle_gate.evaluate()` already decided on, never a
+    silent swap.
 
     **B-5**: right after the fix commits, `ci_gate.classify_change(workdir,
     pre_fix_head)` reads THIS fix's own live git diff -- necessarily AFTER
@@ -2343,10 +2345,7 @@ def _run_dev_fix(
     edit, or the body's own stale number, straight into a write this
     orchestrator's own validation would then refuse.
     """
-    model = dev_model if escalated_model is None else ResolvedModel(
-        role="dev", model=escalated_model, adapter=dev_model.adapter,
-        effort=dev_model.effort, source="cycle_gate:escalated",
-    )
+    model = dev_model if escalated_model is None else replace(escalated_model, role="dev")
     label = "backend" if escalated_model is None else "backend-escalated"
     if label_suffix:
         label = f"{label}-{label_suffix}"
@@ -3727,7 +3726,6 @@ def run_pr_cycle(
                 convergence=review_convergence,
                 convergent_keys=convergent,
                 route_full=scope_exceeded,
-                dev_model=models["dev"].model,
                 limits=dev_limits,
                 unchanged_since_last_fix=not review_fix_landed,
                 last_fix_discarded=review_discarded,
@@ -3835,7 +3833,8 @@ def run_pr_cycle(
             )
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=pending_confirm,
-                dev_model=models["dev"], escalated_model=decision.escalated_model,
+                dev_model=models["dev"],
+                escalated_model=models["dev_escalation"] if decision.escalated_model else None,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_format_command=ci_format_command,
@@ -4096,7 +4095,6 @@ def run_pr_cycle(
                 discard_retry_used=scan_discard_retry_used,
                 last_fix_uncommitted=scan_uncommitted,
                 uncommitted_retry_used=scan_uncommitted_retry_used,
-                dev_model=models["dev"].model,
                 limits=dev_limits,
                 # Intersection, never subset -- see the review loop's
                 # identical `session_retry_used` derivation above for why: a
@@ -4151,7 +4149,8 @@ def run_pr_cycle(
             )
             fix_result = _run_dev_fix(
                 workdir=workdir, pr_title=pr_title, findings=merged.must_fix,
-                dev_model=models["dev"], escalated_model=decision.escalated_model,
+                dev_model=models["dev"],
+                escalated_model=models["dev_escalation"] if decision.escalated_model else None,
                 rundir=rundir, cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head,
                 ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command,
                 ci_format_command=ci_format_command,

@@ -2651,7 +2651,6 @@ def run_final_audit(
         decision = evaluate(
             result.review_result, budget, "final", recurrence,
             inconclusive_attempts=final_inconclusive, escalation_model=models["dev_escalation"].model,
-            dev_model=models["dev"].model,
             convergence=convergence,
             convergence_window=dev_limits["final_convergence_window"],
             limits=dev_limits,
@@ -2852,7 +2851,7 @@ def run_final_audit(
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=models["dev"],
-            escalated_model=decision.escalated_model, rundir=rundir,
+            escalated_model=models["dev_escalation"] if decision.escalated_model else None, rundir=rundir,
             cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
             ci_doc_command=ci_doc_command, ci_format_command=ci_format_command,
             ci_timeout=dev_limits["ci_fast_timeout_s"],

@@ -1297,7 +1297,7 @@ def test_dev_fix_sweep_widens_to_the_whole_repository_when_escalated(tmp_path):
 
     _run_dev_fix(
         workdir=tmp_path, pr_title="PR 1", findings=findings, dev_model=_RESOLVED["dev"],
-        escalated_model="opus", rundir=tmp_path / "run", cycle=1, run_role_fn=_fn,
+        escalated_model=_RESOLVED["dev_escalation"], rundir=tmp_path / "run", cycle=1, run_role_fn=_fn,
     )
     assert "every file in this repository" in seen_prompts[0]
     assert "every file this PR has already touched" not in seen_prompts[0]

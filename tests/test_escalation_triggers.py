@@ -172,29 +172,23 @@ def test_escalated_and_non_escalated_dev_fixes_carry_distinct_labels(tmp_path, r
     assert fix_labels[0] != fix_labels[1]
 
 
-def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigger(tmp_path, rust_dev_prompts):
-    """worker.md: when `--dev-escalation` is configured down to match
-    `--dev`, the tier-collision guard skips the ESCALATED dispatch -- but
-    only routes straight to FAIL for observed_recurrence. Here the trigger
-    is cross_reviewer_convergence on EVERY cycle (both mock reviewers
-    always agree), whose non-escalated outcome is an ordinary fix -- so
-    the PR gets a dev dispatch on every one of `MAX_ESCALATIONS`'s spent
-    escalations; the eventual FAIL comes from the cycle right after, once
-    every one is spent and the same key still recurs (escalation_count >=
-    MAX_ESCALATIONS + recurring -- a genuinely separate exit), not from
-    the tier comparison itself."""
+def test_an_escalation_on_the_dev_model_still_dispatches_the_escalated_fix(tmp_path, rust_dev_prompts):
+    """`dev_escalation` naming the same model as `dev` -- here at a higher
+    effort -- is the operator's choice, and it is followed: every
+    escalation dispatches the escalated role rather than being skipped as
+    "no capability increase" (project-e plan 63, both `opus`)."""
     resolved = dict(_RESOLVED)
-    resolved["dev_escalation"] = ResolvedModel("dev_escalation", "sonnet", "claude", "high", "flag")
+    resolved["dev_escalation"] = ResolvedModel("dev_escalation", "sonnet", "claude", "xhigh", "flag")
     resolved["review_all"] = [
         ResolvedModel("review", "opus", "claude", "high", "flag"),
         ResolvedModel("review", "o1", "codex", "high", "flag"),
     ]
 
-    fix_calls = []
+    fixes = []
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
-            fix_calls.append(1)
+            fixes.append((label, model.effort))
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=parse_text_contract("VERDICT: PASS\n"),
                                  raw_output_path=Path("/dev/null"))
@@ -206,9 +200,10 @@ def test_escalation_from_equals_escalation_to_still_fixes_on_a_convergence_trigg
         return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
                              raw_output_path=Path("/dev/null"))
 
-    result = run_pr_cycle(
+    run_pr_cycle(
         workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
         profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
     )
-    assert result.verdict == "FAIL"
-    assert fix_calls == [1] * MAX_ESCALATIONS  # each spent escalation dispatched a normal (non-escalated) fix
+
+    assert fixes
+    assert all(fix == ("backend-escalated", "xhigh") for fix in fixes)

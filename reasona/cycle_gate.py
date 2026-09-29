@@ -683,7 +683,6 @@ def evaluate(
     convergence_window: int | None = None,
     convergent_keys: set[str] | None = None,
     route_full: bool = False,
-    dev_model: str | None = None,
     limits: dict | None = None,
     unchanged_since_last_fix: bool = False,
     last_fix_discarded: str | None = None,
@@ -724,18 +723,6 @@ def evaluate(
     this function rather than taken as a caller-supplied parameter -- a
     caller that already passes `convergence` gets the trigger for free,
     with no second argument to keep in sync with it.
-
-    `dev_model`, when given, is compared against `escalation_model`
-    verbatim (worker.md: "compare `escalation_from` and `escalation_to`
-    verbatim"). If they resolve to the SAME `tool:model:effort` string, an
-    "escalated" dispatch would be an identical re-run at the same tier --
-    no capability increase, one wasted fix-budget cycle to prove what the
-    comparison already showed. In that case the escalation is still
-    recorded (`escalation_decision()` already marked one of this PR's
-    escalations spent), but the dispatch itself is skipped -- straight to
-    the outcome a non-escalated fix reaching this key again would produce:
-    `fail`, without spending the stage budget on the skipped cycle.
-    Omitting `dev_model` keeps the escalated dispatch unconditional.
 
     `limits`, when given, overrides this module's own hardcoded defaults
     for any keys it carries (`config_file.DEFAULT_LIMITS`'s keys) --
@@ -793,8 +780,7 @@ def evaluate(
     the previous dispatch DID produce a fix (the block), this orchestrator
     is the half that could not land it, so `unchanged_since_last_fix`'s
     no-op reading is wrong for this cycle, and `observed_recurrence`'s own
-    exhausted-escalation fail (or its same-model skip, `escalation_from ==
-    escalation_to`) would otherwise end the stage one cycle before any
+    exhausted-escalation fail would otherwise end the stage one cycle before any
     prompt could carry the reason -- exactly the same finding surviving to
     a SECOND cycle looks like from either signal's own evidence, with no
     way to tell the two apart from `result` alone. Bypassing them here,
@@ -1148,33 +1134,6 @@ def evaluate(
         )
 
     if action == "escalate":
-        if dev_model is not None and dev_model == escalation_model:
-            # worker.md: "skip the redundant dispatch and go straight to
-            # the outcome a NON-ESCALATED fix would have reached" -- that
-            # outcome depends on WHICH trigger fired. For observed_recurrence
-            # the non-escalated outcome is the key's second unresolved
-            # occurrence, i.e. immediate FAIL. For cross_reviewer_convergence
-            # and scope_exceeded, a non-escalated fix would have been an
-            # ordinary spawn_fix (worker.md never routes those two straight
-            # to FAIL) -- so THIS guard must fall through to the same,
-            # spending budget normally, rather than failing the PR on a
-            # trigger that was never a stop-the-world signal on its own.
-            if trigger == "observed_recurrence":
-                return GateDecision(
-                    "fail",
-                    f"escalation_from == escalation_to ({escalation_model}) -- no capability "
-                    "increase, skipping the redundant dispatch",
-                    escalation_trigger=trigger,
-                    evidence=evidence,
-                )
-            budget.spend(stage)
-            return GateDecision(
-                "spawn_fix",
-                f"{trigger} -- escalation_from == escalation_to ({escalation_model}), "
-                "no capability increase: dispatching a normal (non-escalated) fix instead",
-                escalation_trigger=trigger,
-                evidence=evidence,
-            )
         budget.spend(stage)
         return GateDecision(
             "spawn_fix_escalated",

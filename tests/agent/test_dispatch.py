@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from reasona import console, session_store
-from reasona.agent import dispatch, warmup
+from reasona.agent import dispatch, exhaustion, warmup
 from reasona.agent.env import filtered_env
 from reasona.agent.providers import claude as claude_provider
 from reasona.agent.providers import codex as codex_provider
@@ -2453,7 +2453,7 @@ def test_an_exhausted_account_is_waited_out_and_the_dispatch_rerun(tmp_path):
     result, waits = _run_waiting(tmp_path, script)
 
     assert script.calls == 3
-    assert waits == [dispatch.EXHAUSTED_RETRY_WAIT_SECONDS] * 2
+    assert waits == [exhaustion.RETRY_WAIT_SECONDS] * 2
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
 
 

@@ -1227,3 +1227,34 @@ def test_without_unseen_findings_an_unmoved_tree_still_fails():
         unchanged_since_last_fix=True, round_num=1, cycle=34,
     )
     assert d.action == "fail"
+
+
+# --- a landed fix that declined the driver's doc-move findings (project-e plan 63,
+# PR 14, 2026-09-29) -----------------------------------------------------------
+
+def _recurred(finding) -> RecurrenceTracker:
+    tracker = RecurrenceTracker()
+    tracker.record_cycle([finding])
+    tracker.record_cycle([finding])
+    return tracker
+
+
+@pytest.mark.parametrize(("declined", "retry_used", "action"), [
+    (True, False, "recheck_settled"),
+    (True, True, "fail"),
+    (False, False, "fail"),
+])
+def test_declined_doc_moves_after_a_landed_fix_ask_the_reviewers_first(declined, retry_used, action):
+    """Dev's fix landed other findings and declined the driver's doc-move
+    findings with a reason; both reviewers then passed. No reviewer ever
+    judged those findings, so their recurrence is not a failed fix: they
+    earn the one reconfirmation that shows the reviewers the suspect lines,
+    before recurrence can fail the unit on a same-model escalation."""
+    finding = _mf(path="docs/axes.md")
+    d = evaluate(
+        _result_with([finding]), FixBudget(), "review", _recurred(finding), 0,
+        escalation_model="opus", dev_model="opus",
+        doc_moves_declined=declined, settled_retry_used=retry_used,
+        round_num=1, cycle=2,
+    )
+    assert d.action == action

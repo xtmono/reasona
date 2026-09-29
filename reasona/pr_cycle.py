@@ -3070,6 +3070,9 @@ def run_pr_cycle(
     # what a `recheck_settled` reconfirmation quotes to the reviewers
     # (`_doc_move_question()`).
     _doc_move_open: dict[str, tuple[str, list[str]]] = {}
+    # The keys of the MUST_FIX doc-move findings the last call raised --
+    # what tells a driver finding from a reviewer's at the same doc.
+    _doc_move_keys: set[str] = set()
 
     def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
         """The `-- <why>` dev gave declining `doc`'s synthetic finding, or
@@ -3193,6 +3196,7 @@ def run_pr_cycle(
         }
         plan_path_relative = _plan_path_relative()
         _doc_move_open.clear()
+        _doc_move_keys.clear()
         account_seq = review_settled_account_seq
         new_findings: list[Finding] = []
         raised = 0
@@ -3232,7 +3236,7 @@ def run_pr_cycle(
             else:
                 raised += len(hits)
                 _doc_move_open[doc] = (fingerprint, suspects)
-            new_findings.extend(
+            doc_findings = [
                 Finding(
                     disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None,
                     note=(
@@ -3242,7 +3246,10 @@ def run_pr_cycle(
                     raw=h,
                 )
                 for h in hits
-            )
+            ]
+            if not settled:
+                _doc_move_keys.update(f.key() for f in doc_findings)
+            new_findings.extend(doc_findings)
         for doc in set(_doc_move_settled_detail) - still_settled:
             del _doc_move_settled_detail[doc]
         if downgraded:
@@ -3684,6 +3691,15 @@ def run_pr_cycle(
             review_all_settled = not review_fix_landed and fix_account.all_settled(
                 result.review_result.must_fix, review_settled_account,
             )
+            # `cycle_gate.evaluate()`'s `doc_moves_declined` -- the landed
+            # case the unmoved-tree `review_all_settled` above leaves out.
+            # Only after a fix this run dispatched: cycle 1 is "landed" too.
+            declined_docs = _doc_move_asked()
+            review_doc_moves_declined = (
+                review_fix_landed and review_settled_account_seq > 0 and bool(result.review_result.must_fix)
+            ) and all(
+                f.key() in _doc_move_keys and f.path in declined_docs for f in result.review_result.must_fix
+            )
             # Findings the last fix dispatch (`pending_confirm`) was never
             # given -- see `cycle_gate.evaluate()`'s `unseen_findings`.
             dispatched_keys = {f.key() for f in pending_confirm}
@@ -3708,6 +3724,7 @@ def run_pr_cycle(
                 settled_retry_used=review_settled_retry_used,
                 unseen_findings=review_unseen,
                 unseen_retry_used=review_unseen_retry_used,
+                doc_moves_declined=review_doc_moves_declined,
                 # Intersection, never subset -- a MIXED batch where role A
                 # already spent its retry and role B loses its session for
                 # the FIRST time in the SAME cycle must still abort on A's

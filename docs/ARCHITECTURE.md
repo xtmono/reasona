@@ -12814,3 +12814,21 @@ local), so this is codex and the other warmup-dispatching tools.
 fails once the retries run out; a warmup failing for another reason is never waited on.
 `tests/plan/test_orchestrate.py`, `tests/test_pr_cycle.py`, `tests/test_final_phase.py`: each warmup
 path receives its configured limits (all four failed before the plumbing). Full suite green (4155).
+
+## 3.216 A declined doc-move finding never counts as a recurrence
+
+§3.213 covered a cycle whose only MUST_FIX were declined driver doc-move findings. project-e plan 63 PR 15 failed
+at review cycle 2 on the mixed case: a reviewer raised one NEW MUST_FIX beside the doc-move findings, and
+the `docs/config/schema-plan.md` finding dev had declined in cycle 1 (key `f1f5297…`) counted as
+`observed_recurrence`. Dev and escalation were both `opus`, so the unit failed instead of dispatching a fix
+for the new finding.
+
+- `run_pr_cycle()` now leaves a doc-move finding dev declined with a reason on the current diff out of
+  `recurrence.record_cycle()`. No reviewer judged it, so surviving a fix is not a failed fix; its own
+  settling (two declines, or the reviewers' reconfirmation, §3.198) decides it.
+- A doc-move finding dev neither fixed nor declined still counts, as does every reviewer finding.
+- §3.213's all-declined check reads the same key set.
+
+**Verification.** `tests/test_pr_cycle.py`: a landed fix that declined a doc move, followed by a
+reviewer's new MUST_FIX, on one model, now dispatches the fix and passes; before the change it failed with
+the plan 63 PR 15 message. Full suite green (4156).

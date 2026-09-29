@@ -3670,7 +3670,19 @@ def run_pr_cycle(
             # survived a fix when the PREVIOUS cycle raised it too, so the
             # tracker needs this cycle's key set regardless of whether an
             # intersection can exist yet (see `RecurrenceTracker.record_cycle`).
-            recurrence.record_cycle(result.review_result.must_fix)
+            # A driver doc-move finding dev declined with a reason on this
+            # diff never counts as surviving a fix: no reviewer judged it,
+            # and its own settling (`_add_doc_move_findings()`) is what
+            # decides it. Counted, it failed project-e plan 63 PR 15 on a
+            # same-model escalation beside a reviewer's new finding.
+            declined_docs = _doc_move_asked()
+            declined_doc_move_keys = {
+                f.key() for f in result.review_result.must_fix
+                if f.key() in _doc_move_keys and f.path in declined_docs
+            }
+            recurrence.record_cycle(
+                [f for f in result.review_result.must_fix if f.key() not in declined_doc_move_keys]
+            )
             # `merge()` collapses `dispatched` into `result.review_result`
             # before `evaluate()` ever sees it, so the individual roles that
             # actually lost their own conversation THIS cycle have to be
@@ -3699,12 +3711,9 @@ def run_pr_cycle(
             # `cycle_gate.evaluate()`'s `doc_moves_declined` -- the landed
             # case the unmoved-tree `review_all_settled` above leaves out.
             # Only after a fix this run dispatched: cycle 1 is "landed" too.
-            declined_docs = _doc_move_asked()
             review_doc_moves_declined = (
                 review_fix_landed and review_settled_account_seq > 0 and bool(result.review_result.must_fix)
-            ) and all(
-                f.key() in _doc_move_keys and f.path in declined_docs for f in result.review_result.must_fix
-            )
+            ) and all(f.key() in declined_doc_move_keys for f in result.review_result.must_fix)
             # Findings the last fix dispatch (`pending_confirm`) was never
             # given -- see `cycle_gate.evaluate()`'s `unseen_findings`.
             dispatched_keys = {f.key() for f in pending_confirm}

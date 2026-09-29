@@ -690,13 +690,14 @@ def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_p
     assert calls["backend"] == 1, "one more decline in THIS process completes the pair the last one started"
 
 
-def _declined_doc_move(tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED):
+def _declined_doc_move(tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED, raise_at=None):
     """A unit that renamed `## Boot config` while `config.yaml` still links
     to it; every reviewer passes, dev declines the doc-move finding once
     and commits nothing -- or, `landed`, commits unrelated work beside the
     decline. `reconfirm(prompt)` answers the reviewer from the
     first prompt that quotes the suspect line on, as a reviewer that raised
-    a line keeps raising it. Returns (result, reviewer prompts)."""
+    a line keeps raising it. `raise_at` is a review cycle whose reviewer
+    raises one new MUST_FIX of its own. Returns (result, reviewer prompts)."""
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "docs").mkdir()
     (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
@@ -723,6 +724,9 @@ def _declined_doc_move(tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED)
                                  raw_output_path=account_file)
         if role == "reviewer":
             prompts.append(prompt)
+            if cycle == raise_at:
+                return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                                     raw_output_path=Path("/dev/null"))
             asked["yet"] = asked["yet"] or "config.yaml:1:" in prompt
             if asked["yet"]:
                 return RoleRunResult(role=role, cycle=cycle, review_result=reconfirm(prompt),
@@ -769,6 +773,20 @@ def test_a_landed_fix_that_declined_a_doc_move_still_asks_the_reviewers(tmp_path
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
     assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
     assert "docs/deployment.md" in ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
+
+
+def test_a_declined_doc_move_beside_a_new_reviewer_finding_is_not_a_recurrence(tmp_path, rust_dev_prompts):
+    """project-e plan 63 PR 15 (2026-09-29): cycle 2 held a reviewer's NEW MUST_FIX
+    beside the doc-move finding dev had declined. The declined finding
+    counted as `observed_recurrence`, dev and escalation were both `opus`,
+    and the unit failed instead of dispatching a fix for the new one."""
+    same_model = {**_RESOLVED, "dev": ResolvedModel("dev", "opus", "claude", "high", "default")}
+    result, _ = _declined_doc_move(
+        tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT), landed=True, resolved=same_model,
+        raise_at=2,
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
 
 
 def test_a_reviewer_raising_a_suspect_line_keeps_the_doc_move_open(tmp_path, rust_dev_prompts, monkeypatch):

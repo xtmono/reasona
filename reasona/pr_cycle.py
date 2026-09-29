@@ -3096,7 +3096,9 @@ def run_pr_cycle(
         is dev saying nothing there dangles, which is a decline in substance
         (project-e plan 63 PR 17: `fixed: ... -- also satisfies prior contract` on
         a line that still resolved), the same reading `fix_account.
-        all_settled()` gives a fixed claim. A single Finding per doc, never
+        all_settled()` gives a fixed claim. It may also be a fix that failed,
+        so a `_CLAIMED_FIXED` decline settles only through the reviewers'
+        reconfirmation, never through a second decline. A single Finding per doc, never
         sent with more than one at the same path, so a bare path match
         (unlike `fix_account._named_lines()`'s own `path:line`
         disambiguation) is unambiguous here."""
@@ -3235,7 +3237,10 @@ def run_pr_cycle(
             if account_seq > 0 and _doc_move_account_seen.get(doc) != account_seq:
                 reason = _doc_move_decline_reason(doc, review_settled_account)
                 pending = _doc_move_pending.get(doc)
-                if reason is not None and pending is not None and pending[0] == fingerprint:
+                # A fixed claim may be a fix that failed, so only the reviewers
+                # settle it (the `asked` branch below), never a second claim.
+                self_settles = _CLAIMED_FIXED not in (reason, pending and pending[1])
+                if reason is not None and pending is not None and pending[0] == fingerprint and self_settles:
                     _settle_doc_move(doc, fingerprint, reason)
                 elif reason is not None:
                     _doc_move_pending[doc] = (fingerprint, reason)
@@ -3537,12 +3542,15 @@ def run_pr_cycle(
             # not just reach the scope-check trailer with none.
             memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
             review_profile_prompt = review_profile_base + memory_block + pr_context_block + settled_addendum
+            # A reconfirmation runs FULL: only the full review prompt carries
+            # the addendum and settles the doc moves it asks about.
+            reconfirming = bool(settled_addendum)
             settled_addendum = ""  # consumed for exactly this one cycle
             asking_doc_moves, doc_move_asked = doc_move_asked, {}
             recheck_profile_prompt = (
                 recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
             )
-            bounded = route == "BOUNDED" and recheck_profile_prompt is not None
+            bounded = route == "BOUNDED" and recheck_profile_prompt is not None and not reconfirming
             # BOUNDED recheck reviewers only CONFIRM already-identified
             # findings rather than hunting for new ones, so there is no
             # cross-reviewer signal to observe on that route even though

@@ -460,6 +460,65 @@ def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp
     assert detail == {"docs/deployment.md": {"reason": reason, "referencers": ["config.yaml"]}}
 
 
+def test_two_fixed_claims_never_settle_a_doc_move_without_the_reviewers(tmp_path, rust_dev_prompts):
+    """A `fixed:` claim on a doc-move finding that still stands counts as a
+    decline (project-e plan 63 PR 17), but it may be a fix that failed rather
+    than a false positive. Two such claims on one diff therefore never
+    settle the finding on their own: it settles only once the reviewers,
+    shown the suspect line, raise nothing -- where a real dangling line
+    becomes a reviewer finding that recurrence and escalation still act on.
+    Same scenario as the two-reasoned-declines test above."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
+    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
+    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
+
+    review_script = [
+        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
+    ]
+    calls = {"review": 0, "backend": 0}
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            prompts.append(prompt)
+            idx = calls["review"]
+            calls["review"] += 1
+            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
+            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
+        if role == "backend":
+            n = calls["backend"]
+            calls["backend"] += 1
+            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out-{n}.txt"
+            account_file.write_text("fixed: docs/deployment.md -- also satisfies prior contract\n")
+            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
+            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
+            return RoleRunResult(
+                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                raw_output_path=account_file,
+            )
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                              raw_output_path=Path("/dev/null"))
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert any("The driver's doc-move check flagged the lines below" in p for p in prompts), (
+        "settled only after the reviewers were asked about the suspect line"
+    )
+
+
 def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(tmp_path, rust_dev_prompts):
     """62-dev's own follow-up question after the fix above shipped: once a
     doc-move finding downgrades to ADVISORY, does anything distinguish it

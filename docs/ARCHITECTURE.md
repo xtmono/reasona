@@ -12654,3 +12654,14 @@ advisories, which consolidate (§3.205) and a dev fix already get.
 **Verification.** `tests/plan/test_roles.py`: both prompts ask for every edge and list the advisories,
 and list none without them. `tests/plan/test_orchestrate.py`: `review_all()` and `final_review()`
 dispatch with them. Full suite green (4101).
+
+## 3.208 A PR with no edge is no advisory
+
+`check_plan` flagged every PR with no `depends_on` in either direction ("PRs with no depends_on in either
+direction"), and dev_fix.md read it as a candidate for "an obviously-missing edge". Under the depends_on
+test (§3.205) such a PR is the parallel wave the plan aims for; the advisory was the one standing nudge
+toward adding an edge, and a missing real one is already BLOCKING in both reviews (§3.206).
+
+**Deleted:** the orphan advisory in `check_plan.check()`, its mention in the module docstring and in
+dev_fix.md's ADVISORY note, and its two tests. `tests/plan/test_check_plan.py` now checks that an
+independent PR draws no advisory. Full suite green (4100).

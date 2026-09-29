@@ -17,7 +17,7 @@ Alongside `violations` (which set the verdict) the report carries
 `advisories` and a `dag` block. Advisories NEVER fail a plan — they name
 shapes that are legal but cost the downstream pipeline (reasona)
 parallelism (an implicit-serialization file overlap, an edge over a shared
-doc or config alone, an orphan node) or
+doc or config alone) or
 ship-stage wall-clock (a single PR unit spanning too many crates), so
 `orchestrate`'s consolidate/dev-fix pass gets a pre-computed candidate
 list instead of re-deriving it by judgment.
@@ -474,16 +474,6 @@ def check(path: str) -> dict:
                 "round re-verifies the whole diff); consider whether it can split along crate "
                 "boundaries"
             )
-
-    if len(units) > 1:
-        has_edge = set()
-        for i, deps in graph.items():
-            if deps:
-                has_edge.add(i)
-            has_edge.update(deps)
-        orphans = sorted(idx_set - has_edge)
-        if orphans:
-            adv.append(f"PRs with no depends_on in either direction: {orphans}")
 
     waves = [] if _has_cycle(graph) else _waves(graph)
     dag = {

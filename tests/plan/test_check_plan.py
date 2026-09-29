@@ -289,22 +289,12 @@ def test_a_pr_touching_two_crates_gets_no_blast_radius_advisory(tmp_path):
     assert not any("touches" in a and "crates" in a for a in r["advisories"])
 
 
-def test_a_single_pr_plan_is_not_a_false_orphan(tmp_path):
-    text = _plan(_pr(1, "Only one"), _section(1, "Only one"))
-    p = tmp_path / "plan.md"
-    p.write_text(text, encoding="utf-8")
-    r = check(str(p))
-    assert not any("orphan" in a.lower() or "no depends_on" in a for a in r["advisories"])
-
-
-def test_a_pr_with_no_depends_on_edge_in_a_multi_pr_plan_is_flagged_orphan(tmp_path):
+def test_a_pr_with_no_depends_on_edge_is_no_advisory(tmp_path):
+    """A PR nothing depends on and that depends on nothing is the parallel
+    wave the depends_on test aims for, not a missing edge."""
     units = _pr(1, "First") + _pr(2, "Second", deps=[1]) + _pr(3, "Third")
     sections = _section(1, "First") + _section(2, "Second") + _section(3, "Third")
-    text = _plan(units, sections)
-    p = tmp_path / "plan.md"
-    p.write_text(text, encoding="utf-8")
-    r = check(str(p))
-    assert any("PRs with no depends_on in either direction" in a and "3" in a for a in r["advisories"])
+    assert _advisories(tmp_path, units, sections) == []
 
 
 def test_open_decisions_entry_without_key_tag_is_a_violation(tmp_path):

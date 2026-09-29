@@ -513,6 +513,11 @@ def _on_stop(signum: int, frame) -> None:
     raise SystemExit(128 + signum)
 
 
+def wait_unless_stopped(seconds: float) -> bool:
+    """Sleep `seconds`, ending early on a stop; True when a stop arrived."""
+    return _stopping.wait(seconds)
+
+
 def _track(pid: int) -> None:
     with _live_lock:
         _live.add(pid)

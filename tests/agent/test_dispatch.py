@@ -2405,3 +2405,126 @@ def test_a_log_quoting_the_kill_marker_is_not_a_kill(tmp_path):
         prompt_path=tmp_path / "r-c0.prompt.txt",
     )
     assert result.timed_out is False
+
+
+# ---- waiting out an exhausted account ---------------------------------------
+
+
+def _system_error(text: str) -> str:
+    return json.dumps({"type": "system", "subtype": "error", "error": text}) + f"\n{DONE_MARKER_PREFIX} 1 ===\n"
+
+
+_EXHAUSTED_LOG = _system_error("usage limit reached for this account")
+
+
+class _Script:
+    """Fake `runner.run` writing one scripted log per dispatch, the last
+    one repeating."""
+
+    def __init__(self, *logs: str):
+        self.logs = list(logs)
+        self.calls = 0
+
+    def __call__(self, cmd, **kwargs):
+        text = self.logs[min(self.calls, len(self.logs) - 1)]
+        self.calls += 1
+        Path(kwargs["outfile"]).write_text(text)
+        return RunResult(rc=0, timed_out=False)
+
+
+def _run_waiting(tmp_path, script, *, limits=None, stop_after=None):
+    waits: list[int] = []
+
+    def _wait(seconds):
+        waits.append(seconds)
+        return stop_after is not None and len(waits) >= stop_after
+
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(), workdir=tmp_path,
+        log_path=tmp_path / "r-c0.log", prompt_path=tmp_path / "r-c0.prompt.txt",
+        run_process_fn=script, limits=limits, wait_fn=_wait,
+    )
+    return result, waits
+
+
+def test_an_exhausted_account_is_waited_out_and_the_dispatch_rerun(tmp_path):
+    script = _Script(_EXHAUSTED_LOG, _EXHAUSTED_LOG, _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 3
+    assert waits == [dispatch.EXHAUSTED_RETRY_WAIT_SECONDS] * 2
+    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_the_default_retries_span_five_hours(tmp_path):
+    script = _Script(_EXHAUSTED_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 16
+    assert waits == [1200] * 15
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert result.classification.exhausted
+
+
+def test_limits_set_the_wait_and_the_retry_count(tmp_path):
+    script = _Script(_EXHAUSTED_LOG)
+
+    result, waits = _run_waiting(
+        tmp_path, script, limits={"exhausted_retry_wait_s": 60, "exhausted_retries": 2},
+    )
+
+    assert script.calls == 3
+    assert waits == [60, 60]
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+
+
+def test_a_rejected_rate_limit_event_is_waited_out_too(tmp_path):
+    rejected = json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}})
+    script = _Script(rejected + f"\n{DONE_MARKER_PREFIX} 1 ===\n", _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 2
+    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_an_auth_failure_is_never_waited_on(tmp_path):
+    """Time does not fix a rejected credential; it stays the immediate hard
+    blocker it always was."""
+    script = _Script(_system_error("HTTP 401 Unauthorized"), _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 1
+    assert waits == []
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert not result.classification.exhausted
+
+
+def test_a_healthy_dispatch_never_waits(tmp_path):
+    script = _Script(_HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 1
+    assert waits == []
+
+
+def test_a_stop_during_the_wait_ends_the_retries(tmp_path):
+    script = _Script(_EXHAUSTED_LOG, _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script, stop_after=1)
+
+    assert script.calls == 1
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+
+
+def test_each_wait_is_reported(tmp_path, monkeypatch):
+    reports: list[str] = []
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    _run_waiting(tmp_path, _Script(_EXHAUSTED_LOG, _HEALTHY_LOG))
+
+    assert any("retry 1/15 in 20 min" in m and "usage limit" in m for m in reports)

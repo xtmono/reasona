@@ -689,6 +689,7 @@ def dispatch_role(
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
             log_path=log_path, prompt_path=group.prompt, timeout=timeout,
+            limits={k: _limit(paths, k) for k in ("exhausted_retries", "exhausted_retry_wait_s")},
             tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
         )

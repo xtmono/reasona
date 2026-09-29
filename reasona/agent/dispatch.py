@@ -31,6 +31,7 @@ from reasona.agent import warmup
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import Provider, SessionExistence, UnknownProviderError
 from reasona.agent.runner import run as run_process
+from reasona.agent.runner import wait_unless_stopped
 from reasona.model_config import ResolvedModel
 
 # Comfortably under any platform's single-argument limit (POSIX ARG_MAX is
@@ -89,6 +90,13 @@ DEV_ROLE_DISPATCH_TIMEOUT_SECONDS = 3600
 #: run, so the loop sits at the call site that can break out on a hard
 #: blocker rather than in this module.
 RETRY_BACKOFF_SECONDS = 2.0
+
+#: How long `run_role()` waits before re-running a dispatch whose account
+#: is exhausted, and how many times: 15 x 20 min spans the five-hour
+#: window a subscription's usage limit resets on. `limits` overrides both
+#: (`exhausted_retry_wait_s`, `exhausted_retries`).
+EXHAUSTED_RETRY_WAIT_SECONDS = 1200
+EXHAUSTED_RETRIES = 15
 
 
 def role_dispatch_timeout(role: str, limits: dict | None = None) -> int:
@@ -173,7 +181,9 @@ def _http_status_pattern(code: str) -> re.Pattern[str]:
 #: provider-narrowed view of the log rather than the whole of it. `401`/`403` require actual HTTP/auth context (see
 #: `_http_status_pattern()`) so a bare integer -- a token count, a line
 #: number, a diff hunk boundary -- never false-positives.
-_MARKER_PATTERNS = [
+#: The exhaustion half is what `run_role()` waits out; the auth half
+#: (`_AUTH_PATTERNS`) stays an immediate hard blocker.
+_EXHAUSTION_PATTERNS = [
     re.compile(re.escape(marker), re.IGNORECASE)
     for marker in (
         "out_of_credits",
@@ -185,9 +195,12 @@ _MARKER_PATTERNS = [
     # "quotation" -- the other markers above are either multi-word
     # phrases or distinctive enough not to need this.
     re.compile(r"\bquota\b", re.IGNORECASE),
+]
+_AUTH_PATTERNS = [
     _http_status_pattern("401"),
     _http_status_pattern("403"),
 ]
+_MARKER_PATTERNS = _EXHAUSTION_PATTERNS + _AUTH_PATTERNS
 
 #: A log at or under this size can hold nothing but the done-marker line
 #: `runner.run()` always appends on its way out (`=== REASONA-AGENT DONE
@@ -260,6 +273,10 @@ class DispatchClassification:
     #: tracker this classification was computed against. 0 for a
     #: COMPLETED dispatch (the streak it just reset).
     consecutive_empty: int = 0
+    #: The marker says the account ran out of credits or hit a usage or
+    #: rate limit -- what time can fix -- rather than rejected the
+    #: credential. Every `Provider.structured_marker()` answer is one.
+    exhausted: bool = False
 
 
 def _scan_markers(log_text: str) -> str | None:
@@ -333,8 +350,10 @@ def _classify_log_text(
     """
     provider = _provider_for(adapter)
     marker = provider.structured_marker(log_text) if provider is not None else None
+    exhausted = marker is not None
     if marker is None:
         marker = _scan_markers(_scan_target(log_text, provider))
+        exhausted = marker is not None and any(p.search(marker) for p in _EXHAUSTION_PATTERNS)
     if marker is not None:
         # An exhaustion/auth marker, structured or matched text, is its own
         # immediate, independent signal (`worker.md`'s credit/quota/auth
@@ -342,7 +361,7 @@ def _classify_log_text(
         # neither advances nor resets that counter. A log carrying a marker
         # also has real content, so it was never "empty" in that row's own
         # sense.
-        return DispatchClassification(DispatchKind.MODEL_UNAVAILABLE, marker=marker)
+        return DispatchClassification(DispatchKind.MODEL_UNAVAILABLE, marker=marker, exhausted=exhausted)
 
     if len(log_text.strip().encode("utf-8")) <= ESSENTIALLY_EMPTY_LOG_BYTES:
         count = tracker.record(tracker_key, empty=True)
@@ -914,8 +933,19 @@ def run_role(
     run_process_fn=None,
     tracker: DispatchTracker | None = None,
     tracker_key: str | None = None,
+    wait_fn=None,
 ) -> DispatchResult:
-    """Dispatch one role once, via this project's own CLI provider + runner.
+    """Dispatch one role via this project's own CLI provider + runner,
+    re-running it while the account is exhausted.
+
+    An exhausted account (`DispatchClassification.exhausted`: out of
+    credits, a usage or rate limit) is waited out: `exhausted_retry_wait_s`
+    between attempts, up to `exhausted_retries` re-runs of the same
+    dispatch, from `limits` or the module defaults. Each wait is reported.
+    The last result stands when the retries run out, so the caller still
+    sees the hard blocker it always did. An auth rejection is never waited
+    on. `wait_fn(seconds)` returns True when a stop arrived during the
+    wait, which ends the retries; it defaults to `runner.wait_unless_stopped`.
 
     `session_id` and `new_session` are threaded through unchanged to
     `provider.build_command` -- this function does not decide either one
@@ -943,6 +973,50 @@ def run_role(
     for why that distinction matters once a caller dispatches several
     differently-labeled roles under one `role` string.
     """
+    limits = limits or {}
+    wait = wait_fn or wait_unless_stopped
+    retries = limits.get("exhausted_retries", EXHAUSTED_RETRIES)
+    wait_seconds = limits.get("exhausted_retry_wait_s", EXHAUSTED_RETRY_WAIT_SECONDS)
+
+    attempt = 0
+    while True:
+        result = _run_role_once(
+            role=role, prompt=prompt, model=model, workdir=workdir, log_path=log_path,
+            prompt_path=prompt_path, timeout=timeout, limits=limits, session_id=session_id,
+            new_session=new_session, run_process_fn=run_process_fn, tracker=tracker,
+            tracker_key=tracker_key,
+        )
+        classification = result.classification
+        if classification is None or not classification.exhausted or attempt >= retries:
+            return result
+
+        attempt += 1
+        console.report(
+            role,
+            f"{_spec(model)}: account exhausted ({classification.marker}) -- "
+            f"retry {attempt}/{retries} in {wait_seconds // 60} min",
+        )
+        if wait(wait_seconds):
+            return result
+
+
+def _run_role_once(
+    *,
+    role: str,
+    prompt: str,
+    model: ResolvedModel,
+    workdir: Path,
+    log_path: Path,
+    prompt_path: Path,
+    timeout: int | None,
+    limits: dict,
+    session_id: str,
+    new_session: bool,
+    run_process_fn,
+    tracker: DispatchTracker | None,
+    tracker_key: str | None,
+) -> DispatchResult:
+    """One dispatch of `run_role()` -- see its docstring."""
     run = run_process_fn or run_process
 
     provider = registry.get(model.adapter)

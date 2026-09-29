@@ -2085,6 +2085,42 @@ def test_a_marker_halts_the_run_immediately_naming_role_spec_and_marker_with_no_
     assert "out_of_credits" in reason  # the marker's own verbatim text
 
 
+@pytest.mark.parametrize(("configured", "expected"), [
+    ("make_plan:\n  exhausted_retries: 3\n  exhausted_retry_wait_s: 60\n", (3, 60)),
+    ("", (15, 1200)),
+])
+def test_make_plan_hands_its_exhausted_retry_limits_to_the_dispatch(tmp_path, monkeypatch, configured, expected):
+    """`run_role()` waits out an exhausted account by the `limits` it gets;
+    make-plan passed none, so its own `make_plan:` keys never applied."""
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    (tmp_path / ".reasona").mkdir(exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(configured)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    seen = []
+
+    def fake_run_role(**kw):
+        seen.append(kw.get("limits") or {})
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="boom",
+            classification=agent_dispatch.DispatchClassification(agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="usage limit"),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+    with pytest.raises(orchestrate.AbortRun):
+        orchestrate.dispatch_role(
+            phase="main", role="dev", label="dev", prompt="p", model=model,
+            group=_group(paths.logdir, "never-written"), paths=paths, cycle=0,
+        )
+
+    assert (seen[0].get("exhausted_retries"), seen[0].get("exhausted_retry_wait_s")) == expected
+
+
 def test_a_second_consecutive_empty_dispatch_halts_the_same_way_with_no_marker(tmp_path, monkeypatch):
     """worker.md:129 item 3's other trigger: 2 consecutive empty/garbled
     dispatches on one role is the hard blocker too, even with no marker."""

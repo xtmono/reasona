@@ -12770,3 +12770,27 @@ PR 14 ran cycles 0-2 in one process. It recurs whenever a landed fix declines a 
 spent, and without it recurrence still fails. `tests/test_pr_cycle.py`: a landed fix that declines a
 doc move, with dev and escalation on one model, now settles through the reviewers instead of failing.
 Full suite green (4138).
+
+## 3.214 An exhausted agent account is waited out
+
+An agent dispatch that hit its account's limit -- out of credits, a usage limit, a rate limit -- was the
+same immediate hard blocker as a rejected credential: `run-plan` blocked the unit, `make-plan` aborted the
+run, and a person re-ran the command once the limit reset. Time fixes the first and never the second.
+
+- `DispatchClassification.exhausted` separates them. Every `Provider.structured_marker()` answer (claude's
+  rejected `rate_limit_event`, codex's `out_of_credits`) and the `out_of_credits`/`usage limit`/`rate
+  limit`/`quota` text markers are exhaustion; HTTP 401/403 stay auth.
+- `agent.dispatch.run_role()` re-runs an exhausted dispatch after `exhausted_retry_wait_s` (1200), up to
+  `exhausted_retries` (15) times -- five hours, the span a subscription's usage limit resets on. Each wait
+  is one console line. When the retries run out, the last result stands and callers see the hard blocker
+  they always did.
+- The wait is `runner.wait_unless_stopped()`, so `reasona stop` ends it at once.
+- Both keys live in `run_plan:`, `make_plan:` and `ship_plan:`. `plan.orchestrate.dispatch_role()` now
+  passes its `make_plan:` values; the other two callers already passed their limits.
+- Warmup dispatches (`agent.warmup`) run outside `run_role()` and are not covered.
+
+**Verification.** `tests/agent/test_dispatch.py`: an exhausted dispatch is re-run and completes; the
+defaults give 15 waits of 1200s; `limits` sets both; a rejected `rate_limit_event` is waited out; an auth
+failure and a healthy dispatch never wait; a stop during the wait ends the retries; each wait is reported.
+`tests/plan/test_orchestrate.py`: make-plan hands its configured and default values to the dispatch.
+Full suite green (4148).

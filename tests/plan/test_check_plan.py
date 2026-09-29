@@ -253,6 +253,29 @@ def test_an_edge_that_is_not_over_a_shared_doc_alone_is_no_advisory(tmp_path, fi
     assert not any("shares only" in a for a in adv)
 
 
+def test_an_edge_over_a_source_directory_is_no_advisory(tmp_path):
+    """64-plan: `crates/x/src/` has no extension, so the edge used to read
+    as sharing only a doc and reviewers were told to drop it."""
+    units = (
+        _pr(1, "First", files=["crates/x/src/"])
+        + _pr(2, "Second", deps=[1], files=["crates/x/src/main.rs"])
+    )
+    adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
+    assert not any("shares only" in a for a in adv)
+
+
+def test_an_edge_over_a_doc_glob_is_an_advisory(tmp_path):
+    units = _pr(1, "First", files=["docs/*.md"]) + _pr(2, "Second", deps=[1], files=["docs/a.md"])
+    adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
+    assert any("depends_on 1 shares only non-source ['docs/a.md']" in a for a in adv)
+
+
+def test_a_directory_over_a_file_with_no_edge_shares_source(tmp_path):
+    units = _pr(1, "First", files=["crates/x/src/"]) + _pr(2, "Second", files=["crates/x/src/main.rs"])
+    adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
+    assert any("share source ['crates/x/src/main.rs']" in a for a in adv)
+
+
 def test_a_transitive_path_over_a_shared_doc_is_no_advisory(tmp_path):
     """Only the edge itself is judged: 3 reaches 1 through 2, and dropping
     nothing would change that."""

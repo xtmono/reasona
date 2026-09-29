@@ -1,6 +1,6 @@
 import pytest
 
-from reasona.plan_compile import PlanError, compile_plan_units, covers, parse_plan_units
+from reasona.plan_compile import PlanError, compile_plan_units, covers, is_source, overlap, parse_plan_units
 
 PLAN = """\
 # Sample plan
@@ -164,3 +164,38 @@ def test_a_declared_entry_covers_its_path_directory_and_glob(path):
 ])
 def test_a_declared_entry_covers_nothing_else(path):
     assert not covers(path, ["crates/x/src", "tests/fixtures/*.json"])
+
+
+@pytest.mark.parametrize(("a", "b", "shared"), [
+    (["crates/x/src/lib.rs"], ["crates/x/src/lib.rs"], {"crates/x/src/lib.rs"}),  # the same entry
+    (["crates/x/src/"], ["crates/x/src/lib.rs"], {"crates/x/src/lib.rs"}),        # a directory above a file
+    (["crates/x/"], ["crates/x/src/"], {"crates/x/src/"}),                        # nested directories
+    (["crates/x/src/lib.rs"], ["crates/x/src/*.rs"], {"crates/x/src/lib.rs"}),    # a glob matching a file
+])
+def test_two_files_lists_share_the_narrower_entry(a, b, shared):
+    assert overlap(a, b) == shared
+    assert overlap(b, a) == shared
+
+
+@pytest.mark.parametrize(("a", "b"), [
+    (["crates/x/src/"], ["crates/x/srcx/lib.rs"]),  # a sibling sharing the prefix
+    (["crates/x/src/"], ["crates/x/Cargo.toml"]),   # above the directory
+    (["docs/*.md"], ["docs/a.yaml"]),               # outside the glob
+])
+def test_disjoint_files_lists_share_nothing(a, b):
+    assert overlap(a, b) == set()
+
+
+@pytest.mark.parametrize("entry", [
+    "crates/x/src/lib.rs",  # a source extension
+    "crates/x/src/",        # a directory: its files are unknown here
+    "crates/x/src",         # the same directory without the slash
+    "crates/x/**",          # a glob that names no extension
+])
+def test_an_entry_that_may_hold_source_is_source(entry):
+    assert is_source(entry)
+
+
+@pytest.mark.parametrize("entry", ["docs/a.md", "config/x.yaml", "docs/*.md"])
+def test_a_doc_or_config_entry_is_not_source(entry):
+    assert not is_source(entry)

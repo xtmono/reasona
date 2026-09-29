@@ -2513,8 +2513,8 @@ lifecycle or sibling-skill dependency to check.
 **B-3 (the implicit DAG edge, `--job>1` only).** `_run_units_concurrently()`'s scheduler dispatched
 purely by `depends_on` readiness -- for `job=1` this is harmless, since the cap itself never allows a
 second unit in flight for it to conflict with (§3.108). Under `job>1`, two units sharing a declared
-SOURCE file (`plan_report.py`'s own `_SOURCE_EXT` list, reused so the
-plan Report's own advisory and this scheduling guard never disagree) but no explicit `depends_on`
+SOURCE file (`plan_compile.is_source()`/`overlap()`, shared with `check_plan.py` so
+the plan review and this scheduling guard never disagree; §3.209) but no explicit `depends_on`
 edge between them could run concurrently in two worktrees, silently. `_shares_source_files()` now
 blocks a unit from being dispatched while a source-file-sharing unit is still in flight -- it waits
 its turn on the next scheduling round, never fails or is skipped. dev-ralf's OWN conservative
@@ -12665,3 +12665,27 @@ toward adding an edge, and a missing real one is already BLOCKING in both review
 **Deleted:** the orphan advisory in `check_plan.check()`, its mention in the module docstring and in
 dev_fix.md's ADVISORY note, and its two tests. `tests/plan/test_check_plan.py` now checks that an
 independent PR draws no advisory. Full suite green (4100).
+
+## 3.209 A directory entry in `files` shares the source it covers
+
+`files` accepts a directory (`crates/x/src/`) or a glob, and `plan_compile.covers()` already read them
+that way for the undeclared-file report. The three checks that compare two units did not: `orchestrate.
+_shares_source_files()` and `check_plan`'s two sharing advisories intersected the lists as strings and
+judged source by extension. `crates/x/src/` and `crates/x/src/main.rs` shared nothing, and a directory,
+having no extension, read as a doc. 64-plan measured 40 of the 94 edges in project-e plans 55-63 that read as
+"shares only non-source" sharing a directory that holds source. Since §3.206 reviewers told dev to drop
+them, and with the edge gone the scheduler would run both units at once.
+
+- `plan_compile.overlap()` returns what two lists share: the same entry, or the narrower of two where one
+  covers the other. `plan_compile.is_source()` counts a directory or a glob naming no extension as
+  source, since the files under it are unknown when the plan is checked.
+- `_shares_source_files()` and both `check_plan` advisories use the two. A `docs/` directory entry now
+  serializes too; plan-format.md asks for files rather than directories.
+- `_SOURCE_EXT` moves to `plan_compile`. **Deleted:** the copies in `check_plan.py` and `plan_report.py`,
+  which now imports it.
+
+**Verification.** `tests/test_plan_compile.py`: `overlap()` over a directory, nested directories and a
+glob, and nothing over a sibling prefix; `is_source()` both ways. `tests/plan/test_check_plan.py`: an
+edge over a source directory draws no "shares only" advisory, one over a doc glob does, and a directory
+over a file with no edge shares source. `tests/test_orchestrate.py`: `_shares_source_files()` over a
+directory, a glob, a doc glob and a disjoint pair. Full suite green (4121).

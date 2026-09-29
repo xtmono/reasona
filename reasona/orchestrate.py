@@ -51,7 +51,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, plan_contract, session_store, worktree
-from reasona.plan_report import _SOURCE_EXT
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import role_prompt
@@ -62,6 +61,8 @@ from reasona.plan_compile import (
     _stage_name,
     _write_acceptance_file,
     compile_plan_units,
+    is_source,
+    overlap,
     parse_manifest_units,
     parse_plan_units,
 )
@@ -364,22 +365,20 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
 
 
 def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
-    """dev-ralf's implicit DAG edge (execution-plan.md): two PR units that
-    both declare the SAME source file (not docs/config) in `files:`, with
-    no explicit `depends_on` between them, are serialized -- a cap of 1
+    """dev-ralf's implicit DAG edge (execution-plan.md): two PR units whose
+    `files:` share a source entry (not docs/config), with no explicit
+    `depends_on` between them, are serialized -- a cap of 1
     already gets this for free (never more than one unit in flight to
     begin with), but `_run_units_concurrently()` dispatches purely by
     dependency-readiness and would otherwise let two units edit the same
     source file in two worktrees at once whenever the cap allows more than
-    one in flight. Uses the
-    SAME `_SOURCE_EXT` list `plan_report.py`'s own advisory does (itself
-    dev-ralf `scope_report.py`'s `SOURCE_EXT`), so the plan Report's "these
-    two share a file" note and this scheduling guard never disagree on
-    what counts as source.
+    one in flight. A directory or glob entry shares every file it covers
+    (`overlap()`), and one naming no extension counts as source
+    (`is_source()`) -- the same judgment
+    `check_plan.py`'s advisories make, so the plan review and this
+    scheduling guard never disagree on what two units share.
     """
-    a_src = {p for p in a.unit.files if Path(p).suffix.lower() in _SOURCE_EXT}
-    b_src = {p for p in b.unit.files if Path(p).suffix.lower() in _SOURCE_EXT}
-    return bool(a_src & b_src)
+    return any(is_source(p) for p in overlap(a.unit.files, b.unit.files))
 
 
 def _match_unit_pr(

@@ -112,7 +112,9 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   basis, so under-declaring risks two PRs editing one file unseen. Two PRs declaring the same SOURCE file
   (`.rs`, `.py`, `.ts`, ...) never run at once: `run-plan` serializes them itself. Two sharing only a doc,
   config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
-  a real ordering, never a shared file.
+  a real ordering, never a shared file. List files, not directories: a directory entry (`crates/x/src/`) or
+  a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
+  any PR declaring a file it covers.
 - depends_on TEST: PR B depends_on PR A iff B, merged to main without A, would not build, pass its own
   Tests, or read true. Decide by content, never by `files`:
   * EDGE — B calls, imports, implements or configures a type/function/schema/config key A introduces or
@@ -291,7 +293,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
-   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
+   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs, and list files rather than directories. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the

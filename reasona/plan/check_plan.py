@@ -34,6 +34,7 @@ import itertools
 import re
 
 from reasona.plan import finding_key
+from reasona.plan_compile import is_source, overlap
 from reasona.plan.parse_plan import parse
 
 _SECTION_MARKERS = {
@@ -43,14 +44,6 @@ _SECTION_MARKERS = {
     "Rollback": re.compile(r"\*\*Rollback"),
 }
 _CHECKBOX = re.compile(r"-\s+\[\s?\]")
-
-# What reasona's implicit DAG edge fires on. Kept in sync with that
-# rule: sharing a docs/config file no longer serializes two PRs, so an
-# advisory about one would be misleading rather than useful.
-_SOURCE_EXT = (
-    ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
-    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
-)
 
 # One PR unit's own blast radius: how many distinct Rust crates its `files`
 # touch. Any path not under `crates/` (docs, config, a non-Rust project)
@@ -430,14 +423,14 @@ def check(path: str) -> dict:
     v.extend(od.pop("violations"))
 
     adv: list[str] = list(od.pop("advisories", []))
-    files_of = {u["pr_index"]: set(u.get("pr_files") or []) for u in units}
+    files_of = {u["pr_index"]: list(u.get("pr_files") or []) for u in units}
     reach = _reachable(graph)
     for a, b in itertools.combinations(sorted(idx_set), 2):
         if b in reach.get(a, set()) or a in reach.get(b, set()):
             continue
-        fa, fb = files_of.get(a, set()), files_of.get(b, set())
-        src = {p for p in fa & fb if p.endswith(_SOURCE_EXT)}
-        other = (fa & fb) - src
+        shared = overlap(files_of.get(a, []), files_of.get(b, []))
+        src = {p for p in shared if is_source(p)}
+        other = shared - src
         if src:
             adv.append(
                 f"PR {a} and PR {b} share source {sorted(src)} with no depends_on "
@@ -457,8 +450,8 @@ def check(path: str) -> dict:
     # a parallel wave unless the later PR needs what the earlier one adds.
     for b in sorted(graph):
         for a in sorted(set(graph[b])):
-            shared = files_of.get(a, set()) & files_of.get(b, set())
-            if shared and not any(p.endswith(_SOURCE_EXT) for p in shared):
+            shared = overlap(files_of.get(a, []), files_of.get(b, []))
+            if shared and not any(is_source(p) for p in shared):
                 adv.append(
                     f"PR {b} depends_on {a} shares only non-source {sorted(shared)} -- "
                     "run-plan reconciles a shared doc or config at merge; drop the edge "

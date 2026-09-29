@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import final_phase, ledger, plan_compile, worktree
+from reasona.plan_compile import _SOURCE_EXT
 
 # Backtick-quoted spans are how a plan document names a concrete artifact.
 # Bounded length so a backticked prose sentence is not mistaken for an
@@ -63,14 +64,6 @@ _PARENT_PREFIX_RE = re.compile(r"^(?:\.\.?/)+")
 _CORPUS_EXT = (
     ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".toml", ".yaml", ".yml",
     ".json", ".md", ".sh", ".sql", ".proto",
-)
-
-# Source-ish extensions for the scope report -- a docs or config file
-# touched outside a unit's declared set is not the signal this is after
-# (dev-ralf `scope_report.py`'s SOURCE_EXT).
-_SOURCE_EXT = (
-    ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
-    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
 )
 
 # Configuration the scope report counts as source all the same: a CI

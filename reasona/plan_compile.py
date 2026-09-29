@@ -68,6 +68,36 @@ def covers(path: str, declared: list[str]) -> bool:
     return False
 
 
+#: Extensions that make a changed path source -- a docs or config file is
+#: not (dev-ralf `scope_report.py`'s SOURCE_EXT).
+_SOURCE_EXT = (
+    ".rs", ".py", ".go", ".ts", ".tsx", ".js", ".java", ".kt", ".rb",
+    ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala",
+)
+
+
+def is_source(entry: str) -> bool:
+    """Whether a `files:` entry may hold source. A directory or a glob
+    naming no extension counts: the files under it are unknown here
+    (`crates/x/src/`, `crates/x/**`)."""
+    suffix = Path(entry.rstrip("/")).suffix.lower()
+    return not suffix or suffix in _SOURCE_EXT
+
+
+def overlap(a: list[str], b: list[str]) -> set[str]:
+    """The entries two `files:` lists share: the same entry, or the
+    narrower of two where one covers the other (`crates/x/src/` and
+    `crates/x/src/lib.rs` share `crates/x/src/lib.rs`)."""
+    shared = set()
+    for x in a:
+        for y in b:
+            if x == y or covers(x, [y]):
+                shared.add(x)
+            elif covers(y, [x]):
+                shared.add(y)
+    return shared
+
+
 class PlanError(ValueError):
     """A plan defect worth refusing to compile.
 

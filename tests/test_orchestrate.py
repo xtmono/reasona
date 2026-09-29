@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1192,6 +1193,19 @@ def test_job_greater_than_one_still_respects_dependency_order(tmp_path):
     assert started == ["pr-1"]  # pr-2/pr-3 never dispatched -- both skip on pr-1's failure
     statuses = {o.stage_name: o.status for o in result.outcomes}
     assert statuses == {"pr-1": "failed", "pr-2": "skipped", "pr-3": "skipped"}
+
+
+@pytest.mark.parametrize(("a", "b", "shares"), [
+    (["crates/x/src/"], ["crates/x/src/main.rs"], True),   # a directory holds the file
+    (["crates/x/src/*.rs"], ["crates/x/src/lib.rs"], True),  # so does a glob
+    (["docs/*.md"], ["docs/a.md"], False),                  # a shared doc runs concurrently
+    (["crates/x/src/"], ["crates/y/src/lib.rs"], False),    # nothing shared
+])
+def test_a_directory_or_glob_entry_shares_the_source_it_covers(a, b, shares):
+    """64-plan: `crates/x/src/` has no extension, so two units editing
+    the same source file under it ran concurrently."""
+    unit = lambda files: SimpleNamespace(unit=SimpleNamespace(files=files))
+    assert orchestrate._shares_source_files(unit(a), unit(b)) is shares
 
 
 def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_path):

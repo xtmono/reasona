@@ -561,3 +561,15 @@ def test_plan_review_prompts_name_the_operators_decided_keys(tmp_path, build):
     assert "`citation-scope`, `plan34-alert-routes`" in named
     assert "escalated:" in named
     assert "plan34-alert-routes" not in bare
+
+
+@pytest.mark.parametrize("build", ["review", "final"])
+def test_plan_review_prompts_block_on_an_edge_either_way(tmp_path, build):
+    """A missing real dep breaks the build; an edge that fails the
+    depends_on test serializes two PRs for nothing. Both are BLOCKING, so
+    neither is left to the reviewer's sense of severity."""
+    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    p = review_prompt(cycle=0, **common) if build == "review" else final_review_prompt(pass_number=1, **common)
+    flat = " ".join(p.split())
+    assert "A missing real dep is BLOCKING" in flat
+    assert "an edge that fails the PLAN-FORMAT block's depends_on test is BLOCKING too" in flat

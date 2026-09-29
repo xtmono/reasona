@@ -12624,3 +12624,17 @@ decides.
 shared source file, one sharing nothing and a transitive path are not. `tests/plan/test_roles.py`:
 consolidate renders the advisories, and nothing without them. `tests/plan/test_orchestrate.py`:
 consolidate is dispatched with them. Full suite green (4096).
+
+## 3.206 Plan reviewers block on an edge either way
+
+After §3.205 the reviewers read the depends_on test through `$plan_format_block`, but neither prompt said
+what to do with an edge that fails it. review.md asked for "REAL deps" with no severity; final_review.md
+named a wrong depends_on as "missing a real dep, or a cycle" only. A superfluous edge could pass both.
+
+Both now state it: a missing real dep is BLOCKING, and an edge that fails the depends_on test is
+BLOCKING too, naming the edge and the clause it fails. The operator chose BLOCKING over NON_BLOCKING
+for the second: a NON_BLOCKING item is closed at dev's discretion, and the edges §3.204 measured were
+never dropped by discretion. The cost is a dev-fix cycle per such finding, and a reviewer that misjudges
+a real ordering as superfluous now blocks on it.
+
+**Verification.** `tests/plan/test_roles.py`: both prompts state both rules. Full suite green (4098).

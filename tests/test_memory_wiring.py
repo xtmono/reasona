@@ -46,7 +46,7 @@ def _seed_recurrence(workdir, path="crates/flow/src/a.rs"):
     for unit in ("pr-1", "pr-2"):
         cycles_log.record_dispatch(
             workdir=workdir, stage_name=unit, stage="review", cycle=1,
-            role="reviewer", model="opus", adapter="claude",
+            role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"),
             result=ReviewResult(
                 role_status=RoleStatus.COMPLETE,
                 findings=[Finding(
@@ -112,7 +112,7 @@ def test_memory_is_regenerated_after_the_cycle(tmp_path, rust_dev_prompts):
     """This cycle's findings must be available as the NEXT unit's priors."""
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude",
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"),
         result=ReviewResult(
             role_status=RoleStatus.COMPLETE,
             findings=[Finding(

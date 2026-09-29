@@ -1,11 +1,12 @@
 from reasona import cycles_log, memory
 from reasona.finding_adapter import Disposition, Finding, ReviewResult, RoleStatus, Severity
+from reasona.model_config import ResolvedModel
 
 
 def _log(workdir, unit, *findings, role="reviewer"):
     cycles_log.record_dispatch(
         workdir=workdir, stage_name=unit, stage="review", cycle=1,
-        role=role, model="opus", adapter="claude",
+        role=role, model=ResolvedModel("r", "opus", "claude", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=list(findings)),
     )
 
@@ -36,7 +37,7 @@ def test_repeats_within_one_unit_do_not_count(tmp_path):
     for cycle in (1, 2, 3):
         cycles_log.record_dispatch(
             workdir=tmp_path, stage_name="pr-1", stage="review", cycle=cycle,
-            role="reviewer", model="opus", adapter="claude",
+            role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"),
             result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=[_f("crates/flow/src/a.rs")]),
         )
     assert memory.derive(tmp_path) == []

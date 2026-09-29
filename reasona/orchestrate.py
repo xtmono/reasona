@@ -1135,7 +1135,7 @@ def dispatch_unit_cycle0(
         cycles_log.record_dispatch(
             workdir=worktree_path, log_workdir=workdir, plan_name=plan_name, stage_name=stage_name,
             stage="cycle0", cycle=0,
-            role=result.role, model=model.model, adapter=model.adapter,
+            role=result.role, model=model,
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
@@ -1555,7 +1555,7 @@ def _process_unit(
             cycles_log.record_dispatch(
                 workdir=unit_workdir, log_workdir=workdir, plan_name=plan_name, stage_name=up.stage_name,
                 stage="cycle0", cycle=round_num,
-                role=fix_result.role, model=resolved["dev"].model, adapter=resolved["dev"].adapter,
+                role=fix_result.role, model=resolved["dev"],
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,

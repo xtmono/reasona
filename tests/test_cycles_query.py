@@ -1,5 +1,6 @@
 from reasona import cycles_log, cycles_query
 from reasona.finding_adapter import Disposition, Finding, ReviewResult, RoleStatus, Severity
+from reasona.model_config import ResolvedModel
 
 
 def _f(path, symbol, contract):
@@ -12,7 +13,7 @@ def _f(path, symbol, contract):
 def _log(workdir, unit, role, *findings, stage="review", cycle=1):
     cycles_log.record_dispatch(
         workdir=workdir, stage_name=unit, stage=stage, cycle=cycle,
-        role=role, model="m", adapter="a",
+        role=role, model=ResolvedModel("r", "m", "a", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=list(findings)),
     )
 
@@ -149,7 +150,7 @@ def test_effective_proxy_is_opt_in_and_labelled(tmp_path):
 def _log_fix(workdir, unit, account, *, cycle=1):
     cycles_log.record_dispatch(
         workdir=workdir, stage_name=unit, stage="review", cycle=cycle,
-        role="backend", model="m", adapter="a",
+        role="backend", model=ResolvedModel("r", "m", "a", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE),
         fix_account=account,
     )

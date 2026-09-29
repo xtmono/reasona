@@ -47,6 +47,7 @@ import time
 from pathlib import Path
 
 from reasona.finding_adapter import ReviewResult
+from reasona.model_config import ResolvedModel
 
 SCHEMA_VERSION = 1
 
@@ -127,8 +128,7 @@ def record_dispatch(
     stage: str,
     cycle: int,
     role: str,
-    model: str,
-    adapter: str,
+    model: ResolvedModel,
     result: ReviewResult,
     error_detail: str | None = None,
     session_id: str | None = None,
@@ -150,6 +150,10 @@ def record_dispatch(
     read them from at all -- every pre-existing test call site that builds
     `record_dispatch()`'s arguments directly rather than through
     `pr_cycle.run_role()`'s own dispatch-collecting paths.
+
+    `model` is the resolved model the dispatch actually ran on; its adapter,
+    model and effort are recorded, so an escalation at a higher effort on
+    the same model reads apart from the dispatch it escalated.
 
     `session_id` (`docs/plans/01-2-session-reuse.md` PR 5), when the
     dispatch resumed or created a session, is recorded next to `model` --
@@ -205,8 +209,9 @@ def record_dispatch(
             "stage": stage,
             "cycle": cycle,
             "role": role,
-            "model": model,
-            "adapter": adapter,
+            "model": model.model,
+            "adapter": model.adapter,
+            "effort": model.effort,
             "session_id": session_id,
             "role_status": result.role_status.value,
             "gate": result.gate(),

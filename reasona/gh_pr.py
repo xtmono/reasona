@@ -447,7 +447,7 @@ def generate_pr_summary(
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir or workdir, plan_name=plan_name, stage_name=stage_name,
             stage="gh-pr", cycle=1,
-            role="pr_body", model=model.model, adapter=model.adapter,
+            role="pr_body", model=model,
             result=ReviewResult(role_status=RoleStatus.ERROR if result.error_detail else RoleStatus.COMPLETE),
             error_detail=result.error_detail,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
@@ -1932,7 +1932,7 @@ def run_gh_pr(
             cycles_log.record_dispatch(
                 workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="ship", cycle=round_num,
-                role=fix_result.role, model=dev_model.model, adapter=dev_model.adapter,
+                role=fix_result.role, model=dev_model,
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,

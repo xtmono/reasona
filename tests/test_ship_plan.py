@@ -3124,7 +3124,7 @@ def test_cycles_log_stays_readable_under_repo_root_after_the_worktree_is_removed
         cycles_log.record_dispatch(
             workdir=k["workdir"], log_workdir=k["repo_workdir"], plan_name=k["plan_name"],
             stage_name=k["stage_name"], stage="review", cycle=1, role="doc",
-            model="sonnet", adapter="claude", result=_RR(role_status=_RS.COMPLETE),
+            model=ResolvedModel("r", "sonnet", "claude", "high", "flag"), result=_RR(role_status=_RS.COMPLETE),
         )
         return GhReviewResult(passed=True, reason="ci green")
 

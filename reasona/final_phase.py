@@ -473,7 +473,7 @@ def run_sync_cycle(
             cycles_log.record_dispatch(
                 workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="sync", cycle=cycle,
-                role=fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                role=fix_result.role, model=models["dev"],
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
@@ -549,7 +549,7 @@ def run_sync_cycle(
                 cycles_log.record_dispatch(
                     workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     stage="sync", cycle=cycle,
-                    role=ci_fix_result.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                    role=ci_fix_result.role, model=models["dev"],
                     result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
                     session_id=ci_fix_result.session_id or None,
                     returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
@@ -2574,8 +2574,7 @@ def run_final_audit(
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
             stage="final", cycle=cycle,
-            role="final_audit", model=audit_model.model,
-            adapter=audit_model.adapter, result=result.review_result,
+            role="final_audit", model=audit_model, result=result.review_result,
             error_detail=result.error_detail,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
             timed_out=result.timed_out,
@@ -2892,7 +2891,7 @@ def run_final_audit(
             cycles_log.record_dispatch(
                 workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="final", cycle=cycle,
-                role=dispatch.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                role=dispatch.role, model=models["dev"],
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
@@ -3156,7 +3155,7 @@ def run_ship_cycle(
             cycles_log.record_dispatch(
                 workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="ship", cycle=cycle,
-                role=dispatch.role, model=models["dev"].model, adapter=models["dev"].adapter,
+                role=dispatch.role, model=models["dev"],
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,

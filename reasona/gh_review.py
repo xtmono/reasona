@@ -1082,7 +1082,7 @@ def _dispatch_fix_and_push(
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir or workdir, plan_name=plan_name, stage_name=stage_name,
             stage="review", cycle=cycle,
-            role=result.role, model=resolved["dev"].model, adapter=resolved["dev"].adapter,
+            role=result.role, model=resolved["dev"],
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             returncode=result.returncode, duration_seconds=result.duration_seconds,

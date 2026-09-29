@@ -2996,7 +2996,7 @@ def run_pr_cycle(
         cycles_log.record_dispatch(
             workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
             stage=stage, cycle=cycle,
-            role=result.role, model=model.model, adapter=model.adapter,
+            role=result.role, model=model,
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             fix_account=result.fix_account,

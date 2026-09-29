@@ -12856,3 +12856,17 @@ same-model `desc_fix_retry` test, `tests/test_escalation_triggers.py`'s converge
 every escalated fix dispatches as `backend-escalated` at `xhigh` (before: `high`, dev's effort).
 `tests/test_cycle_gate.py`: recurrence and convergence escalate with the configured model. Full suite
 green (4153).
+
+## 3.218 `cycles.jsonl` records each dispatch's effort
+
+A dispatch row carried `model` and `adapter` only, so an escalation at a higher effort on the dev model (project-e
+plan 63: `opus` both) read the same as the dispatch it escalated; only the raw log's file name told them
+apart.
+
+- `cycles_log.record_dispatch()` takes the resolved model (`model: ResolvedModel`) in place of the two
+  strings and writes `model`, `adapter` and `effort`. Taking the whole model means no caller can drop the
+  effort. All 13 production callers pass the model they already held.
+- Rows written before this carry no `effort`; readers treat it as absent.
+
+**Verification.** `tests/test_cycles_log.py`: a row records adapter, model and effort. The test call sites
+of `record_dispatch()` pass a `ResolvedModel`. Full suite green (4153).

@@ -2,6 +2,7 @@ import json
 
 from reasona import cycles_log
 from reasona.finding_adapter import Disposition, DispositionBasis, Finding, ReviewResult, RoleStatus, Severity
+from reasona.model_config import ResolvedModel
 
 
 def _result(*findings) -> ReviewResult:
@@ -22,7 +23,7 @@ def _finding(
 def test_dispatch_row_carries_finding_keys_and_counts(tmp_path):
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude",
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"),
         result=_result(_finding(), _finding(path="src/b.rs", disposition=Disposition.ADVISORY)),
     )
 
@@ -31,7 +32,7 @@ def test_dispatch_row_carries_finding_keys_and_counts(tmp_path):
     row = rows[0]
     assert row["stage"] == "review"
     assert row["role"] == "reviewer"
-    assert row["model"] == "opus"
+    assert (row["adapter"], row["model"], row["effort"]) == ("claude", "opus", "high")
     assert row["gate"] == "FIX_REQUIRED"
     assert row["must_fix_count"] == 1
     assert row["advisory_count"] == 1
@@ -47,7 +48,7 @@ def test_dispatch_row_carries_disposition_basis_per_finding(tmp_path):
     severity table with no judgment at all (docs/ARCHITECTURE.md §3.49)."""
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude",
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"),
         result=_result(
             _finding(path="src/a.rs", disposition_basis=DispositionBasis.JUDGED),
             _finding(path="src/b.rs", disposition_basis=DispositionBasis.SEVERITY_MAPPED),
@@ -67,7 +68,7 @@ def test_dispatch_row_carries_returncode_duration_and_timed_out(tmp_path):
     queryable field a later measurement pass could group or filter on."""
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
         returncode=124, duration_seconds=3600.5, timed_out=True,
     )
     row = cycles_log.read_records(tmp_path)[0]
@@ -81,7 +82,7 @@ def test_dispatch_row_defaults_returncode_and_timed_out_when_omitted(tmp_path):
     pre-existing test call site) must keep working unchanged."""
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
     )
     row = cycles_log.read_records(tmp_path)[0]
     assert row["returncode"] is None
@@ -103,7 +104,7 @@ def test_record_dispatch_writes_to_log_workdir_not_workdir(tmp_path):
     cycles_log.record_dispatch(
         workdir=unit_worktree, log_workdir=top_level_repo,
         stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
     )
 
     assert not cycles_log.cycles_path(unit_worktree).exists()
@@ -116,7 +117,7 @@ def test_record_dispatch_log_workdir_defaults_to_workdir(tmp_path):
     the existing test suite) keep working exactly as before."""
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
     )
     assert cycles_log.cycles_path(tmp_path).is_file()
 
@@ -129,11 +130,11 @@ def test_finding_key_is_stable_across_line_shifts(tmp_path):
     b.line = 998
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(a),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(a),
     )
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=2,
-        role="reviewer", model="opus", adapter="claude", result=_result(b),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(b),
     )
     rows = cycles_log.read_records(tmp_path)
     assert rows[0]["findings"][0]["key"] == rows[1]["findings"][0]["key"]
@@ -175,7 +176,7 @@ def test_logging_never_raises_on_unwritable_path(tmp_path):
     blocked.write_text("not a directory")
     cycles_log.record_dispatch(
         workdir=blocked, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
     )
     assert cycles_log.read_records(blocked) == []
 
@@ -183,7 +184,7 @@ def test_logging_never_raises_on_unwritable_path(tmp_path):
 def test_malformed_trailing_line_does_not_poison_history(tmp_path):
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
-        role="reviewer", model="opus", adapter="claude", result=_result(),
+        role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
     )
     with cycles_log.cycles_path(tmp_path).open("a") as f:
         f.write('{"partial": tru')  # killed mid-write
@@ -196,7 +197,7 @@ def test_records_are_one_json_object_per_line(tmp_path):
     for c in (1, 2):
         cycles_log.record_dispatch(
             workdir=tmp_path, stage_name="pr-1", stage="scan", cycle=c,
-            role="bugbot", model="deepseek-v4-pro", adapter="kilo", result=_result(),
+            role="bugbot", model=ResolvedModel("r", "deepseek-v4-pro", "kilo", "high", "flag"), result=_result(),
         )
     lines = cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()
     assert len(lines) == 2
@@ -214,7 +215,7 @@ def test_a_discarded_runs_preserved_log_path_is_queryable(tmp_path):
     truncated `error_detail` was the only trace."""
     cycles_log.record_dispatch(
         workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
-        role="backend", model="m", adapter="a",
+        role="backend", model=ResolvedModel("r", "m", "a", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE),
         error_detail="ci-fast failed: ... -- reverted to pre-fix HEAD",
         ci_discard_log="/runs/pr-1/ci-discard-39f5b503aa11.log",
@@ -229,7 +230,7 @@ def test_a_dispatch_that_discarded_nothing_records_no_log_path(tmp_path):
     the path went missing"."""
     cycles_log.record_dispatch(
         workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
-        role="backend", model="m", adapter="a",
+        role="backend", model=ResolvedModel("r", "m", "a", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE),
     )
     rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
@@ -244,7 +245,7 @@ def test_the_failure_a_ci_fix_round_answered_is_queryable(tmp_path):
     a prompt's tail behind."""
     cycles_log.record_dispatch(
         workdir=tmp_path, plan_name="plan", stage_name="pr-1", stage="review", cycle=1,
-        role="backend", model="m", adapter="a",
+        role="backend", model=ResolvedModel("r", "m", "a", "high", "flag"),
         result=ReviewResult(role_status=RoleStatus.COMPLETE),
         ci_fail_log="/runs/pr-1/ci-fail-0123456789ab.log",
     )

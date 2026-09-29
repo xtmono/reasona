@@ -737,7 +737,7 @@ def dispatch_role(
             workdir=dispatch_cwd, log_workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=stage_name,
             stage=role, cycle=cycle,
-            role=label, model=model.model, adapter=model.adapter,
+            role=label, model=model,
             result=_DispatchReviewResult(role_status=role_status),
             error_detail=None if dr.returncode == 0 else f"dispatch exit={dr.returncode}: {dr.stderr_tail[:200]!r}",
             session_id=session_id or None,

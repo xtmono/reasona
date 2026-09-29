@@ -690,7 +690,10 @@ def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_p
     assert calls["backend"] == 1, "one more decline in THIS process completes the pair the last one started"
 
 
-def _declined_doc_move(tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED, raise_at=None):
+def _declined_doc_move(
+    tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED, raise_at=None,
+    account="not fixed: docs/deployment.md -- the link still resolves\n",
+):
     """A unit that renamed `## Boot config` while `config.yaml` still links
     to it; every reviewer passes, dev declines the doc-move finding once
     and commits nothing -- or, `landed`, commits unrelated work beside the
@@ -714,7 +717,7 @@ def _declined_doc_move(tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED,
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
         if role == "backend":
             account_file = tmp_path.parent / f"{tmp_path.name}-fix-out.txt"
-            account_file.write_text("not fixed: docs/deployment.md -- the link still resolves\n")
+            account_file.write_text(account)
             if landed:
                 with (tmp_path / "src.txt").open("a") as f:
                     f.write("fix\n")
@@ -787,6 +790,24 @@ def test_a_declined_doc_move_beside_a_new_reviewer_finding_is_not_a_recurrence(t
     )
 
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+
+
+def test_a_doc_move_dev_claims_fixed_but_still_stands_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
+    """project-e plan 63 PR 17 (2026-09-30): dev answered a doc-move finding whose
+    suspect line still resolved with `fixed: ... -- also satisfies prior
+    contract`, not a reasoned decline. The finding stood on the next diff,
+    counted as a recurrence each cycle, and ended the unit once every
+    escalation was spent -- no reviewer ever saw the line."""
+    from reasona import ledger
+
+    result, prompts = _declined_doc_move(
+        tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT), landed=True,
+        account="fixed: docs/deployment.md -- also satisfies prior contract\n",
+    )
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
+    assert "docs/deployment.md" in ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
 
 
 def test_a_reviewer_raising_a_suspect_line_keeps_the_doc_move_open(tmp_path, rust_dev_prompts, monkeypatch):

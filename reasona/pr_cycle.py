@@ -184,6 +184,11 @@ class RoleRunResult:
     timed_out: bool = False
 
 
+#: What `_doc_move_decline_reason()` records for a doc-move finding dev
+#: answered `fixed:` while it still stands on the diff.
+_CLAIMED_FIXED = "dev reported it fixed; the suspect lines still stand on this diff"
+
+
 class ModelUnavailableAbort(Exception):
     """Raised by `run_role()` when a dispatch's `DispatchClassification`
     (`reasona.agent.dispatch`) comes back `MODEL_UNAVAILABLE` -- a
@@ -3084,15 +3089,22 @@ def run_pr_cycle(
     _doc_move_keys: set[str] = set()
 
     def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
-        """The `-- <why>` dev gave declining `doc`'s synthetic finding, or
-        `None` when no such reasoned `not fixed:` line names it. A single
-        Finding per doc, never sent with more than one at the same path,
-        so a bare path match (unlike `fix_account._named_lines()`'s own
-        `path:line` disambiguation) is unambiguous here."""
-        return next(
-            (ln.reason for ln in account if doc in ln.paths and ln.outcome == "not_fixed" and ln.reason),
-            None,
-        )
+        """Why dev left `doc`'s synthetic finding standing, or `None` when its
+        account says nothing about it: the `-- <why>` of a reasoned `not
+        fixed:` line naming `doc`, else `_CLAIMED_FIXED` for a `fixed:` line
+        naming it -- the finding is still raised on this diff, so the claim
+        is dev saying nothing there dangles, which is a decline in substance
+        (project-e plan 63 PR 17: `fixed: ... -- also satisfies prior contract` on
+        a line that still resolved), the same reading `fix_account.
+        all_settled()` gives a fixed claim. A single Finding per doc, never
+        sent with more than one at the same path, so a bare path match
+        (unlike `fix_account._named_lines()`'s own `path:line`
+        disambiguation) is unambiguous here."""
+        named = [ln for ln in account if doc in ln.paths]
+        reason = next((ln.reason for ln in named if ln.outcome == "not_fixed" and ln.reason), None)
+        if reason is not None:
+            return reason
+        return _CLAIMED_FIXED if any(ln.outcome == "fixed" for ln in named) else None
 
     def _settle_doc_move(doc: str, fingerprint: str, reason: str) -> None:
         _doc_move_settled[doc] = fingerprint

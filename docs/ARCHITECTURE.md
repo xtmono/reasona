@@ -12883,3 +12883,23 @@ read as dev's model and effort in `cycles.jsonl`.
 
 **Verification.** `tests/test_escalation_triggers.py`: with `dev_escalation` on dev's model at `xhigh`,
 every recorded fix row carries `xhigh` (before: `high`). Full suite green (4153).
+
+## 3.220 A doc-move finding dev calls fixed, still standing, counts as declined
+
+project-e plan 63 PR 17 failed at review cycle 7 with `MUST_FIX key survived 5 escalated fix(es)`. The key was
+the driver's doc-move finding on `docs/config/schema-routing.md`, whose one suspect line
+(`docs/config/validation.md`) pointed at two headings the doc still had. In c6 dev answered it `fixed: ...
+-- also satisfies prior contract` rather than declining it, and `_doc_move_decline_reason()` read only a
+reasoned `not fixed:` line. So the finding reached neither its settling (§3.198) nor §3.216's recurrence
+exclusion, and counted as a recurrence once every escalation was spent.
+
+- `_doc_move_decline_reason()` also takes a `fixed:` line naming the doc. The finding is still raised on
+  this diff, so the claim says nothing there dangles -- a decline in substance, as
+  `fix_account.all_settled()` already reads a fixed claim. It records `_CLAIMED_FIXED` as the reason, and a
+  reasoned `not fixed:` line still wins when both appear.
+- The finding then settles through the reviewers' reconfirmation, or a second such answer on the same
+  diff, and stays out of recurrence.
+
+**Verification.** `tests/test_pr_cycle.py`: a doc move dev answers `fixed:` while its suspect line stands,
+beside a landed fix, now settles through the reviewers and passes; before, it failed with plan 63 PR 17's
+message. Full suite green (4154).

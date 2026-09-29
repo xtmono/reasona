@@ -2891,7 +2891,7 @@ def run_final_audit(
             cycles_log.record_dispatch(
                 workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                 stage="final", cycle=cycle,
-                role=dispatch.role, model=models["dev"],
+                role=dispatch.role, model=dispatch.model,
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,

@@ -5543,7 +5543,7 @@ def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path
     # Every fix dispatch commits nothing and reports a discarded commit --
     # the exact shape a CI-gate revert leaves behind.
     def _fake_dev_fix(**kw):
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
@@ -5600,7 +5600,7 @@ def test_a_discarded_code_fix_still_gets_its_retry_when_the_same_dispatch_lands_
                              raw_output_path=Path("/dev/null"))
 
     def _fake_dev_fix(**kw):
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=block)
         result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
@@ -5642,7 +5642,7 @@ def test_a_final_audit_fixs_discard_log_is_recorded(tmp_path, rust_dev_prompts, 
                              raw_output_path=Path("/dev/null"))
 
     def _fake_dev_fix(**kw):
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
@@ -5674,7 +5674,7 @@ def test_a_discard_retry_is_granted_once_not_every_cycle(tmp_path, rust_dev_prom
                              raw_output_path=Path("/dev/null"))
 
     def _fake_dev_fix(**kw):
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
@@ -6029,7 +6029,7 @@ def test_a_final_audit_fix_left_uncommitted_gets_one_named_retry_then_blocks(
 
     def _fake_dev_fix(**kw):
         addenda.append(kw.get("addendum") or "")
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.uncommitted_paths = ("docs/deployment.md",)
@@ -6162,7 +6162,7 @@ def test_the_audit_fix_hands_its_gate_the_budget_and_the_repair_cap(tmp_path, mo
 
     def _fake_fix(**kw):
         seen.append(kw)
-        return RoleRunResult(role="backend", cycle=kw["cycle"],
+        return RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 

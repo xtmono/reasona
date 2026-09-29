@@ -207,3 +207,8 @@ def test_an_escalation_on_the_dev_model_still_dispatches_the_escalated_fix(tmp_p
 
     assert fixes
     assert all(fix == ("backend-escalated", "xhigh") for fix in fixes)
+    # Recorded as the model it ran on, not as dev's.
+    from reasona import cycles_log
+    rows = [r for r in cycles_log.read_records(tmp_path) if r.get("role") == "backend"]
+    assert rows
+    assert all((r["model"], r["effort"]) == ("sonnet", "xhigh") for r in rows)

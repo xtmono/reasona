@@ -4469,7 +4469,7 @@ def test_a_discarded_review_fix_tells_the_next_cycle_what_ci_rejected(tmp_path, 
 
     def _fake_dev_fix(**kw):
         addenda.append(kw.get("addendum") or "")
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.ci_discarded = "c44a7a4820fbd6db824ceb298b5e46328a64526e"
@@ -4506,7 +4506,7 @@ def test_a_review_fix_that_was_kept_adds_no_discard_notice(tmp_path, rust_dev_pr
 
     def _fake_dev_fix(**kw):
         addenda.append(kw.get("addendum") or "")
-        return RoleRunResult(role="backend", cycle=kw["cycle"],
+        return RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 
@@ -4553,7 +4553,7 @@ def test_a_discarded_review_fix_is_not_charged_as_a_survived_escalation(tmp_path
     def _always_discarded(**kw):
         # The exact shape a CI-gate revert leaves: HEAD is back where it
         # started, and a rescued commit says what was thrown away.
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.ci_discarded = "39f5b503aa11bb22cc33dd44ee55ff6677889900"
@@ -4588,7 +4588,7 @@ def test_a_review_fix_that_leaves_head_untouched_is_not_dispatched_again(tmp_pat
                              raw_output_path=Path("/dev/null"))
 
     def _commits_nothing(**kw):
-        return RoleRunResult(role="backend", cycle=kw["cycle"],
+        return RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 
@@ -4619,7 +4619,7 @@ def test_a_review_fix_that_moves_head_is_charged_normally(tmp_path, rust_dev_pro
         subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
         subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
                         "commit", "-qm", f"fix c{kw['cycle']}"], cwd=repo, check=True)
-        return RoleRunResult(role="backend", cycle=kw["cycle"],
+        return RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                              review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                              raw_output_path=Path("/dev/null"))
 
@@ -4767,7 +4767,7 @@ def test_a_review_fix_left_uncommitted_gets_one_retry_that_names_the_files(tmp_p
 
     def _never_commits(**kw):
         addenda.append(kw.get("addendum") or "")
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         result.uncommitted_paths = ("docs/deployment.md",)
@@ -4803,7 +4803,7 @@ def test_a_review_fix_that_commits_on_the_named_retry_carries_on(tmp_path, rust_
 
     def _commits_on_the_retry(**kw):
         calls["fix"] += 1
-        result = RoleRunResult(role="backend", cycle=kw["cycle"],
+        result = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
                                review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                raw_output_path=Path("/dev/null"))
         if calls["fix"] == 1:

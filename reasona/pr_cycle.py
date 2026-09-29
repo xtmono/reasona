@@ -167,6 +167,9 @@ class RoleRunResult:
     # to log beside the fix, since `_run_dev_fix()` has no `cycles_log`
     # context of its own.
     ci_fix_rounds: list["RoleRunResult"] = field(default_factory=list)
+    # The model a dev fix actually ran on -- the escalated one when
+    # escalated -- set by `_run_dev_fix()` for `cycles_log` to record.
+    model: ResolvedModel | None = None
     # `agent_dispatch.DispatchResult.returncode`/`.duration_seconds`/
     # `.timed_out` -- the actual subprocess return, carried through so
     # `_log()`/`cycles_log.record_dispatch()` can persist it as a queryable
@@ -2397,6 +2400,7 @@ def _run_dev_fix(
             f"({resumed}/{timeout_resumes}) on its own unfinished work",
         )
         result = _dispatch(f"{RESUME_NOTICE}\n\n{fix_prompt}")
+    result.model = model
     # Dev's own account of what it just did (`fix_account`), read from the
     # dispatch's raw output and recorded next to it. Never gates -- see that
     # module's docstring. Best-effort: a missing or unreadable output file
@@ -2525,6 +2529,7 @@ def _gate_fix(
                     prompt=prompt, model=model, rundir=rundir, cycle=cycle, files=files,
                 )
                 ci_fix_result.ci_fail_log = fail_log
+                ci_fix_result.model = model
                 result.ci_fix_rounds.append(ci_fix_result)
                 _restore_history(workdir, round_head, pr_title=pr_title, what=f"{what} CI round {round_num}")
 
@@ -3864,7 +3869,7 @@ def run_pr_cycle(
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
             for dispatch in (fix_result, *fix_result.ci_fix_rounds):
                 role_results.append(dispatch)
-                _log("review", cycle, dispatch, models["dev"])
+                _log("review", cycle, dispatch, dispatch.model)
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
             _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
                       scan_cycle=0, scope_suffix="")
@@ -4191,7 +4196,7 @@ def run_pr_cycle(
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
             for dispatch in (fix_result, *fix_result.ci_fix_rounds):
                 role_results.append(dispatch)
-                _log("scan", cycle, dispatch, models["dev"])
+                _log("scan", cycle, dispatch, dispatch.model)
             if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":
                 scope_suffix = _bounded_scope_suffix(_changed_files(workdir, pre_fix_head))
                 scan_route_full = False

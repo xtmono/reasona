@@ -16,7 +16,8 @@ Zero-LLM structural checks against `reference/plan-format.md`:
 Alongside `violations` (which set the verdict) the report carries
 `advisories` and a `dag` block. Advisories NEVER fail a plan — they name
 shapes that are legal but cost the downstream pipeline (reasona)
-parallelism (an implicit-serialization file overlap, an orphan node) or
+parallelism (an implicit-serialization file overlap, an edge over a shared
+doc or config alone, an orphan node) or
 ship-stage wall-clock (a single PR unit spanning too many crates), so
 `orchestrate`'s consolidate/dev-fix pass gets a pre-computed candidate
 list instead of re-deriving it by judgment.
@@ -441,8 +442,8 @@ def check(path: str) -> dict:
             adv.append(
                 f"PR {a} and PR {b} share source {sorted(src)} with no depends_on "
                 "edge either way -- reasona serializes them implicitly; re-scope "
-                "the file boundary to run them concurrently, or declare the edge to "
-                "make the ordering explicit"
+                "the file boundary to run them concurrently, and declare an edge "
+                "only if one must land first"
             )
         elif other:
             adv.append(
@@ -450,6 +451,19 @@ def check(path: str) -> dict:
                 "CONCURRENTLY (the implicit rule covers source paths only); if one "
                 "must land first, declare a depends_on edge"
             )
+
+    # An edge over shared files, none of them source: run-plan reconciles a
+    # shared doc or config when the later PR merges, so the edge only costs
+    # a parallel wave unless the later PR needs what the earlier one adds.
+    for b in sorted(graph):
+        for a in sorted(set(graph[b])):
+            shared = files_of.get(a, set()) & files_of.get(b, set())
+            if shared and not any(p.endswith(_SOURCE_EXT) for p in shared):
+                adv.append(
+                    f"PR {b} depends_on {a} shares only non-source {sorted(shared)} -- "
+                    "run-plan reconciles a shared doc or config at merge; drop the edge "
+                    f"unless PR {b} needs something PR {a} adds"
+                )
 
     for idx, files in files_of.items():
         crates = {m.group(1) for p in files if (m := _CRATE_OF.match(p))}

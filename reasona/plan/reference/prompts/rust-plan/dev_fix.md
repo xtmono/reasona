@@ -63,9 +63,9 @@ Standing rules while revising:
 - Do NOT silently drop any existing PR item to make a reviewer happy — if a finding conflicts with scope,
   resolve it in prose (or record the conflict in Open decisions), keep the scope.
 - The list above may also include ADVISORY candidates (format-gate output: a shared-`files` pair with no
-  `depends_on` edge, or an orphan PR) — these never BLOCK and are legal as written; fold them in only
-  where doing so costs nothing (a free re-scope or an obviously-missing edge), never force a change on
-  their account.
+  `depends_on` edge, an edge over a shared doc or config alone, or an orphan PR) — these never BLOCK and
+  are legal as written; fold them in only where doing so costs nothing (a free re-scope, or an edge the
+  PLAN-FORMAT block's depends_on test plainly adds or drops), never force a change on their account.
 $scope_clause
 $non_blocking_block
 

@@ -269,10 +269,20 @@ def review_prompt(
     ), "review")
 
 
-def consolidate_prompt(*, plan_file: str, repo_root: str, result_path: str, workdir: str | Path, profile: str = prompt_profile.DEFAULT_PROFILE) -> str:
+def consolidate_prompt(
+    *, plan_file: str, repo_root: str, result_path: str, workdir: str | Path,
+    profile: str = prompt_profile.DEFAULT_PROFILE, advisories: Sequence[str] = (),
+) -> str:
     template = prompt_profile.resolve("consolidate", workdir=workdir, profile=profile)
+    # The format gate's advisories, legal as written -- candidates for the
+    # goals below, the same list a dev fix gets tagged ADVISORY.
+    advisories_block = ""
+    if advisories:
+        items = "\n".join(f"- {a}" for a in advisories)
+        advisories_block = f"\nThe format gate flagged these shapes. Each is legal as written; act on one only where a goal above calls for it:\n{items}\n"
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(), result_path=result_path,
+        advisories_block=advisories_block,
     ), "doc")
 
 

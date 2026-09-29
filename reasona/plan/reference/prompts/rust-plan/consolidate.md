@@ -29,7 +29,7 @@ Three goals, worked together in one pass over the WHOLE plan:
    `index_family` and keep manifest ↔ sections 1:1, exactly as for a merge.
 
 3. MAXIMIZE PARALLELISM BETWEEN THE REMAINING PRs. For every `depends_on` edge, confirm it is a REAL
-   prerequisite (PR B genuinely needs a contract/type/config PR A introduces) — DROP any edge that is
+   prerequisite by the PLAN-FORMAT block's depends_on test — DROP any edge that is
    merely conservative caution, not an actual dependency (an unnecessary edge forces a sequence where
    reasona could otherwise run both PRs concurrently). For every pair of PRs sharing a `files` entry,
    decide whether the overlap is REAL (both genuinely must touch that file) or an artifact of an
@@ -37,7 +37,7 @@ Three goals, worked together in one pass over the WHOLE plan:
    dropping scope from either) so their `files` sets become disjoint; where genuinely unavoidable, leave
    `files` as-is and add NO `depends_on` for it — reasona serializes a shared source file itself, and a
    shared doc or config is reconciled when the later PR merges `main`.
-
+$advisories_block
 Standing rules (same as any plan revision):
 - GOAL 2 WINS OVER GOAL 1. Never merge two PRs that land DIFFERENT deliverables, however much their
   `files` overlap — a shared file is goal 3's re-scoping question, not a reason to merge. Two PRs

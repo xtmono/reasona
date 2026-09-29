@@ -509,6 +509,13 @@ def test_a_symbol_ref_parses_whole_while_a_line_cited_in_prose_stays_in_the_desc
     assert f.desc == "line 142 contradicts this — fix"
 
 
+def test_consolidate_prompt_lists_the_format_gate_advisories(tmp_path):
+    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    p = consolidate_prompt(**common, advisories=["PR 2 depends_on 1 shares only ['docs/release.md']"])
+    assert "- PR 2 depends_on 1 shares only ['docs/release.md']" in p
+    assert "shares only" not in consolidate_prompt(**common)
+
+
 def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):
     """Goal 1 (MERGE) and goal 2 (SPLIT) run in ONE pass with no stated
     order, so an unconditioned merge trigger can re-bundle what the split

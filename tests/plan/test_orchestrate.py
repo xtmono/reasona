@@ -396,6 +396,28 @@ def test_consolidation_runs_exactly_once_even_across_a_resumed_run(tmp_path, mon
     assert len(consolidate_calls) == 1
 
 
+def test_consolidation_is_given_the_format_gate_advisories(tmp_path, monkeypatch):
+    """consolidate runs before any dev fix, the one other place advisories
+    reach; an edge over a shared doc is its goal 3 to drop."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    monkeypatch.setattr(
+        orchestrate.check_plan, "check",
+        lambda path: {"verdict": "PASS", "violations": [], "advisories": ["an advisory for consolidation"]},
+    )
+    prompts = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if label == "consolidate":
+            prompts.append(prompt)
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    orchestrate.run(str(plan), workdir=tmp_path, max_cycles=1)
+    assert prompts and "- an advisory for consolidation" in prompts[0]
+
+
 def test_consolidate_result_fail_is_retried_once_before_abort(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

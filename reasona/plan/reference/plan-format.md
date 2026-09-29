@@ -112,7 +112,15 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   basis, so under-declaring risks two PRs editing one file unseen. Two PRs declaring the same SOURCE file
   (`.rs`, `.py`, `.ts`, ...) never run at once: `run-plan` serializes them itself. Two sharing only a doc,
   config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
-  a real ordering (one PR needs what another adds), never a shared file.
+  a real ordering, never a shared file.
+- depends_on TEST: PR B depends_on PR A iff B, merged to main without A, would not build, pass its own
+  Tests, or read true. Decide by content, never by `files`:
+  * EDGE — B calls, imports, implements or configures a type/function/schema/config key A introduces or
+    changes; B's Tests exercise behavior A adds; B's doc describes a feature, flag or path A adds.
+  * NO EDGE — both only add independent content to one file: each its own section or entry in a doc or
+    changelog (`docs/release.md`), its own config key, its own dependency in a manifest or lockfile. Or
+    both edit one source file for unrelated reasons: run-plan serializes them anyway. The conflict that
+    may follow is text, and the sync merge reconciles it.
 - PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
   its own: a type/trait/schema, a config axis, a metric family + its dashboard panels, a mapping-table
   entry set, a default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays

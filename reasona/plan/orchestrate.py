@@ -1095,7 +1095,10 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
             model=f"{dev_model.adapter}:{dev_model.model}:{dev_model.effort}",
         ),
     )
-    prompt = roles.consolidate_prompt(plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir)
+    prompt = roles.consolidate_prompt(
+        plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir,
+        advisories=[f.desc for f in _advisory_findings(paths)],
+    )
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))

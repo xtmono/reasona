@@ -224,6 +224,47 @@ def test_shared_non_source_file_is_a_run_concurrently_advisory(tmp_path):
     assert any("run CONCURRENTLY" in a for a in r["advisories"])
 
 
+def _advisories(tmp_path, units: str, sections: str) -> list[str]:
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(units, sections), encoding="utf-8")
+    return check(str(p))["advisories"]
+
+
+def test_an_edge_over_only_a_shared_doc_is_an_advisory(tmp_path):
+    """plan-format.md used to ask for this edge; run-plan reconciles a
+    shared doc at merge, so it only costs a parallel wave."""
+    units = (
+        _pr(1, "First", files=["src/a.py", "docs/release.md"])
+        + _pr(2, "Second", deps=[1], files=["src/b.py", "docs/release.md", "config/x.yaml"])
+    )
+    adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
+    hits = [a for a in adv if "depends_on 1 shares only" in a]
+    assert len(hits) == 1
+    assert "PR 2" in hits[0] and "docs/release.md" in hits[0]
+
+
+@pytest.mark.parametrize(("files_1", "files_2"), [
+    (["src/x.py", "docs/release.md"], ["src/x.py", "docs/release.md"]),  # a shared source file
+    (["src/a.py"], ["src/b.py"]),                                          # nothing shared: a real ordering
+])
+def test_an_edge_that_is_not_over_a_shared_doc_alone_is_no_advisory(tmp_path, files_1, files_2):
+    units = _pr(1, "First", files=files_1) + _pr(2, "Second", deps=[1], files=files_2)
+    adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
+    assert not any("shares only" in a for a in adv)
+
+
+def test_a_transitive_path_over_a_shared_doc_is_no_advisory(tmp_path):
+    """Only the edge itself is judged: 3 reaches 1 through 2, and dropping
+    nothing would change that."""
+    units = (
+        _pr(1, "First", files=["docs/release.md"])
+        + _pr(2, "Second", deps=[1], files=["src/b.py"])
+        + _pr(3, "Third", deps=[2], files=["docs/release.md"])
+    )
+    sections = _section(1, "First") + _section(2, "Second") + _section(3, "Third")
+    assert not any("shares only" in a for a in _advisories(tmp_path, units, sections))
+
+
 def test_a_pr_touching_three_or_more_crates_gets_a_blast_radius_advisory(tmp_path):
     files = [
         "crates/target-audit/src/lib.rs",

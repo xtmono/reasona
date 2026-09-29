@@ -2375,7 +2375,7 @@ def test_dispatch_role_warms_the_dev_session_once_and_resumes_it_on_a_later_cycl
 
     warm_calls = []
 
-    def fake_warm(*, model, workdir, log_path):
+    def fake_warm(*, model, workdir, log_path, limits=None):
         warm_calls.append({"model": model, "workdir": workdir})
         return warmup_mod.WarmupOutcome(
             ok=True, tool=model.adapter, spec=f"{model.adapter}:{model.model}:{model.effort}", session_id="sess-dev",
@@ -2714,7 +2714,7 @@ def test_review_all_warms_two_reviewers_concurrently_in_their_own_worktrees_and_
 
     warm_cwds = []
 
-    def fake_warm(*, model, workdir, log_path):
+    def fake_warm(*, model, workdir, log_path, limits=None):
         warm_cwds.append(Path(workdir))
         return warmup_mod.WarmupOutcome(
             ok=True, tool=model.adapter, spec=f"{model.adapter}:{model.model}:{model.effort}",
@@ -2818,7 +2818,7 @@ def test_session_ids_persist_and_are_reused_across_a_driver_restart(tmp_path, mo
 
     warm_calls = []
 
-    def fake_warm(*, model, workdir, log_path):
+    def fake_warm(*, model, workdir, log_path, limits=None):
         warm_calls.append(1)
         return warmup_mod.WarmupOutcome(ok=True, tool=model.adapter, spec="codex:opus:high", session_id="sess-dev")
 
@@ -2912,7 +2912,7 @@ def test_a_warmup_failure_aborts_the_run_naming_the_role_and_resolved_spec(tmp_p
     orchestrate.setup(paths)
     monkeypatch.setattr("time.sleep", lambda s: None)
 
-    def fake_warm(*, model, workdir, log_path):
+    def fake_warm(*, model, workdir, log_path, limits=None):
         return warmup_mod.WarmupOutcome(
             ok=False, tool=model.adapter, spec="codex:m:high", reason="warmup exited 1", raw_tail="boom",
         )
@@ -4636,3 +4636,29 @@ def test_copy_back_keeps_a_decision_the_operator_made_during_the_run(tmp_path):
     orchestrate._finish_converged(paths)
 
     assert "decided: exponential" in plan.read_text(encoding="utf-8")
+
+
+def test_make_plan_hands_its_exhausted_retry_limits_to_the_warmup(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    (tmp_path / ".reasona").mkdir(exist_ok=True)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("make_plan:\n  exhausted_retries: 3\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    seen = []
+
+    def fake_warm(*, model, workdir, log_path, limits=None):
+        seen.append(limits)
+        return warmup_mod.WarmupOutcome(ok=False, tool=model.adapter, spec="codex:m:high", reason="x", raw_tail="")
+
+    monkeypatch.setattr(warmup_mod, "warm", fake_warm)
+    model = ResolvedModel(role="dev", model="opus", adapter="codex", effort="high", source="default")
+    with pytest.raises(orchestrate.AbortRun):
+        orchestrate.dispatch_role(
+            phase="main", role="dev", label="dev", prompt="p", model=model,
+            group=_group(paths.logdir, "never-written"), paths=paths, cycle=0,
+            session_role=orchestrate.DEV_SESSION_ROLE,
+        )
+
+    assert seen == [{"exhausted_retries": 3, "exhausted_retry_wait_s": 1200}]

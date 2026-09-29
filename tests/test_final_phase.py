@@ -8734,3 +8734,29 @@ def test_no_plan_means_no_live_manifest(tmp_path):
 def test_widened_files_trailer_treats_a_weakened_check_as_no_fix():
     trailer = final_phase._widened_files_trailer(_WIDENED)
     assert "weaken" in trailer and "#[ignore]" in trailer
+
+
+def test_the_audit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkeypatch, rust_dev_prompts):
+    repo = tmp_path / "repo"
+    (repo / ".reasona").mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("run_plan:\n  exhausted_retry_wait_s: 30\n")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    seen = []
+
+    def fake_warm_audit(**kw):
+        seen.append(kw["limits"])
+        return "audit-session"
+
+    monkeypatch.setattr(final_phase, "_warm_audit_session", fake_warm_audit)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, repo_workdir=repo, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+    assert seen[0]["exhausted_retry_wait_s"] == 30

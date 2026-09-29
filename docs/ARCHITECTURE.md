@@ -12787,10 +12787,30 @@ run, and a person re-ran the command once the limit reset. Time fixes the first 
 - The wait is `runner.wait_unless_stopped()`, so `reasona stop` ends it at once.
 - Both keys live in `run_plan:`, `make_plan:` and `ship_plan:`. `plan.orchestrate.dispatch_role()` now
   passes its `make_plan:` values; the other two callers already passed their limits.
-- Warmup dispatches (`agent.warmup`) run outside `run_role()` and are not covered.
+- Warmup dispatches (`agent.warmup`) run outside `run_role()`; §3.215 covers them.
 
 **Verification.** `tests/agent/test_dispatch.py`: an exhausted dispatch is re-run and completes; the
 defaults give 15 waits of 1200s; `limits` sets both; a rejected `rate_limit_event` is waited out; an auth
 failure and a healthy dispatch never wait; a stop during the wait ends the retries; each wait is reported.
 `tests/plan/test_orchestrate.py`: make-plan hands its configured and default values to the dispatch.
 Full suite green (4148).
+
+## 3.215 A warmup on an exhausted account is waited out too
+
+A warmup (`agent.warmup.warm()`) mints a session before a role's first dispatch and runs outside
+`agent.dispatch.run_role()`, so §3.214 did not reach it: an exhausted codex account at warmup still blocked
+the unit (`run-plan`) or aborted the run (`make-plan`). `claude` never dispatches a warmup (its id is
+local), so this is codex and the other warmup-dispatching tools.
+
+- `reasona/agent/exhaustion.py` holds the exhaustion markers, `marker()` and the `retry()` loop, shared by
+  `run_role()` and `warm()`. It is its own module because `dispatch` imports `warmup`.
+- `warm()` re-runs a failed warmup when `exhaustion.marker()` finds exhaustion in its log, with the same
+  wait, count, report and stop as a dispatch. Any other warmup failure is still never retried.
+- The limits reach every warmup: `dispatch.resolve_session(limits=)` for make-plan's `make_plan:` values,
+  and the repo root's `run_plan:` values in `pr_cycle.resolve_unit_session()` and
+  `final_phase.run_final_audit()` -- the unit worktree carries no `.reasona/` config.
+
+**Verification.** `tests/agent/test_warmup.py`: an exhausted warmup is re-run and yields its session; it
+fails once the retries run out; a warmup failing for another reason is never waited on.
+`tests/plan/test_orchestrate.py`, `tests/test_pr_cycle.py`, `tests/test_final_phase.py`: each warmup
+path receives its configured limits (all four failed before the plumbing). Full suite green (4155).

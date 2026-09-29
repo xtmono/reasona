@@ -5217,3 +5217,33 @@ def test_every_allowance_key_reset_drops_can_be_absent(tmp_path, rust_dev_prompt
             profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name=stage,
         )
         assert result.verdict in ("PASS", "PASS_WITH_NOTES"), f"{dropped}: {result.reason}"
+
+
+@pytest.mark.parametrize(("configured", "expected"), [
+    ("run_plan:\n  exhausted_retries: 4\n", 4),
+    ("", 15),
+])
+def test_a_unit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkeypatch, configured, expected):
+    """The unit worktree carries no `.reasona/`, so the limits come from the
+    repo root."""
+    unit_workdir = tmp_path / "unit"
+    repo_workdir = tmp_path / "repo"
+    unit_workdir.mkdir()
+    (repo_workdir / ".reasona").mkdir(parents=True)
+    (repo_workdir / ".reasona" / "reasona.yaml").write_text(configured)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    seen = []
+
+    def fake_warm(*, model, workdir, log_path, limits=None):
+        seen.append((workdir, limits))
+        return warmup.WarmupOutcome(ok=False, tool=model.adapter, spec="codex:m:high", reason="x", raw_tail="")
+
+    monkeypatch.setattr(warmup, "warm", fake_warm)
+    resolve_unit_session(
+        model=ResolvedModel("dev", "m", "codex", "high", "default"), phase="main", index=1, naming_index=1,
+        workdir=unit_workdir, repo_workdir=repo_workdir, plan_name="plan", stage_name="pr-1",
+        rundir=tmp_path / "run",
+    )
+
+    assert seen[0][0] == unit_workdir
+    assert seen[0][1]["exhausted_retries"] == expected

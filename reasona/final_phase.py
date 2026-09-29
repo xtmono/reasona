@@ -1924,7 +1924,9 @@ def unmergeable_reason(workdir: Path, *, pr_url: str, pr_num: int, base: str, re
 
 # --- final audit ------------------------------------------------------------
 
-def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, round_num: int) -> str:
+def _warm_audit_session(
+    *, model: ResolvedModel, workdir: Path, rundir: Path, round_num: int, limits: dict | None = None,
+) -> str:
     """One session id for the whole audit, or `""` to run session-less.
 
     The audit's independence is a per-UNIT property, not a per-CYCLE one:
@@ -1957,7 +1959,7 @@ def _warm_audit_session(*, model: ResolvedModel, workdir: Path, rundir: Path, ro
     """
     try:
         outcome = warmup.warm(
-            model=model, workdir=Path(workdir),
+            model=model, workdir=Path(workdir), limits=limits,
             log_path=run_artifacts.warmup_log_path(
                 rundir, phase="final", scope=f"r{round_num}", kind="review", index=1,
                 model=f"{model.adapter}:{model.model}:{model.effort}",
@@ -2368,8 +2370,13 @@ def run_final_audit(
     # lifetime instead of the plan-wide persistence `session_store` would
     # otherwise reopen.
     audit_model = resolved["final_audit"]
+    # `exhausted_retr*` for the audit's warmup, from the repo root's config.
+    warm_limits = config_file.resolve_limits(
+        config_file.RUN_PLAN, project_cfg=config_file.load_project(repo_workdir or workdir),
+        global_cfg=config_file.load_global(),
+    )
     audit_session_id = _warm_audit_session(
-        model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num,
+        model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num, limits=warm_limits,
     )
 
     dispatches: list[RoleRunResult] = []
@@ -2488,7 +2495,7 @@ def run_final_audit(
         if new_model != audit_model:
             audit_model = new_model
             audit_session_id = _warm_audit_session(
-                model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num,
+                model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num, limits=warm_limits,
             )
             is_new_session_this_cycle = True
 

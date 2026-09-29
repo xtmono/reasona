@@ -639,9 +639,14 @@ def resolve_unit_session(
     """
     dispatch_workdir = Path(workdir)
 
+    # The unit worktree carries no `.reasona/` config; the repo root does.
+    limits = config_file.resolve_limits(
+        config_file.RUN_PLAN, project_cfg=config_file.load_project(repo_workdir), global_cfg=config_file.load_global(),
+    )
+
     def _warm_in_unit_worktree(*, model, workdir, log_path):
         del workdir  # `resolve_session()`'s own anchor is `repo_workdir`; the real warmup dispatch belongs in THIS unit's own worktree instead.
-        return warmup.warm(model=model, workdir=dispatch_workdir, log_path=log_path)
+        return warmup.warm(model=model, workdir=dispatch_workdir, log_path=log_path, limits=limits)
 
     return resolve_session_fn(
         model=model, role=model.role, phase=phase, workdir=Path(repo_workdir),

@@ -23,6 +23,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from functools import partial
 from pathlib import Path
 
 from reasona import console, role_preamble, session_store
@@ -633,6 +634,7 @@ def resolve_session(
     now_fn=None,
     half: str = "dev",
     warm_cwd: Path | None = None,
+    limits: dict | None = None,
 ) -> SessionResolution | warmup.WarmupOutcome:
     """The one place that decides warm-or-reuse for one role's session, so
     neither half (PR 5, PR 6) can drift on it. `index` distinguishes several
@@ -821,7 +823,8 @@ def resolve_session(
                     return SessionResolution(session_id=existing["session_id"], new_session=False)
                 # ABSENT: fall through and warm fresh, same as a missing entry.
 
-    warm = warm_fn or warmup.warm
+    # `limits` reaches only the default warmup; a `warm_fn` brings its own.
+    warm = warm_fn or partial(warmup.warm, limits=limits)
     outcome = warm(model=model, workdir=warm_cwd if warm_cwd is not None else workdir, log_path=log_path)
     if not outcome.ok:
         return outcome

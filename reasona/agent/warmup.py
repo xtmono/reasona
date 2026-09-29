@@ -26,6 +26,7 @@ from pathlib import Path
 
 from reasona import console
 from reasona.agent import env as env_mod
+from reasona.agent import exhaustion
 from reasona.agent.providers import registry
 from reasona.agent.providers.base import iter_json_lines, strip_done_marker
 from reasona.agent.runner import run as run_process
@@ -185,6 +186,8 @@ def warm(
     workdir: Path,
     log_path: Path,
     run_process_fn=None,
+    limits: dict | None = None,
+    wait_fn=None,
 ) -> WarmupOutcome:
     """Warm `model`'s role's session and return its id, or the reason it
     could not be obtained.
@@ -196,8 +199,10 @@ def warm(
     Raises `WarmupNotSupportedError` for a provider that declares
     `supports_session = False` (`ocr`) -- a caller error, since asking to
     warm a tool with no session concept is a bug in the caller, not a
-    runtime outcome to report. Never retries: a warmup that cannot produce
-    an id is a setup failure, and the caller aborts on it directly.
+    runtime outcome to report. A warmup that failed on an exhausted account
+    is waited out and re-run (`exhaustion.retry()`, with `limits` and
+    `wait_fn`); any other failure is a setup failure, never retried, and
+    the caller aborts on it directly.
     """
     provider = registry.get(model.adapter)
     tool = model.adapter
@@ -211,6 +216,21 @@ def warm(
     if not provider.warmup_required:
         return WarmupOutcome(ok=True, tool=tool, spec=spec, session_id=_generate_local_session_id())
 
+    def _once() -> tuple[WarmupOutcome, str | None]:
+        outcome, raw_output = _warm_once(
+            provider, model=model, workdir=workdir, log_path=log_path, run_process_fn=run_process_fn,
+        )
+        return outcome, None if outcome.ok else exhaustion.marker(raw_output, provider)
+
+    return exhaustion.retry(_once, label=tool, spec=spec, limits=limits, wait_fn=wait_fn)
+
+
+def _warm_once(
+    provider, *, model: ResolvedModel, workdir: Path, log_path: Path, run_process_fn,
+) -> tuple[WarmupOutcome, str]:
+    """One warmup dispatch of `warm()`, and the log it wrote."""
+    tool = model.adapter
+    spec = _spec(model)
     run = run_process_fn or run_process
     workdir = Path(workdir)
     log_path = Path(log_path)
@@ -246,7 +266,7 @@ def warm(
             ok=False, tool=tool, spec=spec,
             reason=f"warmup timed out after {WARMUP_TIMEOUT_SECONDS}s",
             raw_tail=tail,
-        )
+        ), raw_output
 
     if result.rc != 0:
         # A nonzero, non-timeout exit (e.g. `agent create-chat` failing with
@@ -258,14 +278,14 @@ def warm(
             ok=False, tool=tool, spec=spec,
             reason=f"warmup exited {result.rc}",
             raw_tail=tail,
-        )
+        ), raw_output
 
     if not raw_output:
         return WarmupOutcome(
             ok=False, tool=tool, spec=spec,
             reason="warmup produced no log file",
             raw_tail=tail,
-        )
+        ), raw_output
 
     session_id = extract_session_id(tool, raw_output)
     if not session_id:
@@ -273,6 +293,6 @@ def warm(
             ok=False, tool=tool, spec=spec,
             reason="warmup produced no session id",
             raw_tail=tail,
-        )
+        ), raw_output
 
-    return WarmupOutcome(ok=True, tool=tool, spec=spec, session_id=session_id)
+    return WarmupOutcome(ok=True, tool=tool, spec=spec, session_id=session_id), raw_output

@@ -139,6 +139,11 @@ _WARMUP_NAMING: dict[str, tuple[str, str | None]] = {
 }
 
 
+#: The `make_plan:` keys `agent.exhaustion.retry()` reads, handed to every
+#: dispatch and warmup.
+_EXHAUSTED_KEYS = ("exhausted_retries", "exhausted_retry_wait_s")
+
+
 def _limit(paths: "RunPaths", name: str) -> int:
     """One `make_plan:` key, resolved fresh against the TARGET repo this run
     reconciles against (`paths.workdir`, the same root every other config
@@ -654,6 +659,7 @@ def dispatch_role(
             model=model, role=session_role, phase=phase, workdir=paths.workdir, plan_name=paths.plan_name,
             stage_name=SESSION_STAGE, log_path=warmup_log, index=session_index,
             half=SESSION_HALF, warm_cwd=dispatch_cwd,
+            limits={k: _limit(paths, k) for k in _EXHAUSTED_KEYS},
         )
         if isinstance(resolution, warmup.WarmupOutcome):
             detail = resolution.reason or "warmup failed"
@@ -689,7 +695,7 @@ def dispatch_role(
         dr = agent_dispatch.run_role(
             role=role, prompt=prompt, model=model, workdir=dispatch_cwd,
             log_path=log_path, prompt_path=group.prompt, timeout=timeout,
-            limits={k: _limit(paths, k) for k in ("exhausted_retries", "exhausted_retry_wait_s")},
+            limits={k: _limit(paths, k) for k in _EXHAUSTED_KEYS},
             tracker=tracker, tracker_key=label,
             session_id=session_id, new_session=new_session,
         )

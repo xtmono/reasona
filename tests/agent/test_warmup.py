@@ -353,3 +353,73 @@ def test_a_warmup_log_quoting_the_kill_marker_is_not_a_timeout(tmp_path):
     assert outcome.ok is False
     assert "timed out" not in outcome.reason
     assert "exited 1" in outcome.reason
+
+
+# ---- waiting out an exhausted account ---------------------------------------
+
+
+_CODEX_OK = "\n".join([
+    json.dumps({"type": "thread.started", "thread_id": "thread-abc123"}),
+    json.dumps({"type": "turn.completed"}),
+    "=== REASONA-AGENT DONE 0 ===",
+])
+
+
+def _codex_error(text: str) -> str:
+    return json.dumps({"type": "error", "message": text}) + "\n=== REASONA-AGENT DONE 1 ===\n"
+
+
+class _Script:
+    """Fake `runner.run` writing one scripted log per warmup, the last one
+    repeating; a log carrying no thread id exits 1, as a failed warmup does."""
+
+    def __init__(self, *logs: str):
+        self.logs = list(logs)
+        self.calls = 0
+
+    def __call__(self, cmd, **kwargs):
+        text = self.logs[min(self.calls, len(self.logs) - 1)]
+        self.calls += 1
+        Path(kwargs["outfile"]).write_text(text)
+        return RunResult(rc=0 if "thread-" in text else 1, timed_out=False)
+
+
+def _warm_waiting(tmp_path, script, *, limits=None):
+    waits: list[float] = []
+    outcome = warmup.warm(
+        model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
+        run_process_fn=script, limits=limits, wait_fn=lambda s: waits.append(s) and False,
+    )
+    return outcome, waits
+
+
+def test_an_exhausted_warmup_is_waited_out_and_rerun(tmp_path):
+    """project-e plan 63 PR 14 was blocked at its codex warmup; an exhausted
+    account there ended the unit before any dispatch could wait."""
+    script = _Script(_codex_error("You are out of credits"), _CODEX_OK)
+
+    outcome, waits = _warm_waiting(tmp_path, script)
+
+    assert script.calls == 2
+    assert waits == [1200]
+    assert outcome.ok and outcome.session_id == "thread-abc123"
+
+
+def test_an_exhausted_warmup_fails_once_the_retries_run_out(tmp_path):
+    script = _Script(_codex_error("You are out of credits"))
+
+    outcome, waits = _warm_waiting(tmp_path, script, limits={"exhausted_retries": 2, "exhausted_retry_wait_s": 60})
+
+    assert script.calls == 3
+    assert waits == [60, 60]
+    assert not outcome.ok
+
+
+def test_a_warmup_failing_for_another_reason_is_not_waited_on(tmp_path):
+    script = _Script(_codex_error("HTTP 401 Unauthorized"), _CODEX_OK)
+
+    outcome, waits = _warm_waiting(tmp_path, script)
+
+    assert script.calls == 1
+    assert waits == []
+    assert not outcome.ok

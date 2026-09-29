@@ -223,7 +223,26 @@ def run(
         return RunResult(rc=127, timed_out=False)
 
 
+#: The fd a `stderr=None` child inherits -- the OS-level stderr, not
+#: whatever object `sys.stderr` is rebound to.
+_STDERR_FD = 2
+
+
 def _run_pipe(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None) -> RunResult:
+    # The child shares this process's stderr pipe, and a blocking flag set
+    # on it is shared too: `claude -p` leaves it non-blocking, so a large
+    # render to stderr afterwards dies on EAGAIN. Set it back to blocking,
+    # not to a saved value: a concurrent unit's child may have flipped it
+    # before this one looked.
+    try:
+        return _run_pipe_inherit(cmd, cwd=cwd, timeout=timeout, outfile=outfile, env=env)
+    finally:
+        os.set_blocking(_STDERR_FD, True)
+
+
+def _run_pipe_inherit(
+    cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[str, str] | None = None
+) -> RunResult:
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,

@@ -12732,3 +12732,18 @@ for, is still flagged on `docs/deployment.md`. project-d plan 04 drew none.
 only in Rollback, or a verb inside a path; a Korean move wrapped across lines is flagged. The existing
 positive cases now state their move. Full suite green (4132).
 
+
+## 3.212 An agent child's stderr leaves this process's stderr blocking
+
+`make-prd` wrote its PASS summary and then died on `BlockingIOError: [Errno 35]` printing 148 advisories
+(about 58KB) to a stderr piped into `tee`. The PIPE runner (`runner._run_pipe()`) lets the agent inherit
+stderr, and a blocking flag belongs to the shared pipe, not to one process. Measured: after `claude -p`
+exits, the stderr it inherited is non-blocking; after `codex exec` it is still blocking. A later write
+larger than the free pipe buffer then fails with EAGAIN instead of waiting.
+
+- `_run_pipe()` now sets fd 2 back to blocking once the child is done, whatever the outcome. It sets
+  blocking outright rather than restoring a saved flag, since a concurrent unit's child may already have
+  flipped it when this one looked.
+
+**Verification.** `tests/agent/test_runner.py`: with fd 2 on a pipe, fd 2 is blocking after a child that
+sets it non-blocking, and after one that leaves it alone. Full suite green (4134).

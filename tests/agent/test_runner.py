@@ -368,3 +368,24 @@ def test_reap_on_stop_handles_interrupt_terminate_and_hangup(monkeypatch):
     runner.reap_on_stop()
 
     assert installed == {s: runner._on_stop for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+
+@pytest.mark.parametrize("child_code", ["import os; os.set_blocking(2, False)", "pass"])
+def test_pipe_child_leaves_inherited_stderr_blocking(tmp_path, child_code):
+    """The bug this closes: `claude -p` sets the stderr it inherits to
+    non-blocking, and that flag belongs to the shared pipe, so reasona's
+    own stderr stayed non-blocking after the child exited -- a 58KB
+    `make-prd` advisory render then died on EAGAIN (BlockingIOError)."""
+    read_end, write_end = os.pipe()
+    saved = os.dup(2)
+    os.dup2(write_end, 2)
+    try:
+        rc = runner.run(_py(child_code), cwd=str(tmp_path), timeout=30, outfile=str(tmp_path / "out.log"), mode=Mode.PIPE).rc
+        blocking = os.get_blocking(2)
+    finally:
+        os.dup2(saved, 2)
+        for fd in (saved, read_end, write_end):
+            os.close(fd)
+
+    assert rc == 0
+    assert blocking

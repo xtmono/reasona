@@ -3876,6 +3876,15 @@ def run_final_stage(
         )
         return result
 
+    def _watch_failed(review: gh_review_mod.GhReviewResult, dispatches: list[RoleRunResult], **kw) -> TailResult:
+        # The watch's own sync can resolve a conflict substantively or honor
+        # a stop (`gh_review.Failure`); anything else blocks.
+        if review.failure is gh_review_mod.Failure.NEEDS_REVIEW:
+            return _needs_review(review.reason, dispatches, kw.get("ship_decision"), pr_url=kw.get("pr_url"))
+        if review.failure is gh_review_mod.Failure.STOPPED:
+            return _stopped(review.reason, role_results=dispatches, **kw)
+        return _blocked(review.reason, role_results=dispatches, **kw)
+
     unavailable = gh_available(workdir)
     if unavailable:
         return _blocked(unavailable)
@@ -3940,7 +3949,7 @@ def run_final_stage(
         )
     dispatches = dispatches + review_result.dispatches
     if not review_result.passed:
-        return _blocked(review_result.reason, pr_url=url, role_results=dispatches)
+        return _watch_failed(review_result, dispatches, pr_url=url)
 
     # --- Final phase: sync (catches main moving DURING the gh-pr+gh-review
     # CI window) -> conditional final_audit -> ship_gate, round-bounded --
@@ -4122,8 +4131,8 @@ def run_final_stage(
             )
             dispatches = dispatches + post_push_review.dispatches
             if not post_push_review.passed:
-                return _blocked(post_push_review.reason, pr_url=url, squash_message=msg,
-                                final_audit=audit, role_results=dispatches, ship_decision=decision)
+                return _watch_failed(post_push_review, dispatches, pr_url=url, squash_message=msg,
+                                final_audit=audit, ship_decision=decision)
             if _head_sha(workdir) != local_sha:
                 # gh-review committed a fix final_audit/ship_gate have not seen.
                 if outer_round < outer_rounds_cap:
@@ -4453,8 +4462,8 @@ def run_final_stage(
                     )
                     dispatches = dispatches + resync_review.dispatches
                     if not resync_review.passed:
-                        return _blocked(resync_review.reason, pr_url=url, squash_message=msg,
-                                        final_audit=audit, role_results=dispatches, ship_decision=decision)
+                        return _watch_failed(resync_review, dispatches, pr_url=url, squash_message=msg,
+                                        final_audit=audit, ship_decision=decision)
                     continue  # fast-forwarded to the new remote head, reviewed -- reverify from the top
                 return _blocked(merge_reason, pr_url=url, squash_message=msg,
                                 final_audit=audit, role_results=dispatches, ship_decision=decision)

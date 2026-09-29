@@ -2611,6 +2611,7 @@ def test_run_gh_review_skips_the_merge_when_origin_main_is_unchanged(tmp_path, m
 def test_run_gh_review_a_sync_conflict_blocks_without_dispatching(tmp_path, monkeypatch):
     result, calls, role_calls = _run_recording_shell(
         tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False,
+        sync_conflict=gh_review.SyncConflict.FAIL,
     )
     assert not result.passed
     assert "sync conflict with origin/main" in result.reason
@@ -2664,7 +2665,7 @@ def test_run_gh_review_a_sync_conflict_preserves_an_earlier_cycles_deferred_note
     result = gh_review.run_gh_review(
         workdir=tmp_path, pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
         resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
-        poll_interval_seconds=0, run_role_fn=_fn_cycle1,
+        poll_interval_seconds=0, run_role_fn=_fn_cycle1, sync_conflict=gh_review.SyncConflict.FAIL,
     )
     assert not result.passed
     assert "sync conflict" in result.reason
@@ -2675,6 +2676,7 @@ def test_run_gh_review_a_sync_conflict_spends_no_budget(tmp_path, monkeypatch):
     budget = FixBudget()
     result, _, _ = _run_recording_shell(
         tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False, budget=budget,
+        sync_conflict=gh_review.SyncConflict.FAIL,
     )
     assert not result.passed
     assert budget.total_used == 0
@@ -2683,6 +2685,7 @@ def test_run_gh_review_a_sync_conflict_spends_no_budget(tmp_path, monkeypatch):
 def test_run_gh_review_sync_conflict_reason_differs_from_push_failure_and_timeout(tmp_path, monkeypatch):
     conflict_result, _, _ = _run_recording_shell(
         tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False,
+        sync_conflict=gh_review.SyncConflict.FAIL,
     )
     push_result = _run(tmp_path, monkeypatch, [_snap(ci="failing")], push_ok=False)
     timeout_result = gh_review.run_gh_review(
@@ -2692,6 +2695,72 @@ def test_run_gh_review_sync_conflict_reason_differs_from_push_failure_and_timeou
     )
     reasons = {conflict_result.reason, push_result.reason, timeout_result.reason}
     assert len(reasons) == 3
+
+
+def _fake_sync_cycle(monkeypatch, status="ok", reason="up to date with base", substantive=False):
+    """Stands in for `final_phase.run_sync_cycle()`, recording each call."""
+    from reasona import final_phase
+
+    calls = []
+
+    def _fake(**kw):
+        calls.append(kw)
+        return status, reason, [], True, substantive
+
+    monkeypatch.setattr(final_phase, "run_sync_cycle", _fake)
+    return calls
+
+
+def test_run_gh_review_resolves_a_sync_conflict_and_goes_on_to_the_fix(tmp_path, monkeypatch):
+    """run-plan's watch hands a conflict to dev the way every other sync
+    point does, instead of failing the unit on it."""
+    syncs = _fake_sync_cycle(monkeypatch)
+    result, _, role_calls = _run_recording_shell(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap()], rev_list_count="2", merge_ok=False,
+    )
+    assert result.passed
+    assert len(syncs) == 1
+    assert syncs[0]["base"] == "origin/main"
+    assert role_calls  # the watch's own fix still ran after the resolution
+
+
+def test_run_gh_review_a_substantive_resolution_asks_for_review_again(tmp_path, monkeypatch):
+    _fake_sync_cycle(monkeypatch, substantive=True)
+    result, _, role_calls = _run_recording_shell(
+        tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False,
+    )
+    assert not result.passed
+    assert result.failure is gh_review.Failure.NEEDS_REVIEW
+    assert role_calls == []
+
+
+def test_run_gh_review_an_unresolved_sync_conflict_blocks(tmp_path, monkeypatch):
+    _fake_sync_cycle(monkeypatch, status="blocked", reason="sync budget exhausted: merge conflict")
+    result, _, role_calls = _run_recording_shell(
+        tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False,
+    )
+    assert not result.passed
+    assert result.failure is gh_review.Failure.BLOCKED
+    assert result.reason == "sync budget exhausted: merge conflict"
+    assert role_calls == []
+
+
+def test_run_gh_review_a_stop_before_the_conflict_fix_stops(tmp_path, monkeypatch):
+    _fake_sync_cycle(monkeypatch, status="stopped", reason="stop requested -- resume with a plain re-run")
+    result, _, _ = _run_recording_shell(
+        tmp_path, monkeypatch, [_snap(ci="failing")], rev_list_count="2", merge_ok=False,
+    )
+    assert not result.passed
+    assert result.failure is gh_review.Failure.STOPPED
+
+
+def test_run_gh_review_a_clean_merge_never_reaches_the_conflict_resolution(tmp_path, monkeypatch):
+    syncs = _fake_sync_cycle(monkeypatch)
+    result, _, _ = _run_recording_shell(
+        tmp_path, monkeypatch, [_snap(ci="failing"), _snap()], rev_list_count="2", merge_ok=True,
+    )
+    assert result.passed
+    assert syncs == []
 
 
 def test_run_gh_review_does_not_sync_on_a_terminal_poll(tmp_path, monkeypatch):
@@ -2751,7 +2820,7 @@ def test_run_gh_review_syncs_against_a_caller_supplied_base(tmp_path, monkeypatc
 def test_run_gh_review_a_sync_conflict_against_a_caller_supplied_base_names_it_in_the_reason(tmp_path, monkeypatch):
     result, calls, role_calls = _run_recording_shell(
         tmp_path, monkeypatch, [_snap(ci="failing")],
-        rev_list_count="2", merge_ok=False, base="origin/develop",
+        rev_list_count="2", merge_ok=False, base="origin/develop", sync_conflict=gh_review.SyncConflict.FAIL,
     )
     assert not result.passed
     assert result.reason == "dev agent error: sync conflict with origin/develop"

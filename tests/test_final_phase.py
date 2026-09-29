@@ -24,6 +24,7 @@ from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contrac
 from reasona.final_phase import (
     BLOCKED,
     MERGED,
+    NEEDS_REVIEW,
     PR_OPEN,
     STOPPED,
     build_squash_message,
@@ -3598,6 +3599,39 @@ def test_a_head_mismatch_blocked_by_the_resync_review_does_not_merge(tmp_path, m
     r = _tail(tmp_path, merge=True)
     assert r.status == BLOCKED and "MUST_FIX on the new head" in r.reason
     assert merges["n"] == 1  # the first, mismatched attempt only -- never retried
+
+
+@pytest.mark.parametrize(("failure", "status"), [
+    (gh_review.Failure.NEEDS_REVIEW, NEEDS_REVIEW),
+    (gh_review.Failure.STOPPED, STOPPED),
+    (gh_review.Failure.BLOCKED, BLOCKED),
+])
+def test_a_failed_gh_review_routes_by_its_failure(tmp_path, monkeypatch, failure, status):
+    """A substantive conflict resolution inside the watch re-runs review
+    and scan, as the pre-ship sync's does; a stop honored there stops."""
+    _stub(monkeypatch)
+    monkeypatch.setattr(
+        gh_review, "run_gh_review",
+        lambda **kw: gh_review.GhReviewResult(passed=False, reason="sync", failure=failure),
+    )
+    assert _tail(tmp_path, merge=True).status == status
+
+
+def test_a_resync_review_that_resolved_substantively_asks_for_review(tmp_path, monkeypatch):
+    _stub(
+        monkeypatch,
+        merged=(False, "gh pr merge failed: Head branch was modified. Review and try the merge again."),
+    )
+    reviews = {"n": 0}
+
+    def resync_review(**kw):
+        reviews["n"] += 1
+        if reviews["n"] == 1:
+            return gh_review.GhReviewResult(passed=True, reason="ok")
+        return gh_review.GhReviewResult(passed=False, reason="sync", failure=gh_review.Failure.NEEDS_REVIEW)
+
+    monkeypatch.setattr(gh_review, "run_gh_review", resync_review)
+    assert _tail(tmp_path, merge=True).status == NEEDS_REVIEW
 
 
 def test_a_head_mismatch_that_never_clears_exhausts_the_round_cap(tmp_path, monkeypatch):

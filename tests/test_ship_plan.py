@@ -318,6 +318,26 @@ def test_run_ship_plan_threads_stage_name_and_plan_name_into_gh_review(repo, mon
     assert captured["plan_name"]
 
 
+def test_run_ship_plan_fails_on_a_sync_conflict_in_its_watch(repo, monkeypatch):
+    """ship-plan ships without a person reading the merge, so a conflict in
+    its watch still fails rather than going to dev."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    captured = {}
+
+    _stub_gh(monkeypatch, calls=[])
+
+    def _run_gh_review(**k):
+        captured.update(k)
+        return GhReviewResult(passed=True, reason="ci green")
+
+    monkeypatch.setattr(gh_review, "run_gh_review", _run_gh_review)
+
+    ship_plan.run_ship_plan(plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch))
+
+    assert captured["sync_conflict"] is gh_review.SyncConflict.FAIL
+
+
 def test_run_ship_plan_leaves_committing_to_its_fix_role(repo, monkeypatch):
     """The doc adapter commits the ship-set itself and checks that commit
     carries nothing else; gh-review's own fold would amend it afterwards --

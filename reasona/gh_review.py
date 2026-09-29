@@ -355,6 +355,27 @@ def _backlog_cycle_floor(
     return dispatch_and_push + settle
 
 
+class Failure(Enum):
+    """What a failed watch asks of its caller."""
+
+    BLOCKED = "blocked"
+    #: dev resolved a sync conflict with `base` substantively -- code
+    #: review and scan never saw, so they run again (`final_phase.
+    #: run_sync_cycle()`'s own mechanical/substantive rule).
+    NEEDS_REVIEW = "needs_review"
+    #: A stop request was honored before a conflict fix.
+    STOPPED = "stopped"
+
+
+class SyncConflict(Enum):
+    """What the watch does when merging `base` conflicts."""
+
+    #: Hand it to dev, as every other run-plan sync point does.
+    RESOLVE = "resolve"
+    #: Fail the watch -- ship-plan, which merges no one reads.
+    FAIL = "fail"
+
+
 @dataclass
 class GhReviewResult:
     passed: bool
@@ -373,6 +394,9 @@ class GhReviewResult:
     # below: budget exhaustion rides these out unresolved, exactly like any
     # other backlog this pipeline defers rather than fails on.
     deferred_notes: list[str] = field(default_factory=list)
+    # How the caller routes `passed=False`; every failure but the two a
+    # sync conflict resolution can end in is `BLOCKED`.
+    failure: Failure = Failure.BLOCKED
 
 
 def _base_branch(base: str) -> str:
@@ -1120,14 +1144,12 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     --base origin/develop` must sync THIS loop against develop too,
     not silently check main regardless of what the rest of the run does.
 
-    A merge conflict here means a DIFFERENT PR's changes overlap this
-    one's -- the plan DAG is supposed to prevent that, so resolving it (the
-    way `final_phase.run_sync_cycle()` dispatches dev against a genuine
-    same-PR conflict) is out of scope for this loop. Returns a reason
-    string for the caller to fail on immediately, the same "dev agent
-    error" shape the `git push` failure a few lines below already uses.
-    Returns `None` on a clean sync -- nothing to merge, or a merge that
-    concluded without conflict.
+    A merge conflict is aborted and returned as `_sync_conflict_reason()`;
+    `run_gh_review()` decides whether dev resolves it
+    (`_resolve_sync_conflict()`). Any other failure returns its own
+    reason, the same "dev agent error" shape the `git push` failure below
+    uses. Returns `None` on a clean sync -- nothing to merge, or a merge
+    that concluded without conflict.
     """
     remote = base.split("/", 1)[0] if "/" in base else "origin"
     code, _, err = _shell.run(["git", "fetch", remote, "--quiet"], workdir, timeout=60, retries=2)
@@ -1144,7 +1166,45 @@ def _sync_with_origin_main(workdir: Path, *, base: str = "origin/main") -> str |
     if code == 0:
         return None
     _shell.run(["git", "merge", "--abort"], workdir, timeout=30)
+    return _sync_conflict_reason(base)
+
+
+def _sync_conflict_reason(base: str) -> str:
     return f"dev agent error: sync conflict with {base}"
+
+
+def _resolve_sync_conflict(
+    *, workdir: Path, repo_workdir: str | Path | None, pr_title: str, resolved: dict[str, ResolvedModel],
+    rundir: Path, budget: FixBudget, base: str, run_role_fn, resolve_models_fn,
+    plan_name: str | None, stage_name: str | None,
+) -> tuple[str | None, Failure, list[RoleRunResult]]:
+    """Merge `base` again and have dev resolve the conflict --
+    `final_phase.run_sync_cycle()`, the resume, pre-ship and final-round
+    syncs' own step. A PR whose files are also another PR's (a shared doc
+    two units edit in parallel) conflicts here once the other merges.
+
+    Returns `(reason, failure, dispatches)`; `reason` is `None` when the
+    merge concluded and the watch goes on.
+    """
+    # Imported here: `final_phase` imports this module.
+    from reasona import final_phase
+
+    status, reason, dispatches, _, substantive = final_phase.run_sync_cycle(
+        workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved, rundir=rundir,
+        budget=budget, base=base, run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
+        plan_name=plan_name, label="sync-gh", stage_name=stage_name, phase="gh",
+        ci_scope=ci_gate.CiScope.FROM_PR,
+    )
+    if status == "stopped":
+        return reason, Failure.STOPPED, dispatches
+    if status != "ok":
+        return reason, Failure.BLOCKED, dispatches
+    if substantive:
+        return (
+            f"gh-review sync resolved a substantive merge conflict with {base} -- review/scan must re-run",
+            Failure.NEEDS_REVIEW, dispatches,
+        )
+    return None, Failure.BLOCKED, dispatches
 
 
 def _progress_signature(snap: dict) -> tuple:
@@ -1236,6 +1296,7 @@ def run_gh_review(
     #: This unit's live manifest -- `FixScope.live`. `None` keeps the scope
     #: at `declared_files`.
     live_manifest: Callable[[], Sequence[str]] | None = None,
+    sync_conflict: SyncConflict = SyncConflict.RESOLVE,
 ) -> GhReviewResult:
     workdir = Path(workdir)
     # `repo_workdir`, when given, is the top-level target repo -- same
@@ -2092,11 +2153,19 @@ def run_gh_review(
                 continue
 
         sync_failure = _sync_with_origin_main(workdir, base=base)
+        failure = Failure.BLOCKED
+        if sync_failure == _sync_conflict_reason(base) and sync_conflict is SyncConflict.RESOLVE:
+            sync_failure, failure, sync_dispatches = _resolve_sync_conflict(
+                workdir=workdir, repo_workdir=repo_workdir, pr_title=pr_title, resolved=resolved,
+                rundir=rundir, budget=budget, base=base, run_role_fn=run_role_fn,
+                resolve_models_fn=resolve_models_fn, plan_name=plan_name, stage_name=stage_name,
+            )
+            dispatches.extend(sync_dispatches)
         if sync_failure is not None:
             return GhReviewResult(
                 passed=False, reason=sync_failure, fix_commits=fix_commits,
                 watcher_calls=watcher_calls, elapsed_sec=time.monotonic() - start, dispatches=dispatches,
-                deferred_notes=deferred_notes,
+                deferred_notes=deferred_notes, failure=failure,
             )
 
         if cycle >= max_cycles:

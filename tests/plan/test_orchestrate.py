@@ -3043,6 +3043,32 @@ def test_plan_reviewers_are_told_the_operators_decided_keys(tmp_path, monkeypatc
     assert all("decided these keys: `operator-picked`" in p for p in prompts)
 
 
+def test_plan_reviewers_are_given_the_format_gate_advisories(tmp_path, monkeypatch):
+    """A reviewer that sees the candidate edges judges them in one pass,
+    instead of finding them a few per cycle."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    monkeypatch.setattr(
+        orchestrate.check_plan, "check",
+        lambda path: {"verdict": "PASS", "violations": [], "advisories": ["an advisory for the reviewer"]},
+    )
+    prompts = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        prompts.append(prompt)
+        return review_fail("anything", ref="plan.md:1")
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    model = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+    orchestrate.review_all(paths=paths, reviewers=[model], cycle=0, prior=None, escalated_keys=set(), dev_changes=None)
+    orchestrate.final_review(paths=paths, final_model=model, pass_number=1, prior=None, dev_changes=None)
+
+    assert len(prompts) == 2
+    assert all("- an advisory for the reviewer" in p for p in prompts)
+
+
 def test_setup_creates_the_run_worktree_with_the_plan_document_inside_it(tmp_path):
     repo, plan = _git_repo_with_plan(tmp_path)
 

@@ -573,3 +573,20 @@ def test_plan_review_prompts_block_on_an_edge_either_way(tmp_path, build):
     flat = " ".join(p.split())
     assert "A missing real dep is BLOCKING" in flat
     assert "an edge that fails the PLAN-FORMAT block's depends_on test is BLOCKING too" in flat
+
+
+@pytest.mark.parametrize("build", ["review", "final"])
+def test_plan_review_prompts_judge_every_edge_and_list_the_advisories(tmp_path, build):
+    """Edges found a few per cycle cost a dev fix each; one pass over all
+    of them, with the format gate's candidates in hand, costs one."""
+    common = dict(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
+    advisories = ["PR 2 depends_on 1 shares only non-source ['docs/release.md']"]
+    if build == "review":
+        listed, bare = review_prompt(cycle=0, advisories=advisories, **common), review_prompt(cycle=0, **common)
+    else:
+        listed = final_review_prompt(pass_number=1, advisories=advisories, **common)
+        bare = final_review_prompt(pass_number=1, **common)
+
+    assert "Judge EVERY depends_on edge in this pass" in " ".join(listed.split())
+    assert "- PR 2 depends_on 1 shares only non-source ['docs/release.md']" in listed
+    assert "shares only" not in bare

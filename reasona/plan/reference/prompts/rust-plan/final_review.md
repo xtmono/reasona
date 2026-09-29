@@ -31,9 +31,10 @@ Audit the finished plan end-to-end and mark BLOCKING / NON_BLOCKING:
    cycle), `files` that under-declare a shared file, a cited file/symbol that doesn't exist in $repo_root, a CROSS-PR PREMISES conflict (the
    PLAN-FORMAT block above — this pass reads every PR at once, so it is the one placed to see a premise
    next to the earlier PR that removes it), or any plan-format violation end-to-end.
-   A missing real dep is BLOCKING, and an edge that fails the PLAN-FORMAT block's depends_on test is
-   BLOCKING too: it serializes two PRs run-plan would run at once. Name the edge and the clause it fails.
-
+   Judge EVERY depends_on edge in this pass, and list every one that fails, so dev fixes them in one
+   cycle. A missing real dep is BLOCKING, and an edge that fails the PLAN-FORMAT block's depends_on test
+   is BLOCKING too: it serializes two PRs run-plan would run at once. Name the edge and the clause it fails.
+$advisories_block
 3. PR-COUNT & COHERENCE — the decomposition is sound as a whole: no needless split, and no PR landing two
    independent deliverables (the PLAN-FORMAT block above defines the count). Judge by deliverables, not by
    file count — a wide single-deliverable PR is sound. The DAG maximizes safe parallelism and the plan

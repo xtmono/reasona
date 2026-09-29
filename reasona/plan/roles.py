@@ -253,10 +253,20 @@ def _operator_decided(keys: Sequence[str]) -> str:
     return ", ".join(f"`{k}`" for k in keys) or "none"
 
 
+def _advisories_block(advisories: Sequence[str]) -> str:
+    """The format gate's advisories (`check_plan`), legal as written -- the
+    candidates consolidate and the plan reviewers judge in one pass, and
+    the same list a dev fix gets tagged ADVISORY."""
+    if not advisories:
+        return ""
+    items = "\n".join(f"- {a}" for a in advisories)
+    return f"\nThe format gate flagged these shapes. Each is legal as written; judge each by the rules above:\n{items}\n"
+
+
 def review_prompt(
     *, plan_file: str, repo_root: str, cycle: int, result_path: str, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
-    operator_decided: Sequence[str] = (),
+    operator_decided: Sequence[str] = (), advisories: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("review", workdir=workdir, profile=profile)
     confirm_block = ""
@@ -265,7 +275,7 @@ def review_prompt(
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         cycle=cycle, result_path=result_path, confirm_regression_block=confirm_block,
-        operator_decided=_operator_decided(operator_decided),
+        operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
     ), "review")
 
 
@@ -274,15 +284,9 @@ def consolidate_prompt(
     profile: str = prompt_profile.DEFAULT_PROFILE, advisories: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("consolidate", workdir=workdir, profile=profile)
-    # The format gate's advisories, legal as written -- candidates for the
-    # goals below, the same list a dev fix gets tagged ADVISORY.
-    advisories_block = ""
-    if advisories:
-        items = "\n".join(f"- {a}" for a in advisories)
-        advisories_block = f"\nThe format gate flagged these shapes. Each is legal as written; act on one only where a goal above calls for it:\n{items}\n"
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(), result_path=result_path,
-        advisories_block=advisories_block,
+        advisories_block=_advisories_block(advisories),
     ), "doc")
 
 
@@ -339,7 +343,7 @@ def dev_fix_prompt(
 def final_review_prompt(
     *, plan_file: str, repo_root: str, pass_number: int, result_path: str, workdir: str | Path,
     profile: str = prompt_profile.DEFAULT_PROFILE, prior: ReviewResult | None = None, dev_changes: str | None = None,
-    operator_decided: Sequence[str] = (),
+    operator_decided: Sequence[str] = (), advisories: Sequence[str] = (),
 ) -> str:
     template = prompt_profile.resolve("final_review", workdir=workdir, profile=profile)
     confirm_block = ""
@@ -348,5 +352,5 @@ def final_review_prompt(
     return role_preamble.prefix(Template(template).substitute(
         plan_file=plan_file, repo_root=repo_root, plan_format_block=plan_format_block(),
         pass_number=pass_number, result_path=result_path, confirm_regression_block=confirm_block,
-        operator_decided=_operator_decided(operator_decided),
+        operator_decided=_operator_decided(operator_decided), advisories_block=_advisories_block(advisories),
     ), "review")

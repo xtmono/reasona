@@ -1219,6 +1219,7 @@ def review_all(
     prior = prior or [None] * len(reviewers)
     use_worktrees = len(reviewers) > 1 and paths.is_git_repo
     operator_decided = open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8"))
+    advisories = [f.desc for f in _advisory_findings(paths)]
 
     def _one(i: int, model: ResolvedModel) -> ReviewResult:
         p = prior[i] if i < len(prior) else None
@@ -1232,7 +1233,7 @@ def review_all(
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
             result_path=str(group.out), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
-            operator_decided=operator_decided,
+            operator_decided=operator_decided, advisories=advisories,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
         try:
@@ -1386,6 +1387,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
         result_path=str(group.out), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
         operator_decided=open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8")),
+        advisories=[f.desc for f in _advisory_findings(paths)],
     )
     warnings: list[str] = []
     # STEP-scoped guard, same shape as `review_all()`'s -- a single-role

@@ -16,7 +16,7 @@ pr_units:
 ## PR 1: Move the content-store section
 
 **Items**:
-- [ ] move it
+- [ ] move the content-store section out of {files}
 
 **Design / cross-PR notes**: notes
 
@@ -160,6 +160,70 @@ def test_a_real_external_referencer_is_still_flagged_even_when_the_plan_also_men
     assert len(advisories) == 1
     assert "config/engine_boot.yaml" in advisories[0]
     assert "plan.md" not in advisories[0]
+
+
+def _referenced_doc_repo(tmp_path):
+    """A repo whose `docs/deployment.md` another file points at."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## Content store\nsome text\n")
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text("# see docs/deployment.md\n")
+    _commit_all(repo)
+    return repo
+
+
+def test_no_advisory_when_the_pr_only_edits_the_doc(tmp_path):
+    """project-d plan 04: nine advisories on PRs that edit a referenced
+    doc in place. A pointer to a doc nobody moves out of cannot dangle."""
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "move the content-store section out of", "add a retention note to"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_a_move_stated_in_korean_across_wrapped_lines_is_flagged(tmp_path):
+    """project-e plan 60 PR 6's own wording: the verb sits two lines below the
+    doc's path in one list item."""
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "move the content-store section out of docs/deployment.md",
+        "콘텐츠 계약을 새 문서로 정리한다. 대상은 `docs/deployment.md`의\n      콘텐츠 저장소 배포 절 계열이며,\n"
+        "      그 절을 새 문서로 옮긴다."))
+
+    [advisory] = doc_move_check.check(str(plan), repo)
+    assert "`docs/deployment.md`" in advisory and "config/engine_boot.yaml" in advisory
+
+
+def test_a_deletion_named_only_in_rollback_is_no_advisory(tmp_path):
+    """Rollback undoes the PR; it never describes what the PR itself removes."""
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "move the content-store section out of", "add a retention note to").replace(
+        "**Rollback**: revert", "**Rollback**: delete the note from docs/deployment.md"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_a_verb_inside_a_path_is_no_move(tmp_path):
+    """project-e plan 63 PR 7 files renamed keys under `docs/retired-keys.md`;
+    the doc's own name is not the PR saying it retires anything."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "retired-keys.md").write_text("# Retired keys\n")
+    (repo / "README.md").write_text("see docs/retired-keys.md\n")
+    _commit_all(repo)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/retired-keys.md").replace(
+        "move the content-store section out of", "list the old key names in"))
+
+    assert doc_move_check.check(str(plan), repo) == []
 
 
 def test_non_doc_files_are_never_checked(tmp_path):

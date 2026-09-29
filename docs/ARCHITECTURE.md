@@ -12708,3 +12708,27 @@ shared doc).
 plan none. `tests/plan/test_make_prd.py`: a delivered file reports its advisory unchanged, a clean one
 none. `tests/test_cli.py`: `compile-plan` prints it with and without `-o`, and none for a clean plan.
 Full suite green (4128).
+
+## 3.211 The doc-move advisory needs the PR to say it moves or removes content
+
+`doc_move_check.check()` flagged every existing doc a PR declared once any undeclared file named it. A doc
+edited in place keeps every pointer to it valid, so most of those advisories had nothing to act on:
+project-d plan 04 drew nine, all on in-place edits. With the advisory review now required before
+`make-plan` (§3.210), each one is an operator decision.
+
+- `check()` now reads the PR's own section and checks a declared doc only when one list item or paragraph
+  names it and says content moves or goes (`_moves_out()`: English and Korean verbs, e.g. "move",
+  "delete", "옮긴다", "삭제"). Rollback is skipped; it undoes the PR. Paths are dropped before the verb
+  search, so `docs/retired-keys.md` is not a retirement.
+- `check_unit()` takes the docs to check apart from the unit's `files`, which still decide what counts
+  as declared.
+- The diff-time BLOCKING check (`check_diff()`) is unchanged and still covers a move the prose never
+  states.
+
+Measured on project-e plans 50-63: 855 advisories fell to 178. Plan 60 PR 6, the incident this check exists
+for, is still flagged on `docs/deployment.md`. project-d plan 04 drew none.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: no advisory for an in-place edit, a deletion named
+only in Rollback, or a verb inside a path; a Korean move wrapped across lines is flagged. The existing
+positive cases now state their move. Full suite green (4132).
+

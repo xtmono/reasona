@@ -1200,7 +1200,7 @@ pr_units:
 ## PR 1: Move the old section
 
 **Items**:
-- [ ] move it
+- [ ] move the old section out of docs/old.md
 
 **Design / cross-PR notes**: notes
 

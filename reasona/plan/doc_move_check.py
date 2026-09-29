@@ -27,7 +27,11 @@ Two call sites share this module's `check_unit()`, at different severities:
   first -- see `_message()`.
 
 `check_unit()` stays at path-string level: at make-plan time there is no
-diff to say which section moves. The doc's path is matched at a token
+diff to say which section moves. `check()` reads the plan's own prose
+instead and checks only a doc its PR says it moves or removes content out
+of (`_moves_out()`): a doc edited in place keeps every pointer to it valid,
+and flagging each referenced one raised nine advisories on project-d
+plan 04 (2026-09-29) with nothing to act on. The doc's path is matched at a token
 boundary so a longer path that merely contains it (`docs/deployment.md.bak`,
 `old/docs/deployment.md`) is not mistaken for a live pointer to it.
 
@@ -292,9 +296,10 @@ def suspect_file(suspect: str) -> str:
 
 
 def check_unit(
-    pr_label: str, files: list[str], workdir: str | Path, *, plan_path: str | None = None,
+    pr_label: str, files: list[str], docs: list[str], workdir: str | Path, *,
+    plan_path: str | None = None,
 ) -> list[str]:
-    """One advisory string per doc in `files` that some file outside
+    """One advisory string per doc in `docs` that some file outside
     `files` still references by path.
 
     `plan_path` (relative to `workdir`), when given, is never itself
@@ -307,7 +312,7 @@ def check_unit(
     are skipped too (`_is_plan_doc()`)."""
     workdir = Path(workdir)
     advisories = []
-    for f in files:
+    for f in docs:
         if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
             continue
         refs = referencers(workdir, f, files, plan_path=plan_path)
@@ -317,10 +322,48 @@ def check_unit(
     return advisories
 
 
+# Words saying a PR takes content out of a doc (project-e plan 60 PR 6: "옮긴다").
+_MOVE_RE = re.compile(
+    r"\b(?:mov|relocat|remov|delet|renam|split|extract|retir)\w*"
+    r"|옮기|옮긴|옮겨|이동|삭제|제거|지우|지운|지워|분리|가르|가른|갈라|떼어|이관|폐기",
+    re.IGNORECASE,
+)
+# A path or a doc's file name, dropped before `_MOVE_RE` looks for a verb:
+# `docs/retired-keys.md` names a file, not a retirement.
+_PATH_RE = re.compile(r"[\w-]+(?:/[\w.-]+)+|[\w-]+\.(?:md|rst|adoc)\b")
+# A list item, a paragraph or a `**Subsection**` label starts a new chunk.
+_CHUNK_START_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|\*\*|$)")
+_ROLLBACK = "**Rollback"
+
+
+def _chunks(section: list[str]) -> list[str]:
+    """A PR section's list items and paragraphs, each joined across its
+    wrapped lines. Rollback is left out: it undoes the PR rather than
+    saying what the PR removes."""
+    chunks, current, rollback = [], [], False
+    for line in section:
+        if _CHUNK_START_RE.match(line):
+            chunks.append(" ".join(current))
+            current = []
+        if line.lstrip().startswith("**"):
+            rollback = line.lstrip().startswith(_ROLLBACK)
+        if not rollback:
+            current.append(line.strip())
+    chunks.append(" ".join(current))
+    return [c for c in chunks if c]
+
+
+def _moves_out(chunks: list[str], doc: str) -> bool:
+    """Whether one chunk names `doc` and says content moves or goes."""
+    name = Path(doc).name
+    return any(name in c and _MOVE_RE.search(_PATH_RE.sub(" ", c)) for c in chunks)
+
+
 def check(plan_file: str, workdir: str | Path) -> list[str]:
     """One advisory string per PR unit whose declared, already-existing doc
-    is referenced by path from a file outside that unit's own `files:`.
-    Empty when the plan has no manifest, or nothing is flagged."""
+    its prose moves or removes content out of, and that a file outside the
+    unit's own `files:` references by path. Empty when the plan has no
+    manifest, or nothing is flagged."""
     parsed = parse_plan.parse(plan_file)
     if not parsed.get("has_manifest"):
         return []
@@ -329,9 +372,13 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
         plan_path = str(Path(plan_file).resolve().relative_to(workdir.resolve()))
     except (OSError, ValueError):
         plan_path = None
+    lines = Path(plan_file).read_text(encoding="utf-8").splitlines()
     advisories = []
     for unit in parsed["pr_units"]:
+        start, end = unit["section_lines"] or (1, 0)
+        chunks = _chunks(lines[start - 1:end])
+        moved = [f for f in unit["pr_files"] if _moves_out(chunks, f)]
         advisories += check_unit(
-            f"PR {unit['pr_index']}", unit["pr_files"], workdir, plan_path=plan_path,
+            f"PR {unit['pr_index']}", unit["pr_files"], moved, workdir, plan_path=plan_path,
         )
     return advisories

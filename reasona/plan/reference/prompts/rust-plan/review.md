@@ -41,7 +41,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
 
 4. CORRECTNESS — PR decomposition (atomic, one deliverable per PR — item 6, foundations-first, vertical
    when possible); depends_on captures REAL deps (the PLAN-FORMAT block above governs its form); `files` disjoint across
-   PRs or serialized by depends_on; each PR leaves the tree green; Tests cover positive AND negative;
+   PRs where it can be (a shared file needs no depends_on: reasona serializes a shared source file, and a
+   shared doc or config is reconciled at merge); each PR leaves the tree green; Tests cover positive AND negative;
    Rollback is real.
 
 5. RECONCILE WITH SHIPPED CODE — **BOUNDED: you are reviewing a PLAN, not auditing the codebase.** This

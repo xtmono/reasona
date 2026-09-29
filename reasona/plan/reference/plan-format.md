@@ -109,8 +109,10 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 - depends_on references only existing intra-plan indices; the graph is ACYCLIC. Cross-plan prerequisites stay
   in prose, never in depends_on.
 - `files` = a CONSERVATIVE SUPERSET (every file the PR is likely to create/edit) — it is `run-plan`'s parallelism
-  basis: PRs with disjoint files run concurrently, so under-declaring risks two PRs editing one file. When two
-  PRs might share a file, either widen `files` or add an explicit depends_on to serialize them.
+  basis, so under-declaring risks two PRs editing one file unseen. Two PRs declaring the same SOURCE file
+  (`.rs`, `.py`, `.ts`, ...) never run at once: `run-plan` serializes them itself. Two sharing only a doc,
+  config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
+  a real ordering (one PR needs what another adds), never a shared file.
 - PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
   its own: a type/trait/schema, a config axis, a metric family + its dashboard panels, a mapping-table
   entry set, a default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays
@@ -205,8 +207,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 
 Why `files` is a superset rather than an exact list: the dev agent is NOT hard-limited to it (it may touch
 more), so a superset is what keeps the parallelism DAG safe. `run-plan` has a merge-time backstop — its
-§5.6.1.1 up-to-date gate — but that fires late; declaring well avoids it. When unsure, over-list or add an
-explicit `depends_on`.
+§5.6.1.1 up-to-date gate — but that fires late; declaring well avoids it. When unsure, over-list.
 
 
 ## Drift discipline — write a plan that survives other plans merging
@@ -282,7 +283,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
-   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs; if two PRs might share a file, **declare the `depends_on`** so they serialize instead of racing under K>1.
+   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the

@@ -35,12 +35,12 @@ Three goals, worked together in one pass over the WHOLE plan:
    decide whether the overlap is REAL (both genuinely must touch that file) or an artifact of an
    over-broad initial split: where avoidable, RE-SCOPE the file boundary between the two PRs (without
    dropping scope from either) so their `files` sets become disjoint; where genuinely unavoidable, leave
-   `files` as-is and add an EXPLICIT `depends_on` instead of relying on reasona's implicit
-   shared-`files` serialization — explicit is clearer for a later reader than an implicit ordering.
+   `files` as-is and add NO `depends_on` for it — reasona serializes a shared source file itself, and a
+   shared doc or config is reconciled when the later PR merges `main`.
 
 Standing rules (same as any plan revision):
 - GOAL 2 WINS OVER GOAL 1. Never merge two PRs that land DIFFERENT deliverables, however much their
-  `files` overlap — a shared file is what goal 3's `depends_on` is for, not a reason to merge. Two PRs
+  `files` overlap — a shared file is goal 3's re-scoping question, not a reason to merge. Two PRs
   editing the same two files for two different deliverables is the shape that costs the most cycles, and
   it reads as a merge candidate under goal 1 unless you count deliverables first.
 - NEVER drop scope. A finding that conflicts with scope gets resolved in prose (or recorded as an Open

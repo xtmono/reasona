@@ -6876,8 +6876,8 @@ and `services/engine/src/pipeline.rs`; the shared `files` is what made it look l
 place. Goal 2 splits it, goal 1 merges it back, and the prompt says nothing about which wins.
 
 The trigger is now conditioned (`... for the same purpose AND landing one deliverable between them`) and a
-standing rule states the precedence: goal 2 wins, a shared file is what goal 3's `depends_on` is for
-rather than a reason to merge. `tests/plan/test_roles.py` pins both halves.
+standing rule states the precedence: goal 2 wins, a shared file is goal 3's question rather than a
+reason to merge (§3.204 took `depends_on` out of goal 3's answer). `tests/plan/test_roles.py` pins both halves.
 
 **Three adjacency defects from the same source, all textual:**
 
@@ -12576,3 +12576,21 @@ conflict after preflight is the one its preflight refuses (§3.124).
 runs; substantive is `NEEDS_REVIEW` with no fix; a spent budget blocks; a stop stops; a clean merge never
 calls it; `FAIL` keeps the old abort. `tests/test_final_phase.py`: each `Failure` routes to its status,
 the resync watch included. `tests/test_ship_plan.py`: ship-plan passes `FAIL`. Full suite green (4090).
+
+## 3.204 A shared file needs no `depends_on`
+
+64-plan, target-repo (2026-09-29). plan-format.md told authors to serialize any two PRs that
+might share a file with an explicit `depends_on`, whatever the file. `orchestrate._shares_source_files()`
+already serializes a shared source file without one, and `check_plan.py` stopped advising on shared docs
+for the same reason. Authors followed the prose. 64-plan measured plans 55-63: 94 of 167
+explicit edges shared only docs or config, 41 of them over `docs/release.md`. The critical paths
+summed to 112 steps, and dropping those edges leaves at least 57. Plan 61 has 33 doc-only units and no
+shared source, yet at most 2 of them ran at once. Plans 60, 62 and 63 never ran more than one.
+
+plan-format.md, consolidate.md and review.md now say it once: `depends_on` records a real ordering. A
+shared source file is serialized by run-plan; a shared doc, config or lockfile runs in parallel and is
+reconciled when the later PR merges `main`. consolidate.md no longer asks for an explicit edge over an
+unavoidable overlap, and review.md no longer holds `files` to "disjoint or serialized by depends_on".
+A conflict at that merge reaches dev at every sync point since §3.203, which this depends on.
+
+**Verification.** Prose only; `tests/plan` green. Full suite green (4090).

@@ -515,8 +515,8 @@ def test_consolidate_merge_trigger_cannot_undo_the_split_goal(tmp_path):
     just separated. `both editing the same files for the same purpose`
     was exactly that: two deliverables sharing two files is the measured
     worst case (plan 52 PR6), and it reads as a merge candidate unless
-    deliverables are counted first. A shared file is what goal 3's
-    `depends_on` exists for.
+    deliverables are counted first. A shared file is goal 3's re-scoping
+    question instead.
     """
     p = consolidate_prompt(plan_file="/x/plan.md", repo_root="/x", result_path="/x/r.txt", workdir=tmp_path)
     merge_trigger = " ".join(p.split())

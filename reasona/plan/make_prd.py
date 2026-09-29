@@ -49,12 +49,17 @@ class MakePrdResult:
     reason: str = ""
     #: (path, PR units, dependency levels) per file delivered.
     written: list[tuple[Path, int, int]] = field(default_factory=list)
+    #: `format_gate.advisories()` per delivered file that has any: shown
+    #: for the operator to act on before make-plan, never applied.
+    advisories: dict[Path, list[str]] = field(default_factory=dict)
 
     def render(self) -> str:
         if not self.passed:
             return f"make-prd: FAIL -- {self.reason}"
         lines = ["make-prd: PASS"]
-        lines += [f"  {path}: {units} PR(s), {waves} dependency level(s)" for path, units, waves in self.written]
+        for path, units, waves in self.written:
+            lines.append(f"  {path}: {units} PR(s), {waves} dependency level(s)")
+            lines += [f"    ADVISORY: {a}" for a in self.advisories.get(path, [])]
         return "\n".join(lines)
 
 
@@ -131,7 +136,7 @@ def _check(staging: Path, files: list[str], baseline: int | None, workdir: Path)
     return violations, summaries
 
 
-def _deliver(staging: Path, out: Path, summaries: dict[str, tuple[int, int]]) -> MakePrdResult:
+def _deliver(staging: Path, out: Path, summaries: dict[str, tuple[int, int]], workdir: Path) -> MakePrdResult:
     taken = [str(out / name) for name in summaries if (out / name).exists()]
     if taken:
         return MakePrdResult(
@@ -142,7 +147,8 @@ def _deliver(staging: Path, out: Path, summaries: dict[str, tuple[int, int]]) ->
     for name, (units, waves) in summaries.items():
         shutil.copyfile(staging / name, out / name)
         written.append((out / name, units, waves))
-    return MakePrdResult(passed=True, written=written)
+    found = {path: a for path, _, _ in written if (a := format_gate.advisories(path, workdir))}
+    return MakePrdResult(passed=True, written=written, advisories=found)
 
 
 def run(
@@ -196,7 +202,7 @@ def run(
 
         violations, summaries = _check(staging, result.files, result.baseline, workdir)
         if not violations:
-            return _deliver(staging, out, summaries)
+            return _deliver(staging, out, summaries, workdir)
 
     return MakePrdResult(
         passed=False, reason=f"still failing after {passes} pass(es): {'; '.join(violations)} -- see {staging}",

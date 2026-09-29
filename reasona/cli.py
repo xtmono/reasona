@@ -396,6 +396,7 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
     dumps the parsed units for manual inspection; it is a diagnostic, not a
     pipeline input.
     """
+    from reasona.plan import format_gate
     from reasona.plan_compile import PlanError, compile_plan_units
 
     _pin_profile_map(args)
@@ -430,6 +431,10 @@ def _cmd_compile_plan(args: argparse.Namespace) -> int:
         print(f"wrote {args.out}", file=sys.stderr)
     else:
         print(f"plan valid: {len(units)} unit(s)", file=sys.stderr)
+
+    # Shown for the author to act on before make-plan; never a failure.
+    for a in format_gate.advisories(args.plan_file, _workdir(args)):
+        print(f"ADVISORY: {a}", file=sys.stderr)
     return 0
 
 

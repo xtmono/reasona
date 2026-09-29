@@ -60,7 +60,7 @@ from reasona.agent.providers.base import SessionExistence
 # dispatch()` needs `finding_adapter`'s own, the shape it was actually built
 # around. The two are never interchangeable.
 from reasona.finding_adapter import ReviewResult as _DispatchReviewResult, RoleStatus as _DispatchRoleStatus
-from reasona.plan import check_plan, doc_move_check, finding_key, format_gate, model_config, parse_plan, roles, state as state_mod
+from reasona.plan import check_plan, finding_key, format_gate, model_config, parse_plan, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
@@ -1185,13 +1185,10 @@ def _advisory_findings(paths: RunPaths) -> list[Finding]:
     tagged ADVISORY (never counted toward the verdict, never logged to
     `cycles.jsonl`) so the dev has the chance to fold in a free re-scope
     without a human having to read the Report first."""
-    rep = check_plan.check(str(paths.plan_file))
-    findings = [Finding(ref=None, desc=a, tag="ADVISORY") for a in rep.get("advisories", [])]
-    findings += [
+    return [
         Finding(ref=None, desc=a, tag="ADVISORY")
-        for a in doc_move_check.check(str(paths.plan_file), paths.workdir)
+        for a in format_gate.advisories(paths.plan_file, paths.workdir)
     ]
-    return findings
 
 
 @dataclass

@@ -20,6 +20,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from reasona.plan import check_plan, doc_move_check
 from reasona.plan.check_plan import check
 
 _LINT_TIMEOUT = 60
@@ -90,6 +91,14 @@ def gate(plan_file: str | Path, repo_root: str | Path | None = None) -> dict:
         report["verdict"] = "FAIL"
         report.setdefault("violations", []).append(f"markdown lint ({lint['tool']}): {lint['output'][:500]}")
     return report
+
+
+def advisories(plan_file: str | Path, workdir: str | Path) -> list[str]:
+    """Every shape the gate flags without failing: `check_plan`'s
+    advisories plus `doc_move_check`'s. The one list consolidate, the plan
+    reviewers, `make-prd` and `compile-plan` all show."""
+    plan_file = str(plan_file)
+    return check_plan.check(plan_file).get("advisories", []) + doc_move_check.check(plan_file, workdir)
 
 
 def _git_toplevel(start: Path) -> Path | None:

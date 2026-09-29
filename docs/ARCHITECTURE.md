@@ -12689,3 +12689,22 @@ glob, and nothing over a sibling prefix; `is_source()` both ways. `tests/plan/te
 edge over a source directory draws no "shares only" advisory, one over a doc glob does, and a directory
 over a file with no edge shares source. `tests/test_orchestrate.py`: `_shares_source_files()` over a
 directory, a glob, a doc glob and a disjoint pair. Full suite green (4121).
+
+## 3.210 make-prd and compile-plan print the advisories
+
+The format gate's advisories reached consolidate and both plan reviews (§3.207), but neither command an
+author runs before `make-plan` showed them. `make-prd` ran the gate on each file and kept only its
+violations; `compile-plan` did not run it. A shape the author could settle before `make-plan` first
+surfaced as a BLOCKING review finding, one dev-fix cycle later (64-plan: plan 58 carried 12 edges over a
+shared doc).
+
+- `format_gate.advisories()` is the one list: `check_plan`'s advisories plus `doc_move_check`'s.
+  `orchestrate._advisory_findings()` now builds on it.
+- `make-prd` prints each delivered file's advisories under its line (`MakePrdResult.advisories`) and
+  leaves the file as written. `compile-plan` prints them after `plan valid` or `wrote`, as `ADVISORY:`
+  lines on stderr. Neither changes its exit code.
+
+**Verification.** `tests/plan/test_format_gate.py`: an edge over a shared doc yields its advisory, a clean
+plan none. `tests/plan/test_make_prd.py`: a delivered file reports its advisory unchanged, a clean one
+none. `tests/test_cli.py`: `compile-plan` prints it with and without `-o`, and none for a clean plan.
+Full suite green (4128).

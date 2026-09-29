@@ -87,6 +87,31 @@ def test_a_reformatted_plan_that_passes_every_check_lands_in_out(repo, source, t
     assert source.read_text(encoding="utf-8") == SOURCE
 
 
+def test_a_clean_plan_lands_with_no_advisories(repo, source, tmp_path, monkeypatch):
+    _fake(monkeypatch, [({"09-sample.md": _plan(2)}, _result(2, ["09-sample.md"]))])
+
+    result = make_prd.run(source, workdir=repo, out_dir=tmp_path / "out")
+
+    assert result.advisories == {}
+    assert "ADVISORY" not in result.render()
+
+
+def test_a_delivered_plan_reports_its_advisories_and_is_left_as_written(repo, source, tmp_path, monkeypatch):
+    """64-plan: advisories used to surface first as a BLOCKING make-plan
+    review finding, a cycle later than the operator could have acted."""
+    shared = _plan(2).replace("files: [src/p1.py]", "files: [docs/x.md]").replace("files: [src/p2.py]", "files: [docs/x.md]")
+    _fake(monkeypatch, [({"09-sample.md": shared}, _result(2, ["09-sample.md"]))])
+    out = tmp_path / "out"
+
+    result = make_prd.run(source, workdir=repo, out_dir=out)
+
+    assert result.passed, result.reason
+    assert (out / "09-sample.md").read_text(encoding="utf-8") == shared
+    [hit] = result.advisories[out / "09-sample.md"]
+    assert "PR 2 depends_on 1 shares only non-source" in hit
+    assert f"ADVISORY: {hit}" in result.render()
+
+
 def test_a_count_off_the_baseline_goes_back_to_the_dev(repo, source, tmp_path, monkeypatch):
     calls = _fake(monkeypatch, [
         ({"09-sample.md": _plan(1)}, _result(2, ["09-sample.md"])),

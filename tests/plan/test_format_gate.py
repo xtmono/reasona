@@ -1,6 +1,6 @@
 import subprocess
 
-from reasona.plan.format_gate import gate
+from reasona.plan.format_gate import advisories, gate
 
 VALID = """---
 plan: sample
@@ -21,6 +21,47 @@ pr_units:
 
 **Rollback**: revert
 """
+
+# Two units whose only shared file is a doc, with an edge between them.
+DOC_EDGE = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Add a feature"
+    files: [docs/a.md]
+  - index: 2
+    title: "Add another"
+    depends_on: [1]
+    files: [docs/a.md]
+---
+""" + "".join(
+    f"""
+## PR {i}: {t}
+
+**Items**:
+- [ ] do the thing
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+    for i, t in ((1, "Add a feature"), (2, "Add another"))
+)
+
+
+def test_advisories_carry_the_plan_checks_advisories(tmp_path):
+    p = tmp_path / "plan.md"
+    p.write_text(DOC_EDGE, encoding="utf-8")
+    assert any("PR 2 depends_on 1 shares only non-source" in a for a in advisories(p, tmp_path))
+
+
+def test_a_clean_plan_has_no_advisories(tmp_path):
+    p = tmp_path / "plan.md"
+    p.write_text(VALID, encoding="utf-8")
+    assert advisories(p, tmp_path) == []
 
 
 def test_a_well_formed_plan_passes_the_gate_even_with_lint_unavailable(tmp_path, monkeypatch):

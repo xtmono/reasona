@@ -57,6 +57,58 @@ def test_compile_plan_without_out_just_validates(tmp_path):
     assert not (workdir / ".legacy").exists()
 
 
+# Two units whose only shared file is a doc, with an edge between them.
+_DOC_EDGE_PLAN = """---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "First"
+    type: feat
+    depends_on: []
+    files: [docs/a.md]
+  - index: 2
+    title: "Second"
+    type: feat
+    depends_on: [1]
+    files: [docs/a.md]
+---
+""" + "".join(
+    f"\n## PR {i}: {t}\n\n**Items**:\n- [ ] x\n\n**Design / cross-PR notes**: n\n\n"
+    "**Tests (positive + negative)**: t\n\n**Rollback**: r\n"
+    for i, t in ((1, "First"), (2, "Second"))
+)
+
+
+@pytest.mark.parametrize("out", [False, True])
+def test_compile_plan_prints_the_plan_advisories(tmp_path, capsys, out):
+    """64-plan: the operator reads them before make-plan, not as a
+    BLOCKING review finding a cycle later."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(_DOC_EDGE_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    extra = ["-o", str(tmp_path / "units.yaml")] if out else []
+    rc = main(["compile-plan", str(plan), "--workdir", str(workdir), *extra])
+
+    assert rc == 0
+    assert "ADVISORY: PR 2 depends_on 1 shares only non-source" in capsys.readouterr().err
+
+
+def test_compile_plan_prints_no_advisory_for_a_clean_plan(tmp_path, capsys):
+    plan = tmp_path / "plan.md"
+    plan.write_text(_DOC_EDGE_PLAN.replace("depends_on: [1]", "depends_on: []").replace(
+        "files: [docs/a.md]\n---", "files: [docs/b.md]\n---"))
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    assert main(["compile-plan", str(plan), "--workdir", str(workdir)]) == 0
+    err = capsys.readouterr().err
+    assert "plan valid: 2 unit(s)" in err
+    assert "ADVISORY" not in err
+
+
 def test_compile_plan_missing_plan_file_is_a_clean_error_not_a_traceback(tmp_path, capsys):
     """Real incident (project-e 51-identity-attribute-model-plan, 2026-08-27): a
     relative `plan_file` given alongside a `--workdir` pointing elsewhere

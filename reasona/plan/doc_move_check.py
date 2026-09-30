@@ -116,6 +116,7 @@ _LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?(?:\s|$)")
 # path: `doc.md#anchor`, `doc.md §2.1`, `doc.md 「heading」`.
 _ANCHOR_RE = re.compile(r"#([^\s)\]>`'\"]+)")
 _SECTION_RE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
+_SECTION_NAME_RE = re.compile(r"§\s*`([^`\n]+)`")
 _NAME_RE = re.compile(r"「([^」]+)」")
 # Any doc path: where one doc's reference ends and the next one's begins.
 _DOC_PATH_RE = re.compile(r"[\w.-]*[\w-](?:/[\w.-]+)*\.(?:md|rst|adoc)\b")
@@ -160,20 +161,30 @@ class _Outline:
 
 def _targets(line: str, pattern: re.Pattern[str]) -> list[str]:
     """What `line` points at inside the doc `pattern` matches: `#anchor`,
-    `§N` and `「name」` written after a mention of its path and before the
-    next doc path. A `§N` inside a `「name」` is part of the name, and one
+    `§N`, `「name」` and `` §`name` `` written after a mention of its path and
+    before the next doc path. A `§N` inside a `「name」` is part of the name, and one
     after another doc's path is that doc's -- read otherwise, `glossary.md
     §4.25 and implementation.md §12.4` checked `§4.25` against the second
     doc (project-e plan 63, 268 of 314 flagged lines)."""
     targets: list[str] = []
     for mention in pattern.finditer(line):
-        end = next((m.start() for m in _DOC_PATH_RE.finditer(line, mention.end())), len(line))
+        end = next(
+            (m.start() for m in _DOC_PATH_RE.finditer(line, mention.end()) if not _same_doc(m.group(0), mention.group(0))),
+            len(line),
+        )
         segment = line[mention.end():end]
         if anchor := re.match(_ANCHOR_RE, segment):
             targets.append("#" + anchor.group(1))
-        targets += [f"「{name}」" for name in _NAME_RE.findall(segment)]
+        targets += [f"「{name}」" for name in _NAME_RE.findall(segment) + _SECTION_NAME_RE.findall(segment)]
         targets += ["§" + number for number in _SECTION_RE.findall(_NAME_RE.sub("", segment))]
     return targets
+
+
+def _same_doc(path: str, doc_path: str) -> bool:
+    """`path` is `doc_path` written relative -- a Markdown link's own target,
+    `[`docs/config/axes.md`](config/axes.md) §8`, which does not end the
+    doc's reference."""
+    return doc_path == path or doc_path.endswith("/" + path.lstrip("./"))
 
 
 @dataclass(frozen=True)

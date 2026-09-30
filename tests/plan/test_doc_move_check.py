@@ -468,3 +468,22 @@ def test_a_directory_declaration_covers_nothing_outside_it(tmp_path):
     refs = doc_move_check.referencers(repo, "docs/alert.md", ["docs/alert.md", "docs/run/", "docs/*.txt"])
 
     assert refs == ["docs/runbook/on-call.md", "notes.md"]
+
+
+def test_a_link_to_the_same_doc_does_not_end_its_reference(tmp_path):
+    """project-e plan 63: `[`docs/config/axes.md`](config/axes.md) §8` -- the link
+    target is the same doc, so the `§8` after it is still the doc's."""
+    repo = _edited_doc_repo(tmp_path, "[`docs/deployment.md`](deployment.md) §2.1\n")
+
+    assert _check(repo).broken == ["a.md:1: [`docs/deployment.md`](deployment.md) §2.1  [gone: §2.1]"]
+
+
+def test_a_section_named_in_backticks_is_a_target(tmp_path):
+    """project-e plan 63: `docs/config/schema-runtime.md` §`scan_cache`."""
+    repo = _edited_doc_repo(
+        tmp_path, "see docs/deployment.md §`PORT_TABLE`\nsee docs/deployment.md §`BUILD_TABLE`\n",
+        base_doc="# D\n\n## `BUILD_TABLE`\n\n## `PORT_TABLE`\n",
+        head_doc="# D\n\n## `BUILD_TABLE`\n",
+    )
+
+    assert _check(repo).broken == ["a.md:1: see docs/deployment.md §`PORT_TABLE`  [gone: 「PORT_TABLE」]"]

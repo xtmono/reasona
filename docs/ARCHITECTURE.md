@@ -12979,3 +12979,19 @@ finding: 46 such lines on project-e plans 62-1 and 63 (`release.md`'s `architect
 **Verification.** `tests/test_plan_report.py`: a line two units found is listed once with both; none means
 no section; `build()` ends with it. `tests/test_pr_cycle.py`: a unit records its stale line. Full suite
 green (4147).
+
+## 3.224 A doc reference keeps its target past a link to itself, and names a section in backticks
+
+Re-running §3.222's measurement with the shipped `_targets()` showed two reference forms it misread on project-e
+plan 63: `` [`docs/config/axes.md`](config/axes.md) §8 `` ended the reference at the link target, a relative
+path to the same doc, and lost `§8`; `` `docs/config/schema-runtime.md` §`scan_cache` `` named a section in
+backticks that no target form read.
+
+- A doc path that is the referenced doc written relative (`_same_doc()`) no longer ends its reference.
+- `` §`name` `` is a heading-name target, like `「name」`.
+
+On the 314 measured lines: 0 broken, 54 stale, 196 resolving, 60 path-only with no heading gone, and 4
+path-only lines that reach the reviewers.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: a `§N` after a link to the same doc is read, and a
+backticked section name gone from the doc is broken while one still there is not. Full suite green (4149).

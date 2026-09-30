@@ -276,122 +276,134 @@ def test_diff_removes_content_fails_open_on_an_unresolvable_base(tmp_path):
     assert doc_move_check.diff_removes_content(repo, "no-such-branch", "docs/deployment.md") is True
 
 
-def test_diff_fingerprint_matches_across_calls_when_the_diff_is_unchanged(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    (repo / "docs").mkdir()
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n")
-    _commit_all(repo)
-    _git(repo, "branch", "base")
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
-    _git(repo, "commit", "-aqm", "reword in place")
-
-    first = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
-    second = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
-    assert first == second
-    assert first != ""
-
-
-def test_diff_fingerprint_changes_when_a_later_edit_removes_more(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    (repo / "docs").mkdir()
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nold text\n\nkeep\n")
-    _commit_all(repo)
-    _git(repo, "branch", "base")
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n\nkeep\n")
-    _git(repo, "commit", "-aqm", "reword in place")
-    before = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
-
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
-    _git(repo, "commit", "-aqm", "remove another line")
-    after = doc_move_check.diff_fingerprint(repo, "base", "docs/deployment.md")
-
-    assert before != after
-
-
-def test_diff_fingerprint_is_empty_on_an_unresolvable_base(tmp_path):
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-    (repo / "docs").mkdir()
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n")
-    _commit_all(repo)
-
-    assert doc_move_check.diff_fingerprint(repo, "no-such-branch", "docs/deployment.md") == ""
-
-
-def _edited_doc_repo(tmp_path, referencing: str):
-    """A repo whose `base` branch has the full doc, and whose HEAD removed
-    the `## Ports` section (heading, `PORT_TABLE` term, §2.1)."""
+def _edited_doc_repo(tmp_path, referencing: str, *, base_doc=None, head_doc=None):
+    """A repo whose `base` branch has the full doc and whose HEAD removed its
+    `## 2.1 Ports` section; `a.md` holds `referencing`."""
     repo = tmp_path / "repo"
     _init_repo(repo)
     (repo / "docs").mkdir()
     (repo / "docs" / "deployment.md").write_text(
-        "# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Ports\nsee `PORT_TABLE`\n"
+        base_doc or "# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Ports\nsee `PORT_TABLE`\n"
     )
     (repo / "a.md").write_text(referencing)
     _commit_all(repo)
     _git(repo, "branch", "base")
-    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n")
+    (repo / "docs" / "deployment.md").write_text(head_doc or "# Deployment\n\n## 1.1 Build\nkeep\n")
     _commit_all(repo)
     return repo
 
 
-def test_suspect_references_flag_only_what_points_at_removed_content(tmp_path):
-    """62-dev, project-e plan 62 PR 8: a settled doc had 115 referencing files, and
-    the audit was shown the first 10 lines. A path-only reference cannot
-    dangle while the doc exists; only one pointing INTO it can. Those are
-    found mechanically, and every one of them is returned."""
+def _check(repo):
+    return doc_move_check.check_diff(["docs/deployment.md"], repo, "base", "docs/deployment.md")
+
+
+def test_a_reference_into_a_removed_heading_is_broken(tmp_path):
     repo = _edited_doc_repo(tmp_path, (
-        "see docs/deployment.md\n"
-        "see docs/deployment.md#11-build\n"
         "see docs/deployment.md#21-ports\n"
         "see docs/deployment.md §2.1\n"
+        "see docs/deployment.md 「Ports」\n"
+    ))
+
+    refs = _check(repo)
+
+    assert refs.broken == [
+        "a.md:1: see docs/deployment.md#21-ports  [gone: #21-ports]",
+        "a.md:2: see docs/deployment.md §2.1  [gone: §2.1]",
+        "a.md:3: see docs/deployment.md 「Ports」  [gone: 「Ports」]",
+    ]
+    assert refs.stale == []
+
+
+def test_a_reference_whose_target_remains_is_not_broken(tmp_path):
+    repo = _edited_doc_repo(tmp_path, (
+        "see docs/deployment.md#11-build\n"
+        "see docs/deployment.md §1.1\n"
+        "see docs/deployment.md 「Build」\n"
         "see docs/deployment.md for `PORT_TABLE`\n"
     ))
 
-    suspects, total = doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"])
-
-    assert total == 5
-    assert suspects == [
-        "a.md:3: see docs/deployment.md#21-ports",
-        "a.md:4: see docs/deployment.md §2.1",
-        "a.md:5: see docs/deployment.md for `PORT_TABLE`",
-    ]
+    assert _check(repo).broken == []
 
 
-def test_suspect_references_are_never_capped(tmp_path):
-    repo = _edited_doc_repo(tmp_path, "".join(f"docs/deployment.md#21-ports {n}\n" for n in range(40)))
+def test_another_docs_section_on_the_same_line_is_not_the_docs(tmp_path):
+    """project-e plan 63 PR 17: `validation.md:468` named schema-routing.md's two
+    remaining headings and SoT's `§7.4.0`, which schema-routing.md never
+    had; reading every `§N` on the line as the doc's own raised it. A `§N`
+    naming no path (`plan §3.9`) cannot be told apart and reads as stale,
+    which only a report shows, never as broken."""
+    repo = _edited_doc_repo(tmp_path, (
+        "`docs/glossary.md` §4.25 and `docs/deployment.md` §1.1\n"
+        "`docs/deployment.md` 「Build」 · plan §3.9\n"
+    ))
 
-    suspects, total = doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"])
+    refs = _check(repo)
 
-    assert len(suspects) == total == 40
-
-
-def test_suspect_references_skip_a_longer_path(tmp_path):
-    repo = _edited_doc_repo(tmp_path, "see old/docs/deployment.md#21-ports\n")
-
-    assert doc_move_check.suspect_references(repo, "base", "docs/deployment.md", ["a.md"]) == ([], 0)
+    assert refs.broken == []
+    assert refs.stale == ["a.md:2: `docs/deployment.md` 「Build」 · plan §3.9  [gone: §3.9]"]
 
 
-def test_check_diff_names_only_the_lines_pointing_at_removed_content(tmp_path):
-    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\nsee docs/deployment.md#21-ports\n")
+def test_a_target_already_missing_on_base_is_stale_not_broken(tmp_path):
+    """Measured on project-e plans 62-1 and 63: 46 of 314 flagged lines pointed at
+    a section the doc had lost before the PR began."""
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §9.6\nsee docs/deployment.md §2.1 and §9.6\n")
 
-    suspects = doc_move_check.check_diff(["docs/deployment.md"], repo, "base", "docs/deployment.md")
+    refs = _check(repo)
 
-    assert suspects == ["a.md:2: see docs/deployment.md#21-ports"]
-    assert doc_move_check.suspect_file(suspects[0]) == "a.md"
-    assert "a.md:2: see docs/deployment.md#21-ports" in doc_move_check.diff_message(
-        "PR 1", "docs/deployment.md", suspects,
+    assert refs.stale == ["a.md:1: see docs/deployment.md §9.6  [gone: §9.6]"]
+    assert refs.broken == ["a.md:2: see docs/deployment.md §2.1 and §9.6  [gone: §2.1]"]
+
+
+def test_a_path_only_reference_is_prose_when_a_heading_left_the_doc(tmp_path):
+    """project-e plan 60 PR 6: `the procedure docs/deployment.md` named no target
+    to check. Whether it points at the moved content is the reviewers' call."""
+    repo = _edited_doc_repo(tmp_path, "the procedure docs/deployment.md\nsee docs/deployment.md#11-build\n")
+
+    refs = _check(repo)
+
+    assert refs.prose == ["a.md:1: the procedure docs/deployment.md"]
+    assert refs.broken == []
+
+
+def test_no_prose_when_no_heading_left_the_doc(tmp_path):
+    repo = _edited_doc_repo(
+        tmp_path, "the procedure docs/deployment.md\n",
+        base_doc="# Deployment\n\n## 1.1 Build\nold words\n",
+        head_doc="# Deployment\n\n## 1.1 Build\nnew words\n",
     )
 
+    assert _check(repo).prose == []
 
-def test_check_diff_is_silent_when_every_reference_names_only_the_path(tmp_path):
-    """62-1-dev, project-e plan 62-1 PR 2: nine files named the doc by path, none
-    pointed into removed content, and the unit failed on the finding."""
-    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md\n")
 
-    assert doc_move_check.check_diff(["docs/deployment.md"], repo, "base", "docs/deployment.md") == []
+def test_references_are_never_capped(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "".join(f"docs/deployment.md#21-ports {n}\n" for n in range(40)))
+
+    assert len(_check(repo).broken) == 40
+
+
+def test_a_longer_path_is_no_reference(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see old/docs/deployment.md#21-ports\n")
+
+    refs = _check(repo)
+
+    assert (refs.broken, refs.stale, refs.prose) == ([], [], [])
+
+
+def test_a_declared_referencer_is_not_checked(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md#21-ports\n")
+
+    refs = doc_move_check.check_diff(["docs/deployment.md", "a.md"], repo, "base", "docs/deployment.md")
+
+    assert refs.broken == []
+
+
+def test_a_korean_heading_name_resolves(tmp_path):
+    repo = _edited_doc_repo(
+        tmp_path, "`docs/deployment.md` 「신원 신뢰 경계」\n`docs/deployment.md` 「감사 레코드」\n",
+        base_doc="# D\n\n## 신원 신뢰 경계 (Identity Trust Boundary, SoT §7.4.0)\n\n## 감사 레코드\n",
+        head_doc="# D\n\n## 신원 신뢰 경계 (Identity Trust Boundary, SoT §7.4.0)\n",
+    )
+
+    assert _check(repo).broken == ["a.md:2: `docs/deployment.md` 「감사 레코드」  [gone: 「감사 레코드」]"]
 
 
 def _plans_repo(tmp_path):

@@ -2438,7 +2438,6 @@ def test_pr_meta_reads_json_that_is_not_an_object_as_unreadable(tmp_path, monkey
     assert final_phase.pr_meta_fingerprint(final_phase.pr_meta(tmp_path)) is None
 
 
-
 def test_final_audit_reports_progress_via_console(tmp_path, rust_dev_prompts, monkeypatch):
     """The blind window this closes: `console.report()` -- the driver's own
     progress channel -- carried nothing for `final_audit`'s own cycle loop,
@@ -5393,8 +5392,6 @@ def _origin_repo(tmp_path):
     _git(["add", "-A"], origin)
     _git(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ahead"], origin)
     return clone
-
-
 
 
 def test_fast_forward_base_advances_a_clean_checked_out_base(tmp_path):
@@ -8577,79 +8574,21 @@ def test_a_committed_fix_followed_by_an_unsafe_description_repair_is_still_recor
     assert {k: v for k, v in progress.items() if k != final_phase._FINAL_AUDIT_FIXES_KEY} == _OTHER_PROGRESS
 
 
-# --- settled doc-move findings: the audit re-judges what dev alone settled ---
+# --- cycle-1-only audit checks ----------------------------------------------
 
-_SETTLED_DETAIL = {
-    "docs/deployment.md": {
-        "reason": "table cell reworded, path reference unaffected",
-        "referencers": ["config.yaml"],
-    },
-}
-
-
-def _settled_doc_move_repo(tmp_path):
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\nnew text\n")
-    (tmp_path / "config.yaml").write_text("key: 1\n# see docs/deployment.md#ports\n")
-
-
-def test_settled_doc_move_trailer_quotes_each_reference_for_the_audit(tmp_path):
-    """A doc-move finding downgraded to ADVISORY by dev's own two matching
-    declines was never judged by any reviewer -- a "verify manually" tag in
-    a long report is one a person skims past. The audit gets the doc, dev's
-    reason, and the referencing lines themselves, so it can check each
-    reference still points at content the doc still has."""
-    _settled_doc_move_repo(tmp_path)
-
-    trailer = final_phase._settled_doc_move_trailer(tmp_path, _SETTLED_DETAIL, base="origin/main")
-
-    assert "docs/deployment.md" in trailer
-    assert "table cell reworded, path reference unaffected" in trailer
-    assert "config.yaml:2: # see docs/deployment.md#ports" in trailer
-    assert "MUST_FIX" in trailer
-
-
-def test_no_settled_doc_move_means_no_trailer(tmp_path):
-    assert final_phase._settled_doc_move_trailer(tmp_path, {}, base="origin/main") == ""
-
-
-def test_the_settled_doc_move_trailer_rides_only_the_full_audit_cycle():
+def test_cycle1_checks_ride_only_the_full_audit_cycle():
     """Cycle 2+ confirms the previous cycle's own MUST_FIX and must not hunt
     again -- a check the full audit already ran does not belong there."""
     first = final_phase._audit_cycle_prompt(
         "BASE", cycle=1, prev_must=[], resumed=False,
-        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="SETTLED\n",
+        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="CHECKS\n",
     )
     follow_up = final_phase._audit_cycle_prompt(
         "BASE", cycle=2, prev_must=[], resumed=False,
-        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="SETTLED\n",
+        pr_meta_state=final_phase._PrMetaState.ABSENT, cycle1_checks="CHECKS\n",
     )
-    assert "SETTLED" in first
-    assert "SETTLED" not in follow_up
-
-
-def test_run_final_audit_reads_the_settled_doc_moves_from_the_ledger(tmp_path, rust_dev_prompts, monkeypatch):
-    from reasona import ledger
-
-    _init_repo(tmp_path)
-    _settled_doc_move_repo(tmp_path)
-    ledger.save_settled_doc_moves(tmp_path, "plan", "pr-1", _SETTLED_DETAIL)
-    monkeypatch.setattr(final_phase, "existing_pr_url", lambda w: None)
-    audit_prompts: list[str] = []
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        audit_prompts.append(prompt)
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                             raw_output_path=Path("/dev/null"))
-
-    passed, reason, _ = final_phase.run_final_audit(
-        workdir=tmp_path, stage_name="pr-1", pr_title="t",
-        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
-        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn, plan_name="plan",
-    )
-
-    assert passed is True, reason
-    assert "config.yaml:2: # see docs/deployment.md#ports" in audit_prompts[0]
+    assert "CHECKS" in first
+    assert "CHECKS" not in follow_up
 
 
 _WIDENED = [{"path": "crates/target-audit/src/sink.rs", "commit": "1b344c08", "cycle": 2}]

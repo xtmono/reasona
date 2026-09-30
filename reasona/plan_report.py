@@ -566,10 +566,9 @@ def render(completeness_report: CompletenessReport, scope_report: ScopeReport) -
 
 def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     """What an agent alone decided during the run, per unit, for a person to
-    check afterwards: a doc-move finding settled by dev's own declines
-    (`pr_cycle._add_doc_move_findings()`), a file a gh-review fix added to
-    its own `files:` (`gh_review.FixScope.live`) -- both then judged by
-    `final_audit` -- and a unit's own `files:` rewrite. Each relaxation
+    check afterwards: a file a gh-review fix added to its own `files:`
+    (`gh_review.FixScope.live`), then judged by `final_audit`, and a unit's
+    own `files:` rewrite. Each relaxation
     that let the run proceed without a reviewer's call is named here, so
     none of them passes unseen. Never raises past `build()`."""
     lines = ["for human review (agents decided these alone; nothing here blocked a merge):"]
@@ -579,11 +578,6 @@ def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
             lines.append(
                 f"  {stage}: gh-review fix added {entry['path']} to files: "
                 f"(commit {entry['commit']}); final_audit judged it"
-            )
-        for doc, detail in sorted(ledger.read_settled_doc_moves(workdir, plan_name, stage).items()):
-            lines.append(
-                f"  {stage}: doc-move finding on {doc} settled by dev's own declines "
-                f"({detail.get('reason') or 'no reason recorded'}); final_audit checked its references"
             )
         listing = ledger.read_contract_listing(workdir, plan_name, stage) or {}
         for entry in (listing.get("blocking") or []) + (listing.get("reported") or []):

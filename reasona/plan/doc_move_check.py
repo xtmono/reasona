@@ -15,16 +15,15 @@ Two call sites share this module's `check_unit()`, at different severities:
   runs at `make-plan` time, ADVISORY -- the plan is still a draft, so a
   false positive costs the author one line of judgment.
 - `pr_cycle.run_pr_cycle()`'s own review-cycle hook calls `check_diff()`
-  per doc THIS unit's diff touched, BLOCKING -- the safety net for whatever
-  the ADVISORY pass missed or a unit added after make-plan converged. Once
-  a diff exists it raises only the referencing lines that point at content
-  the diff removed (`suspect_references()`): a path-only mention cannot
-  dangle while the doc exists, and raising one blocked project-e plan 62-1 PR 2
-  (2026-09-24) on nine such files. Still not an expensive fix even here:
-  widen this unit's own `files:` while also fixing the reference
-  (`docs/plans/11-plan-self-correction.md`'s own REPORTED-tier
-  self-correction, not a HOLD), or land a prerequisite PR that repoints it
-  first -- see `_message()`.
+  per doc THIS unit's diff removed content from. It reads each referencing
+  line for what it points at inside the doc (`#anchor`, `§N`, `「heading」`
+  after the doc's path) and compares the doc's outline at the merge base
+  with HEAD (`References`). Only a target the diff removed is BLOCKING
+  (`broken`) -- a fact dev can always clear by repointing the line, so the
+  gate needs no way to decline it. A target missing before the PR (`stale`)
+  is reported, and a path-only line is the reviewers' to judge (`prose`).
+  Measured on project-e plans 62-1 and 63 (2026-09-30): the line-level guess
+  this replaced flagged 314 lines, none of them broken by their PR's diff.
 
 `check_unit()` stays at path-string level: at make-plan time there is no
 diff to say which section moves. `check()` reads the plan's own prose
@@ -46,6 +45,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona.plan import parse_plan
@@ -111,9 +111,14 @@ def referencers(
 
 
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
-_SECTION_NUMBER_RE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
-_LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)")
-_BACKTICK_RE = re.compile(r"`([^`\n]{3,120})`")
+_LEADING_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?(?:\s|$)")
+# What a reference can point at inside a doc, when written right after its
+# path: `doc.md#anchor`, `doc.md §2.1`, `doc.md 「heading」`.
+_ANCHOR_RE = re.compile(r"#([^\s)\]>`'\"]+)")
+_SECTION_RE = re.compile(r"§\s*(\d+(?:\.\d+)*)")
+_NAME_RE = re.compile(r"「([^」]+)」")
+# Any doc path: where one doc's reference ends and the next one's begins.
+_DOC_PATH_RE = re.compile(r"[\w.-]*[\w-](?:/[\w.-]+)*\.(?:md|rst|adoc)\b")
 
 
 def _slug(heading: str) -> str:
@@ -121,70 +126,79 @@ def _slug(heading: str) -> str:
     return re.sub(r"[^\w\- ]", "", heading.strip().lower()).replace(" ", "-")
 
 
-def _removed_terms(workdir: Path, base_branch: str, doc_path: str, current: str) -> set[str]:
-    """Headings and backticked names the doc's own diff deleted and the doc
-    no longer contains anywhere -- what a reference could still be naming."""
-    diff = _diff_text(workdir, base_branch, doc_path) or ""
-    removed = "\n".join(
-        line[1:] for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")
-    )
-    terms = set(_HEADING_RE.findall(removed)) | set(_BACKTICK_RE.findall(removed))
-    return {t for t in terms if len(t) >= 3 and t not in current}
+def _norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text.replace("`", "").strip()).lower()
 
 
-def suspect_references(
-    workdir: str | Path, base_branch: str, doc_path: str, files: list[str],
-) -> tuple[list[str], int]:
-    """`(suspects, total)`: every line in `files` that names `doc_path` and
-    points at content the doc no longer has, as `path:line: text`, and how
-    many lines name `doc_path` at all.
+@dataclass(frozen=True)
+class _Outline:
+    """The headings a doc's text carries, in the three forms a reference
+    names them by."""
 
-    A reference that names only the path cannot dangle while the doc
-    exists; one that points INTO it can -- a `#anchor` no heading still
-    produces, a `§N` no heading still carries, or a heading or backticked
-    name this diff deleted. Never capped: 62-dev's project-e plan 62 PR 8 doc had
-    115 referencing files, and a judge shown the first 10 lines of that
-    list checks 10 lines. Filtering to the lines that can actually be
-    broken is what keeps the complete list short enough to read."""
-    workdir = Path(workdir)
-    try:
-        current = (workdir / doc_path).read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        current = ""
-    headings = _HEADING_RE.findall(current)
-    slugs = {_slug(h) for h in headings}
-    numbers = {m.group(1) for h in headings if (m := _LEADING_NUMBER_RE.match(h.strip()))}
-    removed = _removed_terms(workdir, base_branch, doc_path, current)
-    pattern = _boundary_pattern(doc_path)
-    anchor = re.compile(rf"{re.escape(doc_path)}#([^\s)\]>`'\"]+)")
+    slugs: frozenset[str]
+    numbers: frozenset[str]
+    names: tuple[str, ...]
 
-    suspects: list[str] = []
-    total = 0
-    for rel in files:
-        try:
-            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for number, line in enumerate(text.splitlines(), start=1):
-            if not pattern.search(line):
-                continue
-            total += 1
-            dangling = (
-                any(frag.lower() not in slugs for frag in anchor.findall(line))
-                or any(n not in numbers for n in _SECTION_NUMBER_RE.findall(line))
-                or any(term in line for term in removed)
-            )
-            if dangling:
-                suspects.append(f"{rel}:{number}: {line.strip()}")
-    return suspects, total
+    @classmethod
+    def of(cls, text: str) -> "_Outline":
+        headings = _HEADING_RE.findall(text)
+        return cls(
+            slugs=frozenset(_slug(h) for h in headings),
+            numbers=frozenset(m.group(1) for h in headings if (m := _LEADING_NUMBER_RE.match(h.strip()))),
+            names=tuple(_norm(h) for h in headings),
+        )
+
+    def has(self, target: str) -> bool:
+        kind, value = target[0], target[1:]
+        if kind == "#":
+            return value.lower() in self.slugs
+        if kind == "§":
+            return value in self.numbers
+        name = _norm(value.strip("「」"))
+        return any(name == h or name in h for h in self.names)
+
+
+def _targets(line: str, pattern: re.Pattern[str]) -> list[str]:
+    """What `line` points at inside the doc `pattern` matches: `#anchor`,
+    `§N` and `「name」` written after a mention of its path and before the
+    next doc path. A `§N` inside a `「name」` is part of the name, and one
+    after another doc's path is that doc's -- read otherwise, `glossary.md
+    §4.25 and implementation.md §12.4` checked `§4.25` against the second
+    doc (project-e plan 63, 268 of 314 flagged lines)."""
+    targets: list[str] = []
+    for mention in pattern.finditer(line):
+        end = next((m.start() for m in _DOC_PATH_RE.finditer(line, mention.end())), len(line))
+        segment = line[mention.end():end]
+        if anchor := re.match(_ANCHOR_RE, segment):
+            targets.append("#" + anchor.group(1))
+        targets += [f"「{name}」" for name in _NAME_RE.findall(segment)]
+        targets += ["§" + number for number in _SECTION_RE.findall(_NAME_RE.sub("", segment))]
+    return targets
+
+
+@dataclass(frozen=True)
+class References:
+    """The lines outside a unit's `files:` that name a doc its diff changed,
+    as `path:line: text`, in three kinds:
+
+    - `broken`: a target the doc had at the merge base and no longer has --
+      this diff broke it. Suffixed `  [gone: <targets>]`.
+    - `stale`: every missing target was already missing at the merge base --
+      a pointer this diff did not break.
+    - `prose`: a path with no target to check, listed only when a heading
+      left the doc; whether it means the moved content is a reviewer's call
+      (project-e plan 60 PR 6: `the procedure docs/deployment.md`).
+    """
+
+    broken: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
+    prose: list[str] = field(default_factory=list)
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
     """Raw `git diff --unified=0 base...HEAD -- doc_path` output, or `None`
     on any git failure (not a git repo, `base_branch` unreachable, a timed
-    out process) -- shared by `diff_removes_content()` and
-    `diff_fingerprint()`, the two callers that each need a different
-    failure default from the same underlying command."""
+    out process)."""
     try:
         result = subprocess.run(
             ["git", "-C", str(workdir), "diff", "--unified=0", f"{base_branch}...HEAD", "--", doc_path],
@@ -209,17 +223,9 @@ def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -
     therefore every anchor an external file might reference, exactly
     where it was.
 
-    Real incident (62-dev report, project-e plan 62 PR 8, 2026-09-22): a unit
-    only appended to `docs/glossary.md` and 18 other heavily cross-
-    referenced docs (336 referencing files repo-wide) and hit
-    `pr_cycle.py`'s synthetic MUST_FIX every cycle for 17 cycles straight
-    -- un-fixable, since nothing had actually moved. dev correctly
-    declined it with a reason every cycle, but the finding is
-    RE-COMPUTED from the live diff every cycle by `pr_cycle.
-    _add_doc_move_findings()`, not read from the reviewer's own judgment,
-    so `fix_account.all_settled()`'s one-time reviewer reconfirmation
-    (`cycle_gate.py`'s `recheck_settled`) can never clear it either -- the
-    only fix is to stop synthesizing the finding when nothing was removed.
+    `pr_cycle._doc_move_references()` reads only a doc this is true of,
+    sparing the reference scan on a doc only added to (62-dev, project-e plan 62
+    PR 8: 336 referencing files).
 
     A `git diff` failure (not a git repo, `base_branch` unreachable) fails
     OPEN (returns True, i.e. "assume content may have moved") -- the same
@@ -235,25 +241,6 @@ def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -
     )
 
 
-def diff_fingerprint(workdir: str | Path, base_branch: str, doc_path: str) -> str:
-    """The exact diff text `diff_removes_content()` inspected for
-    `doc_path` -- for a caller that needs to tell whether the SAME diff
-    dev already gave a reason for is still the one in front of it, or a
-    later edit changed what is being judged (`pr_cycle.
-    _add_doc_move_findings()`'s own two-consecutive-declines settling: see
-    that function's docstring).
-
-    Never `None` -- an unreadable diff fingerprints as the empty string,
-    the one value two separate unreadable calls always agree on, so a
-    caller comparing fingerprints across cycles reads "still can't tell"
-    consistently rather than as a spurious change. `diff_removes_content()`
-    reads that same unreadable case as `True` (fail open, block); this
-    reads it as an inert fingerprint instead, since a caller that never
-    gets a real diff to compare can never legitimately reach two matching
-    ones either."""
-    return _diff_text(workdir, base_branch, doc_path) or ""
-
-
 def _message(pr_label: str, doc: str, refs: list[str]) -> str:
     plural = len(refs) != 1
     return (
@@ -265,34 +252,73 @@ def _message(pr_label: str, doc: str, refs: list[str]) -> str:
     )
 
 
-def diff_message(pr_label: str, doc: str, suspects: list[str]) -> str:
-    lines = "\n".join(f"  {s}" for s in suspects)
-    return (
-        f"{pr_label}'s diff removed content from `{doc}` that these lines outside this PR's own "
-        f"files: still point at:\n{lines}\n"
-        "Add each file to `files:` here and fix the reference, or add a prerequisite PR that "
-        "repoints it first. A line that does not point at removed content is declined, not fixed."
-    )
+def _merge_base_text(workdir: Path, base_branch: str, doc_path: str) -> str:
+    """`doc_path` at the merge base of `base_branch` and HEAD -- the tree the
+    diff (`base...HEAD`) is taken against -- or `""` when git cannot say."""
+    try:
+        base = subprocess.run(
+            ["git", "-C", str(workdir), "merge-base", base_branch, "HEAD"],
+            capture_output=True, text=True, timeout=30,
+        ).stdout.strip()
+        if not base:
+            return ""
+        shown = subprocess.run(
+            ["git", "-C", str(workdir), "show", f"{base}:{doc_path}"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return shown.stdout if shown.returncode == 0 else ""
 
 
 def check_diff(
     files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
     plan_path: str | None = None,
-) -> list[str]:
-    """The lines outside `files` that point at content this unit's diff
-    removed from `doc` (`suspect_references()`), empty when none does or
-    `doc` is not an existing doc. `plan_path` as `check_unit()`."""
+) -> References:
+    """The lines outside `files` that name `doc`, sorted by what this
+    unit's diff did to what they point at (`References`). Empty when `doc`
+    is not an existing doc. Never capped: 62-dev's project-e plan 62 PR 8 doc had
+    115 referencing files. `plan_path` as `check_unit()`."""
     workdir = Path(workdir)
+    refs = References()
     if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
-        return []
-    refs = referencers(workdir, doc, files, plan_path=plan_path)
-    return suspect_references(workdir, base_branch, doc, refs)[0]
+        return refs
+    head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
+    base = _Outline.of(_merge_base_text(workdir, base_branch, doc))
+    heading_left = bool(set(base.names) - set(head.names))
+    pattern = _boundary_pattern(doc)
+
+    for rel in referencers(workdir, doc, files, plan_path=plan_path):
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not pattern.search(line):
+                continue
+            where = f"{rel}:{number}: {line.strip()}"
+            targets = _targets(line, pattern)
+            if not targets:
+                if heading_left:
+                    refs.prose.append(where)
+                continue
+            gone = [t for t in targets if not head.has(t)]
+            broken = [t for t in gone if base.has(t)]
+            if broken:
+                refs.broken.append(f"{where}  [gone: {', '.join(broken)}]")
+            elif gone:
+                refs.stale.append(f"{where}  [gone: {', '.join(gone)}]")
+    return refs
 
 
-def suspect_file(suspect: str) -> str:
-    """The referencing file a `suspect_references()` line names:
-    `docs/a.md:12: text` -> `docs/a.md`."""
-    return suspect.split(":", 1)[0]
+def broken_message(pr_label: str, doc: str, broken: list[str]) -> str:
+    lines = "\n".join(f"  {b}" for b in broken)
+    return (
+        f"{pr_label}'s diff removed headings of `{doc}` that these lines outside this PR's own "
+        f"files: still point at:\n{lines}\n"
+        "Repoint each reference -- add its file to `files:` here to edit it -- or add a "
+        "prerequisite PR that repoints it first."
+    )
 
 
 def check_unit(

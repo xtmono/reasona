@@ -118,7 +118,6 @@ from reasona.pr_cycle import (
     _uncommitted_notice,
     run_role,
 )
-from reasona.plan import doc_move_check
 from reasona.prompt_profile import resolve_prompt
 from reasona.ship_gate import GateOutcome, ShipDecision
 from reasona.squash import SquashMessage
@@ -1266,50 +1265,6 @@ def _pr_meta_trailer(pr_url: str | None, meta: tuple[str, str] | None) -> str:
     return f"[PR title]: {title}\n[PR body]:\n{body}\n{_PR_META_AUDITABLE_LINE}\n"
 
 
-def _settled_doc_move_trailer(workdir: Path, detail: dict[str, dict], *, base: str) -> str:
-    """The audit's own check of every doc-move finding dev alone settled.
-
-    `pr_cycle._add_doc_move_findings()` downgrades a doc-move MUST_FIX to
-    ADVISORY once dev declines the identical diff on two separate
-    dispatches -- the finding is synthesized from the diff, so no reviewer ever
-    judged it and dev's own account is the only evidence the downgrade
-    rests on. A "verify manually" tag on an ADVISORY line in a long final
-    report is one a person reading it skims past, so the audit is asked to
-    make that judgment instead: here is the doc, dev's reason, and what
-    each referencing file actually says about it. A reference that points
-    at content the edited doc no longer has becomes an ordinary MUST_FIX
-    at the referencing file, and every existing fix path applies to it.
-
-    Only the references that can be broken are quoted, and all of them
-    (`doc_move_check.suspect_references()`): a first-10-lines cap on a doc
-    with 115 referencing files left the rest unchecked.
-
-    `""` when nothing was settled."""
-    if not detail:
-        return ""
-    lines = [
-        "[Settled doc-move findings]: this unit's diff removes lines from each doc below, "
-        "and files outside this unit's `files:` name that doc by path. The review stage "
-        "raised that as a MUST_FIX and downgraded it to ADVISORY only because dev declined "
-        "it twice, or the reviewers shown its lines raised none -- judge it anyway. Every referencing line "
-        "was checked mechanically; the lines quoted below are ALL of those that point into "
-        "the doc (an anchor, a section number, a heading or name) at something it no longer "
-        "has in that form. Check every one: if the content moved or was renamed and the "
-        "reference no longer finds it, report a MUST_FIX at the REFERENCING file's path "
-        "naming what it points at; if it still resolves, report nothing for it.",
-    ]
-    for doc, entry in sorted(detail.items()):
-        referencers = [r for r in entry.get("referencers") or [] if isinstance(r, str)]
-        suspects, total = doc_move_check.suspect_references(workdir, base, doc, referencers)
-        lines.append(
-            f"- {doc} (dev's reason: {entry.get('reason') or '(none recorded)'}; "
-            f"{total} referencing line(s) in {len(referencers)} file(s), "
-            f"{len(suspects)} pointing at removed content)"
-        )
-        lines.extend(f"  - {q}" for q in suspects)
-    return "\n".join(lines) + "\n"
-
-
 def _live_manifest(
     workdir: Path, log_workdir: Path, plan_path: str | None, unit, stage_name: str, base: str,
 ) -> Callable[[], list[str]] | None:
@@ -2014,7 +1969,7 @@ def _audit_cycle_prompt(
     demanding a project-wide build the CI gate forbids dev to run -- came
     back unchanged, the fix no-op'd, and the unit blocked.
 
-    `cycle1_checks` (`_settled_doc_move_trailer()`, `_widened_files_trailer()`)
+    `cycle1_checks` (`_widened_files_trailer()`)
     rides cycle 1 only: it asks for a check, and cycle 2+ must not hunt again -- a
     reference the full audit found broken comes back through `prev_must`
     like any other finding.
@@ -2440,11 +2395,7 @@ def run_final_audit(
     # Dev's reasoned `not fixed:` lines from the last fix dispatch, for the
     # next cycle's follow-up -- see `_audit_cycle_prompt()`.
     prev_declined: list[fix_account.AccountLine] = []
-    cycle1_checks = _settled_doc_move_trailer(
-        workdir,
-        ledger.read_settled_doc_moves(log_workdir, plan_name, stage_name) if plan_name else {},
-        base=base,
-    ) + _widened_files_trailer(
+    cycle1_checks = _widened_files_trailer(
         ledger.read_widened_files(log_workdir, plan_name, stage_name) if plan_name else [],
     )
     while True:

@@ -12922,3 +12922,43 @@ looking (§3.187). A failed fix settled that way loses the escalation that would
 reviewer finding, settle only after a reviewer prompt carries the doc-move question. Before either change
 the doc settled on the second claim; with only the first change the unit failed as not converging.
 Full suite green (4155).
+
+## 3.222 The run-plan doc-move check reads references, and no longer needs settling
+
+The run-plan doc-move finding was a line-level guess: a line naming the doc counted as broken when any `§N`
+on it was missing from the doc, any term the diff deleted appeared in it, or an anchor did not match.
+Measured on project-e plans 62-1 and 63 (2026-09-30), re-judging each flagged line against the commit it was raised
+on: 314 lines flagged in 17 units, 268 whose target the doc still had (mostly another doc's `§N` on the same
+line), 46 already missing before the PR began, and none broken by the PR's diff. Dev could only decline them,
+and §3.187, §3.198, §3.213, §3.216, §3.220 and §3.221 each added machinery to settle a declined finding --
+the source of every doc-move defect this month. The incident the check exists for, project-e plan 60 PR 6, was
+`the procedure docs/deployment.md`: a path with no target, which neither the guess nor any check can judge.
+
+- `doc_move_check.check_diff()` returns `References`. Each line outside `files:` that names the doc is read
+  for what it points at -- a `#anchor`, `§N` or `「heading」` after the doc's path and before the next doc
+  path, a `§N` inside a `「name」` being part of the name -- and each target is looked up in the doc's
+  headings at the merge base and at HEAD. `broken`: a target the diff removed. `stale`: every missing
+  target was already missing at the merge base. `prose`: a path with no target, listed only when a heading
+  left the doc.
+- `pr_cycle` reads the references once per review cycle. A doc with `broken` lines raises one MUST_FIX
+  (`broken_message()`); it is a fact dev clears by repointing the lines, so it takes the ordinary gate.
+  `prose` lines go into the FULL review prompt (`_doc_move_context()`) for the reviewers to judge; a MUST_FIX
+  of theirs takes the ordinary gate. `stale` lines are not raised (§3.223 reports them).
+- A `§N` naming no path (`plan §3.9`) cannot be told from the doc's own and reads as stale, never as broken.
+
+Deleted, now that no finding needs settling: `pr_cycle`'s decline state (`_doc_move_pending`,
+`_doc_move_settled`, `_doc_move_account_seen`, `_doc_move_settled_detail`, `_doc_move_open`,
+`_doc_move_keys`), `_doc_move_decline_reason()`, `_settle_doc_move()`, `_doc_move_asked()`,
+`_doc_move_question()`, `_CLAIMED_FIXED`, `review_settled_account_seq`, the recurrence exclusion of declined
+doc-move keys and the checkpoint's `doc_move_pending`/`doc_move_settled`; `cycle_gate.evaluate()`'s
+`doc_moves_declined`; `ledger.save_settled_doc_moves()`/`read_settled_doc_moves()`; `final_phase.
+_settled_doc_move_trailer()`; `plan_report.human_review()`'s settled doc-move line;
+`doc_move_check.suspect_references()`, `_removed_terms()`, `diff_fingerprint()`, `diff_message()` and
+`suspect_file()`; and the 19 tests that pinned them. Kept: `recheck_settled` for reviewer findings dev
+settled, and its FULL route (§3.221), which any reconfirmation needs.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: broken for a removed anchor, `§N` and `「heading」`;
+nothing for a remaining target, another doc's `§N` on the line, a longer path or a declared file; stale for a
+target missing at the merge base; prose only when a heading left the doc; Korean headings; no cap.
+`tests/test_pr_cycle.py`: no finding for another doc's `§N` or a stale target, and a path-only line reaches
+the reviewer prompt only when a heading left (three of these four failed on the old check). Full suite green (4143).

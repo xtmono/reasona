@@ -698,7 +698,6 @@ def evaluate(
     settled_retry_used: bool = False,
     unseen_findings: bool = False,
     unseen_retry_used: bool = False,
-    doc_moves_declined: bool = False,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -877,17 +876,6 @@ def evaluate(
     MUST_FIX on the unmoved tree, and the unit failed on them before dev
     ever saw them. `unseen_retry_used` bounds it like the retries above --
     a reviewer rewording the same finding every cycle still ends here.
-
-    `doc_moves_declined` is the caller's fact that every MUST_FIX left is a
-    driver doc-move finding dev declined with a reason on the current diff.
-    No reviewer raised or judged one, so its surviving a fix is not a
-    failed fix, and escalating it asks a stronger dev to overrule its own
-    account. It earns the same one `recheck_settled`, before recurrence, even
-    when the fix landed other work. Real incident (project-e plan 63 PR 14,
-    2026-09-29): the fix landed nine findings and declined three doc-move
-    findings, both reviewers passed, and `observed_recurrence` with dev and
-    escalation both `opus` failed the unit before any reviewer saw the
-    suspect lines.
     """
     limits = limits or {}
     if convergence_window is None:
@@ -1067,16 +1055,6 @@ def evaluate(
         # `spawn_fix` unconditionally, so a finding that keeps surviving
         # while only the description changes still escalates or fails by
         # the same policy as any other cycle.
-
-    # See this function's own docstring for `doc_moves_declined`.
-    if doc_moves_declined and not settled_retry_used:
-        budget.spend(stage)
-        return GateDecision(
-            "recheck_settled",
-            f"{_block_prefix(gate, len(result.must_fix), round_num, cycle)}, all of them driver "
-            "doc-move findings dev declined with a reason -- asking the reviewers about the "
-            "suspect lines once before recurrence accounting",
-        )
 
     # Recorded here so the window always reflects THIS cycle's count, but
     # CHECKED below, after recurrence -- the two rules are independent

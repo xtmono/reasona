@@ -184,11 +184,6 @@ class RoleRunResult:
     timed_out: bool = False
 
 
-#: What `_doc_move_decline_reason()` records for a doc-move finding dev
-#: answered `fixed:` while it still stands on the diff.
-_CLAIMED_FIXED = "dev reported it fixed; the suspect lines still stand on this diff"
-
-
 class ModelUnavailableAbort(Exception):
     """Raised by `run_role()` when a dispatch's `DispatchClassification`
     (`reasona.agent.dispatch`) comes back `MODEL_UNAVAILABLE` -- a
@@ -3033,90 +3028,6 @@ def run_pr_cycle(
             )
         return demoted_result
 
-    # `_add_doc_move_findings()`'s own two-consecutive-declines settling
-    # state, keyed by doc path -- see that function's docstring. All three
-    # live for the whole unit's review stage, never reset mid-run:
-    # `_doc_move_pending[doc]` is the (diff fingerprint, reason) dev's most
-    # recent GENUINELY NEW decline recorded, waiting for a second decline
-    # of the same fingerprint; `_doc_move_settled[doc]` is the fingerprint
-    # two declines in a row confirmed, from then on reported ADVISORY instead
-    # of MUST_FIX; `_doc_move_account_seen[doc]` is the `review_settled_
-    # account_seq` (a monotonic dispatch counter, NOT `id(review_settled_
-    # account)` -- see that variable's own comment on why) already folded
-    # into `_doc_move_pending`/`_doc_move_settled` for that doc, so a
-    # `recheck_settled` cycle re-running this function against the SAME
-    # stale account (no new dev dispatch happened) is never mistaken for
-    # a second, independent decline.
-    #
-    # The first two are restored from `resumed` and re-checkpointed by
-    # `_snapshot()` alongside everything else this loop already persists
-    # (`budget`, `review_convergence`, ...) -- a 62-dev incident (project-e plan
-    # 62 PR 8, 2026-09-23) measured what an in-memory-only version of this
-    # state costs: each retry there was a genuinely NEW `reasona run-plan`
-    # process (not a resume inside one long-lived run), so the streak reset
-    # to zero every time and never reached its second decline. Kept per
-    # `run_pr_cycle()` call, not per `reasona.yaml`, since it is purely a
-    # fact about THIS unit's own history, not configuration.
-    # `_doc_move_account_seen` is deliberately NOT persisted -- it exists
-    # only to tell a `recheck_settled` reconfirmation (no new dispatch)
-    # apart from a genuinely new one WITHIN one process, and a resumed
-    # process's first call always has a genuinely fresh (pristine, not yet
-    # dispatched) `review_settled_account` regardless, so there is no
-    # stale-account risk left for it to guard against across the restart.
-    _doc_move_pending: dict[str, tuple[str, str]] = {
-        doc: tuple(v) for doc, v in resumed.get("doc_move_pending", {}).items()
-    }
-    _doc_move_settled: dict[str, str] = dict(resumed.get("doc_move_settled", {}))
-    _doc_move_account_seen: dict[str, int] = {}
-    # What the settling itself rested on, per currently-settled doc: dev's
-    # own reason and the files outside this unit that name the doc. No
-    # reviewer ever judged a settled finding, so `final_phase.
-    # run_final_audit()` reads this back from the ledger and has the audit
-    # check each reference still holds -- a "verify manually" tag on an
-    # ADVISORY line is one a person reading a long report skims past.
-    # Persisted with the other two; pruned below whenever a doc stops being
-    # settled, so the audit is never asked about a diff state that no
-    # longer exists.
-    _doc_move_settled_detail: dict[str, dict] = (
-        dict(ledger.read_settled_doc_moves(log_workdir, plan_name, stage_name)) if plan_name and resumed else {}
-    )
-    # The last cycle's still-MUST_FIX docs: fingerprint and suspect lines,
-    # what a `recheck_settled` reconfirmation quotes to the reviewers
-    # (`_doc_move_question()`).
-    _doc_move_open: dict[str, tuple[str, list[str]]] = {}
-    # The keys of the MUST_FIX doc-move findings the last call raised --
-    # what tells a driver finding from a reviewer's at the same doc.
-    _doc_move_keys: set[str] = set()
-
-    def _doc_move_decline_reason(doc: str, account: list[fix_account.AccountLine]) -> str | None:
-        """Why dev left `doc`'s synthetic finding standing, or `None` when its
-        account says nothing about it: the `-- <why>` of a reasoned `not
-        fixed:` line naming `doc`, else `_CLAIMED_FIXED` for a `fixed:` line
-        naming it -- the finding is still raised on this diff, so the claim
-        is dev saying nothing there dangles, which is a decline in substance
-        (project-e plan 63 PR 17: `fixed: ... -- also satisfies prior contract` on
-        a line that still resolved), the same reading `fix_account.
-        all_settled()` gives a fixed claim. It may also be a fix that failed,
-        so a `_CLAIMED_FIXED` decline settles only through the reviewers'
-        reconfirmation, never through a second decline. A single Finding per doc, never
-        sent with more than one at the same path, so a bare path match
-        (unlike `fix_account._named_lines()`'s own `path:line`
-        disambiguation) is unambiguous here."""
-        named = [ln for ln in account if doc in ln.paths]
-        reason = next((ln.reason for ln in named if ln.outcome == "not_fixed" and ln.reason), None)
-        if reason is not None:
-            return reason
-        return _CLAIMED_FIXED if any(ln.outcome == "fixed" for ln in named) else None
-
-    def _settle_doc_move(doc: str, fingerprint: str, reason: str) -> None:
-        _doc_move_settled[doc] = fingerprint
-        _doc_move_settled_detail[doc] = {
-            "reason": reason,
-            "referencers": doc_move_check.referencers(
-                Path(workdir), doc, files, plan_path=_plan_path_relative(),
-            ),
-        }
-
     def _plan_path_relative() -> str | None:
         if not plan_path:
             return None
@@ -3125,173 +3036,66 @@ def run_pr_cycle(
         except (OSError, ValueError):
             return None
 
-    def _doc_move_asked() -> dict[str, str]:
-        """The open docs dev declined on their current diff -- what a
-        `recheck_settled` reconfirmation asks the reviewers about."""
+    def _doc_move_references() -> dict[str, doc_move_check.References]:
+        """Each doc this unit's own diff (`base_branch`..HEAD) removed
+        content from, and what the lines outside `files:` that name it point
+        at (`doc_move_check.check_diff()`). Read once per review cycle, from
+        the tree its reviewers see. `base_branch=None` (a caller that never
+        gave one) has no diff to read."""
+        if not base_branch:
+            return {}
+        touched = ci_gate.changed_files(Path(workdir), base_branch)
         return {
-            doc: fp for doc, (fp, _) in _doc_move_open.items()
-            if (p := _doc_move_pending.get(doc)) is not None and p[0] == fp
+            doc: doc_move_check.check_diff(files, workdir, base_branch, doc, plan_path=_plan_path_relative())
+            for doc in files
+            if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
         }
 
-    def _doc_move_question(asked: dict[str, str]) -> str:
-        """Appended to the reconfirmation prompt beside
-        `_build_settled_addendum()`: the suspect lines themselves, and the
-        question. A reviewer never raised the synthetic finding, so its
-        silence alone confirms nothing; silence after being shown the lines
-        and asked does (62-1-dev, project-e plan 62-1 PR 2)."""
-        if not asked:
+    def _doc_move_context(refs: dict[str, doc_move_check.References]) -> str:
+        """The review prompt's note on lines that name a doc a heading left
+        by path alone. No check can tell whether `the procedure
+        docs/deployment.md` means the moved content (project-e plan 60 PR 6), so
+        the reviewers judge it, and a MUST_FIX of theirs takes the ordinary
+        gate."""
+        blocks = [
+            f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.prose)
+            for doc, r in sorted(refs.items()) if r.prose
+        ]
+        if not blocks:
             return ""
-        blocks = []
-        for doc in sorted(asked):
-            lines = "\n".join(f"  {q}" for q in _doc_move_open[doc][1])
-            blocks.append(f"- `{doc}` (dev declined: {_doc_move_pending[doc][1]})\n{lines}")
         return (
             "\n\n---\n"
-            "The driver's doc-move check flagged the lines below. Each sits outside this PR's "
-            "files: and, by a textual match, points at content this PR's diff removed from the "
-            f"named doc. Check each against the doc as it stands now and its diff (`git diff "
-            f"{base_branch}...HEAD -- <doc>`). If a line points at a heading, anchor, section "
-            "number or name the doc no longer has, raise a MUST_FIX at that line's file and "
-            "line. If none does, raise nothing for them: a completed review that raises none "
-            "settles the finding.\n\n" + "\n".join(blocks) + "\n"
+            "This PR's diff removed headings from the docs below. The lines under each sit outside "
+            "this PR's files: and name the doc by path alone. If one points at content this PR "
+            "moved or removed, raise a MUST_FIX at that line's file and line.\n\n"
+            + "\n".join(blocks) + "\n"
         )
 
     def _add_doc_move_findings(
-        cycle: int, result: ReviewResult, *, asked: dict[str, str] | None = None,
+        cycle: int, result: ReviewResult, refs: dict[str, doc_move_check.References],
     ) -> ReviewResult:
-        """`result`, plus a synthetic finding for a doc THIS unit's own diff
-        (`base_branch`..HEAD) actually REMOVED content from
-        (`doc_move_check.diff_removes_content()`) that some line in an
-        un-declared file still points at (`doc_move_check.check_diff()`) --
-        that module's own docstring covers why this is the safety net for
-        `make-plan`'s ADVISORY pass, and why widening `files:` is still available as a fix
-        even here (not the "already merged, no cheaper fix left" case
-        `final_phase._report_undeclared_files()` covers). A doc this unit
-        only added to or edited in place, with nothing removed, cannot have
-        orphaned an external path reference -- see `diff_removes_content()`'s
-        own docstring for the incident this excludes. `base_branch=None`
-        (a caller that never gave one) is a no-op -- there is no diff to
-        scope the check to.
-
-        `check_diff()`'s own line heuristic can still flag a line whose
-        match is incidental -- and before it existed, a path-only check
-        could not tell a
-        replace-in-place reword (a config key's old name deleted, its new
-        one added on the same line) from a genuine section move, so a
-        unit that only ever rewords a heavily
-        cross-referenced doc can never clear this finding by editing it
-        further (62-dev report, project-e plan 62 PR 8, 2026-09-22: 18 of 19
-        such findings survived `diff_removes_content()` for 8 cycles
-        straight, each with dev declining it with a reason, since there
-        was nothing left to fix). Once dev has independently declined
-        THIS EXACT diff (`diff_fingerprint()`) with a reason on two
-        SEPARATE dispatches -- never merely observed twice, a
-        `recheck_settled` reconfirmation re-runs this function against the
-        same stale account with no new dispatch in between, and does not
-        count -- this stops re-raising the finding as MUST_FIX and reports
-        it ADVISORY instead. One dev account is never trusted alone
-        (`fix_account.py`'s own module docstring); two independent
-        dispatches declining an unchanged diff is dev re-confirming its
-        own account on a tree a reviewer already had a full cycle to react
-        to between them, not a single unverified say-so. The wording need
-        not match: requiring a byte-identical reason never settled 62-dev's
-        project-e plan 62 PR 8 (2026-09-23), where c32 and c33 gave the same
-        substance in different words -- and `final_audit` re-judges every
-        settled doc against its referencing lines anyway
-        (`final_phase._settled_doc_move_trailer()`). Any later edit that changes the doc's own diff
-        resets this for that doc -- the exemption covers only the diff
-        state dev actually explained twice, never the doc going forward.
-
-        The second decline rarely comes: once dev declines and the
-        reviewers are clean, the gate reconfirms with the reviewers instead
-        of dispatching dev (62-1-dev, project-e plan 62-1 PR 2). `asked` is that
-        reconfirmation -- docs whose suspect lines `_doc_move_question()`
-        put in front of every reviewer, passed only when all of them
-        completed. A doc still on the diff it was asked about, with no
-        reviewer MUST_FIX at the doc or at a suspect line's file, settles
-        the same way."""
-        if not base_branch:
-            return result
-        touched = ci_gate.changed_files(Path(workdir), base_branch)
-        move_risk = {
-            doc for doc in files
-            if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
-        }
-        plan_path_relative = _plan_path_relative()
-        _doc_move_open.clear()
-        _doc_move_keys.clear()
-        account_seq = review_settled_account_seq
-        new_findings: list[Finding] = []
-        raised = 0
-        downgraded = 0
-        still_settled: set[str] = set()
-        for doc in move_risk:
-            suspects = doc_move_check.check_diff(
-                files, workdir, base_branch, doc, plan_path=plan_path_relative,
+        """`result`, plus one MUST_FIX per doc whose heading, section number
+        or anchor this unit's diff removed while a line outside `files:`
+        still points at it (`References.broken`). A fact, not a guess: the
+        target was there at the merge base and is not now, so repointing the
+        line always clears it, and the gate treats it like any finding.
+        A line whose target was already gone before the PR (`stale`) is not
+        this unit's to fix and is not raised."""
+        new_findings = [
+            Finding(
+                disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None,
+                symbol=None, note=message, raw=message,
             )
-            hits = [doc_move_check.diff_message(pr_title, doc, suspects)] if suspects else []
-            if not hits:
-                _doc_move_pending.pop(doc, None)
-                continue
-            fingerprint = doc_move_check.diff_fingerprint(workdir, base_branch, doc)
-            if account_seq > 0 and _doc_move_account_seen.get(doc) != account_seq:
-                reason = _doc_move_decline_reason(doc, review_settled_account)
-                pending = _doc_move_pending.get(doc)
-                # A fixed claim may be a fix that failed, so only the reviewers
-                # settle it (the `asked` branch below), never a second claim.
-                self_settles = _CLAIMED_FIXED not in (reason, pending and pending[1])
-                if reason is not None and pending is not None and pending[0] == fingerprint and self_settles:
-                    _settle_doc_move(doc, fingerprint, reason)
-                elif reason is not None:
-                    _doc_move_pending[doc] = (fingerprint, reason)
-                else:
-                    _doc_move_pending.pop(doc, None)
-                _doc_move_account_seen[doc] = account_seq
-            raised_here = {doc} | {doc_move_check.suspect_file(q) for q in suspects}
-            if (
-                asked and asked.get(doc) == fingerprint and doc in _doc_move_pending
-                # A loosely parsed header keeps `:line` (or `:9-10`) on its path.
-                and not any((f.path or "").split(":", 1)[0].strip("`") in raised_here for f in result.must_fix)
-            ):
-                _settle_doc_move(doc, fingerprint, _doc_move_pending[doc][1])
-            settled = _doc_move_settled.get(doc) == fingerprint
-            disposition = Disposition.ADVISORY if settled else Disposition.MUST_FIX
-            if settled:
-                still_settled.add(doc)
-                downgraded += len(hits)
-            else:
-                raised += len(hits)
-                _doc_move_open[doc] = (fingerprint, suspects)
-            doc_findings = [
-                Finding(
-                    disposition=disposition, severity=Severity.MEDIUM, path=doc, line=None, symbol=None,
-                    note=(
-                        f"{h} -- settled without a fix: dev declined this identical diff "
-                        "twice, or the reviewers shown these lines raised none; verify manually"
-                    ) if settled else h,
-                    raw=h,
-                )
-                for h in hits
-            ]
-            if not settled:
-                _doc_move_keys.update(f.key() for f in doc_findings)
-            new_findings.extend(doc_findings)
-        for doc in set(_doc_move_settled_detail) - still_settled:
-            del _doc_move_settled_detail[doc]
-        if downgraded:
-            console.report(
-                stage_name or pr_title,
-                f"{cycle}: downgraded {downgraded} doc-move finding(s) to ADVISORY -- settled on "
-                "dev's declines or the reviewers' reconfirmation",
-            )
-        if raised:
-            console.report(
-                stage_name or pr_title,
-                f"{cycle}: {raised} doc-move reference finding(s) -- a line outside this PR's "
-                "files: points at content its diff removed",
-            )
+            for doc, r in sorted(refs.items()) if r.broken
+            for message in [doc_move_check.broken_message(pr_title, doc, r.broken)]
+        ]
         if not new_findings:
             return result
+        console.report(
+            stage_name or pr_title,
+            f"{cycle}: {len(new_findings)} doc-move finding(s) -- a line outside this PR's files: "
+            "points at a heading its diff removed",
+        )
         return replace(result, findings=result.findings + new_findings)
 
     def _log_decision(stage: str, cycle: int, decision) -> None:
@@ -3372,11 +3176,7 @@ def run_pr_cycle(
             review_inconclusive=review_inconclusive, scan_inconclusive=scan_inconclusive,
             recurrence=recurrence.to_dict(),
             manifest_fingerprint=_manifest_fingerprint(files, pr_section),
-            doc_move_pending={doc: list(v) for doc, v in _doc_move_pending.items()},
-            doc_move_settled=dict(_doc_move_settled),
         )
-        if plan_name:
-            ledger.save_settled_doc_moves(log_workdir, plan_name, stage_name, dict(_doc_move_settled_detail))
 
     try:
         # --- Review cycles, max 8 -- worker.md -> *Develop & review* ---
@@ -3426,24 +3226,6 @@ def run_pr_cycle(
         # outlive the fix it described, but the guard below only ever
         # reads this when `review_fix_landed` is False anyway.
         review_settled_account: list[fix_account.AccountLine] = []
-        # `_add_doc_move_findings()`'s own count of REAL dev dispatches
-        # this run has made -- 0 means "no dispatch happened yet THIS
-        # run," which is not the same fact as "a dispatch happened and
-        # named nothing for this doc" (conflating the two wiped a
-        # genuinely restored `_doc_move_pending` entry, from `resumed`, on
-        # this run's very first cycle). A monotonic counter, incremented
-        # once right where `review_settled_account` itself is reassigned
-        # below, rather than `id(review_settled_account)`: that list is a
-        # small, short-lived object freshly allocated and immediately
-        # garbage-collected every dispatch, and CPython is free to hand
-        # the NEXT one the SAME address a just-freed one held -- measured
-        # directly (62-dev, project-e plan 62 PR 8, 2026-09-23): dev repeated
-        # the identical reason across four SEPARATE dispatches (c17, c18,
-        # c20, c22) and `doc_move_settled` still never populated, which an
-        # `id()` collision reading a genuinely new dispatch as "already
-        # seen" explains and a string-mismatch theory does not -- 62-dev's
-        # own pasted `reason` values were byte-identical across all four.
-        review_settled_account_seq = 0
         review_settled_retry_used = False
         # `cycle_gate.evaluate()`'s `unseen_findings` bound.
         review_unseen_retry_used = False
@@ -3454,9 +3236,6 @@ def run_pr_cycle(
         # replaying the one-time addendum, rather than risking a stale
         # reconfirmation prompt surviving into an unrelated cycle.
         settled_addendum = ""
-        # The docs `_doc_move_question()` added to that addendum, keyed to
-        # the fingerprint asked about; consumed with it.
-        doc_move_asked: dict[str, str] = {}
         # `(session-store role, dispatched RoleRunResult.role)` pairs --
         # e.g. `("review", "reviewer")` vs `("recheck", "reviewer")` -- that
         # already spent their one session retry this STAGE -- role
@@ -3541,12 +3320,15 @@ def run_pr_cycle(
             # fix newly declared should surface its own prior history too,
             # not just reach the scope-check trailer with none.
             memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
-            review_profile_prompt = review_profile_base + memory_block + pr_context_block + settled_addendum
+            doc_refs = _doc_move_references()
+            review_profile_prompt = (
+                review_profile_base + memory_block + pr_context_block + _doc_move_context(doc_refs)
+                + settled_addendum
+            )
             # A reconfirmation runs FULL: only the full review prompt carries
-            # the addendum and settles the doc moves it asks about.
+            # the addendum.
             reconfirming = bool(settled_addendum)
             settled_addendum = ""  # consumed for exactly this one cycle
-            asking_doc_moves, doc_move_asked = doc_move_asked, {}
             recheck_profile_prompt = (
                 recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
             )
@@ -3609,7 +3391,10 @@ def run_pr_cycle(
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle,
-                    review_result=_add_doc_move_findings(cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched)))),
+                    review_result=_add_doc_move_findings(
+                        cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
+                        doc_refs,
+                    ),
                     raw_output_path=dispatched[0][0].raw_output_path,
                 )
             else:
@@ -3660,11 +3445,9 @@ def run_pr_cycle(
                     workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
-                # Only a reviewer that completed answered the question.
-                completed = all(r.review_result.role_status is RoleStatus.COMPLETE for r, _ in dispatched)
                 merged_result = _add_doc_move_findings(
                     cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
-                    asked=asking_doc_moves if completed else None,
+                    doc_refs,
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle, review_result=merged_result,
@@ -3694,19 +3477,7 @@ def run_pr_cycle(
             # survived a fix when the PREVIOUS cycle raised it too, so the
             # tracker needs this cycle's key set regardless of whether an
             # intersection can exist yet (see `RecurrenceTracker.record_cycle`).
-            # A driver doc-move finding dev declined with a reason on this
-            # diff never counts as surviving a fix: no reviewer judged it,
-            # and its own settling (`_add_doc_move_findings()`) is what
-            # decides it. Counted, it failed project-e plan 63 PR 15 on a
-            # same-model escalation beside a reviewer's new finding.
-            declined_docs = _doc_move_asked()
-            declined_doc_move_keys = {
-                f.key() for f in result.review_result.must_fix
-                if f.key() in _doc_move_keys and f.path in declined_docs
-            }
-            recurrence.record_cycle(
-                [f for f in result.review_result.must_fix if f.key() not in declined_doc_move_keys]
-            )
+            recurrence.record_cycle(result.review_result.must_fix)
             # `merge()` collapses `dispatched` into `result.review_result`
             # before `evaluate()` ever sees it, so the individual roles that
             # actually lost their own conversation THIS cycle have to be
@@ -3732,12 +3503,6 @@ def run_pr_cycle(
             review_all_settled = not review_fix_landed and fix_account.all_settled(
                 result.review_result.must_fix, review_settled_account,
             )
-            # `cycle_gate.evaluate()`'s `doc_moves_declined` -- the landed
-            # case the unmoved-tree `review_all_settled` above leaves out.
-            # Only after a fix this run dispatched: cycle 1 is "landed" too.
-            review_doc_moves_declined = (
-                review_fix_landed and review_settled_account_seq > 0 and bool(result.review_result.must_fix)
-            ) and all(f.key() in declined_doc_move_keys for f in result.review_result.must_fix)
             # Findings the last fix dispatch (`pending_confirm`) was never
             # given -- see `cycle_gate.evaluate()`'s `unseen_findings`.
             dispatched_keys = {f.key() for f in pending_confirm}
@@ -3761,7 +3526,6 @@ def run_pr_cycle(
                 settled_retry_used=review_settled_retry_used,
                 unseen_findings=review_unseen,
                 unseen_retry_used=review_unseen_retry_used,
-                doc_moves_declined=review_doc_moves_declined,
                 # Intersection, never subset -- a MIXED batch where role A
                 # already spent its retry and role B loses its session for
                 # the FIRST time in the SAME cycle must still abort on A's
@@ -3786,10 +3550,7 @@ def run_pr_cycle(
                 review_unseen_retry_used = True
             if decision.action == "recheck_settled":
                 review_settled_retry_used = True
-                doc_move_asked = _doc_move_asked()
-                settled_addendum = (
-                    _build_settled_addendum(review_settled_account) + _doc_move_question(doc_move_asked)
-                )
+                settled_addendum = _build_settled_addendum(review_settled_account)
                 console.report(
                     stage_name or pr_title,
                     f"review cycle {cycle}: dev's account settles every surviving finding "
@@ -3883,7 +3644,6 @@ def run_pr_cycle(
             review_settled_account = fix_account.account_lines(
                 fix_result.raw_output_path, pending_confirm, result.review_result.advisory,
             )
-            review_settled_account_seq += 1
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.

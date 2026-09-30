@@ -94,8 +94,6 @@ def _stub_role_fn(*, script):
     return _fn
 
 
-
-
 def test_clean_pass_no_fix_cycles(tmp_path, rust_dev_prompts):
     script = [parse_text_contract(PASS_TEXT), None, None]  # review, bugbot, compliance
     script[1] = parse_text_contract(PASS_TEXT)
@@ -334,6 +332,70 @@ def test_a_doc_move_finding_carries_its_message_into_the_fix_prompt(tmp_path, ru
     assert "config.yaml:1: # see docs/deployment.md#boot-config" in prompts[0]  # the dangling line itself
 
 
+def _doc_move_unit(tmp_path, referencing: str):
+    """A unit that removed `## 2.1 Ports` from `docs/deployment.md` while
+    `config.yaml`, outside its files:, holds `referencing`."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Ports\nold\n")
+    (tmp_path / "config.yaml").write_text(referencing)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    _git(tmp_path, "branch", "base")
+    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n")
+    _git(tmp_path, "commit", "-aqm", "move the ports section out")
+
+
+def _run_doc_move_unit(tmp_path, prompts):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    return run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, files=["docs/deployment.md"], base_branch="base",
+    )
+
+
+@pytest.mark.parametrize("referencing", [
+    # project-e plan 63 PR 17: another doc's section number on the same line.
+    "# `docs/glossary.md` §4.25 and `docs/deployment.md` §1.1\n",
+    # Measured on project-e plans 62-1 and 63: a section gone before the PR began.
+    "# see docs/deployment.md §9.6\n",
+])
+def test_no_doc_move_finding_for_a_line_this_diff_did_not_break(tmp_path, rust_dev_prompts, referencing):
+    _doc_move_unit(tmp_path, referencing)
+
+    result = _run_doc_move_unit(tmp_path, [])
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+
+
+def test_a_path_only_reference_to_a_doc_a_heading_left_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
+    """project-e plan 60 PR 6: `the procedure docs/deployment.md` named no target
+    to check. The reviewers are shown it and asked; no finding is raised."""
+    _doc_move_unit(tmp_path, "# the procedure docs/deployment.md\n")
+    prompts: list[str] = []
+
+    result = _run_doc_move_unit(tmp_path, prompts)
+
+    assert result.verdict == "PASS"
+    assert "config.yaml:1: # the procedure docs/deployment.md" in prompts[0]
+    assert "name the doc by path alone" in prompts[0]
+
+
+def test_no_reviewer_note_when_every_reference_names_a_target(tmp_path, rust_dev_prompts):
+    _doc_move_unit(tmp_path, "# see docs/deployment.md#11-build\n")
+    prompts: list[str] = []
+
+    _run_doc_move_unit(tmp_path, prompts)
+
+    assert "name the doc by path alone" not in prompts[0]
+
+
 def test_no_doc_move_finding_when_the_edit_only_adds_content(tmp_path, rust_dev_prompts):
     """62-dev report (project-e plan 62 PR 8, 2026-09-22): a unit only appended a
     row to a table already referenced-by-path from 336 files repo-wide (no
@@ -391,515 +453,6 @@ def test_no_doc_move_finding_when_references_name_only_the_path(tmp_path, rust_d
 
     assert result.verdict == "PASS"
     assert result.review_cycles == 1
-
-
-def test_doc_move_finding_downgrades_after_two_independent_matching_declines(tmp_path, rust_dev_prompts):
-    """62-dev's own follow-up (project-e plan 62 PR 8, 2026-09-22): even with
-    `diff_removes_content()` in place, a replace-in-place reword (delete
-    the old text, add the new text on the same line) still contains a
-    deleted line, so it still trips the synthetic finding every cycle --
-    un-fixable, since the external reference never actually depended on
-    the exact wording. dev keeps a REAL, unrelated MUST_FIX moving HEAD
-    each cycle (so the gate's own `unchanged_since_last_fix`/
-    `recheck_settled` machinery never engages) while genuinely declining
-    the doc-move finding, with a reason, on two SEPARATE
-    dispatches. The second one settles it -- ADVISORY from then on,
-    letting the unit reach PASS."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
-
-    review_script = [
-        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
-    ]
-    calls = {"review": 0, "backend": 0}
-    reason = "table cell reworded, path reference is to the doc itself, unaffected"
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "reviewer":
-            idx = calls["review"]
-            calls["review"] += 1
-            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
-            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            # Outside the repo: a file inside it that names the doc would count
-            # as one more referencer.
-            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out-{n}.txt"
-            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
-            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
-            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
-            return RoleRunResult(
-                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                raw_output_path=account_file,
-            )
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert calls["backend"] == 2, "exactly two independent dev dispatches -- the second settles it"
-    # What `final_phase.run_final_audit()` reads to have the audit verify
-    # this settling, since no reviewer ever judged it.
-    from reasona import ledger
-    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-    assert detail == {"docs/deployment.md": {"reason": reason, "referencers": ["config.yaml"]}}
-
-
-def test_two_fixed_claims_never_settle_a_doc_move_without_the_reviewers(tmp_path, rust_dev_prompts):
-    """A `fixed:` claim on a doc-move finding that still stands counts as a
-    decline (project-e plan 63 PR 17), but it may be a fix that failed rather
-    than a false positive. Two such claims on one diff therefore never
-    settle the finding on their own: it settles only once the reviewers,
-    shown the suspect line, raise nothing -- where a real dangling line
-    becomes a reviewer finding that recurrence and escalation still act on.
-    Same scenario as the two-reasoned-declines test above."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
-
-    review_script = [
-        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
-    ]
-    calls = {"review": 0, "backend": 0}
-    prompts: list[str] = []
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "reviewer":
-            prompts.append(prompt)
-            idx = calls["review"]
-            calls["review"] += 1
-            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
-            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out-{n}.txt"
-            account_file.write_text("fixed: docs/deployment.md -- also satisfies prior contract\n")
-            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
-            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
-            return RoleRunResult(
-                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                raw_output_path=account_file,
-            )
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert any("The driver's doc-move check flagged the lines below" in p for p in prompts), (
-        "settled only after the reviewers were asked about the suspect line"
-    )
-
-
-def test_a_settled_doc_move_finding_is_flagged_for_manual_review_when_surfaced(tmp_path, rust_dev_prompts):
-    """62-dev's own follow-up question after the fix above shipped: once a
-    doc-move finding downgrades to ADVISORY, does anything distinguish it
-    from an ordinary ADVISORY item in whatever surface later reads it --
-    or does it read exactly like a routine completeness/scope note, easy
-    to miss the one time dev's two declines were both wrong? The finding's
-    `note` (not just `raw`, which nothing renders into a prompt --
-    `role_prompt._render_findings()` reads `note`) carries an explicit
-    "verify manually" flag once settled, visible wherever this finding is
-    surfaced again -- here, in a THIRD dev fix dispatch's own prompt, once
-    the settled ADVISORY rides along with a still-open unrelated
-    MUST_FIX."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
-
-    review_script = [
-        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(MUST_FIX_TEXT),
-        parse_text_contract(MUST_FIX_TEXT), parse_text_contract(PASS_TEXT),
-    ]
-    calls = {"review": 0, "backend": 0}
-    prompts: list[str] = []
-    reason = "table cell reworded, path reference is to the doc itself, unaffected"
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "reviewer":
-            idx = calls["review"]
-            calls["review"] += 1
-            verdict = review_script[idx] if idx < len(review_script) else parse_text_contract(PASS_TEXT)
-            return RoleRunResult(role=role, cycle=cycle, review_result=verdict, raw_output_path=Path("/dev/null"))
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            prompts.append(prompt)
-            account_file = tmp_path / f"fix-out-{n}.txt"
-            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
-            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
-            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
-            return RoleRunResult(
-                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                raw_output_path=account_file,
-            )
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn,
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert calls["backend"] == 3
-    # The FIRST two dispatches never see it settled yet -- only the third
-    # (dispatched from the cycle the second decline settled it) carries the
-    # flag, riding along as an ADVISORY beside the still-open unrelated
-    # MUST_FIX.
-    assert "verify manually" not in prompts[0]
-    assert "verify manually" not in prompts[1]
-    assert "verify manually" in prompts[2]
-
-
-def test_doc_move_finding_settles_when_the_declines_are_reworded(tmp_path, rust_dev_prompts):
-    """62-dev (project-e plan 62 PR 8, 2026-09-23): dev declined the same diff on
-    c32 and c33 with the same substance in different words, and the
-    byte-identical-reason rule never settled it. Two separate dispatches
-    declining the SAME diff settle it whatever the wording; the most
-    recent reason is what `final_audit` is shown."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
-
-    calls = {"backend": 0}
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "reviewer":
-            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
-                                  raw_output_path=Path("/dev/null"))
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            account_file = tmp_path / f"fix-out-{n}.txt"
-            account_file.write_text(f"not fixed: docs/deployment.md -- reason number {n}\n")
-            (Path(workdir) / "src" / "a.rs").write_text(f"fn foo() {{}} // pass {n}\n")
-            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
-            return RoleRunResult(
-                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                raw_output_path=account_file,
-            )
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    from reasona import ledger
-    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-    assert detail["docs/deployment.md"]["reason"] == "reason number 1"
-
-
-def test_doc_move_finding_stays_must_fix_when_the_diff_changes_between_declines(tmp_path, rust_dev_prompts):
-    """The bound that remains: each decline must be of the SAME diff. A
-    dispatch that edits the doc again gives the next one a different diff
-    to judge, so the streak restarts and the finding stays MUST_FIX."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "a.rs").write_text("fn foo() {}\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place, one line deleted and one added")
-
-    calls = {"backend": 0}
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "reviewer":
-            return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
-                                  raw_output_path=Path("/dev/null"))
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            account_file = tmp_path / f"fix-out-{n}.txt"
-            account_file.write_text(f"not fixed: docs/deployment.md -- reason number {n}\n")
-            (Path(workdir) / "docs" / "deployment.md").write_text(f"# Deployment\n\nnew text {n}\n")
-            _git(workdir, "commit", "-aqm", f"address the unrelated finding, pass {n}")
-            return RoleRunResult(
-                role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                raw_output_path=account_file,
-            )
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    assert result.verdict == "FAIL"
-    from reasona import ledger
-    assert not ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-
-
-def test_doc_move_decline_streak_survives_a_process_restart(tmp_path, rust_dev_prompts):
-    """62-dev incident (project-e plan 62 PR 8, 2026-09-23): the two-declines
-    streak lived only in `run_pr_cycle()`'s own local dicts, never in the
-    ledger `_snapshot()` already checkpoints everything else to. Every
-    retry there was a genuinely NEW `reasona run-plan` process, not a
-    resume inside one long-lived run, so the in-memory-only streak reset
-    to zero each time and could never reach its second decline.
-    `_doc_move_pending`/`_doc_move_settled` must round-trip through
-    `ledger.save_progress()`/`load_progress()` the same way `budget` and
-    `review_convergence` already do."""
-    from reasona import ledger
-    from reasona.plan import doc_move_check
-
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "reword in place")
-
-    fingerprint = doc_move_check.diff_fingerprint(tmp_path, "base", "docs/deployment.md")
-    reason = "table cell reworded, path reference unaffected"
-
-    # What a PRIOR process's `_doc_move_pending` held in memory at the
-    # moment it ended -- one genuine decline against this exact diff,
-    # never reaching the second before that process went away. Written
-    # directly rather than produced by an earlier `run_pr_cycle()` call:
-    # the fact under test is what THIS run does with it, not how it got
-    # there.
-    ledger.save_progress(
-        tmp_path, "plan", "pr-1",
-        {
-            "phase": "review", "review_cycle": 0, "route": "FULL",
-            "pending_confirm": [], "scan_cycle": 0, "scope_suffix": "",
-            "doc_move_pending": {"docs/deployment.md": [fingerprint, reason]},
-        },
-    )
-
-    calls = {"backend": 0}
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "backend":
-            n = calls["backend"]
-            calls["backend"] += 1
-            account_file = tmp_path / "fix-out.txt"
-            account_file.write_text(f"not fixed: docs/deployment.md -- {reason}\n")
-            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                                 raw_output_path=account_file)
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                              raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md"], base_branch="base",
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert calls["backend"] == 1, "one more decline in THIS process completes the pair the last one started"
-
-
-def _declined_doc_move(
-    tmp_path, *, reconfirm, landed=False, resolved=_RESOLVED, raise_at=None,
-    account="not fixed: docs/deployment.md -- the link still resolves\n",
-):
-    """A unit that renamed `## Boot config` while `config.yaml` still links
-    to it; every reviewer passes, dev declines the doc-move finding once
-    and commits nothing -- or, `landed`, commits unrelated work beside the
-    decline. `reconfirm(prompt)` answers the reviewer from the
-    first prompt that quotes the suspect line on, as a reviewer that raised
-    a line keeps raising it. `raise_at` is a review cycle whose reviewer
-    raises one new MUST_FIX of its own. Returns (result, reviewer prompts)."""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot config\n\nold text\n")
-    (tmp_path / "config.yaml").write_text("# see docs/deployment.md#boot-config\n")
-    _git(tmp_path, "add", "-A")
-    _git(tmp_path, "commit", "-qm", "base")
-    _git(tmp_path, "branch", "base")
-    (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## Boot setup\n\nnew text\n")
-    _git(tmp_path, "commit", "-aqm", "rename the section")
-
-    prompts: list[str] = []
-    asked = {"yet": False}
-
-    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
-        if role == "backend":
-            account_file = tmp_path.parent / f"{tmp_path.name}-fix-out.txt"
-            account_file.write_text(account)
-            if landed:
-                with (tmp_path / "src.txt").open("a") as f:
-                    f.write("fix\n")
-                _git(tmp_path, "add", "src.txt")
-                _git(tmp_path, "commit", "-qm", "unrelated fix")
-            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
-                                 raw_output_path=account_file)
-        if role == "reviewer":
-            prompts.append(prompt)
-            if cycle == raise_at:
-                return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
-                                     raw_output_path=Path("/dev/null"))
-            asked["yet"] = asked["yet"] or "config.yaml:1:" in prompt
-            if asked["yet"]:
-                return RoleRunResult(role=role, cycle=cycle, review_result=reconfirm(prompt),
-                                     raw_output_path=Path("/dev/null"))
-        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
-                             raw_output_path=Path("/dev/null"))
-
-    result = run_pr_cycle(
-        workdir=tmp_path, pr_title="PR 1", resolved=resolved, rundir=tmp_path / "run",
-        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
-        files=["docs/deployment.md", "src.txt"], base_branch="base",
-    )
-    return result, prompts
-
-
-def test_reviewers_shown_the_suspect_lines_settle_a_declined_doc_move(tmp_path, rust_dev_prompts):
-    """62-1-dev, project-e plan 62-1 PR 2 (2026-09-24): once dev declined, the gate
-    reconfirmed with the reviewers instead of dispatching dev again, so the
-    second decline the settling waited for never came and the unit failed
-    with both reviewers passing. The reconfirmation now quotes the suspect
-    lines and asks; reviewers that complete and raise nothing settle it."""
-    from reasona import ledger
-
-    result, prompts = _declined_doc_move(tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT))
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
-    detail = ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-    assert detail["docs/deployment.md"]["reason"] == "the link still resolves"
-
-
-def test_a_landed_fix_that_declined_a_doc_move_still_asks_the_reviewers(tmp_path, rust_dev_prompts):
-    """project-e plan 63 PR 14 (2026-09-29): the fix landed other work and declined
-    the doc-move finding; the reviewers passed, and the finding's recurrence
-    escalated to the model dev already was, which failed the unit before any
-    reviewer saw the suspect line. The reconfirmation now comes first."""
-    from reasona import ledger
-
-    same_model = {**_RESOLVED, "dev": ResolvedModel("dev", "opus", "claude", "high", "default")}
-    result, prompts = _declined_doc_move(
-        tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT), landed=True, resolved=same_model,
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
-    assert "docs/deployment.md" in ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-
-
-def test_a_declined_doc_move_beside_a_new_reviewer_finding_is_not_a_recurrence(tmp_path, rust_dev_prompts):
-    """project-e plan 63 PR 15 (2026-09-29): cycle 2 held a reviewer's NEW MUST_FIX
-    beside the doc-move finding dev had declined. The declined finding
-    counted as `observed_recurrence`, dev and escalation were both `opus`,
-    and the unit failed instead of dispatching a fix for the new one."""
-    same_model = {**_RESOLVED, "dev": ResolvedModel("dev", "opus", "claude", "high", "default")}
-    result, _ = _declined_doc_move(
-        tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT), landed=True, resolved=same_model,
-        raise_at=2,
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-
-
-def test_a_doc_move_dev_claims_fixed_but_still_stands_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
-    """project-e plan 63 PR 17 (2026-09-30): dev answered a doc-move finding whose
-    suspect line still resolved with `fixed: ... -- also satisfies prior
-    contract`, not a reasoned decline. The finding stood on the next diff,
-    counted as a recurrence each cycle, and ended the unit once every
-    escalation was spent -- no reviewer ever saw the line."""
-    from reasona import ledger
-
-    result, prompts = _declined_doc_move(
-        tmp_path, reconfirm=lambda _: parse_text_contract(PASS_TEXT), landed=True,
-        account="fixed: docs/deployment.md -- also satisfies prior contract\n",
-    )
-
-    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
-    assert any("config.yaml:1: # see docs/deployment.md#boot-config" in p for p in prompts)
-    assert "docs/deployment.md" in ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
-
-
-def test_a_reviewer_raising_a_suspect_line_keeps_the_doc_move_open(tmp_path, rust_dev_prompts, monkeypatch):
-    from reasona import console
-
-    reports: list[str] = []
-    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
-    raised = (
-        "MUST_FIX:\n"
-        "- [MEDIUM] config.yaml:1 dangling link\n"
-        "  || contract: links resolve\n"
-        "  || scenario: #boot-config no longer exists\n"
-        "  || fix: link #boot-setup\n"
-        "\n"
-        "VERDICT: FAIL\n"
-    )
-    result, _ = _declined_doc_move(tmp_path, reconfirm=lambda _: parse_text_contract(raised))
-
-    assert result.verdict == "FAIL"
-    assert "config.yaml" in result.reason
-    # Cycle 3 is the reconfirmation the reviewer answered by raising the line.
-    assert not any(m.startswith("3: downgraded") for m in reports)
-
-
-def test_an_inconclusive_reconfirmation_never_settles_a_doc_move(tmp_path, rust_dev_prompts):
-    from reasona import ledger
-
-    result, _ = _declined_doc_move(
-        tmp_path, reconfirm=lambda _: ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
-    )
-
-    assert result.verdict != "PASS"
-    assert not ledger.read_settled_doc_moves(tmp_path, "plan", "pr-1")
 
 
 def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, rust_dev_prompts):
@@ -3722,7 +3275,6 @@ def test_run_role_retries_with_a_fresh_session_after_the_drop(tmp_path, monkeypa
     assert captured_session_ids[0] == "sess-1"
     assert captured_session_ids[1] not in ("", "sess-1")  # a genuinely fresh id
     assert second.review_result.role_status is RoleStatus.COMPLETE
-
 
 
 def _empty_runner(*, rc=0, on_call=None):

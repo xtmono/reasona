@@ -91,9 +91,9 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
 
 ## Invariants (don't break on edits)
 
-This block is the **single authority** for the invariants. `roles.md` does not restate it — the
-orchestrator extracts the fence below and pastes it into every role prompt, so a rule changed here
-reaches the roles without a second edit.
+This block is the **single authority** for the invariants. The role prompts do not restate it —
+reasona's `roles.plan_format_block()` extracts the fence below and pastes it into every role prompt,
+so a rule changed here reaches the roles without a second edit.
 
 <!-- BEGIN ROLE-INVARIANTS -->
 ```
@@ -299,12 +299,12 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
      only code path that opens one, and it runs after that loop converges. A criterion phrased as "기록
      여부를 PR 본문에서 확인" cannot be judged at review time: there is no PR body to read yet.
-     `finding_adapter.demote_pr_meta_findings()` (docs/ARCHITECTURE.md §3.167) already keeps a reviewer's
-     MUST_FIX about this from blocking the unit, but the criterion still costs a review cycle's attention
-     every time — a real cost even once it stops blocking. Write the requirement as a **local, checkable
-     fact** instead — a file, a test, a `git log`/diff line the review already has — and reserve anything
-     that only exists once the PR is opened for the ship-stage description template, not a `review.md`
-     acceptance item.
+     reasona's `finding_adapter.demote_pr_meta_findings()` (§3.167 of reasona's `docs/ARCHITECTURE.md`)
+     already keeps a reviewer's MUST_FIX about this from blocking the unit, but the criterion still costs
+     a review cycle's attention every time — a real cost even once it stops blocking. Write the
+     requirement as a **local, checkable fact** instead — a file, a test, a `git log`/diff line the
+     review already has — and reserve anything that only exists once the PR is opened for the
+     ship-stage description template, not a `review.md` acceptance item.
 4. **Reconcile with already-shipped code.** For schema/contracts that already exist in the repo,
    **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct crates/modules
    per the project's layering** (read the code; don't guess from the architecture doc, which may

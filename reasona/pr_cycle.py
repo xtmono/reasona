@@ -3080,7 +3080,8 @@ def run_pr_cycle(
         target was there at the merge base and is not now, so repointing the
         line always clears it, and the gate treats it like any finding.
         A line whose target was already gone before the PR (`stale`) is not
-        this unit's to fix and is not raised."""
+        this unit's to fix and is not raised; the closing report lists it
+        (`ledger.save_stale_references()`)."""
         new_findings = [
             Finding(
                 disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None,
@@ -3321,6 +3322,10 @@ def run_pr_cycle(
             # not just reach the scope-check trailer with none.
             memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
             doc_refs = _doc_move_references()
+            if plan_name:
+                ledger.save_stale_references(
+                    log_workdir, plan_name, stage_name, {doc: r.stale for doc, r in doc_refs.items() if r.stale},
+                )
             review_profile_prompt = (
                 review_profile_base + memory_block + pr_context_block + _doc_move_context(doc_refs)
                 + settled_addendum

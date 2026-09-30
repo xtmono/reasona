@@ -12962,3 +12962,20 @@ nothing for a remaining target, another doc's `§N` on the line, a longer path o
 target missing at the merge base; prose only when a heading left the doc; Korean headings; no cap.
 `tests/test_pr_cycle.py`: no finding for another doc's `§N` or a stale target, and a path-only line reaches
 the reviewer prompt only when a heading left (three of these four failed on the old check). Full suite green (4143).
+
+## 3.223 The closing report lists doc references that were already dangling
+
+§3.222 raises only what a unit's diff broke. A line whose target its doc had lost before the unit began
+(`References.stale`) is no unit's to fix, and before §3.222 it only ever showed as noise inside a
+finding: 46 such lines on project-e plans 62-1 and 63 (`release.md`'s `architecture.md §7.3`, `config/README.md`'s
+`deployment.md §9.6`).
+
+- `pr_cycle` saves each review cycle's stale lines per doc (`ledger.save_stale_references()`, a top-level
+  unit key, so a shipped unit keeps it).
+- `plan_report.stale_references()` lists each line once with the units that found it, after the
+  human-review section of `build()`. Reporting only; nothing waits on it.
+- A `§N` naming no path (`plan §3.9`) is among them (§3.222), so the list is a lead to check, not a verdict.
+
+**Verification.** `tests/test_plan_report.py`: a line two units found is listed once with both; none means
+no section; `build()` ends with it. `tests/test_pr_cycle.py`: a unit records its stale line. Full suite
+green (4147).

@@ -343,6 +343,27 @@ def read_widened_files(workdir: str | Path, plan_name: str, stage_name: str) -> 
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_WIDENED_KEY, [])
 
 
+# --- unit-level: doc references found already dangling ----------------------
+
+_STALE_REFERENCES_KEY = "stale_doc_references"
+
+
+def save_stale_references(workdir: str | Path, plan_name: str, stage_name: str, stale: dict[str, list[str]]) -> None:
+    """The lines outside this unit's `files:` that point at a heading the doc
+    lost before the unit began (`doc_move_check.References.stale`), per doc,
+    as the latest review cycle read them. Its own top-level key, so the
+    closing report (`plan_report.stale_references()`) still reads it after a
+    shipped unit's `progress` is cleared."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_STALE_REFERENCES_KEY] = stale
+    _write(path, data)
+
+
+def read_stale_references(workdir: str | Path, plan_name: str, stage_name: str) -> dict[str, list[str]]:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_STALE_REFERENCES_KEY, {})
+
+
 # --- clearing (--restart) ----------------------------------------------------
 
 #: The `progress` keys that BOUND a unit rather than locate it -- the shared

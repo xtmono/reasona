@@ -590,6 +590,26 @@ def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     return "\n".join(lines)
 
 
+def stale_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
+    """Lines that point at a heading, section or anchor their doc lost before
+    the unit that read them began (`ledger.read_stale_references()`), each
+    once with the units that found it. No unit broke them, so none raised
+    them; `""` when there are none."""
+    seen: dict[str, list[str]] = {}
+    for outcome in outcomes:
+        stage = outcome.stage_name
+        for lines in ledger.read_stale_references(workdir, plan_name, stage).values():
+            for line in lines:
+                seen.setdefault(line, []).append(stage)
+    if not seen:
+        return ""
+    body = [f"  {line}  ({', '.join(stages)})" for line, stages in sorted(seen.items())]
+    return "\n".join(
+        ["dangling doc references found (reporting only -- already dangling before the unit that found them):"]
+        + body
+    )
+
+
 def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None = None) -> str:
     """`completeness` + `scope_divergence`, rendered. Never raises.
 
@@ -606,6 +626,8 @@ def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None 
         )
         if plan_name is None:
             return report
-        return f"{report}\n{human_review(workdir, outcomes, plan_name=plan_name)}"
+        sections = [report, human_review(workdir, outcomes, plan_name=plan_name)]
+        sections.append(stale_references(workdir, outcomes, plan_name=plan_name))
+        return "\n".join(s for s in sections if s)
     except Exception as exc:  # noqa: BLE001 -- reporting only, never fatal
         return f"plan report: skipped ({type(exc).__name__}: {exc})"

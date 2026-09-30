@@ -374,6 +374,26 @@ def test_no_doc_move_finding_for_a_line_this_diff_did_not_break(tmp_path, rust_d
     assert result.review_cycles == 1
 
 
+def test_a_stale_reference_is_recorded_for_the_plan_report(tmp_path, rust_dev_prompts):
+    from reasona import ledger
+
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §9.6\n")
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+        files=["docs/deployment.md"], base_branch="base",
+    )
+
+    assert ledger.read_stale_references(tmp_path, "plan", "pr-1") == {
+        "docs/deployment.md": ["config.yaml:1: # see docs/deployment.md §9.6  [gone: §9.6]"],
+    }
+
+
 def test_a_path_only_reference_to_a_doc_a_heading_left_goes_to_the_reviewers(tmp_path, rust_dev_prompts):
     """project-e plan 60 PR 6: `the procedure docs/deployment.md` named no target
     to check. The reviewers are shown it and asked; no finding is raised."""

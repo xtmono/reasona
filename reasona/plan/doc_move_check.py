@@ -281,16 +281,24 @@ def diff_removes_content(workdir: str | Path, base_branch: str, doc_path: str) -
     )
 
 
-def _message(pr_label: str, doc: str, refs: list[str]) -> str:
-    plural = len(refs) != 1
-    return (
-        f"{pr_label}'s files: declares the existing doc `{doc}`, which "
-        f"{', '.join(refs)} reference{'' if plural else 's'} by path but "
-        "does not declare in this PR's own files -- if this PR moves or removes content out of "
-        f"`{doc}`, add {'them' if plural else 'it'} to `files:` here (and fix the reference), add a "
-        "prerequisite PR that repoints the reference first, or declare it in a later PR that depends_on "
-        "this one."
+def _message(pr_label: str, doc: str, by_target: dict[str, list[str]], path_only: list[str], named: set[str]) -> str:
+    """Locations only, grouped by the section they name: on project-e plan 64 the
+    lines' own text made the advisory 2.6 times the plan, and the advisory
+    rides in every plan reviewer's prompt."""
+    message = (
+        f"{pr_label} moves content out of `{doc}`, and lines outside its files: point into it. Account "
+        "for each line pointing at a section this PR moves or removes: fix it here (its file in this "
+        "PR's files:), give its file to a later PR that depends_on this one, or declare it in "
+        "kept_references if it cites the section as a record. A line left to none is BLOCKING."
     )
+    for target, where in sorted(by_target.items()):
+        mark = " (named in this PR)" if target in named else ""
+        message += f"\n  {target}{mark}: {', '.join(where)}"
+    if path_only:
+        message += (
+            "\n  By path alone, a reviewer's to judge unless a later PR takes the file: " + ", ".join(path_only)
+        )
+    return message
 
 
 def _merge_base_text(workdir: Path, base_branch: str, doc_path: str) -> str:
@@ -437,10 +445,15 @@ def broken_message(pr_label: str, doc: str, broken: list[str]) -> str:
 
 def check_unit(
     pr_label: str, files: list[str], docs: list[str], workdir: str | Path, *,
-    plan_path: str | None = None,
+    plan_path: str | None = None, named: dict[str, set[str]] | None = None,
 ) -> list[str]:
     """One advisory string per doc in `docs` that some file outside
-    `files` still references by path.
+    `files` names: each section of it a line names, with the `path:line`
+    locations naming it, and the files naming it by path alone.
+    A section in `named[doc]` -- one this PR's own prose names for that doc
+    -- is marked. project-e plan 64 PR 20: an advisory naming only the
+    referencing files left its author unable to find the two backlog lines
+    that cited the moved sections as records.
 
     `plan_path` (relative to `workdir`), when given, is never itself
     counted as a referencer. The plan document that describes this very
@@ -452,13 +465,27 @@ def check_unit(
     are skipped too (`_is_plan_doc()`)."""
     workdir = Path(workdir)
     advisories = []
-    for f in docs:
-        if not f.lower().endswith(_DOC_EXTS) or not (workdir / f).is_file():
+    for doc in docs:
+        if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
             continue
-        refs = referencers(workdir, f, files, plan_path=plan_path)
-        if not refs:
-            continue
-        advisories.append(_message(pr_label, f, refs))
+        pattern = _boundary_pattern(doc)
+        by_target: dict[str, list[str]] = {}
+        path_only: list[str] = []
+        for rel in referencers(workdir, doc, files, plan_path=plan_path):
+            try:
+                text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            targeted = False
+            for number, line in enumerate(text.splitlines(), start=1):
+                targets = _targets(line, pattern) if pattern.search(line) else []
+                for target in targets:
+                    by_target.setdefault(target, []).append(f"{rel}:{number}")
+                targeted |= bool(targets)
+            if not targeted:
+                path_only.append(rel)
+        if by_target or path_only:
+            advisories.append(_message(pr_label, doc, by_target, path_only, (named or {}).get(doc, set())))
     return advisories
 
 
@@ -526,9 +553,10 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
         # A file a later dependent unit declares is that unit's to fix; a
         # kept one is listed below for the author to confirm instead.
         assigned = [f for u in successors(units, unit["pr_index"]) for f in u.files]
+        named = {doc: {t for c in chunks for t in _targets(c, _boundary_pattern(doc))} for doc in moved}
         advisories += check_unit(
             f"PR {unit['pr_index']}", unit["pr_files"] + assigned + list(kept), moved, workdir,
-            plan_path=plan_path,
+            plan_path=plan_path, named=named,
         )
         if kept:
             advisories.append(_kept_advisory(f"PR {unit['pr_index']}", kept, unit["pr_files"], workdir))

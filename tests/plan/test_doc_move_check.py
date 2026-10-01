@@ -648,8 +648,8 @@ def test_the_advisory_lists_the_lines_a_unit_keeps_instead_of_flagging_them(tmp_
 
     advisories = doc_move_check.check(str(plan), repo)
 
-    assert not any("notes.md" in a and "references by path" in a for a in advisories)
-    [kept] = [a for a in advisories if "as a record" in a]
+    assert not any("notes.md" in a and "Account for each" in a for a in advisories)
+    [kept] = [a for a in advisories if "keeps these lines" in a]
     assert "notes.md:1: the old docs/deployment.md 「Content store」 section" in kept
 
 
@@ -660,5 +660,48 @@ def test_the_advisory_names_a_kept_declaration_that_matches_no_line(tmp_path):
     plan = repo / "plan.md"
     plan.write_text(_kept_plan('notes.md: ["§9"]'))
 
-    [kept] = [a for a in doc_move_check.check(str(plan), repo) if "as a record" in a]
+    [kept] = [a for a in doc_move_check.check(str(plan), repo) if "keeps these lines" in a]
     assert "notes.md" in kept and "§9" in kept and "no line" in kept
+
+
+def _sectioned_doc_repo(tmp_path):
+    """`docs/deployment.md` with two sections, pointed at from `a.md` by
+    section and from `b.yaml` by path alone."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## 6 Ports\nx\n\n## 7 Build\ny\n")
+    (repo / "a.md").write_text("see docs/deployment.md §6\nand docs/deployment.md §7\n")
+    (repo / "b.yaml").write_text("# docs/deployment.md\n# docs/deployment.md again\n")
+    _commit_all(repo)
+    return repo
+
+
+def test_the_advisory_lists_where_each_section_is_named(tmp_path):
+    """project-e plan 64 PR 20: the advisory named only the referencing files, so
+    the author could not see the two backlog lines citing §6 and §7 as a
+    defect's evidence and a move's history, and declared neither."""
+    repo = _sectioned_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "- [ ] move the content-store section out of docs/deployment.md",
+        "- [ ] move docs/deployment.md §6 out to docs/ports.md",
+    ))
+
+    [advisory] = doc_move_check.check(str(plan), repo)
+
+    assert "§6 (named in this PR): a.md:1" in advisory
+    assert "§7: a.md:2" in advisory
+    assert "By path alone, a reviewer's to judge unless a later PR takes the file: b.yaml" in advisory
+    assert "b.yaml:" not in advisory
+
+
+def test_the_advisory_marks_no_line_when_the_pr_names_no_section(tmp_path):
+    repo = _sectioned_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+
+    [advisory] = doc_move_check.check(str(plan), repo)
+
+    assert "§6: a.md:1" in advisory
+    assert "named in this PR" not in advisory

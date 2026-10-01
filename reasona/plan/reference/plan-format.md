@@ -226,7 +226,12 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     repointed: repointing falsifies the record. The removing PR declares it in `kept_references`, its file
     mapped to each removed target as the doc-move finding prints it after `gone:`, and its Design says why
     each line is a record. A line telling a reader where the content is now is never kept; it is fixed as
-    above, even in a file that also holds a kept line.
+    above, even in a file that also holds a kept line. Records: a stale link quoted as a defect's evidence,
+    a provenance note marking the place as former ("formerly `docs/x.md` §7"), an entry in a ledger the
+    repository never edits retroactively. Not records: where a tracked defect lives now (a backlog entry's
+    location), a runbook, config or source comment telling a reader where to look. The make-plan advisory
+    lists, per section of a doc a PR moves, the lines outside its `files` that name it, to account for one
+    by one.
 ```
 <!-- END ROLE-INVARIANTS -->
 

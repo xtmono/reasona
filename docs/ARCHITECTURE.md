@@ -13128,3 +13128,30 @@ run.
 **Verification.** `tests/test_cycle_gate.py`: all findings outside the files get the note; one inside, a PR
 body finding among them, or no scope gets none. `tests/test_pr_cycle.py`: a declined finding outside the
 files ends in a fail whose reason carries the note. Full suite green (4179).
+
+## 3.231 The make-plan advisory lists where each section of a moved doc is named
+
+project-e plan 64 PR 20 failed on two backlog lines that cited `docs/deployment.md` §6 and §7 as records. The
+make-plan advisory had named the doc and the files pointing at it, nothing finer, so its author could not see
+those two lines among the doc's 69 referencing files, let alone judge them records and declare them (§3.228).
+`plan-format.md`'s CROSS-PR PREMISES already asks for every line to be accounted for; the author lacked the
+data, not the rule, and the advisory is the one list consolidate, the plan reviewers, `make-prd` and
+`compile-plan` all receive (`format_gate.advisories()`).
+
+- `doc_move_check.check_unit()` now lists, per moved doc, each section a line outside the unit's `files:` (and
+  its successors' and its `kept_references`) names, with the `path:line` locations naming it, then the files
+  naming the doc by path alone. A section the PR's own prose names for that doc is marked `(named in this PR)`.
+- Locations, not the lines' text. Measured on plan 64 with the plan outside the repository (so other plans
+  counted as referencers too), the lines' text made the advisory 487K characters against the plan's 187K. Read
+  from the plan's own place in the repository: 53K before this change, 69K after, 41 advisories either way,
+  220 section entries.
+- `plan-format.md` gives examples of a record and of a line that is not one.
+
+**Not done: refusing an unaccounted line at compile-plan.** The rule could be enforced where the PR's prose
+names the section it moves. Measured on plan 64, it names almost none: one section entry of 515 (outside the
+repository) and none of 220 (inside) carried the mark, and PR 20's §6 line was not among them. An error keyed on
+it would almost never fire, so the advisory stays advisory.
+
+**Verification.** `tests/plan/test_doc_move_check.py`: each named section lists its locations, a section the
+PR names is marked and none is when it names none, a path-only file is listed by name without a line.
+Existing advisory tests pass unchanged. Full suite green (4181).

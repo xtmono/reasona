@@ -3139,7 +3139,9 @@ def run_pr_cycle(
                 "this PR's files: and name the doc by path alone. If one directs a reader to content this "
                 "PR moved or removed, raise a MUST_FIX at that line's file and line. One that records an "
                 "earlier state, such as a defect's evidence or a move's history, stays as written: at most "
-                "an ADVISORY.\n\n"
+                "an ADVISORY. No later PR that depends on this one declares these files, so a line that "
+                "needs fixing is this PR's whatever the plan's prose says about another PR: the fix adds "
+                "its file to this PR's own files: entry.\n\n"
                 + "\n".join(blocks) + "\n"
             )
         if handed:

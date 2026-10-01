@@ -13171,3 +13171,22 @@ out of it.
 
 **Verification.** `tests/plan/test_doc_move_check.py`: a move another PR makes, in Korean or English, raises no
 advisory; a move this PR makes beside another PR's reference still does. Full suite green (4183).
+
+## 3.233 A doc reference no later unit takes is fixed by the unit that broke it
+
+§3.227 told dev, for a broken line, that giving it to a later PR is a plan change and to leave the finding
+BLOCKING for the operator. That made an unassigned line a human stop. project-e plan 64 PR 16's dev declined the
+release-ledger comments because the plan's prose said PR 41-43 would fix them, while those units' `files:`
+did not declare every file; nothing could take the lines, and the unit failed.
+
+- The broken-line MUST_FIX (`doc_move_check.broken_message()`) now says the lines are this PR's whatever the
+  plan's prose says, since no later dependent PR declares their files: add each file to this PR's own
+  `files:` and repoint it. Widening the unit's own entry is the sanctioned remedy, filtered to files its diff
+  touched (`_current_unit_manifest()`). A line may be declined only as a record, which the reviewers judge
+  (§3.234).
+- The path-only block in the review prompt says the same of a line that needs fixing.
+- The cost moves from a human to the run: a widened file a parallel unit also edits can conflict at sync,
+  which the sync stage resolves (mechanical) or re-reviews (substantive). §3.230's fail message stays as the
+  fallback when dev still declines.
+
+**Verification.** Wording only; behavior is unchanged. Full suite green (4183).

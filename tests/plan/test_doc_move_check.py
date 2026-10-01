@@ -705,3 +705,30 @@ def test_the_advisory_marks_no_line_when_the_pr_names_no_section(tmp_path):
 
     assert "§6: a.md:1" in advisory
     assert "named in this PR" not in advisory
+
+
+def test_a_move_another_pr_makes_is_no_move_of_this_pr(tmp_path):
+    """project-e plan 64 PR 21: its Design names `docs/implementation.md` §5.1.2
+    as the section "§PR 19가 옮기는", and the advisory read PR 21 as moving it."""
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    for wording in (
+        "link the section §PR 2가 옮기는 `docs/deployment.md` §3, unchanged",
+        "link the section PR 2 moves out of docs/deployment.md, unchanged",
+    ):
+        plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+            "move the content-store section out of docs/deployment.md", wording,
+        ))
+        assert doc_move_check.check(str(plan), repo) == [], wording
+
+
+def test_a_move_this_pr_makes_beside_another_pr_is_still_a_move(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "move the content-store section out of docs/deployment.md",
+        "§PR 2와 맞추어 `docs/deployment.md`의 절을 새 문서로 옮긴다",
+    ))
+
+    [advisory] = doc_move_check.check(str(plan), repo)
+    assert "config/engine_boot.yaml" in advisory

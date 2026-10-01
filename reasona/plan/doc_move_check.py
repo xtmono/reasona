@@ -520,10 +520,24 @@ def _chunks(section: list[str]) -> list[str]:
     return [c for c in chunks if c]
 
 
-def _moves_out(chunks: list[str], doc: str) -> bool:
-    """Whether one chunk names `doc` and says content moves or goes."""
+# Another PR as the subject of a move, up to its verb: "§PR 19가 옮기",
+# "PR 19 moves". project-e plan 64 PR 21's Design named a section "§PR 19가
+# 옮기는", and the advisory read PR 21 as moving it.
+_OTHER_PR_MOVE_RE = re.compile(
+    r"(?:§\s*)?PR[ -]?(?P<index>\d[\w.]*)\s*(?:이|가|은|는)?\s[^.。\n]*?(?:" + _MOVE_RE.pattern + ")",
+    re.IGNORECASE,
+)
+
+
+def _moves_out(chunks: list[str], doc: str, index: str) -> bool:
+    """Whether one chunk names `doc` and says content moves or goes, not
+    counting a move another PR than `index` makes."""
     name = Path(doc).name
-    return any(name in c and _MOVE_RE.search(_PATH_RE.sub(" ", c)) for c in chunks)
+
+    def _own(chunk: str) -> str:
+        return _OTHER_PR_MOVE_RE.sub(lambda m: m.group(0) if m.group("index") == index else " ", chunk)
+
+    return any(name in c and _MOVE_RE.search(_PATH_RE.sub(" ", _own(c))) for c in chunks)
 
 
 def check(plan_file: str, workdir: str | Path) -> list[str]:
@@ -547,7 +561,7 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
     for unit in parsed["pr_units"]:
         start, end = unit["section_lines"] or (1, 0)
         chunks = _chunks(lines[start - 1:end])
-        moved = [f for f in unit["pr_files"] if _moves_out(chunks, f)]
+        moved = [f for f in unit["pr_files"] if _moves_out(chunks, f, unit["pr_index"])]
         kept = kept_by_index.get(unit["pr_index"], {})
 
         # A file a later dependent unit declares is that unit's to fix; a

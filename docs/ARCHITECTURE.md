@@ -13064,3 +13064,33 @@ entry had no such filter.
 
 **Verification.** `tests/test_pr_cycle.py`: a later unit's `files:` widened on the handing unit's branch
 takes no handover, and the line stays that unit's MUST_FIX; the §3.225 handover tests pass unchanged.
+
+## 3.228 A doc reference the plan keeps as a record is not broken
+
+project-e plan 64 PR 20 split `docs/deployment.md`. Two backlog lines outside its `files:` cited the removed
+sections on purpose: one quotes a stale link as a defect's evidence, the other records where a sentence used
+to live. Repointing either falsifies it, and the plan's own cleanup rules exclude both. Dev declined them, both
+reviewers agreed, and the unit failed at review cycle 4 on §3.222's synthetic MUST_FIX alone. Nothing could
+exempt a line: no marker, no plan declaration, no override.
+
+- A manifest entry may carry `kept_references:`, a file outside `files:` mapped to the removed targets its
+  lines keep, written as the finding prints them after `gone:` (`plan_compile.PRUnit.kept_references`,
+  validated in `parse_manifest_units()`). A file and its targets, not a path or directory: project-e's backlog
+  mixes record lines with lines telling a reader where content is now, and a directory-wide exemption would
+  let the second kind dangle.
+- `doc_move_check.check_diff(kept=...)` puts a broken line whose every removed target its file's entry lists
+  in `References.kept`, before handover, so a kept line is neither this unit's MUST_FIX nor a later unit's.
+  `pr_cycle` shows kept lines to reviewers as a record not to raise.
+- The declaration is read from the base's plan, as §3.227's successors are, so dev cannot exempt a line from
+  its branch. A branch edit of it is also an unmodelled manifest key to `plan_contract.diff_contract()`, which
+  holds the merge.
+- `doc_move_check.check()`, the make-plan ADVISORY, lists each unit's kept lines for the author to confirm as
+  records, and each declared target no line names. `plan-format.md` states when a line may be kept and has
+  the Design say why.
+
+**Verification.** `tests/test_plan_compile.py`: a declaration parses, an absent one is empty, one with no
+valid target is a plan error. `tests/plan/test_doc_move_check.py`: a kept line is not broken; a declaration for
+another file, another target, or only one of a line's targets keeps nothing; a kept line is not handed; the
+advisory lists kept lines and names a declaration matching none. `tests/test_pr_cycle.py`: a line the base
+plan keeps raises nothing and reaches the reviewers as a record; one kept only on the branch stays a MUST_FIX.
+Full suite green (4174).

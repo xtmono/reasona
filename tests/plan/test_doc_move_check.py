@@ -594,3 +594,71 @@ def _two_unit_plan(*, depends_on):
         "\n## PR 2: Repoint the boot config comment\n\n**Items**:\n- [ ] repoint it\n\n"
         "**Design / cross-PR notes**: notes\n\n**Tests (positive + negative)**: tests\n\n**Rollback**: revert\n"
     )
+
+
+def test_a_line_the_unit_keeps_as_a_record_is_not_broken(tmp_path):
+    """project-e plan 64 PR 20: a backlog entry cites the removed section as the
+    evidence of a defect; repointing it would erase the evidence."""
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §2.1\n")
+
+    refs = doc_move_check.check_diff(
+        ["docs/deployment.md"], repo, "base", "docs/deployment.md", kept={"a.md": ["§2.1"]},
+    )
+
+    assert refs.broken == []
+    assert refs.kept == ["a.md:1: see docs/deployment.md §2.1  [gone: §2.1]"]
+
+
+def test_a_kept_declaration_for_another_file_or_target_keeps_nothing(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §2.1 and docs/deployment.md 「2.1 Ports」\n")
+
+    for kept in ({"b.md": ["§2.1"]}, {"a.md": ["§3.1"]}, {"a.md": ["§2.1"]}):
+        refs = doc_move_check.check_diff(
+            ["docs/deployment.md"], repo, "base", "docs/deployment.md", kept=kept,
+        )
+        assert refs.kept == [], kept
+        assert len(refs.broken) == 1, kept
+
+
+def test_a_kept_line_is_not_handed_to_the_later_unit_declaring_its_file(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §2.1\n")
+
+    refs = doc_move_check.check_diff(
+        ["docs/deployment.md"], repo, "base", "docs/deployment.md",
+        successors=[_unit("41", ["19"], ["a.md"])], kept={"a.md": ["§2.1"]},
+    )
+
+    assert refs.handed == {}
+    assert refs.kept == ["a.md:1: see docs/deployment.md §2.1  [gone: §2.1]"]
+
+
+def _kept_plan(kept: str) -> str:
+    return PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "    files: [docs/deployment.md]\n",
+        f"    files: [docs/deployment.md]\n    kept_references:\n      {kept}\n",
+    )
+
+
+def test_the_advisory_lists_the_lines_a_unit_keeps_instead_of_flagging_them(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    (repo / "notes.md").write_text("the old docs/deployment.md 「Content store」 section\n")
+    _commit_all(repo)
+    plan = repo / "plan.md"
+    plan.write_text(_kept_plan('notes.md: ["「Content store」"]'))
+
+    advisories = doc_move_check.check(str(plan), repo)
+
+    assert not any("notes.md" in a and "references by path" in a for a in advisories)
+    [kept] = [a for a in advisories if "as a record" in a]
+    assert "notes.md:1: the old docs/deployment.md 「Content store」 section" in kept
+
+
+def test_the_advisory_names_a_kept_declaration_that_matches_no_line(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    (repo / "notes.md").write_text("the old docs/deployment.md 「Content store」 section\n")
+    _commit_all(repo)
+    plan = repo / "plan.md"
+    plan.write_text(_kept_plan('notes.md: ["§9"]'))
+
+    [kept] = [a for a in doc_move_check.check(str(plan), repo) if "as a record" in a]
+    assert "notes.md" in kept and "§9" in kept and "no line" in kept

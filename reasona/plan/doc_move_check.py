@@ -58,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona.plan import parse_plan
-from reasona.plan_compile import PRUnit, covers
+from reasona.plan_compile import PRUnit, covers, parse_manifest_units
 
 _DOC_EXTS = (".md", ".rst", ".adoc")
 
@@ -223,12 +223,16 @@ class References:
     - `handed`: a broken or prose line whose file a later unit declares
       (`successors()`), keyed by that unit's index. The plan assigned it
       there, so this unit is not asked to fix it (project-e plan 64 PR 19).
+    - `kept`: a broken line whose every removed target this unit's
+      `kept_references:` declares for its file. It cites the target as a
+      record, so repointing it would falsify it (project-e plan 64 PR 20).
     """
 
     broken: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
     prose: list[str] = field(default_factory=list)
     handed: dict[str, Handover] = field(default_factory=dict)
+    kept: list[str] = field(default_factory=list)
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
@@ -329,13 +333,15 @@ def _assignee(rel: str, later: list[PRUnit]) -> str | None:
 
 def check_diff(
     files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
-    plan_path: str | None = None, successors: list[PRUnit] = (),
+    plan_path: str | None = None, successors: list[PRUnit] = (), kept: dict[str, list[str]] | None = None,
 ) -> References:
     """The lines outside `files` that name `doc`, sorted by what this
     unit's diff did to what they point at (`References`). Empty when `doc`
     is not an existing doc. Never capped: 62-dev's project-e plan 62 PR 8 doc had
     115 referencing files. `plan_path` as `check_unit()`; `successors` as
-    `successors()` returns them for this unit."""
+    `successors()` returns them for this unit; `kept` is this unit's
+    `PRUnit.kept_references`."""
+    kept = kept or {}
     workdir = Path(workdir)
     refs = References()
     if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
@@ -364,9 +370,12 @@ def check_diff(
             if (targets and not broken) or (not targets and not heading_left):
                 continue
 
-            # A broken or prose line: this unit's, or the later unit's the
-            # plan assigned its file to.
+            # A broken or prose line: kept as a record, this unit's, or the
+            # later unit's the plan assigned its file to.
             entry = f"{where}  [gone: {', '.join(broken)}]" if broken else where
+            if broken and set(broken) <= set(kept.get(rel, ())):
+                refs.kept.append(entry)
+                continue
             if assignee is None:
                 (refs.broken if broken else refs.prose).append(entry)
                 continue
@@ -503,20 +512,52 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
         plan_path = str(Path(plan_file).resolve().relative_to(workdir.resolve()))
     except (OSError, ValueError):
         plan_path = None
-    lines = Path(plan_file).read_text(encoding="utf-8").splitlines()
-    units = [
-        PRUnit(index=u["pr_index"], title=u["pr_title"], depends_on=u["pr_depends_on"], files=u["pr_files"])
-        for u in parsed["pr_units"]
-    ]
+    text = Path(plan_file).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    units = parse_manifest_units(text)[0]
+    kept_by_index = {u.index: u.kept_references for u in units}
     advisories = []
     for unit in parsed["pr_units"]:
         start, end = unit["section_lines"] or (1, 0)
         chunks = _chunks(lines[start - 1:end])
         moved = [f for f in unit["pr_files"] if _moves_out(chunks, f)]
+        kept = kept_by_index.get(unit["pr_index"], {})
 
-        # A file a later dependent unit declares is that unit's to fix.
+        # A file a later dependent unit declares is that unit's to fix; a
+        # kept one is listed below for the author to confirm instead.
         assigned = [f for u in successors(units, unit["pr_index"]) for f in u.files]
         advisories += check_unit(
-            f"PR {unit['pr_index']}", unit["pr_files"] + assigned, moved, workdir, plan_path=plan_path,
+            f"PR {unit['pr_index']}", unit["pr_files"] + assigned + list(kept), moved, workdir,
+            plan_path=plan_path,
         )
+        if kept:
+            advisories.append(_kept_advisory(f"PR {unit['pr_index']}", kept, unit["pr_files"], workdir))
     return advisories
+
+
+def _kept_advisory(pr_label: str, kept: dict[str, list[str]], files: list[str], workdir: Path) -> str:
+    """The lines `kept` exempts, for the author to confirm each is a
+    record, and each declared target no line names -- a typo, or a line
+    already gone, that would otherwise keep nothing unseen."""
+    patterns = [_boundary_pattern(f) for f in files if f.lower().endswith(_DOC_EXTS)]
+    found, unmatched = [], []
+    for rel, targets in kept.items():
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        named = set()
+        for number, line in enumerate(text.splitlines(), start=1):
+            hits = {t for p in patterns if p.search(line) for t in _targets(line, p)} & set(targets)
+            if hits:
+                found.append(f"  {rel}:{number}: {line.strip()}")
+                named |= hits
+        unmatched += [f"  {rel}: {t}" for t in targets if t not in named]
+    message = (
+        f"{pr_label} keeps these lines citing its docs as a record (kept_references) -- confirm each "
+        "records an earlier state, such as a defect's evidence or a move's history, and none tells a "
+        "reader where the content is now:\n" + "\n".join(found)
+    )
+    if unmatched:
+        message += "\nThese declared targets match no line naming a doc this PR declares:\n" + "\n".join(unmatched)
+    return message

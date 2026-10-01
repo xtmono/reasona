@@ -591,6 +591,47 @@ def test_a_later_units_files_widened_on_this_branch_take_no_handover(tmp_path, r
     assert ledger.read_handed_references(tmp_path, "p", "pr-1") == {}
 
 
+_KEEPS_2_1 = '    kept_references:\n      config.yaml: ["§2.1"]\n'
+
+
+def _kept_plan(plan_text: str) -> str:
+    """`_HANDOVER_PLAN` with PR 1 keeping `config.yaml`'s `§2.1` line and
+    PR 2 declaring another file, so the line is PR 1's alone."""
+    return plan_text.replace("files: [config.yaml]", "files: [other.yaml]").replace(
+        "    files: [docs/deployment.md]\n", "    files: [docs/deployment.md]\n" + _KEEPS_2_1,
+    )
+
+
+def test_a_line_the_base_plan_keeps_as_a_record_raises_nothing(tmp_path, rust_dev_prompts):
+    """project-e plan 64 PR 20: two backlog lines cited the removed sections as a
+    defect's evidence and a move's history. Dev declined them and both
+    reviewers agreed; the synthetic MUST_FIX alone failed the unit."""
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_kept_plan(_HANDOVER_PLAN))
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    result = _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder(prompts))
+
+    assert result.review_cycles == 1
+    assert "config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]" in prompts[0]
+    assert "kept_references" in prompts[0]
+
+
+def test_a_keep_declared_only_on_this_branch_keeps_nothing(tmp_path, rust_dev_prompts):
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_kept_plan(_HANDOVER_PLAN).replace(_KEEPS_2_1, ""))
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    plan.write_text(_kept_plan(_HANDOVER_PLAN))
+    _git(tmp_path, "commit", "-aqm", "keep the line")
+
+    result = _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder([]))
+
+    assert result.review_cycles > 1
+
+
 def test_a_handed_path_only_line_is_not_shown_to_this_units_reviewers(tmp_path, rust_dev_prompts):
     _handover_unit(tmp_path, "# the procedure docs/deployment.md\n")
     prompts: list[str] = []

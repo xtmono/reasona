@@ -1,5 +1,6 @@
 import pytest
 
+from reasona import plan_compile
 from reasona.plan_compile import PlanError, compile_plan_units, covers, is_source, overlap, parse_plan_units
 
 PLAN = """\
@@ -199,3 +200,44 @@ def test_an_entry_that_may_hold_source_is_source(entry):
 @pytest.mark.parametrize("entry", ["docs/a.md", "config/x.yaml", "docs/*.md"])
 def test_a_doc_or_config_entry_is_not_source(entry):
     assert not is_source(entry)
+
+
+_KEPT_PLAN = """---
+plan: p
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Split the doc"
+    type: docs
+    depends_on: []
+    files: [docs/a.md]
+    kept_references:
+      docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]
+---
+
+## PR 1: Split the doc
+"""
+
+
+def test_kept_references_map_a_file_to_the_targets_it_keeps():
+    [unit], errors = plan_compile.parse_manifest_units(_KEPT_PLAN)
+
+    assert errors == []
+    assert unit.kept_references == {"docs/backlog/x.md": ["§6", "「Runbook」", "#ports"]}
+
+
+def test_a_unit_without_kept_references_keeps_none():
+    [unit], errors = plan_compile.parse_manifest_units(_KEPT_PLAN.replace(
+        '    kept_references:\n      docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]\n', "",
+    ))
+
+    assert errors == []
+    assert unit.kept_references == {}
+
+
+def test_kept_references_that_name_no_target_are_a_plan_error():
+    for bad in ('docs/backlog/x.md: ["ports"]', "docs/backlog/x.md: []", "- docs/backlog/x.md"):
+        _, errors = plan_compile.parse_manifest_units(_KEPT_PLAN.replace(
+            'docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]', bad,
+        ))
+        assert any("kept_references" in e for e in errors), bad

@@ -3069,9 +3069,11 @@ def run_pr_cycle(
             return {}
         touched = ci_gate.changed_files(Path(workdir), base_branch)
         later = doc_move_check.successors(units, pr_index) if pr_index else []
+        own = next((u for u in units if u.index == pr_index), None)
+        kept = own.kept_references if own else {}
         return {
             doc: doc_move_check.check_diff(
-                files, workdir, base_branch, doc, plan_path=_plan_path_relative(), successors=later,
+                files, workdir, base_branch, doc, plan_path=_plan_path_relative(), successors=later, kept=kept,
             )
             for doc in files
             if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
@@ -3108,7 +3110,12 @@ def run_pr_cycle(
         docs/deployment.md` means the moved content (project-e plan 60 PR 6), so
         the reviewers judge it, and a MUST_FIX of theirs takes the ordinary
         gate. A line handed to a later unit is that unit's reviewers' to
-        judge, so it is shown there instead."""
+        judge, so it is shown there instead. A line the plan keeps as a
+        record is shown so a reviewer does not raise it."""
+        kept = [
+            f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.kept)
+            for doc, r in sorted(refs.items()) if r.kept
+        ]
         blocks = [
             f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.prose)
             for doc, r in sorted(refs.items()) if r.prose
@@ -3134,6 +3141,15 @@ def run_pr_cycle(
                 "are as that PR read them. If one points at content that PR moved or removed, raise a "
                 "MUST_FIX at that line's file and line.\n\n"
                 + "\n".join(handed) + "\n"
+            )
+        if kept:
+            note += (
+                "\n\n---\n"
+                "This PR's diff removed the headings these lines point at, and the plan keeps them as they "
+                "are (this PR's kept_references): each cites the old heading as a record, such as a defect's "
+                "evidence or a move's history, and repointing it would falsify that record. Do not raise "
+                "them.\n\n"
+                + "\n".join(kept) + "\n"
             )
         return note
 

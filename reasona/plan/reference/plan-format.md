@@ -42,6 +42,8 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
          - id: AC-1-1
            cmd: "cargo test -p mycrate parse_config_compat"
            expect: exit0            # exit0 | exit_nonzero | stdout_matches (+ pattern:)
+       kept_references:            # OPTIONAL -- lines outside `files` that cite a heading this PR removes as a record
+         docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]   # quote each target; `#` starts a YAML comment
    ---
    ```
 
@@ -101,7 +103,8 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
 - Top: YAML frontmatter manifest — `plan:` (kebab), `index_family:` (ONE of arabic|latin|roman|dotted),
   `pr_units:` list of { index, title (imperative, ≤60 chars, no trailing period), type (feat|fix|docs|
   refactor|chore|test|ci|deps|perf|build|style|revert), depends_on: [intra-plan indices], files: [repo-relative],
-  acceptance: [OPTIONAL — {id, cmd, expect: exit0|exit_nonzero|stdout_matches, pattern?}] }.
+  acceptance: [OPTIONAL — {id, cmd, expect: exit0|exit_nonzero|stdout_matches, pattern?}],
+  kept_references: {OPTIONAL — repo-relative file: [quoted `§N` | `#anchor` | `「heading」`]} }.
   Indices are UNIQUE and use ONE index_family.
 - Body: one prose section per PR headed EXACTLY `## PR <index>: <title>` — 1:1 with the manifest in BOTH
   directions; index+title match exactly. Each section has: **Items** (`- [ ]` checklist) / **Design / cross-PR
@@ -219,6 +222,11 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     otherwise fix it here, which leaves main with no dangling window. A deferring PR's Design names the PR
     that takes each line. A line whose file a PR moves before then is declared under its old path too. A
     line assigned to neither is BLOCKING.
+  * A line that cites a removed heading as a record — a defect's evidence, a move's history — is not
+    repointed: repointing falsifies the record. The removing PR declares it in `kept_references`, its file
+    mapped to each removed target as the doc-move finding prints it after `gone:`, and its Design says why
+    each line is a record. A line telling a reader where the content is now is never kept; it is fixed as
+    above, even in a file that also holds a kept line.
 ```
 <!-- END ROLE-INVARIANTS -->
 

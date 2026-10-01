@@ -48,6 +48,35 @@ class PRUnit:
     unit_type: str | None = None
     profile: str | None = None
     acceptance: list[AcceptanceCriterion] = field(default_factory=list)
+    #: A file outside `files` -> the removed doc targets its lines keep
+    #: citing as a record (`doc_move_check.check_diff()`'s `kept`).
+    kept_references: dict[str, list[str]] = field(default_factory=dict)
+
+
+#: How a doc reference's target starts: `§N`, `#anchor`, `「heading」`.
+_TARGET_PREFIXES = ("§", "#", "「")
+
+
+def _kept_references(raw) -> tuple[dict[str, list[str]], list[str]]:
+    """A manifest entry's `kept_references:` and what is wrong with it.
+    Each target is written as the doc-move finding prints it after
+    `[gone: `, so a declaration names exactly the targets it keeps."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, dict):
+        return {}, ["kept_references must map a file to a list of targets"]
+    kept, errors = {}, []
+    for path, targets in raw.items():
+        targets = [str(t).strip() for t in (targets if isinstance(targets, list) else [targets])]
+        bad = [t for t in targets if not t.startswith(_TARGET_PREFIXES)]
+        if bad or not targets:
+            errors.append(
+                f"kept_references `{path}`: each target is `§N`, `#anchor` or `「heading」`, "
+                f"got {bad or 'none'}"
+            )
+            continue
+        kept[str(path).strip()] = targets
+    return kept, errors
 
 
 #: What makes a `files:` entry a glob rather than a path.
@@ -167,6 +196,8 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
             continue
         criteria, ac_errors = parse_criteria(raw.get("acceptance"))
         errors.extend(f"PR {index}: {e}" for e in ac_errors)
+        kept, kept_errors = _kept_references(raw.get("kept_references"))
+        errors.extend(f"PR {index}: {e}" for e in kept_errors)
         depends_on = [str(d).strip() for d in (raw.get("depends_on") or []) if str(d).strip()]
         files = [str(f).strip() for f in (raw.get("files") or []) if str(f).strip()]
         if index not in sections:
@@ -184,6 +215,7 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
                 unit_type=str(raw["type"]).strip() if raw.get("type") else None,
                 profile=str(raw["profile"]).strip() if raw.get("profile") else None,
                 acceptance=criteria,
+                kept_references=kept,
             )
         )
     return units, errors

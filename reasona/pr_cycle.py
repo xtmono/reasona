@@ -1408,6 +1408,19 @@ def _live_plan_units(
         plan_text = (Path(workdir) / plan_path_relative).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return [], []
+    return _parse_plan_units(plan_text)
+
+
+def _base_plan_units(*, workdir: Path, base_branch: str, plan_rel: str) -> list[plan_compile.PRUnit]:
+    """The plan document's units as `base_branch` holds them; `[]` when git
+    cannot read it. What another unit owns is the plan every unit merges
+    into, never this unit's branch: an edit to a later unit's `files:` here
+    (project-e plan 64 PR 16) would hand it lines the plan never gave it."""
+    code, text, _ = _shell.run(["git", "show", f"{base_branch}:{plan_rel}"], workdir, timeout=30)
+    return _parse_plan_units(text)[0] if code == 0 else []
+
+
+def _parse_plan_units(plan_text: str) -> tuple[list[plan_compile.PRUnit], list[str]]:
     units, errors = plan_compile.parse_manifest_units(plan_text)
     return (units or plan_compile.parse_plan_units(plan_text)), errors
 
@@ -3041,9 +3054,10 @@ def run_pr_cycle(
             return None
 
     def _plan_units() -> list[plan_compile.PRUnit]:
-        if not plan_path:
+        plan_rel = _plan_path_relative()
+        if not (plan_rel and base_branch):
             return []
-        return _live_plan_units(workdir=Path(workdir), log_workdir=Path(log_workdir), plan_path=plan_path)[0]
+        return _base_plan_units(workdir=Path(workdir), base_branch=base_branch, plan_rel=plan_rel)
 
     def _doc_move_references(units: list[plan_compile.PRUnit]) -> dict[str, doc_move_check.References]:
         """Each doc this unit's own diff (`base_branch`..HEAD) removed

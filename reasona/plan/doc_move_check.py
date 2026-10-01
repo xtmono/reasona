@@ -420,8 +420,9 @@ def broken_message(pr_label: str, doc: str, broken: list[str]) -> str:
     return (
         f"{pr_label}'s diff removed headings of `{doc}` that these lines outside this PR's own "
         f"files: still point at:\n{lines}\n"
-        "Repoint each reference -- add its file to `files:` here to edit it -- or add a "
-        "prerequisite PR that repoints it first."
+        "Repoint each reference -- add its file to `files:` here to edit it. If a later PR should "
+        "take a line instead, that is a change to the plan on the base branch, not to this PR: never "
+        "edit another PR's entry here; leave the finding BLOCKING for the operator."
     )
 
 

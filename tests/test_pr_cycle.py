@@ -572,6 +572,25 @@ def test_a_line_a_later_dependent_unit_declares_is_handed_to_it(tmp_path, rust_d
     }}}
 
 
+def test_a_later_units_files_widened_on_this_branch_take_no_handover(tmp_path, rust_dev_prompts):
+    """project-e plan 64 PR 16: its dev added a file to PR 41's files: on its own
+    branch, which handed PR 41 a line the plan on main never gave it. Only
+    the base's plan names what a later unit takes."""
+    from reasona import ledger
+
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_HANDOVER_PLAN.replace("files: [config.yaml]", "files: [other.yaml]"))
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    plan.write_text(_HANDOVER_PLAN)
+    _git(tmp_path, "commit", "-aqm", "widen PR 2's files")
+
+    result = _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder([]))
+
+    assert result.review_cycles > 1  # the line stays this unit's MUST_FIX
+    assert ledger.read_handed_references(tmp_path, "p", "pr-1") == {}
+
+
 def test_a_handed_path_only_line_is_not_shown_to_this_units_reviewers(tmp_path, rust_dev_prompts):
     _handover_unit(tmp_path, "# the procedure docs/deployment.md\n")
     prompts: list[str] = []

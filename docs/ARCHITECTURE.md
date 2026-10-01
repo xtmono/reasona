@@ -13045,3 +13045,22 @@ unresolved. A second conflict at that sync sent it back to review; a clean sync 
 
 **Verification.** `tests/test_orchestrate.py`: a resume after a failed re-review dispatches review again;
 a resume after a passed re-review blocked later in the ship stage goes straight back to it.
+
+## 3.227 Which unit takes a handed doc reference is read from the base's plan
+
+§3.225 read the later units' `files:` from the unit's own worktree. project-e plan 64 PR 16's dev added
+`services/engine/src/metrics.rs` to PR 41's `files:` on its own branch, which handed PR 41 a line the plan on
+main never gave it. A reviewer caught it as an edit to another unit's entry; nothing in the check did. A unit
+widening its own entry is filtered to files its diff touched (`_current_unit_manifest()`); another unit's
+entry had no such filter.
+
+- `pr_cycle._base_plan_units()` reads the plan with `git show <base_branch>:<plan>`. The successors and the
+  earlier units whose handed lines a unit reads both come from it, so a plan fix merged to the base (project-e
+  #1926) applies and an edit on the unit's branch does not. An unreadable base plan hands nothing, which
+  leaves every line this unit's.
+- The broken-line MUST_FIX no longer offers "add a prerequisite PR", which dev cannot do. It says that giving
+  a line to a later PR is a change to the plan on the base branch, never an edit of another PR's entry from
+  this one, and that the finding stays BLOCKING for the operator.
+
+**Verification.** `tests/test_pr_cycle.py`: a later unit's `files:` widened on the handing unit's branch
+takes no handover, and the line stays that unit's MUST_FIX; the §3.225 handover tests pass unchanged.

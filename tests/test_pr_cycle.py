@@ -641,6 +641,30 @@ def test_a_handed_path_only_line_is_not_shown_to_this_units_reviewers(tmp_path, 
     assert "config.yaml:1" not in prompts[0]
 
 
+def test_this_units_reviewers_are_told_which_unit_takes_its_handed_files(tmp_path, rust_dev_prompts):
+    """project-e plan 64 PR 16: one reviewer read the plan's assignment of the
+    source comments to PR 41-43 and passed; the other, never shown it,
+    raised 47 of them."""
+    _handover_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder(prompts))
+
+    assert "- `config.yaml` -> PR 2" in prompts[0]
+
+
+def test_no_assignment_note_when_no_later_unit_declares_the_file(tmp_path, rust_dev_prompts):
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_HANDOVER_PLAN.replace("files: [config.yaml]", "files: [other.yaml]"))
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder(prompts))
+
+    assert "-> PR" not in prompts[0]
+
+
 def _received_handover(tmp_path, referencing: str, *, broken=(), prose=(), gone=()):
     """The tree PR 2 sees after PR 1 removed `## 2.1 Ports` and handed it
     these lines."""

@@ -3110,8 +3110,15 @@ def run_pr_cycle(
         docs/deployment.md` means the moved content (project-e plan 60 PR 6), so
         the reviewers judge it, and a MUST_FIX of theirs takes the ordinary
         gate. A line handed to a later unit is that unit's reviewers' to
-        judge, so it is shown there instead. A line the plan keeps as a
-        record is shown so a reviewer does not raise it."""
+        judge, so its lines are shown there; here only which unit takes
+        each file is, so a reviewer finding one on their own does not raise
+        it (project-e plan 64 PR 16: the reviewer never told raised 47). A line
+        the plan keeps as a record is shown so a reviewer does not raise
+        it."""
+        assigned = sorted({
+            (entry.split(":", 1)[0], assignee)
+            for r in refs.values() for assignee, h in r.handed.items() for entry in h.broken + h.prose
+        })
         kept = [
             f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.kept)
             for doc, r in sorted(refs.items()) if r.kept
@@ -3129,8 +3136,10 @@ def run_pr_cycle(
             note += (
                 "\n\n---\n"
                 "This PR's diff removed headings from the docs below. The lines under each sit outside "
-                "this PR's files: and name the doc by path alone. If one points at content this PR "
-                "moved or removed, raise a MUST_FIX at that line's file and line.\n\n"
+                "this PR's files: and name the doc by path alone. If one directs a reader to content this "
+                "PR moved or removed, raise a MUST_FIX at that line's file and line. One that records an "
+                "earlier state, such as a defect's evidence or a move's history, stays as written: at most "
+                "an ADVISORY.\n\n"
                 + "\n".join(blocks) + "\n"
             )
         if handed:
@@ -3138,9 +3147,18 @@ def run_pr_cycle(
                 "\n\n---\n"
                 "An earlier PR of this plan removed headings from the docs below and left these lines, "
                 "in this PR's files:, to this PR. They name the doc by path alone, and their line numbers "
-                "are as that PR read them. If one points at content that PR moved or removed, raise a "
-                "MUST_FIX at that line's file and line.\n\n"
+                "are as that PR read them. If one directs a reader to content that PR moved or removed, "
+                "raise a MUST_FIX at that line's file and line. One that records an earlier state, such as "
+                "a defect's evidence or a move's history, stays as written: at most an ADVISORY.\n\n"
                 + "\n".join(handed) + "\n"
+            )
+        if assigned:
+            note += (
+                "\n\n---\n"
+                "This PR's diff removed headings that lines in the files below still point at. The plan "
+                "gives each file to a later PR that depends on this one, and that PR fixes the lines: do "
+                "not raise them here.\n\n"
+                + "\n".join(f"- `{rel}` -> PR {assignee}" for rel, assignee in assigned) + "\n"
             )
         if kept:
             note += (

@@ -1569,7 +1569,10 @@ def create_pr(
     return None, f"gh pr create failed: {err.strip()[:200]}"
 
 
-def squash_merge(workdir: Path, msg: SquashMessage, *, match_head_commit: str | None = None) -> tuple[bool, str]:
+def squash_merge(
+    workdir: Path, msg: SquashMessage, *, pr_num: int | str, queue_wait_seconds: int,
+    match_head_commit: str | None = None, sleep_fn=time.sleep,
+) -> tuple[bool, str]:
     """`gh pr merge --squash` with the built title and body.
 
     GitHub appends ` (#<pr>)` to a squash title itself, which is why
@@ -1611,6 +1614,14 @@ def squash_merge(workdir: Path, msg: SquashMessage, *, match_head_commit: str | 
     `ship_plan.py` has always used, and nothing touches the local checkout.
     Deleting an already-deleted branch fails harmlessly and its exit code
     is not read.
+
+    **A merge queue merges later, not here.** On a branch that requires
+    one, `gh pr merge` only enqueues the PR (or enables auto-merge while
+    required checks are pending) and exits 0. Retiring the branch then
+    would close the PR. So one read after the merge asks whether GitHub
+    still holds the PR for a later merge, and only then
+    `_await_merge_queue()` waits for it to land. Without a queue that read
+    says MERGED, and nothing else changes.
     """
     cmd = ["gh", "pr", "merge", "--squash", "--subject", msg.title]
     if msg.body:
@@ -1618,7 +1629,14 @@ def squash_merge(workdir: Path, msg: SquashMessage, *, match_head_commit: str | 
     if match_head_commit:
         cmd += ["--match-head-commit", match_head_commit]
     code, out, err = _run(cmd, workdir, timeout=180)
-    if code != 0 and not _pr_is_merged(workdir):
+    read = _merge_queue_read(workdir, pr_num)
+    if read is not None and read.held:
+        landed, queue_reason = _await_merge_queue(
+            workdir, pr_num, first=read, stall_seconds=queue_wait_seconds, sleep_fn=sleep_fn,
+        )
+        if not landed:
+            return False, f"gh pr merge failed: {queue_reason}"
+    elif code != 0 and not _pr_is_merged(workdir):
         return False, f"gh pr merge failed: {(err or out).strip()[:200]}"
 
     _code, branch, _err = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], workdir, timeout=30)
@@ -1638,7 +1656,102 @@ def _pr_is_merged(workdir: Path) -> bool:
     one that changes nothing.
     """
     code, out, _ = _run(["gh", "pr", "view", "--json", "state", "--jq", ".state"], workdir, timeout=60)
-    return code == 0 and out.strip().upper() == "MERGED"
+    return code == 0 and out.strip().upper() == _PR_MERGED
+
+
+_PR_MERGED = "MERGED"
+_PR_OPEN = "OPEN"
+
+# How often `_await_merge_queue()` re-reads a queued PR. A module constant
+# like `_MERGE_READINESS_POLL_SECONDS`: what an operator tunes is how long
+# to wait (`gh_review_max_wait_s`), not how often to ask.
+_MERGE_QUEUE_POLL_SECONDS = 30
+
+# `gh pr view --json` has no merge-queue field, so the read goes through
+# GraphQL. `{owner}`/`{repo}` are `gh api`'s own placeholders for the
+# repository of the working directory.
+_MERGE_QUEUE_QUERY = (
+    "query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo)"
+    "{pullRequest(number:$n){state autoMergeRequest{enabledAt} mergeQueueEntry{state position}}}}"
+)
+
+
+@dataclass(frozen=True)
+class _MergeQueueRead:
+    """One read of a PR's merge progress. `entry` is the queue entry's
+    `(state, position)`, `None` when the PR is in no queue."""
+
+    state: str
+    entry: tuple[str, int] | None
+    auto_merge: bool
+
+    @property
+    def held(self) -> bool:
+        """GitHub holds the PR open to merge it later on its own."""
+        return self.state == _PR_OPEN and (self.entry is not None or self.auto_merge)
+
+
+def _merge_queue_read(workdir: Path, pr_num: int | str) -> _MergeQueueRead | None:
+    """The PR's state, queue entry and auto-merge, or `None` when `gh`
+    cannot answer -- which is no evidence of a queue."""
+    code, out, _ = _run(
+        ["gh", "api", "graphql", "-F", "owner={owner}", "-F", "repo={repo}", "-F", f"n={pr_num}",
+         "-f", f"query={_MERGE_QUEUE_QUERY}"],
+        workdir, timeout=60,
+    )
+    if code != 0:
+        return None
+    try:
+        pr = json.loads(out)["data"]["repository"]["pullRequest"]
+        entry = pr.get("mergeQueueEntry")
+        return _MergeQueueRead(
+            state=str(pr["state"]).upper(),
+            entry=(str(entry["state"]), int(entry["position"])) if entry else None,
+            auto_merge=pr.get("autoMergeRequest") is not None,
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+#: The reason `_await_merge_queue()` gives a PR GitHub dropped from the
+#: queue -- matched by `MERGE_RACE_MARKERS`.
+_MERGE_QUEUE_LEFT = "left the merge queue without merging"
+
+
+def _await_merge_queue(
+    workdir: Path, pr_num: int | str, *, first: _MergeQueueRead, stall_seconds: int, sleep_fn,
+) -> tuple[bool, str]:
+    """Poll a held PR until it merges, leaves the queue, or stops moving.
+
+    A stall budget, as `gh_review_max_wait_s` is to the gh-review watch:
+    any change in the read (an entry ahead merging moves this one up, the
+    entry's checks start) restarts it, so a long queue that keeps moving
+    is waited out. A read `gh` cannot answer changes nothing.
+
+    Returns `(landed, reason)`. A PR left in the queue when the budget runs
+    out stays there; GitHub may still merge it.
+    """
+    last, idle = first, 0
+    while True:
+        if idle >= stall_seconds:
+            return False, f"still in the merge queue ({_queue_label(last)}) after {stall_seconds}s without progress"
+        sleep_fn(_MERGE_QUEUE_POLL_SECONDS)
+        idle += _MERGE_QUEUE_POLL_SECONDS
+        read = _merge_queue_read(workdir, pr_num)
+        if read is None:
+            continue
+        if read.state == _PR_MERGED:
+            return True, ""
+        if not read.held:
+            return False, f"{_MERGE_QUEUE_LEFT} (state {read.state})"
+        if read != last:
+            last, idle = read, 0
+
+
+def _queue_label(read: _MergeQueueRead) -> str:
+    if read.entry is None:
+        return "auto-merge"
+    return f"{read.entry[0]}, position {read.entry[1]}"
 
 
 def merge_state(workdir: Path, pr_num: int | str) -> str | None:
@@ -1771,6 +1884,10 @@ MERGE_RACE_MARKERS = (
     # through a pull request`), and treating those as races would spend
     # every round re-attempting what cannot succeed.
     "required status check",
+    # GitHub dropped the PR from its merge queue: the merge group's CI
+    # failed or conflicted with the entries ahead -- the base moving under
+    # the PR, as the markers above. The round syncs and enqueues again.
+    _MERGE_QUEUE_LEFT,
 )
 
 
@@ -4388,7 +4505,18 @@ def run_final_stage(
         changed_files = capture_changed_files(workdir, base=base)
         _report_undeclared_files(stage_name, unit, changed_files)
 
-        merged, merge_reason = squash_merge(workdir, msg, match_head_commit=local_sha)
+        # A merge queue waits on GitHub CI for the merge group -- the same
+        # wait `gh_review_max_wait_s` bounds for the PR's own CI.
+        queue_wait_s = gh_review_max_wait_seconds if gh_review_max_wait_seconds is not None else (
+            config_file.resolve_limit(
+                config_file.RUN_PLAN, "gh_review_max_wait_s",
+                project_cfg=config_file.load_project(log_workdir), global_cfg=config_file.load_global(),
+            )
+        )
+        merged, merge_reason = squash_merge(
+            workdir, msg, pr_num=gh_pr_result.pr_num, queue_wait_seconds=queue_wait_s,
+            match_head_commit=local_sha,
+        )
         if not merged:
             if is_head_mismatch_failure(merge_reason):
                 if outer_round < outer_rounds_cap:

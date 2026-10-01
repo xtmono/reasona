@@ -8346,11 +8346,11 @@ before it existed.
 
 **What this does not take.** `strict_required_status_checks_policy: true` (the measured ruleset) and
 every other rule that refuses a merge without producing a check record — a required review, a required
-deployment, a merge queue — stay owned by `await_merge_readiness()`/`is_merge_race_failure()` exactly as
-before; this consults required STATUS CHECKS only. No `config_file.py` kill-switch was added either: the
-failure mode a switch would insure against — a required check that never reports holding the unit
-forever — is already closed by the bounded-release exit above, which degrades to today's behaviour
-without an operator having to intervene.
+deployment — stay owned by `await_merge_readiness()`/`is_merge_race_failure()` exactly as before (a merge
+queue does not refuse; §3.238); this consults required STATUS CHECKS only. No `config_file.py` kill-switch
+was added either: the failure mode a switch would insure against — a required check that never reports
+holding the unit forever — is already closed by the bounded-release exit above, which degrades to
+today's behaviour without an operator having to intervene.
 
 ### `gh_unresolved: skip` cannot force a required check green
 
@@ -13271,3 +13271,33 @@ prompt told dev `[CI gate]: none configured` while `make ci-fast` ran after it.
 **Verification.** `tests/test_orchestrate.py`: the report reaches every fix round and a blank one adds no block;
 the cycle-0 prompt names a configured gate and says none without one; a successful dispatch returns dev's report.
 Full suite green (4201).
+
+## 3.238 A merge queue merges later -- `squash_merge()` waits for it
+
+On a branch that requires a merge queue, `gh pr merge` does not merge. It enqueues the PR, or enables
+auto-merge while required checks are pending, and exits 0. `squash_merge()` read that exit as a merge and
+retired the branch at once; GitHub closes a PR whose head branch is deleted, so the PR left the queue
+unmerged while reasona reported it merged and started its dependents.
+
+- After `gh pr merge`, `_merge_queue_read()` reads the PR's state, queue entry and auto-merge through GraphQL
+  (`gh pr view --json` has no queue field). Only a PR GitHub still holds open to merge later -- an entry or
+  auto-merge -- enters `_await_merge_queue()`. The branch is retired only after GitHub reports `MERGED`.
+- The wait is a stall budget of `gh_review_max_wait_s`, the same "how long may this project's GitHub CI take
+  to answer" the gh-review watch and `merge_ci` spend. A changed read (an entry ahead merged, the entry's
+  checks started) restarts it, so a long queue that keeps moving is waited out.
+- A PR GitHub drops from the queue -- its merge group's CI failed, or it conflicted with the entries ahead --
+  is the base moving under it. The reason carries `MERGE_RACE_MARKERS`' queue marker, so both merge loops
+  sync and enqueue again within `final_phase_rounds`. A stalled queue is a plain failure; the PR stays queued
+  and GitHub may still merge it.
+- Without a queue the read says `MERGED` (one extra call per merge), and a read `gh` cannot answer is no
+  evidence of a queue: both keep today's path. `gh pr merge` exiting non-zero with the PR queued (a failed
+  local step after enqueuing, as on PR #1522) is waited on too.
+- Not done: the merge queue builds its own commit message from the repository's settings, so the squash
+  title and body reasona passes may not be the ones that land. Unverified against a live queue.
+
+**Verification.** `tests/test_final_phase.py`: no queue reads once and never waits; an unreadable read keeps
+the merge; a queued or auto-merge PR is awaited and its branch retired only after `MERGED`; a non-zero exit
+with the PR queued is awaited; a PR leaving the queue is a race and keeps its branch; a queue that stops
+moving ends on the budget as a non-race; progress restarts the budget. Both callers pass the PR number and
+`gh_review_max_wait_s` (`tests/test_ship_plan.py` too). `_merge_queue_read()` read project-e PR #1980 as `MERGED`.
+Full suite green (4211).

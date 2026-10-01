@@ -1033,7 +1033,9 @@ def _orphaned_push_reason(workdir: Path, branch: str, push_reason: str) -> str:
     )
 
 
-def _merge_when_ready(workdir: Path, msg: SquashMessage, *, pr_num: int, repo_root: Path) -> tuple[bool, str]:
+def _merge_when_ready(
+    workdir: Path, msg: SquashMessage, *, pr_num: int, repo_root: Path, queue_wait_seconds: int | None,
+) -> tuple[bool, str]:
     """`final_phase.squash_merge()`, after `final_phase.await_merge_readiness()`
     -- so both merge paths ask GitHub the same "will this actually merge"
     question before calling `gh pr merge`. A refusal is the caller's to
@@ -1046,7 +1048,16 @@ def _merge_when_ready(workdir: Path, msg: SquashMessage, *, pr_num: int, repo_ro
     configured. A wait that exhausts still merges -- the wait narrows a race,
     it must never become a second gate -- and the exhaustion is named in the
     returned reason rather than swallowed.
+
+    `queue_wait_seconds` is `gh_review_max_wait_s` (`None`: resolved like
+    the readiness budget): a merge queue waits on GitHub CI for the merge
+    group, the wait that key bounds for the PR's own CI.
     """
+    if queue_wait_seconds is None:
+        queue_wait_seconds = config_file.resolve_limit(
+            config_file.SHIP_PLAN, "gh_review_max_wait_s",
+            project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
+        )
     readiness_wait_s = config_file.resolve_limit(
         config_file.SHIP_PLAN, "merge_readiness_wait_s",
         project_cfg=config_file.load_project(repo_root), global_cfg=config_file.load_global(),
@@ -1055,7 +1066,9 @@ def _merge_when_ready(workdir: Path, msg: SquashMessage, *, pr_num: int, repo_ro
         workdir, pr_num, max_wait_seconds=readiness_wait_s,
     )
 
-    merged, reason = final_phase_mod.squash_merge(workdir, msg)
+    merged, reason = final_phase_mod.squash_merge(
+        workdir, msg, pr_num=pr_num, queue_wait_seconds=queue_wait_seconds,
+    )
     if readiness_exhausted:
         reason = f"{reason} (merge readiness wait exhausted after {readiness_wait_s}s)"
     return merged, reason
@@ -2315,7 +2328,9 @@ def run_ship_plan(
                 )
                 return base_outcome
 
-        merged, merge_reason = _merge_when_ready(worktree_dir, msg, pr_num=pr_num, repo_root=repo_root)
+        merged, merge_reason = _merge_when_ready(
+            worktree_dir, msg, pr_num=pr_num, repo_root=repo_root, queue_wait_seconds=gh_review_max_wait_seconds,
+        )
         base_outcome.merge_reason = merge_reason
         if merged:
             break

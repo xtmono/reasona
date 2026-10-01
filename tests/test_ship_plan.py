@@ -129,7 +129,7 @@ def _stub_gh(
     pr=("https://github.com/o/r/pull/5", "PR created"), pr_meta_violations=None,
     review=None, up_to_date=(True, "ok"), sync=(True, "ok"), squash_ok=True,
     squash_msg=None, merge_sha="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2", calls: list[str] | None = None,
-    merge_state="CLEAN",
+    merge_state="CLEAN", merge_kwargs: dict | None = None,
 ):
     def _record(name):
         if calls is not None:
@@ -155,8 +155,10 @@ def _stub_gh(
         _record("run_gh_review")
         return review or GhReviewResult(passed=True, reason="ci green")
 
-    def _squash_merge(w, m):
+    def _squash_merge(w, m, **kw):
         _record("squash_merge")
+        if merge_kwargs is not None:
+            merge_kwargs.update(kw)
         return (squash_ok, "squash-merged" if squash_ok else "merge failed")
 
     monkeypatch.setattr(gh_pr, "find_duplicate_pr", _find_duplicate_pr)
@@ -441,6 +443,23 @@ def test_call_order_ledger_through_merge(repo, monkeypatch):
     assert calls[-2:] == ["squash_merge", "clear"]
 
 
+def test_the_merge_gets_the_pr_and_the_gh_review_wait(repo, monkeypatch):
+    """A merge queue makes `squash_merge()` wait on GitHub CI for the
+    merge group, so it asks the PR by number and waits as long as
+    `gh_review_max_wait_s` lets any GitHub CI wait."""
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    seen: dict = {}
+    _stub_gh(monkeypatch, merge_kwargs=seen)
+
+    result = ship_plan.run_ship_plan(
+        plan_file=str(plan), workdir=repo, resolved=_resolved(monkeypatch), gh_review_max_wait_seconds=777,
+    )
+
+    assert result.merged is True
+    assert seen == {"pr_num": 5, "queue_wait_seconds": 777}
+
+
 def test_no_merge_stops_before_squash_merge(repo, monkeypatch):
     _skip_lint(monkeypatch)
     plan = _write_plan(repo)
@@ -518,7 +537,7 @@ def test_a_merge_refused_because_base_moved_syncs_before_merging_again(repo, mon
     monkeypatch.setattr(final_phase, "sync_main", _sync_main)
     refusals = iter([(False, _BASE_MOVED_REFUSAL)])
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         calls.append("squash_merge")
         return next(refusals, (True, "squash-merged"))
 
@@ -542,7 +561,7 @@ def test_a_merge_race_that_never_clears_is_bounded_by_final_phase_rounds(repo, m
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         calls.append("squash_merge")
         return False, _BASE_MOVED_REFUSAL
 
@@ -566,7 +585,7 @@ def test_a_race_refusal_on_a_required_check_never_reported_ends_the_run_at_once(
     monkeypatch.setattr(gh_review, "required_never_reported", lambda *a, **k: ["changes"])
     refusal = "gh pr merge failed: X Pull request o/r#5 is not mergeable: the base branch policy prohibits the merge."
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         calls.append("squash_merge")
         return False, refusal
 
@@ -587,7 +606,7 @@ def test_a_merge_refusal_that_is_no_race_ends_the_run_at_once(repo, monkeypatch)
     calls: list[str] = []
     _stub_gh(monkeypatch, calls=calls)
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         calls.append("squash_merge")
         return False, "permission denied"
 
@@ -610,14 +629,14 @@ def test_merge_when_ready_awaits_readiness_before_the_merge_call(monkeypatch):
         calls.append("await")
         return "CLEAN", False
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         calls.append("squash_merge")
         return True, "squash-merged"
 
     monkeypatch.setattr(final_phase, "await_merge_readiness", _await)
     monkeypatch.setattr(final_phase, "squash_merge", _squash_merge)
     merged, reason = ship_plan._merge_when_ready(
-        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"),
+        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"), queue_wait_seconds=None,
     )
     assert (merged, reason) == (True, "squash-merged")
     assert calls == ["await", "squash_merge"]
@@ -631,9 +650,9 @@ def test_merge_when_ready_still_merges_after_the_readiness_wait_exhausts(monkeyp
         final_phase, "await_merge_readiness",
         lambda workdir, pr_num, *, max_wait_seconds, sleep_fn=None: ("BLOCKED", True),
     )
-    monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg: (True, "squash-merged"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg, **_kw: (True, "squash-merged"))
     merged, reason = ship_plan._merge_when_ready(
-        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"),
+        Path("/x"), SquashMessage(title="t", body=""), pr_num=1, repo_root=Path("/x"), queue_wait_seconds=None,
     )
     assert merged is True
     assert "squash-merged" in reason
@@ -660,9 +679,9 @@ def test_merge_when_ready_resolves_its_wait_budget_against_repo_root(monkeypatch
         return "CLEAN", False
 
     monkeypatch.setattr(final_phase, "await_merge_readiness", _await)
-    monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg: (True, "squash-merged"))
+    monkeypatch.setattr(final_phase, "squash_merge", lambda workdir, msg, **_kw: (True, "squash-merged"))
     ship_plan._merge_when_ready(
-        worktree_dir, SquashMessage(title="t", body=""), pr_num=1, repo_root=repo_root,
+        worktree_dir, SquashMessage(title="t", body=""), pr_num=1, repo_root=repo_root, queue_wait_seconds=None,
     )
     assert seen["max_wait_seconds"] == 5
     assert seen["workdir"] == worktree_dir
@@ -1135,7 +1154,7 @@ def test_synced_base_merge_commit_reaches_origin_even_on_a_clean_rewatch(repo, m
     # to observe at all.
     captured: dict[str, str] = {}
 
-    def _squash_merge_capture(workdir, msg):
+    def _squash_merge_capture(workdir, msg, **_kw):
         calls.append("squash_merge")
         captured["local_head"] = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
@@ -1182,7 +1201,7 @@ def test_a_fix_commit_the_watch_left_unpushed_reaches_origin_before_the_merge(re
 
     captured: dict[str, str] = {}
 
-    def _squash_merge_capture(workdir, msg):
+    def _squash_merge_capture(workdir, msg, **_kw):
         captured["local_head"] = subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=workdir, check=True, capture_output=True, text=True,
         ).stdout.strip()
@@ -2289,7 +2308,7 @@ def test_a_body_tripping_b4_merges_title_only_with_the_body_dropped(repo, monkey
 
     merged_with: dict = {}
 
-    def _squash_merge(workdir, msg):
+    def _squash_merge(workdir, msg, **_kw):
         merged_with["msg"] = msg
         return True, "squash-merged"
 

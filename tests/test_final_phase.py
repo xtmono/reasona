@@ -3385,6 +3385,20 @@ def test_merge_readiness_is_asked_before_the_merge_on_every_path(tmp_path, monke
     assert calls == ["merge_state", "squash_merge"]
 
 
+def test_the_merge_gets_the_pr_and_the_gh_review_wait(tmp_path, monkeypatch):
+    """A merge queue makes `squash_merge()` wait on GitHub CI for the
+    merge group, so it asks the PR by number and waits as long as
+    `gh_review_max_wait_s` lets any GitHub CI wait."""
+    _stub(monkeypatch)
+    seen: dict = {}
+    monkeypatch.setattr(
+        final_phase, "squash_merge", lambda w, m, **kw: (seen.update(kw), (True, "squash-merged"))[1],
+    )
+    r = _tail(tmp_path, merge=True, gh_review_max_wait_seconds=777)
+    assert r.status == MERGED
+    assert seen["pr_num"] == 1 and seen["queue_wait_seconds"] == 777
+
+
 def test_an_unreadable_readiness_state_does_not_block_the_merge(tmp_path, monkeypatch):
     """`None` -- `gh` could not answer -- is "cannot tell", never "ready",
     but it must not become a second gate either: the wait ends on that one
@@ -5746,7 +5760,9 @@ def test_a_merge_that_landed_is_not_reported_as_failed(monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
-    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    merged, reason = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+    )
     assert merged is True
     assert "squash-merged" in reason
     assert any(c[:3] == ["gh", "pr", "view"] for c in calls), "the merge state was never confirmed"
@@ -5765,7 +5781,9 @@ def test_a_merge_that_did_not_land_still_fails(monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
-    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    merged, reason = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+    )
     assert merged is False
     assert "Required status check" in reason
     assert final_phase.is_merge_race_failure(reason)
@@ -5783,7 +5801,9 @@ def test_an_unreadable_merge_state_keeps_the_failure(monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
-    merged, reason = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    merged, reason = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+    )
     assert merged is False
     assert "some other failure" in reason
 
@@ -5806,7 +5826,9 @@ def test_the_branch_is_retired_without_gh_touching_the_local_checkout(monkeypatc
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
-    merged, _ = final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    merged, _ = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+    )
     assert merged is True
     assert not any("--delete-branch" in c for c in calls), "gh still performs its own local cleanup"
     assert ["git", "push", "origin", "--delete", "issue/12-a-unit"] in calls
@@ -5824,7 +5846,8 @@ def test_squash_merge_pins_the_verified_head_when_given(monkeypatch):
 
     monkeypatch.setattr(final_phase, "_run", _run)
     merged, _ = final_phase.squash_merge(
-        Path("/x"), final_phase.SquashMessage(title="t", body=""), match_head_commit="deadbeef",
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+        match_head_commit="deadbeef",
     )
     assert merged is True
     merge_call = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
@@ -5842,9 +5865,155 @@ def test_squash_merge_omits_match_head_commit_when_not_given(monkeypatch):
         return 0, "", ""
 
     monkeypatch.setattr(final_phase, "_run", _run)
-    final_phase.squash_merge(Path("/x"), final_phase.SquashMessage(title="t", body=""))
+    final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=1, queue_wait_seconds=600,
+    )
     merge_call = next(c for c in calls if c[:3] == ["gh", "pr", "merge"])
     assert "--match-head-commit" not in merge_call
+
+
+# --- merge queue -------------------------------------------------------------
+
+_BRANCH = "issue/12-a-unit"
+
+
+def _pr_read(state, entry=None, *, auto=False):
+    """The GraphQL body `squash_merge()` reads after `gh pr merge`."""
+    pr = {
+        "state": state,
+        "autoMergeRequest": {"enabledAt": "2026-10-01T00:00:00Z"} if auto else None,
+        "mergeQueueEntry": {"state": entry[0], "position": entry[1]} if entry else None,
+    }
+    return json.dumps({"data": {"repository": {"pullRequest": pr}}})
+
+
+def _queue_run(calls, reads, *, merge=(0, "", "")):
+    """A `_run` fake: `gh pr merge` answers `merge`; each GraphQL read
+    takes the next of `reads` -- a body, or a `(code, body)` pair."""
+    reads = iter(reads)
+
+    def _run(cmd, workdir, timeout=None, **_):
+        calls.append(cmd)
+        if cmd[:3] == ["gh", "pr", "merge"]:
+            return merge
+        if cmd[:3] == ["gh", "api", "graphql"]:
+            read = next(reads)
+            return (*read, "") if isinstance(read, tuple) else (0, read, "")
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 0, _BRANCH, ""
+        return 0, "", ""
+
+    return _run
+
+
+def _merge(monkeypatch, calls, reads, *, merge=(0, "", ""), wait=600):
+    """`squash_merge()` against `_queue_run()`; returns its verdict and the
+    sleeps it took."""
+    sleeps: list[int] = []
+    monkeypatch.setattr(final_phase, "_run", _queue_run(calls, reads, merge=merge))
+    merged, reason = final_phase.squash_merge(
+        Path("/x"), final_phase.SquashMessage(title="t", body=""), pr_num=7,
+        queue_wait_seconds=wait, sleep_fn=sleeps.append,
+    )
+    return merged, reason, sleeps
+
+
+def _deleted(calls):
+    return ["git", "push", "origin", "--delete", _BRANCH] in calls
+
+
+def test_a_merge_with_no_queue_reads_once_and_never_waits(monkeypatch):
+    """No merge queue: `gh pr merge` merges on the spot, so the one read
+    after it says MERGED and the merge goes on exactly as before -- no
+    wait, the branch retired."""
+    calls: list[list[str]] = []
+    merged, reason, sleeps = _merge(monkeypatch, calls, [_pr_read("MERGED")])
+    assert merged is True and reason == "squash-merged"
+    assert sleeps == []
+    assert sum(c[:3] == ["gh", "api", "graphql"] for c in calls) == 1
+    assert _deleted(calls)
+
+
+def test_an_unreadable_queue_read_keeps_the_merge_verdict(monkeypatch):
+    """A read that fails is no evidence of a queue: a zero exit stays a
+    merge, as it was before the read existed."""
+    calls: list[list[str]] = []
+    merged, _, sleeps = _merge(monkeypatch, calls, [(1, "")])
+    assert merged is True and sleeps == []
+    assert _deleted(calls)
+
+
+def test_a_queued_merge_is_awaited_until_it_lands(monkeypatch):
+    """Under a merge queue `gh pr merge` only enqueues and exits 0.
+    Retiring the branch then would close the PR, so the branch goes only
+    after GitHub reports MERGED. A read that fails mid-wait is not an
+    answer either way; the wait goes on."""
+    calls: list[list[str]] = []
+    reads = [
+        _pr_read("OPEN", ("AWAITING_CHECKS", 1)), (1, ""),
+        _pr_read("OPEN", ("MERGEABLE", 1)), _pr_read("MERGED"),
+    ]
+    merged, reason, sleeps = _merge(monkeypatch, calls, reads)
+    assert merged is True and reason == "squash-merged"
+    assert len(sleeps) == 3
+    last_read = max(i for i, c in enumerate(calls) if c[:3] == ["gh", "api", "graphql"])
+    assert calls.index(["git", "push", "origin", "--delete", _BRANCH]) > last_read
+
+
+def test_auto_merge_is_awaited_like_a_queue_entry(monkeypatch):
+    """With required checks still pending, `gh pr merge` on a queue branch
+    enables auto-merge instead of enqueuing -- GitHub merges it later
+    all the same."""
+    calls: list[list[str]] = []
+    merged, _, _ = _merge(monkeypatch, calls, [_pr_read("OPEN", auto=True), _pr_read("MERGED")])
+    assert merged is True and _deleted(calls)
+
+
+def test_a_queued_pr_after_a_nonzero_exit_is_awaited(monkeypatch):
+    """`gh` can enqueue and still exit non-zero on a later step, as it did
+    on PR #1522's local cleanup. The queue entry is what counts."""
+    calls: list[list[str]] = []
+    merged, _, _ = _merge(
+        monkeypatch, calls, [_pr_read("OPEN", ("QUEUED", 2)), _pr_read("MERGED")],
+        merge=(1, "", "failed to run git"),
+    )
+    assert merged is True
+
+
+def test_a_pr_that_leaves_the_queue_unmerged_is_a_merge_race(monkeypatch):
+    """GitHub drops a PR whose merge-group CI fails or conflicts with the
+    entries ahead. That is the base moving under it -- the round loop
+    syncs and tries again -- and the branch must stay."""
+    calls: list[list[str]] = []
+    merged, reason, _ = _merge(monkeypatch, calls, [_pr_read("OPEN", ("QUEUED", 1)), _pr_read("OPEN")])
+    assert merged is False
+    assert final_phase.is_merge_race_failure(reason)
+    assert not _deleted(calls)
+
+
+def test_a_queue_that_stops_moving_ends_on_the_stall_budget(monkeypatch):
+    """A merge-group check that never reports holds the entry where it
+    is. The wait ends after `queue_wait_seconds` with no change, as a
+    plain failure, not a race to retry; the PR is left queued."""
+    calls: list[list[str]] = []
+    merged, reason, sleeps = _merge(
+        monkeypatch, calls, itertools.repeat(_pr_read("OPEN", ("AWAITING_CHECKS", 1))), wait=60,
+    )
+    assert merged is False
+    assert "merge queue" in reason
+    assert not final_phase.is_merge_race_failure(reason)
+    assert sum(sleeps) == 60
+    assert not _deleted(calls)
+
+
+def test_queue_progress_resets_the_stall_budget(monkeypatch):
+    """Entries ahead merging move this one up. Each move is progress, so
+    a queue longer than the budget still lands."""
+    calls: list[list[str]] = []
+    reads = [_pr_read("OPEN", ("QUEUED", n)) for n in (3, 2, 1)] + [_pr_read("MERGED")]
+    merged, _, sleeps = _merge(monkeypatch, calls, reads, wait=30)
+    assert merged is True
+    assert sum(sleeps) > 30
 
 
 def test_is_head_mismatch_failure_recognizes_ghs_own_text():

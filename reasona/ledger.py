@@ -236,6 +236,31 @@ def clear_pr_url(workdir: str | Path, plan_name: str, stage_name: str) -> None:
         _write(path, data)
 
 
+_PR_NEEDS_REVIEW_KEY = "pr_needs_review"
+
+
+def mark_pr_needs_review(workdir: str | Path, plan_name: str, stage_name: str) -> None:
+    """The open PR's diff changed after its review passed (a substantive
+    ship-stage resync), so a recorded `pr_url` no longer means the pre-ship
+    gates passed. Cleared by `clear_pr_needs_review()` once review and scan
+    pass again; until then a resume reviews the unit instead of shipping it."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_PR_NEEDS_REVIEW_KEY] = True
+    _write(path, data)
+
+
+def pr_needs_review(workdir: str | Path, plan_name: str, stage_name: str) -> bool:
+    return bool(_read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_PR_NEEDS_REVIEW_KEY))
+
+
+def clear_pr_needs_review(workdir: str | Path, plan_name: str, stage_name: str) -> None:
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    if data.pop(_PR_NEEDS_REVIEW_KEY, None) is not None:
+        _write(path, data)
+
+
 def known_issue_number(workdir: str | Path, plan_name: str, stage_name: str) -> int | None:
     """The GitHub issue `gh_pr.run_gh_pr()` already created for this unit on
     an earlier, interrupted run (if any) -- consulted only as a fallback when

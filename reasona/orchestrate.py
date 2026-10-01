@@ -1338,6 +1338,14 @@ def _process_unit(
         # is always `None` under `--no-ship`. Same call, same reason, as the
         # NEEDS_REVIEW retry further down this function.
         ledger.clear_progress(workdir, plan_name, up.stage_name)
+    elif known_pr_url and ledger.pr_needs_review(workdir, plan_name, up.stage_name):
+        # A substantive resync changed the open PR's diff after its review
+        # passed, and no review has passed on the new diff since (project-e plan
+        # 64 PR 16: the re-review FAILed, then the resume shipped it).
+        # `progress` is the re-review's own checkpoint, so review resumes
+        # where it stopped; the PR is reused from the ledger by `gh_pr`.
+        console.report(up.stage_name, f"{known_pr_url}'s diff changed since its review passed -- reviewing again")
+        known_pr_url = None
     elif known_pr_url:
         # `up.unit.files`/`up.unit.section` are this RUN's startup snapshot
         # (`plan_text`, read once before any dispatch); the checkpoint this
@@ -1692,6 +1700,9 @@ def _process_unit(
             # sync and final_audit have both settled -- see
             # final_phase.run_final_phase() on why it can no longer be
             # evaluated up front here.
+            # Review and scan passed on the current diff.
+            if plan_name:
+                ledger.clear_pr_needs_review(workdir, plan_name, up.stage_name)
             console.report(up.stage_name, "entering ship stage (sync/audit/gate/gh-pr/gh-review)...")
             final_stage_budget = cycle.budget or FixBudget()
             # Repository-relative, valid identically in `unit_workdir` (this
@@ -1771,6 +1782,8 @@ def _process_unit(
                 # loop's own `tail.blocked` branch below already handles;
                 # see `docs/ARCHITECTURE.md` §3.23 for the full incident).
                 ledger.clear_progress(workdir, plan_name, up.stage_name)
+                if plan_name:
+                    ledger.mark_pr_needs_review(workdir, plan_name, up.stage_name)
                 cycle = _dispatch_cycle(carried_budget=cycle.budget)
                 continue
             decision = tail.ship_decision

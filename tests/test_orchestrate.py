@@ -829,6 +829,53 @@ def test_a_substantive_sync_conflict_re_runs_review_before_the_final_stage_retri
     assert pr1_calls[1]["carried_budget"] is spent_budget  # resync carries the prior cycle's own budget forward
 
 
+def _resume_after_resync(tmp_path, *, re_review: CycleResult, second_tail) -> list[str]:
+    """Run 1: pr-1's PR is already open, the ship stage's sync resolves a
+    substantive conflict, and the re-review ends with `re_review`, then the
+    final stage (if reached again) with `second_tail`. Run 2 resumes; the
+    pr-1 dispatches it made to review/scan are returned."""
+    from reasona import ledger
+    from reasona.final_phase import NEEDS_REVIEW, TailResult
+
+    repo = _repo(tmp_path)
+    ledger.mark_pr_created(repo, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+
+    # pr-1 resumes into ship, so its one review dispatch is the re-review.
+    def cycle_fn(**kw):
+        return re_review if kw["stage_name"] == "pr-1" else _pass_cycle()
+
+    tail_calls = []
+
+    def tail_fn(**kw):
+        stage = kw["stage_name"]
+        tail_calls.append(stage)
+        if stage != "pr-1":
+            return _tail_ok(stage)
+        if tail_calls.count("pr-1") == 1:
+            return TailResult(stage_name=stage, status=NEEDS_REVIEW, reason="substantive conflict")
+        return second_tail(stage)
+
+    _run(tmp_path, cycle_fn, lambda workdir, stage_name, **kw: _pass_ship(),
+         workdir_override=repo, ship=True, final_stage_fn=tail_fn)
+
+    resumed, _ = _recorder()
+    _run(tmp_path, resumed, lambda workdir, stage_name, **kw: _pass_ship(),
+         workdir_override=repo, ship=True, final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]))
+    return [c["stage_name"] for c in resumed.calls if c["stage_name"] == "pr-1"]
+
+
+def test_an_open_pr_whose_re_review_failed_is_reviewed_again_on_resume(tmp_path):
+    """project-e plan 64 PR 16: a substantive resync invalidated the open PR's
+    review, the re-review FAILed, and the resume took the resume-merge path
+    straight to the ship stage with the MUST_FIX findings unresolved."""
+    failed = CycleResult(verdict="FAIL", stage="review", reason="MUST_FIX unresolved")
+    assert _resume_after_resync(tmp_path, re_review=failed, second_tail=_tail_ok) == ["pr-1"]
+
+
+def test_an_open_pr_whose_re_review_passed_resumes_straight_into_ship(tmp_path):
+    assert _resume_after_resync(tmp_path, re_review=_pass_cycle(), second_tail=_tail_blocked) == []
+
+
 def test_substantive_resync_retries_unconditionally_no_round_cap(tmp_path):
     """Unlike the old `MAX_SUBSTANTIVE_RESYNC_ROUNDS`-bounded behavior,
     orchestrate.py itself no longer caps substantive-resync retries --

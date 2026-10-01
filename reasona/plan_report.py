@@ -610,6 +610,24 @@ def stale_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     )
 
 
+def agent_kept_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
+    """Doc references a unit's reviewers kept as records when dev declined
+    them (`ledger.read_agent_kept_references()`), by unit, for a human to
+    confirm after the run; `""` when none were kept. The run did not wait
+    for that confirmation."""
+    body = [
+        f"  {outcome.stage_name}: {rel} [{', '.join(targets)}]"
+        for outcome in outcomes
+        for rel, targets in sorted(ledger.read_agent_kept_references(workdir, plan_name, outcome.stage_name).items())
+    ]
+    if not body:
+        return ""
+    return "\n".join(
+        ["doc references kept as records by reviewer agreement (confirm each still records an earlier state):"]
+        + body
+    )
+
+
 def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None = None) -> str:
     """`completeness` + `scope_divergence`, rendered. Never raises.
 
@@ -628,6 +646,7 @@ def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None 
             return report
         sections = [report, human_review(workdir, outcomes, plan_name=plan_name)]
         sections.append(stale_references(workdir, outcomes, plan_name=plan_name))
+        sections.append(agent_kept_references(workdir, outcomes, plan_name=plan_name))
         return "\n".join(s for s in sections if s)
     except Exception as exc:  # noqa: BLE001 -- reporting only, never fatal
         return f"plan report: skipped ({type(exc).__name__}: {exc})"

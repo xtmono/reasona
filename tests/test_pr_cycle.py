@@ -5179,3 +5179,60 @@ def test_a_no_op_fail_on_findings_outside_files_says_to_assign_them_in_the_plan(
 
     assert result.verdict == "FAIL"
     assert "outside this PR's files:" in result.reason
+
+
+_RECORD_CLAIM = "- not fixed: config.yaml:1 -- a record: it quotes §2.1 as the defect's evidence\n"
+_CLAIM_RAISED = (
+    "MUST_FIX:\n- [HIGH] config.yaml:1 pointer\n  || contract: c\n  || scenario: s\n  || fix: f\n\nVERDICT: FAIL\n"
+)
+
+
+def _record_claim_unit(tmp_path, monkeypatch, *, reviewer_raises: bool):
+    """PR 1 removed `## 2.1 Ports`; `config.yaml`, no unit's file, still
+    cites it; dev declines it as a record and makes no commit."""
+    plan = tmp_path / "docs" / "plans" / "p.md"
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_HANDOVER_PLAN.replace("files: [config.yaml]", "files: [other.yaml]"))
+    _doc_move_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        text = PASS_TEXT
+        if role == "reviewer":
+            prompts.append(prompt)
+            if reviewer_raises and "declined these lines as records" in prompt:
+                text = _CLAIM_RAISED
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    account = tmp_path / "fix-out.txt"
+    account.write_text(_RECORD_CLAIM)
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", lambda **kw: RoleRunResult(
+        role="backend", cycle=kw["cycle"], review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+        raw_output_path=account,
+    ))
+    return _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _fn), prompts
+
+
+def test_a_line_dev_declines_as_a_record_is_kept_when_no_reviewer_disputes_it(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """project-e plan 64 PR 20: dev declined two lines citing the removed sections
+    as records and both reviewers agreed, but only a human could exempt
+    them; the unit failed on the synthetic MUST_FIX alone."""
+    from reasona import ledger
+
+    result, prompts = _record_claim_unit(tmp_path, monkeypatch, reviewer_raises=False)
+
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert "a record: it quotes §2.1 as the defect's evidence" in prompts[1]
+    assert ledger.read_agent_kept_references(tmp_path, "p", "pr-1") == {"config.yaml": ["§2.1"]}
+
+
+def test_a_record_claim_a_reviewer_disputes_stays_a_must_fix(tmp_path, rust_dev_prompts, monkeypatch):
+    from reasona import ledger
+
+    result, _ = _record_claim_unit(tmp_path, monkeypatch, reviewer_raises=True)
+
+    assert result.verdict == "FAIL"
+    assert ledger.read_agent_kept_references(tmp_path, "p", "pr-1") == {}

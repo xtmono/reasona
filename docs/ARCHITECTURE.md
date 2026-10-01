@@ -13183,7 +13183,7 @@ did not declare every file; nothing could take the lines, and the unit failed.
   plan's prose says, since no later dependent PR declares their files: add each file to this PR's own
   `files:` and repoint it. Widening the unit's own entry is the sanctioned remedy, filtered to files its diff
   touched (`_current_unit_manifest()`). A line may be declined only as a record, which the reviewers judge
-  (§3.234).
+  (§3.235).
 - The path-only block in the review prompt says the same of a line that needs fixing.
 - The cost moves from a human to the run: a widened file a parallel unit also edits can conflict at sync,
   which the sync stage resolves (mechanical) or re-reviews (substantive). §3.230's fail message stays as the
@@ -13205,3 +13205,30 @@ meets referencers other plans have added since, which no unit was told about.
 **Verification.** `tests/test_orchestrate.py`: a pending unit with an unaccounted referencer is reported, a
 shipped one is not. `tests/plan/test_doc_move_check.py`: the per-unit form matches `check()`. Full suite green
 (4186).
+
+## 3.235 A broken line dev declines as a record is kept when no reviewer disputes it
+
+§3.228 lets a plan keep a line that cites a removed heading as a record, but only a human writes the plan. project-e
+plan 64 PR 20's dev declined two such backlog lines and both reviewers agreed they were records; the unit still
+failed, and only a plan edit on main could let it through.
+
+- The synthetic broken-line MUST_FIX is now one finding per line, at that file and line
+  (`_add_doc_move_findings()`), so dev's account can decline a single line. Dev can always repoint a broken
+  line, so the only reason to decline one is that it is a record.
+- A declined broken line becomes a record claim (`_record_claims_from()`). The next review cycle runs FULL and
+  shows the reviewers each claim with dev's reason, asking for a MUST_FIX at a line that tells a reader where
+  content is now and nothing at a record.
+- When every reviewer answered and none raised a MUST_FIX in the claimed line's file, the line is kept
+  (`_judge_record_claims()`): its file and removed targets join `agent_kept_doc_references` in the unit's
+  ledger and are merged with the plan's `kept_references` from then on, so the line is neither raised nor
+  handed. A claim is judged once; a disputed one stays a MUST_FIX, and declining it again ends in the no-op
+  fail.
+- The closing report lists what reviewers kept (`plan_report.agent_kept_references()`) for a human to confirm
+  after the run. The PR body is not touched: its four sections are a measured contract (`gh_pr.build_pr_body()`).
+- This is the one exception to the synthetic finding being undeclinable: a fact dev can always clear by
+  repointing, except where repointing falsifies a record. Cross-vendor reviewer agreement is the guard.
+
+**Verification.** `tests/test_pr_cycle.py`: a line dev declines as a record, with no reviewer disputing it,
+is kept, its reason reaches the next reviewers and the unit passes; a disputed claim keeps nothing and the unit
+fails. `tests/test_plan_report.py`: the closing report lists kept lines by unit and has no section when none
+were kept. Full suite green (4190).

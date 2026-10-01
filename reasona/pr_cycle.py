@@ -3053,6 +3053,19 @@ def run_pr_cycle(
         except (OSError, ValueError):
             return None
 
+    # Doc references this unit's reviewers accepted as records
+    # (`_judge_record_claims()`), kept like the plan's `kept_references`.
+    agent_kept: dict[str, list[str]] = (
+        ledger.read_agent_kept_references(log_workdir, plan_name, stage_name) if plan_name else {}
+    )
+    # `(path, line)` -> `References.broken` entry, for this cycle's
+    # synthetic doc-move findings (`_add_doc_move_findings()`).
+    doc_move_entries: dict[tuple[str, int], str] = {}
+    # Broken entries dev declined as records, with dev's reason, for the
+    # next review cycle's reviewers to judge -- once each.
+    record_claims: dict[str, str] = {}
+    judged_claims: set[str] = set()
+
     def _plan_units() -> list[plan_compile.PRUnit]:
         plan_rel = _plan_path_relative()
         if not (plan_rel and base_branch):
@@ -3070,7 +3083,7 @@ def run_pr_cycle(
         touched = ci_gate.changed_files(Path(workdir), base_branch)
         later = doc_move_check.successors(units, pr_index) if pr_index else []
         own = next((u for u in units if u.index == pr_index), None)
-        kept = own.kept_references if own else {}
+        kept = doc_move_check.merge_kept(own.kept_references if own else {}, agent_kept)
         return {
             doc: doc_move_check.check_diff(
                 files, workdir, base_branch, doc, plan_path=_plan_path_relative(), successors=later, kept=kept,
@@ -3162,6 +3175,17 @@ def run_pr_cycle(
                 "not raise them here.\n\n"
                 + "\n".join(f"- `{rel}` -> PR {assignee}" for rel, assignee in assigned) + "\n"
             )
+        if record_claims:
+            note += (
+                "\n\n---\n"
+                "This PR's diff removed the headings these lines point at, and dev declined these lines as "
+                "records, giving the reason after each. A line that records an earlier state, such as a "
+                "defect's evidence or a move's history, is kept as written: raise nothing for it. A line "
+                "that tells a reader where content is now is not a record: raise a MUST_FIX at its file "
+                "and line.\n\n"
+                + "\n".join(f"- {entry}\n  dev: {reason}" for entry, reason in sorted(record_claims.items()))
+                + "\n"
+            )
         if kept:
             note += (
                 "\n\n---\n"
@@ -3188,22 +3212,29 @@ def run_pr_cycle(
         handed to it (`References.handed`), and raised here instead when an
         earlier unit handed it to this one and it still points at a removed
         target (`doc_move_check.still_dangling()`)."""
-        messages = [
-            (doc, doc_move_check.broken_message(pr_title, doc, r.broken))
-            for doc, r in sorted(refs.items()) if r.broken
-        ]
+        # One finding per broken line, at that line, so dev's account can
+        # decline a single line as a record (`_record_claims_from()`).
+        doc_move_entries.clear()
+        messages: list[tuple[str, int | None, str]] = []
+        for doc, r in sorted(refs.items()):
+            for entry in r.broken:
+                rel, number, _ = doc_move_check.entry_location(entry)
+                doc_move_entries[(rel, number)] = entry
+                messages.append((rel, number, doc_move_check.broken_message(pr_title, doc, [entry])))
         for source, doc, h in received:
             dangling = doc_move_check.still_dangling(
                 workdir, doc, h.gone, files or [], plan_path=_plan_path_relative(),
             )
             if dangling:
-                messages.append((doc, doc_move_check.handed_message(pr_title, f"PR {source}", doc, dangling)))
+                messages.append(
+                    (doc, None, doc_move_check.handed_message(pr_title, f"PR {source}", doc, dangling)),
+                )
         new_findings = [
             Finding(
-                disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None,
+                disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=path, line=line,
                 symbol=None, note=message, raw=message,
             )
-            for doc, message in messages
+            for path, line, message in messages
         ]
         if not new_findings:
             return result
@@ -3213,6 +3244,50 @@ def run_pr_cycle(
             "this PR's diff, or one it took lines over from, removed",
         )
         return replace(result, findings=result.findings + new_findings)
+
+    def _record_claims_from(
+        must_fix: list[Finding], account: list[fix_account.AccountLine],
+    ) -> dict[str, str]:
+        """The synthetic broken lines in `must_fix` dev declined with a
+        reason, entry -> reason, minus those already judged. Dev may always
+        repoint a broken line, so the only reason to decline one is that it
+        is a record; the reviewers judge that (`_judge_record_claims()`)."""
+        claims = {}
+        for f in must_fix:
+            entry = doc_move_entries.get((f.path, f.line)) if f.line is not None else None
+            if entry is None or entry in judged_claims or not fix_account.declined_finding(f, must_fix, account):
+                continue
+            claims[entry] = next(
+                (ln.reason for ln in fix_account.declined_lines(account) if f.path in ln.paths), "",
+            )
+        return claims
+
+    def _judge_record_claims(dispatched: list[tuple[RoleRunResult, ResolvedModel]]) -> bool:
+        """Keep each claimed line no reviewer raised a MUST_FIX in its file
+        for, when every reviewer answered (project-e plan 64 PR 20: dev and both
+        reviewers agreed two backlog lines were records, and only a human
+        could exempt them). Whether any line was kept."""
+        claims = dict(record_claims)
+        record_claims.clear()
+        judged_claims.update(claims)
+        if not claims or any(r.review_result.role_status is not RoleStatus.COMPLETE for r, _ in dispatched):
+            return False
+        raised = {f.path for r, _ in dispatched for f in r.review_result.must_fix}
+        accepted = {}
+        for entry in claims:
+            rel, _, gone = doc_move_check.entry_location(entry)
+            if rel not in raised:
+                accepted.setdefault(rel, []).extend(gone)
+        if not accepted:
+            return False
+        agent_kept.update(doc_move_check.merge_kept(agent_kept, accepted))
+        if plan_name:
+            ledger.save_agent_kept_references(log_workdir, plan_name, stage_name, agent_kept)
+        console.report(
+            stage_name or pr_title,
+            f"doc references kept as records by reviewer agreement: {doc_move_check.merge_kept(accepted)}",
+        )
+        return True
 
     def _log_decision(stage: str, cycle: int, decision) -> None:
         cycles_log.record_decision(
@@ -3455,7 +3530,10 @@ def run_pr_cycle(
             recheck_profile_prompt = (
                 recheck_profile_base + pr_context_block if recheck_profile_base is not None else None
             )
-            bounded = route == "BOUNDED" and recheck_profile_prompt is not None and not reconfirming
+            bounded = (
+                route == "BOUNDED" and recheck_profile_prompt is not None and not reconfirming
+                and not record_claims  # only the full review prompt carries the claims
+            )
             # BOUNDED recheck reviewers only CONFIRM already-identified
             # findings rather than hunting for new ones, so there is no
             # cross-reviewer signal to observe on that route even though
@@ -3568,6 +3646,8 @@ def run_pr_cycle(
                     workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
                     cycle=cycle, dispatched_count=len(dispatched), resolved_count=resolved_review_count,
                 )
+                if _judge_record_claims(dispatched):
+                    doc_refs = _doc_move_references(plan_units)
                 merged_result = _add_doc_move_findings(
                     cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
                     doc_refs, doc_received,
@@ -3768,6 +3848,7 @@ def run_pr_cycle(
             review_settled_account = fix_account.account_lines(
                 fix_result.raw_output_path, pending_confirm, result.review_result.advisory,
             )
+            record_claims.update(_record_claims_from(pending_confirm, review_settled_account))
             if not review_fix_landed:
                 _report_unmoved_head(stage_name or pr_title, cycle, fix_result)
             # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.

@@ -661,3 +661,21 @@ def test_build_ends_with_the_stale_references(tmp_path):
     out = plan_report.build(tmp_path, [], [_outcome("pr-1", [], [])], plan_path=tmp_path / "plan.md")
 
     assert out.rstrip().endswith(f"{line}  (pr-1)")
+
+
+def test_agent_kept_references_list_what_reviewers_accepted_as_records(tmp_path):
+    """The lines reviewers kept as records in place of a human's
+    kept_references, listed so a human can confirm them after the run."""
+    from reasona import ledger
+
+    ledger.save_agent_kept_references(tmp_path, "plan", "pr-20", {"docs/backlog/x.md": ["§6", "§7"]})
+    outcomes = [_outcome(s, [], []) for s in ("pr-20", "pr-21")]
+
+    out = plan_report.agent_kept_references(tmp_path, outcomes, plan_name="plan")
+
+    assert "pr-20: docs/backlog/x.md [§6, §7]" in out
+    assert "pr-21" not in out
+
+
+def test_no_agent_kept_section_when_none_was_kept(tmp_path):
+    assert plan_report.agent_kept_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""

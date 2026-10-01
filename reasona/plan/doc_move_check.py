@@ -423,6 +423,25 @@ def still_dangling(
     return sorted(lines)
 
 
+def entry_location(entry: str) -> tuple[str, int, list[str]]:
+    """`(path, line, removed targets)` of a `References.broken` entry,
+    `rel:n: text  [gone: §6, 「x」]`."""
+    rel, number, _ = entry.split(":", 2)
+    gone = entry.rsplit("[gone: ", 1)[1].rstrip("]") if "[gone: " in entry else ""
+    return rel, int(number), [t for t in gone.split(", ") if t]
+
+
+def merge_kept(*declarations: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Several `kept_references`-shaped maps as one, targets de-duplicated
+    in first-seen order."""
+    merged: dict[str, list[str]] = {}
+    for kept in declarations:
+        for rel, targets in kept.items():
+            merged.setdefault(rel, [])
+            merged[rel] += [t for t in targets if t not in merged[rel]]
+    return merged
+
+
 def handed_message(pr_label: str, from_label: str, doc: str, lines: list[str]) -> str:
     listed = "\n".join(f"  {line}" for line in lines)
     return (

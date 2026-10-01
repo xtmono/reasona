@@ -389,6 +389,26 @@ def read_stale_references(workdir: str | Path, plan_name: str, stage_name: str) 
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_STALE_REFERENCES_KEY, {})
 
 
+_AGENT_KEPT_REFERENCES_KEY = "agent_kept_doc_references"
+
+
+def save_agent_kept_references(
+    workdir: str | Path, plan_name: str, stage_name: str, kept: dict[str, list[str]],
+) -> None:
+    """Doc references this unit's reviewers accepted as records when dev
+    declined them (`pr_cycle`), as `PRUnit.kept_references` holds a plan's:
+    file -> removed targets. A top-level key, so a shipped unit keeps it for
+    the closing report (`plan_report.agent_kept_references()`)."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_AGENT_KEPT_REFERENCES_KEY] = kept
+    _write(path, data)
+
+
+def read_agent_kept_references(workdir: str | Path, plan_name: str, stage_name: str) -> dict[str, list[str]]:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_AGENT_KEPT_REFERENCES_KEY, {})
+
+
 _HANDED_REFERENCES_KEY = "handed_doc_references"
 
 

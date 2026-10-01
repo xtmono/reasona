@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 
 from reasona import ci_gate
 from reasona.config_file import RUN_PLAN_DEFAULTS
-from reasona.finding_adapter import Finding, ReviewResult
+from reasona.finding_adapter import PR_META_PATH, Finding, ReviewResult
+from reasona.plan_compile import covers
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
 # Every value matched against `~/repository/target-dev-plugins/plugins/dev/
@@ -640,6 +641,22 @@ def _finding_gist(f: Finding) -> str:
     return f"{f.path}{line}{symbol}: {gist}" if gist else f"{f.path}{line}{symbol}"
 
 
+def _outside_scope_note(must_fix: Sequence[Finding], scope: Sequence[str] | None) -> str:
+    """What to do when every open finding sits outside the unit's `files:`
+    (`scope`): dev may not edit there, so only the plan can give each one to
+    a unit (project-e plan 64 PR 16, 47 such findings). `""` otherwise, or with
+    no `scope` to judge by."""
+    if scope is None or not must_fix:
+        return ""
+    if any(f.path.strip().lower() == PR_META_PATH or covers(f.path, list(scope)) for f in must_fix):
+        return ""
+    return (
+        ". Every one sits outside this PR's files: -- give each line a unit in the plan on the base "
+        "branch (this PR's files:, a later PR that depends_on this one, or kept_references for a "
+        "line kept as a record) and resume"
+    )
+
+
 def _block_prefix(gate: str, must_fix_count: int, round_num: int | None, cycle: int | None) -> str:
     """Where a block fired, and what the cycle itself still holds -- the
     two facts a block message needs to be read correctly on its own.
@@ -698,6 +715,7 @@ def evaluate(
     settled_retry_used: bool = False,
     unseen_findings: bool = False,
     unseen_retry_used: bool = False,
+    scope: Sequence[str] | None = None,
 ) -> GateDecision:
     """The single entry point `pr_cycle` calls before spawning a fix task.
 
@@ -1042,7 +1060,8 @@ def evaluate(
                 f"{prefix}, and the previous fix cycle made no new commit, so the tree this "
                 "verdict re-checks did not move -- dispatching another fix would repeat the "
                 "same no-op. Still open: "
-                + name_paths([_finding_gist(f) for f in result.must_fix], sep="; "),
+                + name_paths([_finding_gist(f) for f in result.must_fix], sep="; ")
+                + _outside_scope_note(result.must_fix, scope),
             )
         # See this function's own docstring for `meta_landed`. Neither
         # discard nor uncommitted explains the unmoved tree above, so

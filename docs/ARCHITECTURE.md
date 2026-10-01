@@ -13111,3 +13111,20 @@ handing unit's reviewers, but a reviewer that greps the tree finds them again wi
 
 **Verification.** `tests/test_pr_cycle.py`: the handing unit's reviewer prompt names the handed file and its
 unit; with no later unit declaring the file, no assignment note appears. Full suite green (4176).
+
+## 3.230 A no-op fail on findings all outside a unit's files says the plan must assign them
+
+project-e plan 64 PR 16's review failed on the no-op gate with 47 findings open, every one in a file outside its
+`files:`. Dev had declined them because the plan gave them to other units; the block message named the
+findings and nothing else, so the operator had to work out that the remedy was a plan change, not another
+run.
+
+- `cycle_gate.evaluate(scope=...)` takes the unit's `files:`. When the plain no-op fail fires and no open
+  finding is in `scope` or on the PR's own title/body (`PR_META_PATH`, which dev can fix), the reason adds that
+  each line needs a unit in the plan on the base branch: this PR's `files:`, a later PR that depends_on it, or
+  `kept_references` (§3.228). `scope=None` (a caller with no files) adds nothing.
+- `pr_cycle` passes the cycle's live `files` on both the review and the scan gate.
+
+**Verification.** `tests/test_cycle_gate.py`: all findings outside the files get the note; one inside, a PR
+body finding among them, or no scope gets none. `tests/test_pr_cycle.py`: a declined finding outside the
+files ends in a fail whose reason carries the note. Full suite green (4179).

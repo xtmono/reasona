@@ -5149,3 +5149,33 @@ def test_a_unit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkey
 
     assert seen[0][0] == unit_workdir
     assert seen[0][1]["exhausted_retries"] == expected
+
+
+def test_a_no_op_fail_on_findings_outside_files_says_to_assign_them_in_the_plan(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """project-e plan 64 PR 16: every surviving finding sat outside the unit's
+    files:, dev declined them, and the fail named only the findings."""
+    repo = _repo_at(tmp_path)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        text = MUST_FIX_TEXT if role == "reviewer" else PASS_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    account_file = tmp_path / "fix-out.txt"
+    account_file.write_text("- not fixed: src/a.rs:10 -- outside this PR's files:, the plan gives it to PR 41\n")
+
+    def _declines(**kw):
+        return RoleRunResult(role="backend", cycle=kw["cycle"],
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=account_file)
+
+    monkeypatch.setattr(pr_cycle, "_run_dev_fix", _declines)
+    result = run_pr_cycle(
+        workdir=repo, pr_title="PR 16", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, files=["docs/release.md"],
+    )
+
+    assert result.verdict == "FAIL"
+    assert "outside this PR's files:" in result.reason

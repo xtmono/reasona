@@ -1164,3 +1164,29 @@ def test_without_unseen_findings_an_unmoved_tree_still_fails():
         unchanged_since_last_fix=True, round_num=1, cycle=34,
     )
     assert d.action == "fail"
+
+
+def test_a_no_op_block_on_findings_all_outside_the_units_files_says_to_assign_them():
+    """project-e plan 64 PR 16: every finding sat in a file outside the unit's
+    files:, so dev declined them all and the block named only the
+    findings, not that the plan has to give them to some unit."""
+    d = evaluate(
+        _result_with([_mf("crates/x/src/config.rs"), _mf("crates/y/tests/t.rs")]), FixBudget(), "review",
+        RecurrenceTracker(), 0, unchanged_since_last_fix=True, scope=["docs/release.md"],
+    )
+    assert d.action == "fail"
+    assert "outside this PR's files:" in d.reason
+
+
+def test_a_no_op_block_with_a_finding_dev_may_fix_names_no_plan_fix():
+    outside = [_mf("crates/x/src/config.rs"), _mf("crates/y/tests/t.rs")]
+    pr_body = replace(_mf("PR"), line=None, symbol="body")
+    for findings, scope in (
+        (outside, ["docs/release.md", "crates/x/"]), (outside, None), (outside + [pr_body], ["docs/release.md"]),
+    ):
+        d = evaluate(
+            _result_with(findings), FixBudget(), "review",
+            RecurrenceTracker(), 0, unchanged_since_last_fix=True, scope=scope,
+        )
+        assert d.action == "fail"
+        assert "outside this PR's files:" not in d.reason, (findings, scope)

@@ -3647,6 +3647,7 @@ def run_pr_cycle(
                 settled_retry_used=review_settled_retry_used,
                 unseen_findings=review_unseen,
                 unseen_retry_used=review_unseen_retry_used,
+                scope=files,
                 # Intersection, never subset -- a MIXED batch where role A
                 # already spent its retry and role B loses its session for
                 # the FIRST time in the SAME cycle must still abort on A's
@@ -3991,6 +3992,7 @@ def run_pr_cycle(
             }
             decision = evaluate(
                 merged, budget, "scan", recurrence,
+                scope=files,
                 inconclusive_attempts=scan_inconclusive,
                 escalation_model=models["dev_escalation"].model,
                 convergence=scan_convergence,

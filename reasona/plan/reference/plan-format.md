@@ -212,6 +212,13 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     PRs merging before it. One of them removing, renaming, or changing it is BLOCKING. Resolve it by having
     the later PR re-establish it (Items + `files`), keeping it in the earlier PR, or reordering — never by
     leaving the premise as written.
+  * A PR that moves or removes a doc's section accounts for every line outside its `files` that points at
+    it (`§N`, `#anchor`, `「heading」`, or the path alone). Each is fixed here (its file in this PR's
+    `files`) or by a later PR that depends_on this one, directly or through another, and declares that
+    file. Defer only when fixing here would share a source file with a PR that otherwise runs in parallel;
+    otherwise fix it here, which leaves main with no dangling window. A deferring PR's Design names the PR
+    that takes each line. A line whose file a PR moves before then is declared under its old path too. A
+    line assigned to neither is BLOCKING.
 ```
 <!-- END ROLE-INVARIANTS -->
 

@@ -336,7 +336,7 @@ def _doc_move_unit(tmp_path, referencing: str):
     """A unit that removed `## 2.1 Ports` from `docs/deployment.md` while
     `config.yaml`, outside its files:, holds `referencing`."""
     _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs").mkdir(exist_ok=True)
     (tmp_path / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Ports\nold\n")
     (tmp_path / "config.yaml").write_text(referencing)
     _git(tmp_path, "add", "-A")
@@ -495,6 +495,154 @@ def test_no_doc_move_finding_when_the_referencer_is_already_declared(tmp_path, r
 
     assert result.verdict == "PASS"
     assert result.review_cycles == 1
+
+
+_HANDOVER_PLAN = """---
+plan: p
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Split the deployment doc"
+    type: docs
+    depends_on: []
+    files: [docs/deployment.md]
+  - index: 2
+    title: "Repoint the config comments"
+    type: chore
+    depends_on: [1]
+    files: [config.yaml]
+---
+
+## PR 1: Split the deployment doc
+
+**Items**:
+- [ ] move the ports section out of docs/deployment.md
+
+**Design / cross-PR notes**: PR 2 repoints the comments.
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+
+## PR 2: Repoint the config comments
+
+**Items**:
+- [ ] repoint the comments
+
+**Design / cross-PR notes**: notes
+
+**Tests (positive + negative)**: tests
+
+**Rollback**: revert
+"""
+
+
+def _handover_unit(tmp_path, referencing: str):
+    """`_doc_move_unit()` with a plan whose PR 2 depends_on PR 1 and
+    declares `config.yaml`."""
+    (tmp_path / "docs" / "plans").mkdir(parents=True)
+    (tmp_path / "docs" / "plans" / "p.md").write_text(_HANDOVER_PLAN)
+    _doc_move_unit(tmp_path, referencing)
+
+
+def _run_plan_unit(tmp_path, index, files, run_role_fn):
+    return run_pr_cycle(
+        workdir=tmp_path, pr_title=f"PR {index}", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=run_role_fn, files=files, base_branch="base",
+        plan_name="p", stage_name=f"pr-{index}", pr_index=index,
+        plan_path=str(tmp_path / "docs" / "plans" / "p.md"),
+    )
+
+
+def test_a_line_a_later_dependent_unit_declares_is_handed_to_it(tmp_path, rust_dev_prompts):
+    """project-e plan 64 PR 19: the plan left the source comments pointing at the
+    split sections to PR 41-43, which depend on it. Raised here, the unit
+    failed with both reviewers passing."""
+    from reasona import ledger
+
+    _handover_unit(tmp_path, "# see docs/deployment.md §2.1\n")
+    prompts: list[str] = []
+
+    result = _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder(prompts))
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+    assert ledger.read_handed_references(tmp_path, "p", "pr-1") == {"2": {"docs/deployment.md": {
+        "broken": ["config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]"], "prose": [], "gone": ["§2.1"],
+    }}}
+
+
+def test_a_handed_path_only_line_is_not_shown_to_this_units_reviewers(tmp_path, rust_dev_prompts):
+    _handover_unit(tmp_path, "# the procedure docs/deployment.md\n")
+    prompts: list[str] = []
+
+    _run_plan_unit(tmp_path, "1", ["docs/deployment.md"], _prompt_recorder(prompts))
+
+    assert "config.yaml:1" not in prompts[0]
+
+
+def _received_handover(tmp_path, referencing: str, *, broken=(), prose=(), gone=()):
+    """The tree PR 2 sees after PR 1 removed `## 2.1 Ports` and handed it
+    these lines."""
+    from reasona import ledger
+
+    _handover_unit(tmp_path, referencing)
+    _git(tmp_path, "branch", "-f", "base")
+    ledger.save_handed_references(tmp_path, "p", "pr-1", {"2": {"docs/deployment.md": {
+        "broken": list(broken), "prose": list(prose), "gone": list(gone),
+    }}})
+
+
+def test_a_handed_line_still_dangling_blocks_the_unit_it_was_handed_to(tmp_path, rust_dev_prompts):
+    _received_handover(tmp_path, "# see docs/deployment.md §2.1\n",
+                       broken=["config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]"], gone=["§2.1"])
+    dev_prompts: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            dev_prompts.append(prompt)
+            (Path(workdir) / "config.yaml").write_text("# see docs/deployment.md §1.1\n")
+            _git(workdir, "commit", "-aqm", "repoint the reference")
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = _run_plan_unit(tmp_path, "2", ["config.yaml"], _fn)
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 2
+    assert "config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]" in dev_prompts[0]
+
+
+def test_a_handed_line_already_repointed_raises_nothing(tmp_path, rust_dev_prompts):
+    _received_handover(tmp_path, "# see docs/deployment.md §1.1\n",
+                       broken=["config.yaml:1: # see docs/deployment.md §2.1  [gone: §2.1]"], gone=["§2.1"])
+
+    result = _run_plan_unit(tmp_path, "2", ["config.yaml"], _prompt_recorder([]))
+
+    assert result.verdict == "PASS"
+    assert result.review_cycles == 1
+
+
+def test_a_handed_path_only_line_goes_to_the_receiving_units_reviewers(tmp_path, rust_dev_prompts):
+    _received_handover(tmp_path, "# the procedure docs/deployment.md\n",
+                       prose=["config.yaml:1: # the procedure docs/deployment.md"])
+    prompts: list[str] = []
+
+    result = _run_plan_unit(tmp_path, "2", ["config.yaml"], _prompt_recorder(prompts))
+
+    assert result.verdict == "PASS"
+    assert "config.yaml:1: # the procedure docs/deployment.md" in prompts[0]
+    assert "PR 1" in prompts[0]
+
+
+def _prompt_recorder(prompts: list[str]):
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "reviewer":
+            prompts.append(prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    return _fn
 
 
 def test_a_fix_that_amends_an_existing_commit_is_recommitted_on_top(tmp_path, rust_dev_prompts):

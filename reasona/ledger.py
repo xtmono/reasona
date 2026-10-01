@@ -364,6 +364,29 @@ def read_stale_references(workdir: str | Path, plan_name: str, stage_name: str) 
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_STALE_REFERENCES_KEY, {})
 
 
+_HANDED_REFERENCES_KEY = "handed_doc_references"
+
+
+def save_handed_references(
+    workdir: str | Path, plan_name: str, stage_name: str, handed: dict[str, dict[str, dict[str, list[str]]]],
+) -> None:
+    """The lines this unit handed to later units
+    (`doc_move_check.References.handed`), as `{assignee index: {doc:
+    {"lines": [...], "gone": [...]}}}`, as the latest review cycle read
+    them. A top-level key like `save_stale_references()`'s: the assignee
+    reads it after this unit shipped."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_HANDED_REFERENCES_KEY] = handed
+    _write(path, data)
+
+
+def read_handed_references(
+    workdir: str | Path, plan_name: str, stage_name: str,
+) -> dict[str, dict[str, dict[str, list[str]]]]:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_HANDED_REFERENCES_KEY, {})
+
+
 # --- clearing (--restart) ----------------------------------------------------
 
 #: The `progress` keys that BOUND a unit rather than locate it -- the shared

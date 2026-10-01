@@ -1396,6 +1396,22 @@ def _build_fix_prompt(
     )
 
 
+def _live_plan_units(
+    *, workdir: Path, log_workdir: Path, plan_path: str,
+) -> tuple[list[plan_compile.PRUnit], list[str]]:
+    """The plan document's units as `workdir` (this unit's own worktree)
+    holds it now, with the manifest's `errors`; `([], [])` when it cannot
+    be read. A plan with no manifest falls back to its `## PR <N>:`
+    headings (`plan_compile.parse_plan_units()`)."""
+    try:
+        plan_path_relative = Path(plan_path).resolve().relative_to(Path(log_workdir).resolve())
+        plan_text = (Path(workdir) / plan_path_relative).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return [], []
+    units, errors = plan_compile.parse_manifest_units(plan_text)
+    return (units or plan_compile.parse_plan_units(plan_text)), errors
+
+
 def _current_unit_manifest(
     *,
     workdir: Path,
@@ -1456,19 +1472,7 @@ def _current_unit_manifest(
     """
     if plan_path is None or pr_index is None:
         return fallback_files, fallback_section
-    try:
-        plan_path_relative = Path(plan_path).resolve().relative_to(Path(log_workdir).resolve())
-    except (OSError, ValueError):
-        return fallback_files, fallback_section
-    try:
-        plan_text = (Path(workdir) / plan_path_relative).read_text(encoding="utf-8")
-    except OSError:
-        return fallback_files, fallback_section
-    units, errors = plan_compile.parse_manifest_units(plan_text)
-    if not units:
-        units = plan_compile.parse_plan_units(plan_text)
-        if not units:
-            return fallback_files, fallback_section
+    units, errors = _live_plan_units(workdir=workdir, log_workdir=log_workdir, plan_path=plan_path)
     live = next((u for u in units if u.index == pr_index), None)
     if live is None:
         return fallback_files, fallback_section
@@ -3036,7 +3040,12 @@ def run_pr_cycle(
         except (OSError, ValueError):
             return None
 
-    def _doc_move_references() -> dict[str, doc_move_check.References]:
+    def _plan_units() -> list[plan_compile.PRUnit]:
+        if not plan_path:
+            return []
+        return _live_plan_units(workdir=Path(workdir), log_workdir=Path(log_workdir), plan_path=plan_path)[0]
+
+    def _doc_move_references(units: list[plan_compile.PRUnit]) -> dict[str, doc_move_check.References]:
         """Each doc this unit's own diff (`base_branch`..HEAD) removed
         content from, and what the lines outside `files:` that name it point
         at (`doc_move_check.check_diff()`). Read once per review cycle, from
@@ -3045,34 +3054,78 @@ def run_pr_cycle(
         if not base_branch:
             return {}
         touched = ci_gate.changed_files(Path(workdir), base_branch)
+        later = doc_move_check.successors(units, pr_index) if pr_index else []
         return {
-            doc: doc_move_check.check_diff(files, workdir, base_branch, doc, plan_path=_plan_path_relative())
+            doc: doc_move_check.check_diff(
+                files, workdir, base_branch, doc, plan_path=_plan_path_relative(), successors=later,
+            )
             for doc in files
             if doc in touched and doc_move_check.diff_removes_content(workdir, base_branch, doc)
         }
 
-    def _doc_move_context(refs: dict[str, doc_move_check.References]) -> str:
+    def _save_handed(refs: dict[str, doc_move_check.References]) -> None:
+        """This cycle's `References.handed`, per assignee then doc, for the
+        unit each was handed to (`_received_references()`)."""
+        handed: dict[str, dict[str, dict[str, list[str]]]] = {}
+        for doc, r in sorted(refs.items()):
+            for assignee, h in r.handed.items():
+                handed.setdefault(assignee, {})[doc] = {"broken": h.broken, "prose": h.prose, "gone": h.gone}
+        ledger.save_handed_references(log_workdir, plan_name, stage_name, handed)
+
+    def _received_references(units: list[plan_compile.PRUnit]) -> list[tuple[str, str, doc_move_check.Handover]]:
+        """`(from index, doc, Handover)` for each doc an earlier unit of this
+        plan handed lines of to this one, as that unit last recorded them."""
+        if not (plan_name and pr_index):
+            return []
+        received = []
+        for unit in units:
+            handed = ledger.read_handed_references(log_workdir, plan_name, plan_compile._stage_name(unit.index))
+            for doc, h in sorted(handed.get(pr_index, {}).items()):
+                received.append((unit.index, doc, doc_move_check.Handover(
+                    broken=h.get("broken", []), prose=h.get("prose", []), gone=h.get("gone", []),
+                )))
+        return received
+
+    def _doc_move_context(
+        refs: dict[str, doc_move_check.References], received: list[tuple[str, str, doc_move_check.Handover]],
+    ) -> str:
         """The review prompt's note on lines that name a doc a heading left
         by path alone. No check can tell whether `the procedure
         docs/deployment.md` means the moved content (project-e plan 60 PR 6), so
         the reviewers judge it, and a MUST_FIX of theirs takes the ordinary
-        gate."""
+        gate. A line handed to a later unit is that unit's reviewers' to
+        judge, so it is shown there instead."""
         blocks = [
             f"- `{doc}`\n" + "\n".join(f"  {line}" for line in r.prose)
             for doc, r in sorted(refs.items()) if r.prose
         ]
-        if not blocks:
-            return ""
-        return (
-            "\n\n---\n"
-            "This PR's diff removed headings from the docs below. The lines under each sit outside "
-            "this PR's files: and name the doc by path alone. If one points at content this PR "
-            "moved or removed, raise a MUST_FIX at that line's file and line.\n\n"
-            + "\n".join(blocks) + "\n"
-        )
+        handed = [
+            f"- `{doc}` (from PR {source})\n" + "\n".join(f"  {line}" for line in h.prose)
+            for source, doc, h in received if h.prose
+        ]
+        note = ""
+        if blocks:
+            note += (
+                "\n\n---\n"
+                "This PR's diff removed headings from the docs below. The lines under each sit outside "
+                "this PR's files: and name the doc by path alone. If one points at content this PR "
+                "moved or removed, raise a MUST_FIX at that line's file and line.\n\n"
+                + "\n".join(blocks) + "\n"
+            )
+        if handed:
+            note += (
+                "\n\n---\n"
+                "An earlier PR of this plan removed headings from the docs below and left these lines, "
+                "in this PR's files:, to this PR. They name the doc by path alone, and their line numbers "
+                "are as that PR read them. If one points at content that PR moved or removed, raise a "
+                "MUST_FIX at that line's file and line.\n\n"
+                + "\n".join(handed) + "\n"
+            )
+        return note
 
     def _add_doc_move_findings(
         cycle: int, result: ReviewResult, refs: dict[str, doc_move_check.References],
+        received: list[tuple[str, str, doc_move_check.Handover]],
     ) -> ReviewResult:
         """`result`, plus one MUST_FIX per doc whose heading, section number
         or anchor this unit's diff removed while a line outside `files:`
@@ -3081,21 +3134,33 @@ def run_pr_cycle(
         line always clears it, and the gate treats it like any finding.
         A line whose target was already gone before the PR (`stale`) is not
         this unit's to fix and is not raised; the closing report lists it
-        (`ledger.save_stale_references()`)."""
+        (`ledger.save_stale_references()`). A line a later unit declares is
+        handed to it (`References.handed`), and raised here instead when an
+        earlier unit handed it to this one and it still points at a removed
+        target (`doc_move_check.still_dangling()`)."""
+        messages = [
+            (doc, doc_move_check.broken_message(pr_title, doc, r.broken))
+            for doc, r in sorted(refs.items()) if r.broken
+        ]
+        for source, doc, h in received:
+            dangling = doc_move_check.still_dangling(
+                workdir, doc, h.gone, files or [], plan_path=_plan_path_relative(),
+            )
+            if dangling:
+                messages.append((doc, doc_move_check.handed_message(pr_title, f"PR {source}", doc, dangling)))
         new_findings = [
             Finding(
                 disposition=Disposition.MUST_FIX, severity=Severity.MEDIUM, path=doc, line=None,
                 symbol=None, note=message, raw=message,
             )
-            for doc, r in sorted(refs.items()) if r.broken
-            for message in [doc_move_check.broken_message(pr_title, doc, r.broken)]
+            for doc, message in messages
         ]
         if not new_findings:
             return result
         console.report(
             stage_name or pr_title,
-            f"{cycle}: {len(new_findings)} doc-move finding(s) -- a line outside this PR's files: "
-            "points at a heading its diff removed",
+            f"{cycle}: {len(new_findings)} doc-move finding(s) -- a line still points at a heading "
+            "this PR's diff, or one it took lines over from, removed",
         )
         return replace(result, findings=result.findings + new_findings)
 
@@ -3321,13 +3386,16 @@ def run_pr_cycle(
             # fix newly declared should surface its own prior history too,
             # not just reach the scope-check trailer with none.
             memory_block = memory.render_for_prompt(memory.select(log_workdir, files or []))
-            doc_refs = _doc_move_references()
+            plan_units = _plan_units()
+            doc_refs = _doc_move_references(plan_units)
+            doc_received = _received_references(plan_units)
             if plan_name:
                 ledger.save_stale_references(
                     log_workdir, plan_name, stage_name, {doc: r.stale for doc, r in doc_refs.items() if r.stale},
                 )
+                _save_handed(doc_refs)
             review_profile_prompt = (
-                review_profile_base + memory_block + pr_context_block + _doc_move_context(doc_refs)
+                review_profile_base + memory_block + pr_context_block + _doc_move_context(doc_refs, doc_received)
                 + settled_addendum
             )
             # A reconfirmation runs FULL: only the full review prompt carries
@@ -3398,7 +3466,7 @@ def run_pr_cycle(
                     role="review", cycle=cycle,
                     review_result=_add_doc_move_findings(
                         cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
-                        doc_refs,
+                        doc_refs, doc_received,
                     ),
                     raw_output_path=dispatched[0][0].raw_output_path,
                 )
@@ -3452,7 +3520,7 @@ def run_pr_cycle(
                 )
                 merged_result = _add_doc_move_findings(
                     cycle, _demote_pr_meta("review", cycle, merge(*(r.review_result for r, _ in dispatched))),
-                    doc_refs,
+                    doc_refs, doc_received,
                 )
                 result = RoleRunResult(
                     role="review", cycle=cycle, review_result=merged_result,

@@ -1,6 +1,7 @@
 import subprocess
 
 from reasona.plan import doc_move_check
+from reasona.plan_compile import PRUnit
 
 PLAN_TEMPLATE = """---
 plan: sample
@@ -487,3 +488,109 @@ def test_a_section_named_in_backticks_is_a_target(tmp_path):
     )
 
     assert _check(repo).broken == ["a.md:1: see docs/deployment.md §`PORT_TABLE`  [gone: 「PORT_TABLE」]"]
+
+
+def _unit(index, depends_on, files):
+    return PRUnit(index=index, title=f"PR {index}", depends_on=depends_on, files=files)
+
+
+def test_successors_are_every_unit_depending_on_the_unit_directly_or_through_another():
+    units = [
+        _unit("1", [], ["docs/deployment.md"]),
+        _unit("2", ["1"], ["a.rs"]),
+        _unit("3", ["2"], ["b.rs"]),
+        _unit("4", [], ["c.rs"]),
+    ]
+
+    assert [u.index for u in doc_move_check.successors(units, "1")] == ["2", "3"]
+    assert doc_move_check.successors(units, "4") == []
+
+
+def test_a_line_a_later_dependent_unit_declares_is_handed_to_it(tmp_path):
+    """project-e plan 64 PR 19: the plan assigned the source comments pointing at
+    the split sections to PR 41-43, which depend on it, so a doc PR never
+    shares a source file with the units running beside it."""
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §2.1\nthe procedure docs/deployment.md\n")
+
+    refs = doc_move_check.check_diff(
+        ["docs/deployment.md"], repo, "base", "docs/deployment.md",
+        successors=[_unit("41", ["19"], ["a.md"])],
+    )
+
+    assert (refs.broken, refs.prose) == ([], [])
+    assert refs.handed == {"41": doc_move_check.Handover(
+        broken=["a.md:1: see docs/deployment.md §2.1  [gone: §2.1]"],
+        prose=["a.md:2: the procedure docs/deployment.md"],
+        gone=["§2.1"],
+    )}
+
+
+def test_a_line_no_later_dependent_unit_declares_stays_broken(tmp_path):
+    repo = _edited_doc_repo(tmp_path, "see docs/deployment.md §2.1\n")
+
+    refs = doc_move_check.check_diff(
+        ["docs/deployment.md"], repo, "base", "docs/deployment.md",
+        successors=[_unit("41", ["19"], ["b.md"])],
+    )
+
+    assert refs.broken == ["a.md:1: see docs/deployment.md §2.1  [gone: §2.1]"]
+    assert refs.handed == {}
+
+
+def _handed_repo(tmp_path, referencing):
+    """The tree a receiving unit sees: the earlier unit already removed
+    `## 2.1 Ports`, and `a.md` holds `referencing`."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## 1.1 Build\nkeep\n")
+    (repo / "a.md").write_text(referencing)
+    _commit_all(repo)
+    return repo
+
+
+def test_a_handed_line_still_pointing_at_a_removed_heading_is_dangling(tmp_path):
+    repo = _handed_repo(tmp_path, "see docs/deployment.md §2.1\nsee docs/deployment.md §9.6\n")
+
+    lines = doc_move_check.still_dangling(repo, "docs/deployment.md", ["§2.1"], ["a.md"])
+
+    assert lines == ["a.md:1: see docs/deployment.md §2.1  [gone: §2.1]"]
+
+
+def test_a_repointed_or_undeclared_handed_line_is_not_dangling(tmp_path):
+    repo = _handed_repo(tmp_path, "see docs/deployment.md §1.1\n")
+    (repo / "b.md").write_text("see docs/deployment.md §2.1\n")
+
+    assert doc_move_check.still_dangling(repo, "docs/deployment.md", ["§2.1"], ["a.md"]) == []
+
+
+def test_no_advisory_when_a_later_dependent_unit_declares_the_referencer(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(_two_unit_plan(depends_on="[1]"))
+
+    assert doc_move_check.check(str(plan), repo) == []
+
+
+def test_an_advisory_when_the_unit_declaring_the_referencer_does_not_depend_on_the_move(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(_two_unit_plan(depends_on="[]"))
+
+    [advisory] = doc_move_check.check(str(plan), repo)
+    assert "config/engine_boot.yaml" in advisory
+
+
+def _two_unit_plan(*, depends_on):
+    return PLAN_TEMPLATE.format(files="docs/deployment.md").replace(
+        "---\n\n## PR 1",
+        "  - index: 2\n"
+        '    title: "Repoint the boot config comment"\n'
+        "    type: chore\n"
+        f"    depends_on: {depends_on}\n"
+        "    files: [config/engine_boot.yaml]\n"
+        "---\n\n## PR 1",
+    ) + (
+        "\n## PR 2: Repoint the boot config comment\n\n**Items**:\n- [ ] repoint it\n\n"
+        "**Design / cross-PR notes**: notes\n\n**Tests (positive + negative)**: tests\n\n**Rollback**: revert\n"
+    )

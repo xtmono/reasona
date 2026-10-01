@@ -24,6 +24,14 @@ Two call sites share this module's `check_unit()`, at different severities:
   is reported, and a path-only line is the reviewers' to judge (`prose`).
   Measured on project-e plans 62-1 and 63 (2026-09-30): the line-level guess
   this replaced flagged 314 lines, none of them broken by their PR's diff.
+  A broken or prose line whose file a later unit declares, one that
+  depends_on this unit directly or through another (`successors()`), is
+  handed to that unit instead (`References.handed`), and that unit's own
+  review raises it while it still dangles (`still_dangling()`). Measured
+  on project-e plan 64 (2026-10-01): the plan left the source comments pointing
+  at the sections PR 19 and PR 24 split to PR 41-43, so the doc PRs share
+  no source file with the units running beside them; raised here instead,
+  each failed with both reviewers passing.
 
 `check_unit()` stays at path-string level: at make-plan time there is no
 diff to say which section moves. `check()` reads the plan's own prose
@@ -32,7 +40,8 @@ of (`_moves_out()`): a doc edited in place keeps every pointer to it valid,
 and flagging each referenced one raised nine advisories on project-d
 plan 04 (2026-09-29) with nothing to act on. The doc's path is matched at a token
 boundary so a longer path that merely contains it (`docs/deployment.md.bak`,
-`old/docs/deployment.md`) is not mistaken for a live pointer to it.
+`old/docs/deployment.md`) is not mistaken for a live pointer to it. A
+referencer a later dependent unit declares is that unit's, as at review time.
 
 Plan documents in the running plan's own directory are never referencers
 (`_is_plan_doc()`): the running plan restates the doc as authoring, and a
@@ -49,7 +58,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona.plan import parse_plan
-from reasona.plan_compile import covers
+from reasona.plan_compile import PRUnit, covers
 
 _DOC_EXTS = (".md", ".rst", ".adoc")
 
@@ -188,9 +197,21 @@ def _same_doc(path: str, doc_path: str) -> bool:
 
 
 @dataclass(frozen=True)
+class Handover:
+    """The broken and prose lines a later unit takes over
+    (`References.handed`), and the targets this unit's diff removed among
+    them -- what that unit's own review checks its lines no longer point
+    at (`still_dangling()`)."""
+
+    broken: list[str] = field(default_factory=list)
+    prose: list[str] = field(default_factory=list)
+    gone: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class References:
     """The lines outside a unit's `files:` that name a doc its diff changed,
-    as `path:line: text`, in three kinds:
+    as `path:line: text`, in three kinds, plus the ones handed on:
 
     - `broken`: a target the doc had at the merge base and no longer has --
       this diff broke it. Suffixed `  [gone: <targets>]`.
@@ -199,11 +220,15 @@ class References:
     - `prose`: a path with no target to check, listed only when a heading
       left the doc; whether it means the moved content is a reviewer's call
       (project-e plan 60 PR 6: `the procedure docs/deployment.md`).
+    - `handed`: a broken or prose line whose file a later unit declares
+      (`successors()`), keyed by that unit's index. The plan assigned it
+      there, so this unit is not asked to fix it (project-e plan 64 PR 19).
     """
 
     broken: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
     prose: list[str] = field(default_factory=list)
+    handed: dict[str, Handover] = field(default_factory=dict)
 
 
 def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | None:
@@ -258,8 +283,9 @@ def _message(pr_label: str, doc: str, refs: list[str]) -> str:
         f"{pr_label}'s files: declares the existing doc `{doc}`, which "
         f"{', '.join(refs)} reference{'' if plural else 's'} by path but "
         "does not declare in this PR's own files -- if this PR moves or removes content out of "
-        f"`{doc}`, add {'them' if plural else 'it'} to `files:` here (and fix the reference), or add a "
-        "prerequisite PR that repoints the reference first."
+        f"`{doc}`, add {'them' if plural else 'it'} to `files:` here (and fix the reference), add a "
+        "prerequisite PR that repoints the reference first, or declare it in a later PR that depends_on "
+        "this one."
     )
 
 
@@ -282,14 +308,34 @@ def _merge_base_text(workdir: Path, base_branch: str, doc_path: str) -> str:
     return shown.stdout if shown.returncode == 0 else ""
 
 
+def successors(units: list[PRUnit], index: str) -> list[PRUnit]:
+    """The units that depend_on `index`, directly or through another, in
+    plan order: each merges after it, so a line one of them declares can be
+    left to it."""
+    later = {index}
+    changed = True
+    while changed:
+        changed = False
+        for unit in units:
+            if unit.index not in later and later & set(unit.depends_on):
+                later.add(unit.index)
+                changed = True
+    return [u for u in units if u.index in later and u.index != index]
+
+
+def _assignee(rel: str, later: list[PRUnit]) -> str | None:
+    return next((u.index for u in later if covers(rel, u.files)), None)
+
+
 def check_diff(
     files: list[str], workdir: str | Path, base_branch: str, doc: str, *,
-    plan_path: str | None = None,
+    plan_path: str | None = None, successors: list[PRUnit] = (),
 ) -> References:
     """The lines outside `files` that name `doc`, sorted by what this
     unit's diff did to what they point at (`References`). Empty when `doc`
     is not an existing doc. Never capped: 62-dev's project-e plan 62 PR 8 doc had
-    115 referencing files. `plan_path` as `check_unit()`."""
+    115 referencing files. `plan_path` as `check_unit()`; `successors` as
+    `successors()` returns them for this unit."""
     workdir = Path(workdir)
     refs = References()
     if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
@@ -304,22 +350,69 @@ def check_diff(
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
+        assignee = _assignee(rel, successors)
         for number, line in enumerate(text.splitlines(), start=1):
             if not pattern.search(line):
                 continue
             where = f"{rel}:{number}: {line.strip()}"
             targets = _targets(line, pattern)
-            if not targets:
-                if heading_left:
-                    refs.prose.append(where)
-                continue
             gone = [t for t in targets if not head.has(t)]
             broken = [t for t in gone if base.has(t)]
-            if broken:
-                refs.broken.append(f"{where}  [gone: {', '.join(broken)}]")
-            elif gone:
+            if gone and not broken:
                 refs.stale.append(f"{where}  [gone: {', '.join(gone)}]")
+                continue
+            if (targets and not broken) or (not targets and not heading_left):
+                continue
+
+            # A broken or prose line: this unit's, or the later unit's the
+            # plan assigned its file to.
+            entry = f"{where}  [gone: {', '.join(broken)}]" if broken else where
+            if assignee is None:
+                (refs.broken if broken else refs.prose).append(entry)
+                continue
+            handover = refs.handed.setdefault(assignee, Handover())
+            (handover.broken if broken else handover.prose).append(entry)
+            handover.gone.extend(t for t in broken if t not in handover.gone)
     return refs
+
+
+def still_dangling(
+    workdir: str | Path, doc: str, gone: list[str], files: list[str], *, plan_path: str | None = None,
+) -> list[str]:
+    """The lines in `files` that name `doc` and still point at one of
+    `gone`, a target an earlier unit removed and handed to this one
+    (`Handover`). Read by target rather than by recorded line, so a line
+    that moved -- its file split into a module, as project-e plan 64 PR 44 does
+    before PR 41 -- is still found."""
+    workdir = Path(workdir)
+    if not (workdir / doc).is_file():
+        return []
+    head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
+    pattern = _boundary_pattern(doc)
+    lines = []
+    for rel in _candidate_files(workdir, doc):
+        if not covers(rel, files) or _is_plan_doc(rel, plan_path):
+            continue
+        try:
+            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not pattern.search(line):
+                continue
+            missing = [t for t in _targets(line, pattern) if t in gone and not head.has(t)]
+            if missing:
+                lines.append(f"{rel}:{number}: {line.strip()}  [gone: {', '.join(missing)}]")
+    return sorted(lines)
+
+
+def handed_message(pr_label: str, from_label: str, doc: str, lines: list[str]) -> str:
+    listed = "\n".join(f"  {line}" for line in lines)
+    return (
+        f"{from_label}'s diff removed headings of `{doc}` and handed these lines to {pr_label}, whose "
+        f"files: declare them; they still point at the removed headings:\n{listed}\n"
+        "Repoint each reference."
+    )
 
 
 def broken_message(pr_label: str, doc: str, broken: list[str]) -> str:
@@ -410,12 +503,19 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
     except (OSError, ValueError):
         plan_path = None
     lines = Path(plan_file).read_text(encoding="utf-8").splitlines()
+    units = [
+        PRUnit(index=u["pr_index"], title=u["pr_title"], depends_on=u["pr_depends_on"], files=u["pr_files"])
+        for u in parsed["pr_units"]
+    ]
     advisories = []
     for unit in parsed["pr_units"]:
         start, end = unit["section_lines"] or (1, 0)
         chunks = _chunks(lines[start - 1:end])
         moved = [f for f in unit["pr_files"] if _moves_out(chunks, f)]
+
+        # A file a later dependent unit declares is that unit's to fix.
+        assigned = [f for u in successors(units, unit["pr_index"]) for f in u.files]
         advisories += check_unit(
-            f"PR {unit['pr_index']}", unit["pr_files"], moved, workdir, plan_path=plan_path,
+            f"PR {unit['pr_index']}", unit["pr_files"] + assigned, moved, workdir, plan_path=plan_path,
         )
     return advisories

@@ -1812,6 +1812,62 @@ def test_every_cycle0_ci_fix_round_is_recorded_in_cycles_log(tmp_path, monkeypat
     assert pr1 == list(range(1, orchestrate.config_file.RUN_PLAN_DEFAULTS["cycle0_cycles"] + 1))
 
 
+def test_cycle0_dev_report_reaches_every_ci_fix_round(tmp_path):
+    """project-e plan 63 PR 2: cycle-0 dev, barred from running tests, reported
+    "regenerate config_hash golden pins (TAS_REGEN_PINS=1 cargo test)". Six
+    fix rounds never saw that, and found the pins one failing layer at a
+    time."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+    )
+    report = "FOLLOW_UP_REQUIRED:\n  - regenerate config_hash golden pins (TAS_REGEN_PINS=1)\n"
+    prompts = []
+
+    def _role(**kwargs):
+        prompts.append(kwargs["prompt"])
+        return _fake_run_role(**kwargs)
+
+    cycle_fn, ship_fn = _recorder()
+    _run(
+        tmp_path, cycle_fn, ship_fn, workdir_override=workdir, plan=MIXED_PLAN,
+        dispatch_cycle0_fn=lambda **kw: (True, report), run_role_fn=_role,
+    )
+
+    assert prompts
+    assert all("TAS_REGEN_PINS=1" in prompt for prompt in prompts)
+
+
+def test_cycle0_ci_fix_round_without_a_dev_report_adds_none(tmp_path):
+    """음성 -- a blank report adds no empty report block."""
+    workdir = _repo(tmp_path)
+    (workdir / ".reasona" / "reasona.yaml").write_text(
+        "dev-profile: rust-dev\n"
+        "dev-profile-map:\n"
+        '  "crates/**": rust\n'
+        "ci:\n"
+        "  fast: \"false\"\n"
+    )
+    prompts = []
+
+    def _role(**kwargs):
+        prompts.append(kwargs["prompt"])
+        return _fake_run_role(**kwargs)
+
+    cycle_fn, ship_fn = _recorder()
+    _run(
+        tmp_path, cycle_fn, ship_fn, workdir_override=workdir, plan=MIXED_PLAN,
+        dispatch_cycle0_fn=lambda **kw: (True, "  \n"), run_role_fn=_role,
+    )
+
+    assert prompts
+    assert all(orchestrate.CYCLE0_REPORT_HEADER not in prompt for prompt in prompts)
+
+
 def test_a_cycle0_that_passes_its_gate_records_no_ci_round(tmp_path, monkeypatch):
     rows = []
     monkeypatch.setattr(orchestrate.cycles_log, "record_dispatch", lambda **kw: rows.append(kw))
@@ -2625,6 +2681,50 @@ def test_dispatch_unit_cycle0_writes_all_three_artifacts_with_the_logs_own_answe
     out_path = stage_dir / "main-c0-dev-out_claude_sonnet_high.txt"
     assert out_path.exists()
     assert out_path.read_text(encoding="utf-8") == _CYCLE0_ANSWER_TEXT.strip()
+
+
+def _cycle0_prompt_and_answer(tmp_path, monkeypatch, config: str) -> tuple[str, tuple[bool, str]]:
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    (repo / ".reasona" / "reasona.yaml").write_text(config)
+    captured = {}
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        captured["prompt"] = prompt
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    answer = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=_cycle0_plan(), only_index="1",
+    )
+    return captured["prompt"], answer
+
+
+def test_dispatch_unit_cycle0_names_the_configured_ci_gate(tmp_path, monkeypatch):
+    """project-e plan 63 PR 2's cycle-0 prompt read "[CI gate]: none configured"
+    while `make ci-fast` ran right after it."""
+    prompt, _ = _cycle0_prompt_and_answer(
+        tmp_path, monkeypatch, 'dev-profile: rust-dev\nci:\n  fast: "make ci-fast"\n',
+    )
+
+    assert "[CI gate]: make ci-fast." in prompt
+
+
+def test_dispatch_unit_cycle0_says_none_when_no_ci_gate_is_configured(tmp_path, monkeypatch):
+    prompt, _ = _cycle0_prompt_and_answer(tmp_path, monkeypatch, "dev-profile: rust-dev\n")
+
+    assert "[CI gate]: none configured" in prompt
+
+
+def test_dispatch_unit_cycle0_returns_dev_report_on_success(tmp_path, monkeypatch):
+    """The report is what the CI-fix rounds after it are handed."""
+    _, (ok, said) = _cycle0_prompt_and_answer(tmp_path, monkeypatch, "dev-profile: rust-dev\n")
+
+    assert ok
+    assert said == _CYCLE0_ANSWER_TEXT.strip()
 
 
 def test_dispatch_unit_cycle0_resolves_the_dev_model_from_the_repo_not_the_worktree(tmp_path, monkeypatch):

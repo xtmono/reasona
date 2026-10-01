@@ -13250,3 +13250,24 @@ time. The block exists to name a red base branch, so ten false names hid the ans
 **Verification.** `tests/test_merge_ci.py`: a cancelled run with a later green run is superseded; a red
 successor, only an earlier green, a running successor, and a real failure beside the cancellation are not.
 Against project-e main, the ten merges all read superseded. Full suite green (4196).
+
+## 3.237 Cycle-0's CI-fix rounds see the skeleton dev's own report
+
+project-e plan 63 PR 2's cycle-0 dev, barred from running a build, ended its report with "regenerate config_hash
+golden pins (TAS_REGEN_PINS=1 cargo test)". Six CI-fix rounds never saw it: each was handed only the fail-fast
+gate's first failing layer, cleared it, and the cycle0 cap ran out one layer before the gate passed. The same
+prompt told dev `[CI gate]: none configured` while `make ci-fast` ran after it.
+
+- `dispatch_unit_cycle0()` returns dev's report as its text on success (the block reason otherwise), and every
+  cycle-0 CI-fix round gets `cycle0_fix_lead()`: the usual lead plus the report's last 3000 characters, marked
+  as data. A blank report adds nothing.
+- `dispatch_unit_cycle0()` passes `ci: fast:` to `role_prompt.dev_task()`, so the prompt names the gate that
+  actually runs.
+- Not done: extending `cycle0_cycles` while the failure keeps changing. Byte comparison sees a tail with a
+  duration in it as changed every round, so "changed" does not mean progress, and the cap is the backstop for
+  exactly that case (`config_file.RUN_PLAN_DEFAULTS`). A fail-fast CI command showing every failing test
+  binary at once (`cargo test --no-fail-fast`) is the project's to configure.
+
+**Verification.** `tests/test_orchestrate.py`: the report reaches every fix round and a blank one adds no block;
+the cycle-0 prompt names a configured gate and says none without one; a successful dispatch returns dev's report.
+Full suite green (4201).

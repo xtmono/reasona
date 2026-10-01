@@ -545,8 +545,25 @@ def _moves_out(chunks: list[str], doc: str, index: str) -> bool:
 def check(plan_file: str, workdir: str | Path) -> list[str]:
     """One advisory string per PR unit whose declared, already-existing doc
     its prose moves or removes content out of, and that a file outside the
-    unit's own `files:` references by path. Empty when the plan has no
-    manifest, or nothing is flagged."""
+    unit's own `files:` references by path, plus each unit's
+    `kept_references` to confirm. Empty when the plan has no manifest, or
+    nothing is flagged."""
+    advisories = []
+    for _, moved, kept in _unit_advisories(plan_file, workdir):
+        advisories += moved + ([kept] if kept else [])
+    return advisories
+
+
+def check_by_unit(plan_file: str, workdir: str | Path) -> dict[str, list[str]]:
+    """`check()`'s moved-doc advisories by unit index, only for units that
+    have one -- what `orchestrate.run_plan()` recounts on the tree a run
+    starts from."""
+    return {index: moved for index, moved, _ in _unit_advisories(plan_file, workdir) if moved}
+
+
+def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, list[str], str | None]]:
+    """`(index, moved-doc advisories, kept_references advisory)` per unit,
+    in plan order."""
     parsed = parse_plan.parse(plan_file)
     if not parsed.get("has_manifest"):
         return []
@@ -559,24 +576,25 @@ def check(plan_file: str, workdir: str | Path) -> list[str]:
     lines = text.splitlines()
     units = parse_manifest_units(text)[0]
     kept_by_index = {u.index: u.kept_references for u in units}
-    advisories = []
+    result = []
     for unit in parsed["pr_units"]:
+        index = unit["pr_index"]
         start, end = unit["section_lines"] or (1, 0)
         chunks = _chunks(lines[start - 1:end])
-        moved = [f for f in unit["pr_files"] if _moves_out(chunks, f, unit["pr_index"])]
-        kept = kept_by_index.get(unit["pr_index"], {})
+        moved = [f for f in unit["pr_files"] if _moves_out(chunks, f, index)]
+        kept = kept_by_index.get(index, {})
 
         # A file a later dependent unit declares is that unit's to fix; a
-        # kept one is listed below for the author to confirm instead.
-        assigned = [f for u in successors(units, unit["pr_index"]) for f in u.files]
+        # kept one is listed for the author to confirm instead.
+        assigned = [f for u in successors(units, index) for f in u.files]
         named = {doc: {t for c in chunks for t in _targets(c, _boundary_pattern(doc))} for doc in moved}
-        advisories += check_unit(
-            f"PR {unit['pr_index']}", unit["pr_files"] + assigned + list(kept), moved, workdir,
+        advisories = check_unit(
+            f"PR {index}", unit["pr_files"] + assigned + list(kept), moved, workdir,
             plan_path=plan_path, named=named,
         )
-        if kept:
-            advisories.append(_kept_advisory(f"PR {unit['pr_index']}", kept, unit["pr_files"], workdir))
-    return advisories
+        kept_message = _kept_advisory(f"PR {index}", kept, unit["pr_files"], workdir) if kept else None
+        result.append((index, advisories, kept_message))
+    return result
 
 
 def _kept_advisory(pr_label: str, kept: dict[str, list[str]], files: list[str], workdir: Path) -> str:

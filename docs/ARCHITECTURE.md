@@ -13190,3 +13190,18 @@ did not declare every file; nothing could take the lines, and the unit failed.
   fallback when dev still declines.
 
 **Verification.** Wording only; behavior is unchanged. Full suite green (4183).
+
+## 3.234 run-plan recounts the doc-move advisory on the tree it starts from
+
+make-plan's doc-move advisory (§3.231) reads the tree the plan was written against. A plan run days later
+meets referencers other plans have added since, which no unit was told about.
+
+- `orchestrate._report_unaccounted_doc_references()` recounts it at the start of `run_plan()`
+  (`doc_move_check.check_by_unit()`) and reports, per unit not yet shipped, how many moved docs have lines
+  outside every unit's `files:` pointing into them. Reported only: since §3.233 the unit fixes any such line
+  its diff breaks, so nothing here waits for a human. An unreadable plan reports that the count was skipped.
+- `check_by_unit()` and `check()` share `_unit_advisories()`, one pass over the plan.
+
+**Verification.** `tests/test_orchestrate.py`: a pending unit with an unaccounted referencer is reported, a
+shipped one is not. `tests/plan/test_doc_move_check.py`: the per-unit form matches `check()`. Full suite green
+(4186).

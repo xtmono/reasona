@@ -4557,3 +4557,53 @@ def test_until_pr_filters_on_the_accepted_depends_on(tmp_path):
     assert cycle_calls == [] and tail_calls == []
     statuses = {o.stage_name: o.status for o in result.outcomes}
     assert statuses == {"pr-2": "stopped", "pr-1": "skipped"}
+
+
+def _doc_move_plan_repo(tmp_path):
+    """A repo whose plan's PR 1 moves a section out of `docs/deployment.md`
+    while `config/engine_boot.yaml`, outside every unit's files:, names it."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    (repo / "docs" / "plans").mkdir(parents=True)
+    (repo / "docs" / "deployment.md").write_text("# Deployment\n\n## Ports\nx\n")
+    (repo / "config").mkdir()
+    (repo / "config" / "engine_boot.yaml").write_text("# see docs/deployment.md\n")
+    plan = repo / "docs" / "plans" / "p.md"
+    plan.write_text(
+        "---\nplan: p\nindex_family: arabic\npr_units:\n"
+        "  - index: 1\n    title: \"Move the ports section\"\n    type: docs\n    depends_on: []\n"
+        "    files: [docs/deployment.md]\n---\n\n## PR 1: Move the ports section\n\n**Items**:\n"
+        "- [ ] move the ports section out of docs/deployment.md\n\n**Design / cross-PR notes**: n\n\n"
+        "**Tests (positive + negative)**: t\n\n**Rollback**: revert\n"
+    )
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+    return repo, plan, ledger
+
+
+def test_startup_reports_doc_references_a_pending_unit_has_left_unaccounted(tmp_path, capsys):
+    """A plan's make-plan advisory reads the tree it was written against;
+    other plans merging before run-plan starts add referencers it never saw."""
+    from reasona.orchestrate import _report_unaccounted_doc_references
+
+    repo, plan, _ = _doc_move_plan_repo(tmp_path)
+    units = resolve_plan_units(plan.read_text(), repo)
+
+    _report_unaccounted_doc_references(repo, "p", str(plan), units)
+
+    assert "PR 1: 1 moved doc(s)" in capsys.readouterr().err
+
+
+def test_startup_reports_nothing_for_a_shipped_unit(tmp_path, capsys):
+    from reasona.orchestrate import _report_unaccounted_doc_references
+
+    repo, plan, ledger = _doc_move_plan_repo(tmp_path)
+    units = resolve_plan_units(plan.read_text(), repo)
+    ledger.mark_unit_terminal(repo, "p", units[0].stage_name, status="shipped", reason="merged")
+    capsys.readouterr()
+
+    _report_unaccounted_doc_references(repo, "p", str(plan), units)
+
+    assert "moved doc(s)" not in capsys.readouterr().err

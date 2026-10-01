@@ -54,6 +54,7 @@ from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, f
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import role_prompt
+from reasona.plan import doc_move_check
 from reasona.model_config import ResolvedModel, resolve
 from reasona.plan_compile import (
     PRUnit,
@@ -200,6 +201,31 @@ def plan_upstream_warning(workdir: str | Path, plan_path: str | Path, *, base: s
         "passed by value, per-unit) may be invisible to a dispatched role. Not blocking -- "
         "merge the plan first if a unit's cycle-0/review seems to be missing context."
     )
+
+
+def _report_unaccounted_doc_references(
+    workdir: Path, plan_name: str, plan_path: str | Path, units: list[UnitPlan],
+) -> None:
+    """make-plan's doc-move advisory, recounted on the tree this run starts
+    from, for each unit not yet shipped. A plan written against an older
+    tree misses referencers other plans added since. Reported only: the
+    unit fixes any line its diff breaks that no later unit takes (the
+    broken-line finding), so nothing here needs a human before the run."""
+    try:
+        by_unit = doc_move_check.check_by_unit(str(plan_path), workdir)
+    except (OSError, ValueError) as exc:
+        console.report(plan_name, f"doc references: advisory not recounted ({exc})")
+        return
+    for up in units:
+        advisories = by_unit.get(up.index)
+        if not advisories or ledger.unit_status(workdir, plan_name, up.stage_name) == "shipped":
+            continue
+        console.report(
+            up.stage_name,
+            f"doc references: PR {up.index}: {len(advisories)} moved doc(s) with lines outside every "
+            "unit's files: pointing into them -- the unit fixes any its diff breaks (make-plan advisory, "
+            "recounted on today's tree)",
+        )
 
 
 def _stale_plan_reason(workdir: Path, plan_path: str | None, plan_text: str, *, base: str) -> str | None:
@@ -2380,6 +2406,8 @@ def run_plan(
     result = PlanRunResult()
     if not units:
         return result
+    if plan_path:
+        _report_unaccounted_doc_references(workdir, plan_name, plan_path, units)
 
     # docs/plans/07-contract-gate.md PR 4: `--accept-plan-change`/
     # `--reject-plan-change`, resolved and validated now, before any

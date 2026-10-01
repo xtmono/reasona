@@ -732,3 +732,14 @@ def test_a_move_this_pr_makes_beside_another_pr_is_still_a_move(tmp_path):
 
     [advisory] = doc_move_check.check(str(plan), repo)
     assert "config/engine_boot.yaml" in advisory
+
+
+def test_the_advisory_is_also_available_per_unit(tmp_path):
+    repo = _referenced_doc_repo(tmp_path)
+    plan = repo / "plan.md"
+    plan.write_text(PLAN_TEMPLATE.format(files="docs/deployment.md"))
+
+    by_unit = doc_move_check.check_by_unit(str(plan), repo)
+
+    assert list(by_unit) == ["1"]
+    assert by_unit["1"] == doc_move_check.check(str(plan), repo)

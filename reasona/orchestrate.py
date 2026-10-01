@@ -2313,9 +2313,8 @@ def run_plan(
     - **`None`** re-resolves the cap from `config_file.resolve_option()`
       at the top of every scheduling round, so an operator can retune a
       run already in flight. `cli.py` passes `None` -- its own `--job`
-      flag (default 4, matching dev-ralf, since the CLI is the ergonomic
-      entry point most operators actually use) still wins, through the
-      `config_file.pin_options()` pin `cli._pin_option_flags()` already
+      flag (default 12, `config_file.RUN_PLAN_OPTIONS`) still wins, through
+      the `config_file.pin_options()` pin `cli._pin_option_flags()` already
       sets, and an unpinned run still picks up a `reasona.yaml` edit
       mid-run.
 

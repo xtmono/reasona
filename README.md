@@ -275,7 +275,7 @@ to run multiple independent reviewers, merged via `finding_adapter.merge()`;
 a comma inside one of them (e.g. `--review claude:opus:high,ocr`) splits
 into a second reviewer spec the same way -- `ocr` here is an ordinary
 agent name, ordered second in the list, not a special marker. `run-plan
---job K` (default 4) runs up to `K` independent PR units concurrently;
+--job K` (default 12) runs up to `K` independent PR units concurrently;
 `--job 1` runs them one at a time, in dependency order.
 
 ## Prompt profiles
@@ -635,7 +635,7 @@ values that are not caps:
 # <repo>/.reasona/reasona.yaml
 run_plan:
   base: origin/main
-  job: 4                # max PR units at once
+  job: 12               # max PR units at once
   quiet: false
   dashboard_port: 8765
 ship_plan:

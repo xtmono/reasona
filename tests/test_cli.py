@@ -347,10 +347,10 @@ def test_run_plan_without_until_pr_passes_none(tmp_path, monkeypatch):
     assert seen == {"until_pr": None}
 
 
-def test_run_plan_job_defaults_to_4(tmp_path, monkeypatch):
+def test_run_plan_job_defaults_to_12(tmp_path, monkeypatch):
     """`cli.py` always passes `run_plan()` the live-resolver branch
     (`job=None`, §3.108) -- `job` is a branch selector now, not a value,
-    so `--job`'s own CLI default (4, matching dev-ralf) is observed
+    so `--job`'s own CLI default (12) is observed
     through the unpinned live resolution, not through the `run_plan()`
     argument."""
     from reasona import config_file, orchestrate
@@ -368,8 +368,8 @@ def test_run_plan_job_defaults_to_4(tmp_path, monkeypatch):
     rc = main(["run-plan", str(plan), "--workdir", str(workdir)])
     assert rc == 0
     assert seen["job"] is None
-    assert seen["pin"] is None  # unpinned -- a live read falls through to the default, 4
-    assert config_file.RUN_PLAN.options["job"] == 4
+    assert seen["pin"] is None  # unpinned -- a live read falls through to the default, 12
+    assert config_file.RUN_PLAN.options["job"] == 12
 
 
 def test_run_plan_job_flag_reaches_orchestrate(tmp_path, monkeypatch):

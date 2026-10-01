@@ -104,7 +104,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how the run is laid out --------------------------------------------
   base: origin/main              # branch every unit diverges from
   head: HEAD                     # ref this run starts from
-  job: 4                         # PR units in flight at once
+  job: 12                        # PR units in flight at once
   rundir: ""                     # where logs go; empty = derive from the workdir
 
   # --- how far the run goes ------------------------------------------------

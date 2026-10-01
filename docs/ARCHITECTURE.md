@@ -2010,7 +2010,7 @@ out of scope for this kind of change; see the test suite's own "never let a test
 against a two-independent-unit plan) once before trusting a larger `--job` on a repo that matters,
 same as any newly-adopted default.
 
-`--job K` (default 4, matching dev-ralf's own default -- see `cli.py`'s own `--job` help) is the
+`--job K` (default 12, `config_file.RUN_PLAN_OPTIONS`) is the
 `run-plan` flag; `result.outcomes`' order always matches the plan's topological order regardless of
 which unit's `legacy run` actually finishes first. `--job 1` still runs one unit at a time (§3.108: on
 the same scheduler as any other `--job` value, since PR 2 of `docs/plans/05-scheduler-and-merge-readiness.md`).
@@ -8188,7 +8188,7 @@ pre-sized list indexed by the plan's own topological order (§3.14.3), so a `job
 unchanged, cap-of-1 or not.
 
 **A `job=1` unit now runs on a `ThreadPoolExecutor` worker, not the main thread.** Every `job>1` run
-already had this property, including every CLI run that leaves `--job` at its default of 4 — a `job=1`
+already had this property, including every CLI run that leaves `--job` at its default of 12 — a `job=1`
 library call and a `run-plan --job 1` CLI run are the cases this section changes it for. An interrupt is
 deferred to the pool's `shutdown(wait=True)` on the way out of `_run_units_concurrently()`'s `with`
 block, same as any other worker-thread dispatch in this project.

@@ -146,6 +146,132 @@ def test_gh_missing_from_path_ends_the_wait_immediately():
     assert clock[0] == 0.0  # never slept
 
 
+# ── verdict: a run a later push cancelled ───────────────────────────────
+
+
+def _cancelled(created="2026-10-01T02:15:24Z"):
+    return {"name": "CI", "workflowName": "CI", "status": "completed",
+            "conclusion": "cancelled", "url": "https://run/1",
+            "createdAt": created, "headBranch": "main", "event": "push"}
+
+
+def _later(sha, conclusion, created, status="completed"):
+    return {"headSha": sha, "status": status, "conclusion": conclusion,
+            "createdAt": created}
+
+
+def _gh_branch(rows_by_sha: dict[str, list[dict]], branch_runs: list[dict],
+               *, queries: list | None = None):
+    """`_gh` plus `gh run list --workflow W --branch B` answering
+    `branch_runs`, newest first as `gh` returns them."""
+    by_commit = _gh(rows_by_sha)
+
+    def _run(cmd, workdir, *, timeout=0, retries=0):
+        if "--commit" in cmd:
+            return by_commit(cmd, workdir, timeout=timeout, retries=retries)
+        if queries is not None:
+            queries.append(cmd)
+        return 0, json.dumps(branch_runs), ""
+
+    return _run
+
+
+def test_a_cancelled_run_a_later_green_push_superseded_is_not_failed():
+    """project-e plan 64 (2026-10-01): ten merges were reported FAILED, every one
+    a run `cancel-in-progress` dropped when the next merge pushed. The base
+    branch's next concluded run was green."""
+    queries: list = []
+    got = merge_ci.verdict(
+        Path("."), "pr-10", "e91246c9",
+        run_fn=_gh_branch(
+            {"e91246c9": [_cancelled()]},
+            [_later("f915bc22", "success", "2026-10-01T03:46:12Z"),
+             _later("489085a6", "cancelled", "2026-10-01T03:39:17Z"),
+             _later("e91246c9", "cancelled", "2026-10-01T02:15:24Z"),
+             _later("0ld00000", "failure", "2026-10-01T01:00:00Z")],
+            queries=queries,
+        ),
+    )
+
+    assert got.state == merge_ci.SUPERSEDED
+    assert got.superseded_by == "f915bc22"
+    assert not got.green
+    assert queries[0][queries[0].index("--workflow") + 1] == "CI"
+    assert queries[0][queries[0].index("--branch") + 1] == "main"
+
+
+def test_a_cancelled_run_whose_next_concluded_run_failed_stays_failed():
+    """음성 -- the base branch went red after this merge; superseding is
+    not a pass."""
+    got = merge_ci.verdict(
+        Path("."), "pr-10", "e91246c9",
+        run_fn=_gh_branch(
+            {"e91246c9": [_cancelled()]},
+            [_later("f915bc22", "success", "2026-10-01T03:46:12Z"),
+             _later("17635754", "failure", "2026-10-01T02:18:41Z")],
+        ),
+    )
+
+    assert got.state == merge_ci.FAILURE
+    assert got.failed == ("CI",)
+
+
+def test_a_cancelled_run_with_no_later_run_stays_failed():
+    """음성 -- only an earlier green exists, which says nothing about this
+    commit."""
+    got = merge_ci.verdict(
+        Path("."), "pr-10", "e91246c9",
+        run_fn=_gh_branch(
+            {"e91246c9": [_cancelled()]},
+            [_later("e91246c9", "cancelled", "2026-10-01T02:15:24Z"),
+             _later("0ld00000", "success", "2026-10-01T01:00:00Z")],
+        ),
+    )
+
+    assert got.state == merge_ci.FAILURE
+
+
+def test_a_cancelled_run_whose_successor_is_running_is_pending():
+    """The last merge's own wait then keeps polling until the successor
+    concludes."""
+    got = merge_ci.verdict(
+        Path("."), "pr-10", "e91246c9",
+        run_fn=_gh_branch(
+            {"e91246c9": [_cancelled()]},
+            [_later("f915bc22", None, "2026-10-01T03:46:12Z", status="in_progress")],
+        ),
+    )
+
+    assert got.state == merge_ci.PENDING
+
+
+def test_a_real_failure_beside_a_cancelled_run_is_failed_without_a_lookup():
+    """음성 -- one genuinely red check decides the commit."""
+    queries: list = []
+    got = merge_ci.verdict(
+        Path("."), "pr-10", "e91246c9",
+        run_fn=_gh_branch(
+            {"e91246c9": [_cancelled(), _row("test (engine)", "failure")]},
+            [_later("f915bc22", "success", "2026-10-01T03:46:12Z")],
+            queries=queries,
+        ),
+    )
+
+    assert got.state == merge_ci.FAILURE
+    assert queries == []
+
+
+def test_render_names_the_run_that_superseded_a_cancelled_one():
+    text = merge_ci.render([
+        merge_ci.MergeCiVerdict("pr-10", "e91246c9aa", merge_ci.SUPERSEDED,
+                                superseded_by="f915bc2277"),
+    ])
+
+    assert "FAILED" not in text
+    assert "superseded" in text
+    assert "f915bc22" in text
+
+
 # ── verdict: the wait ───────────────────────────────────────────────────
 
 

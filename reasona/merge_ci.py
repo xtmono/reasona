@@ -41,9 +41,10 @@ from reasona import _shell
 #: `cancelled`/`startup_failure` are GitHub's own infrastructure giving up
 #: rather than a verdict about the code -- kept here anyway because the
 #: question this answers is "did the base branch stay green", and it did
-#: not. `gh_review_watch.classify_ci_failure()` splits those two apart for
-#: a different question (is this worth re-dispatching), which is why that
-#: vocabulary is not reused here.
+#: not -- unless a later run on the base branch passed, which `_successor()`
+#: reports as `SUPERSEDED`. `gh_review_watch.classify_ci_failure()` splits
+#: those two apart for a different question (is this worth re-dispatching),
+#: which is why that vocabulary is not reused here.
 _FAILING = frozenset(
     {"failure", "timed_out", "cancelled", "startup_failure", "action_required"}
 )
@@ -52,6 +53,11 @@ SUCCESS = "success"
 FAILURE = "failure"
 #: A run exists but has not finished. Terminal only once the wait expires.
 PENDING = "pending"
+#: Every failing run was cancelled -- `cancel-in-progress` dropping it when
+#: the next push arrived -- and the base branch's next concluded run of the
+#: same workflow was green. That later run tested a tree containing this
+#: commit, so the base branch stayed green; this one run just never ended.
+SUPERSEDED = "superseded"
 #: No run is attached to the commit yet, `gh` could not answer, or the
 #: repository runs no workflow on pushes to the base branch. Indistinguishable
 #: from here, and reported as the absence it is rather than as a green.
@@ -69,6 +75,8 @@ class MergeCiVerdict:
     #: Names of the runs that failed. Empty unless `state` is `FAILURE`.
     failed: tuple[str, ...] = ()
     url: str | None = None
+    #: The green commit whose run superseded this one. Set only on `SUPERSEDED`.
+    superseded_by: str | None = None
 
     @property
     def green(self) -> bool:
@@ -101,7 +109,7 @@ def _rows(workdir: Path, sha: str, *, run_fn, timeout: int) -> tuple[list[dict] 
     code, out, err = run_fn(
         [
             "gh", "run", "list", "--commit", sha, "--limit", "20",
-            "--json", "name,status,conclusion,url",
+            "--json", "name,status,conclusion,url,workflowName,createdAt,headBranch",
         ],
         workdir,
         timeout=timeout,
@@ -139,6 +147,64 @@ def _state(rows: list[dict] | None) -> tuple[str, tuple[str, ...], str | None]:
     return SUCCESS, (), url
 
 
+_CANCELLED = "cancelled"
+_BRANCH_RUNS_LIMIT = 50
+
+
+def _successor(workdir: Path, rows: list[dict], *, run_fn, timeout: int) -> tuple[str, str | None] | None:
+    """`(SUPERSEDED, sha)` when the base branch's first concluded run of the
+    same workflow after this commit's cancelled one is green, `(PENDING,
+    None)` while that run is still going, and `None` -- the commit stays
+    `FAILURE` -- for anything else: a failure other than a cancellation, a
+    red successor, no successor, or a lookup `gh` could not answer.
+
+    e.g. merge A's run is cancelled by merge B's push, B's by C's, and C's
+    run passes: A and B both read `(SUCCESS, C)`. Later cancellations are
+    skipped the same way, since they say nothing either.
+    """
+    failing = [row for row in rows if (row.get("conclusion") or "").lower() in _FAILING]
+    if any((row.get("conclusion") or "").lower() != _CANCELLED for row in failing):
+        return None
+
+    cancelled = failing[0]
+    workflow, branch = cancelled.get("workflowName"), cancelled.get("headBranch")
+    created = cancelled.get("createdAt") or ""
+    if not (workflow and branch and created):
+        return None
+
+    code, out, _ = run_fn(
+        [
+            "gh", "run", "list", "--workflow", workflow, "--branch", branch,
+            "--event", "push", "--limit", str(_BRANCH_RUNS_LIMIT),
+            "--json", "headSha,status,conclusion,createdAt",
+        ],
+        workdir,
+        timeout=timeout,
+    )
+    if code != 0:
+        return None
+    try:
+        runs = json.loads(out)
+    except json.JSONDecodeError:
+        return None
+
+    # `gh` lists newest first; walk oldest first from just after this run.
+    later = sorted(
+        (run for run in runs if (run.get("createdAt") or "") > created),
+        key=lambda run: run.get("createdAt") or "",
+    )
+    for run in later:
+        if (run.get("status") or "").lower() != "completed":
+            return PENDING, None
+        conclusion = (run.get("conclusion") or "").lower()
+        if conclusion == _CANCELLED:
+            continue
+        if conclusion == SUCCESS:
+            return SUPERSEDED, run.get("headSha")
+        return None
+    return None
+
+
 def verdict(
     workdir: Path,
     stage_name: str,
@@ -171,8 +237,14 @@ def verdict(
     while True:
         rows, gh_missing = _rows(workdir, merge_sha, run_fn=run_fn, timeout=gh_timeout)
         state, failed, url = _state(rows)
-        if state in (SUCCESS, FAILURE) or gh_missing or monotonic_fn() >= deadline:
-            return MergeCiVerdict(stage_name, merge_sha, state, failed, url)
+        superseded_by = None
+        if state == FAILURE:
+            successor = _successor(workdir, rows, run_fn=run_fn, timeout=gh_timeout)
+            if successor:
+                state, superseded_by = successor
+                failed = ()
+        if state in (SUCCESS, FAILURE, SUPERSEDED) or gh_missing or monotonic_fn() >= deadline:
+            return MergeCiVerdict(stage_name, merge_sha, state, failed, url, superseded_by)
         sleep_fn(min(poll_s, max(0.0, deadline - monotonic_fn())))
 
 
@@ -216,6 +288,9 @@ def render(verdicts: list[MergeCiVerdict]) -> str:
             names = ", ".join(item.failed) if item.failed else "unnamed run"
             tail = f"  {item.url}" if item.url else ""
             lines.append(f"  {item.stage_name}: FAILED ({names})  {short}{tail}")
+        elif item.state == SUPERSEDED:
+            by = (item.superseded_by or "?")[:8]
+            lines.append(f"  {item.stage_name}: cancelled, superseded by green {by}  {short}")
         elif item.state == PENDING:
             tail = f"  {item.url}" if item.url else ""
             lines.append(f"  {item.stage_name}: still running  {short}{tail}")

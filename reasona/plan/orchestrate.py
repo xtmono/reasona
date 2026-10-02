@@ -1057,6 +1057,46 @@ def _commit_worktree(paths: RunPaths, message: str, *, only: Path | None = None)
     )
 
 
+def _guard_decided_entries(paths: RunPaths, before_text: str) -> None:
+    """Keep every entry `before_text` shows decided as it stood
+    (`open_decisions.freeze_decided_entries()`), and report what dev did
+    around a decision as it happens: a new `revisits:` entry, and a
+    change to body text citing a decided key -- reported only, because the
+    same paragraph also takes a renumbered PR or a corrected path.
+
+    65-plan, project-e plans 60-64-1: against 69 operator decisions, dev
+    reworded six decided entries or the body implementing them without
+    asking, and three shipped."""
+    current = paths.plan_file.read_text(encoding="utf-8")
+    text, frozen = open_decisions.freeze_decided_entries(before_text, current)
+    if text != current:
+        paths.plan_file.write_text(text, encoding="utf-8")
+    if frozen:
+        console.report(
+            paths.plan_name,
+            f"dev changed the decided entry [key: {'], [key: '.join(frozen)}] -- restored; "
+            "a decision the body cannot follow goes to a new entry with revisits:",
+        )
+
+    already = {key for key, _ in open_decisions.revisit_entries(before_text)}
+    for key, revisited in open_decisions.revisit_entries(text):
+        if key in already:
+            continue
+        console.report(
+            paths.plan_name,
+            f"dev asks the operator to revisit [key: {'], [key: '.join(revisited)}] in [key: {key}] "
+            "-- run-plan waits for that decision",
+        )
+
+    changed = open_decisions.cited_text_changed(before_text, text)
+    if changed:
+        console.report(
+            paths.plan_name,
+            f"dev changed body text citing the decided [key: {'], [key: '.join(changed)}] "
+            "-- check it still follows the decision",
+        )
+
+
 def _revert_self_decided(paths: RunPaths, before_text: str, operator_text: str) -> tuple[str, ...]:
     """Undo any `decided:` `make-plan`'s own dev role just added to
     `paths.plan_file` relative to `before_text` (the plan as it stood right
@@ -1115,6 +1155,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
         text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
         dr = roles.parse_dev_result(text)
         _require_conclusive_dev(dr, dev_model=dev_model, what="consolidation produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
+    _guard_decided_entries(paths, before_text)
     dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
     _commit_worktree(paths, "make-plan: consolidation pass")
     return dr
@@ -1155,6 +1196,7 @@ def dev_fix(
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
     _require_conclusive_dev(dr, dev_model=dev_model, what="dev fix produced no readable RESULT block", text=text, attempts=_dispatch_attempts(paths))
+    _guard_decided_entries(paths, before_text)
     dr.self_decided_reverted = _revert_self_decided(paths, before_text, operator_text)
     dr.plan_unchanged = paths.plan_file.read_text(encoding="utf-8") == before_text
     _commit_worktree(paths, f"make-plan: dev fix (cycle {cycle})")

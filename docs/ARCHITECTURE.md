@@ -13349,3 +13349,39 @@ the operator added mid-run was refused outright: `_undecided()` left the continu
 the same choice are restored to the operator's exact text; an intact one restores nothing; a multi-line
 decision taken mid-run lands whole; dev's own multi-line decision is stripped whole. The existing take test
 now expects the operator's `- ` marker kept. Full suite green (4226).
+
+## 3.241 A decided entry and the body implementing it stay the operator's
+
+65-plan compared 69 operator decisions in project-e plans 60-64-1 with the options the operator was shown.
+`make-plan` dev had changed six without asking, and three shipped. dev reworded a decided entry's
+question or Options (plan 61, 62), so the archive showed a choice the operator never saw. It also changed
+the body implementing a decision (plan 60, 62, 63), twice where the reviewer had offered "if the intent
+differs, move it to Open decisions". Only the `decided:` lines were guarded.
+
+- `open_decisions.freeze_decided_entries()` puts back every entry the plan showed decided before dev's
+  turn, all of it, keeping dev's own `note:` and `moot:` lines. `dev_fix()` and `consolidate()` run it
+  ahead of `_revert_self_decided()`. The prompts stop telling dev to rewrite the entry for renumbered PRs;
+  a `note:` line records that.
+- dev may not change through the body what a decision decided. A finding it cannot fix otherwise opens a
+  new escalated entry carrying `revisits: [key: ...]`. That entry is undecided, so `run-plan` waits for the
+  operator. `console.report()` names it at once, and the run report lists it.
+- Both reviews check each decided entry against the body citing its key. A mismatch is BLOCKING, and the
+  fix is the body following the decision.
+- `open_decisions.cited_text_changed()` compares the paragraphs, list items and following tables citing a
+  decided key, before and after each dev turn, ignoring moves. A change is reported, never reverted. The
+  same paragraph also takes a renumbered PR or a corrected path, and on project-e plans 60-63 the draft and the
+  shipped plan differ in such text for 31 decided keys.
+- Measured by replaying each run's `draft.orig.md` against the shipped plan, one comparison per run rather
+  than per turn: the freeze covers cases 1, 3, 4, 5 and 6, plus nine more entries whose wording dev changed,
+  such as a corrected symbol in an Option. Case 2's key was not decided in its draft, so this replay does
+  not reach it.
+- Not done: body text that implements a decision without citing its key goes unseen by the report.
+
+**Verification.** `tests/test_open_decisions.py`: a reworded Option and a removed entry are put back; dev's
+notes stay, also beside a reworded entry; an undecided entry is not frozen; a `revisits:` entry is listed
+and a mere mention is not; a changed table after a citing paragraph and a changed citing list item are
+reported, while moved text, uncited text and text citing an undecided key are not.
+`tests/plan/test_orchestrate.py`: `dev_fix()` restores the entry, keeps the body change, and reports all
+three; an unrelated edit reports nothing. `tests/plan/test_report.py`: the report lists a `revisits:`
+entry, and has no such line without one. The guards leave project-e plans 60-65 unchanged when nothing changed.
+Full suite green (4242).

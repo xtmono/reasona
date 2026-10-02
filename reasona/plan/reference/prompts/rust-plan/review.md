@@ -104,7 +104,14 @@ $advisories_block
    breaks the match the orchestrator makes on it.
    An entry carrying `moot: <why>` is dev's note that the operator's decision may no longer apply;
    the entry stays until the operator removes it. Never ask for its `decided:` or the entry to be
-   removed, restored or changed.
+   removed, restored or changed. A decided entry is the operator's whole, so a PR, path or symbol it
+   names may be stale; dev's `note:` line beside it records the correction, and that is not a defect.
+   Check each decided entry against the body that implements it: every paragraph, table or Items line
+   citing its `[key: ...]`, and the PR sections its `decided:` names. A body whose value, default, scope,
+   name, order or exception differs from the decision is BLOCKING, and the fix it asks for is the
+   body following the decision -- never the decision moving to the body, and never "if the intent
+   differs, move it to Open decisions" as an alternative fix. An entry carrying
+   `revisits: [key: ...]` is dev escalating exactly that conflict to the operator; it is open, not a defect.
    The operator decided these keys: $operator_decided. Each one's `decided:` is the operator's, whatever a
    diff or a commit shows about who wrote it; never ask for it to be removed or changed. An `escalated:`
    line beside it records why the entry was escalated, not a decision still pending.

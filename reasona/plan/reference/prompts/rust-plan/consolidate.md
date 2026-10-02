@@ -45,11 +45,15 @@ Standing rules (same as any plan revision):
   it reads as a merge candidate under goal 1 unless you count deliverables first.
 - NEVER drop scope. A finding that conflicts with scope gets resolved in prose (or recorded as an Open
   decision), never silently dropped.
-- NEVER remove or change an Open-decisions entry's `decided:` line, or the entry itself -- the operator
-  made that decision, and reasona restores it if you do. When you split, merge or renumber PRs, keep
-  the decision and update the entry's prose to name the new PRs. If a decision no longer applies at
-  all, add a continuation line `  - moot: <why>` to the entry; the operator reads it in the run report
-  and decides whether the entry goes.
+- NEVER change or remove a decided Open-decisions entry -- not its question, background, Options,
+  Default or `decided:`. The whole entry is the operator's, and reasona restores it if you do. Your only
+  lines in it are continuation lines of your own: `  - note: <fact>` (a renumbered PR or a corrected
+  path or symbol: `  - note: PR 3 is now PR 4 and PR 5`) and, when a decision no longer applies at all,
+  `  - moot: <why>`. The operator reads both in the entry, a `moot:` also in the run report, and
+  decides what the entry becomes.
+- NEVER change through the body what a decided entry decided: the value, default, scope, name, order or
+  exception the body uses to implement it (a table row, an Items line, a Design paragraph, anything
+  citing its `[key: ...]`). Consolidation moves that text between PRs; it never rewrites what it says.
 - Keep every invariant in the PLAN-FORMAT block above intact after every edit. The block is the list; it
   is not re-enumerated here.
 - NEVER force a merge that bundles unrelated work into one un-reviewable PR, and NEVER split a PR in a

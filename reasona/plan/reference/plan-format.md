@@ -156,6 +156,9 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   uncounted — indent a table two spaces to make it one entry's continuation. Resolve an entry by adding
   `decided: <choice>` to it IN PLACE; never move it to a "resolved" list. The presence of `decided:` IS the
   decision, even when the choice equals the printed default.
+  Once decided, the whole entry is the operator's: a revision adds only its own `note:` and `moot:`
+  continuation lines to it, and a finding that would change the decision opens a new entry carrying
+  `revisits: [key: <decided key>]` instead.
 - SINGLE AUTHORITY — every fact the plan states has exactly ONE location that defines it; everywhere
   else refers to that location. Test: if this fact changes, how many places must I edit? >1 is a defect.
   * A count or scope claim in prose is a COPY of the table it summarises ("these three below", "the table below is exhaustive",

@@ -188,10 +188,10 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _decision_end(lines: list[str], start: int) -> int:
-    """Where the decision on `lines[start]` ends: past every non-blank line
-    indented deeper than it, the rest of a decision written over several
-    lines (65-plan, project-e plan 65)."""
+def _block_end(lines: list[str], start: int) -> int:
+    """Where the line `lines[start]` and its own continuation end: past every
+    non-blank line indented deeper than it, the rest of a decision or note
+    written over several lines (65-plan, project-e plan 65)."""
     end = start + 1
     while end < len(lines) and lines[end].strip() and _indent(lines[end]) > _indent(lines[start]):
         end += 1
@@ -205,7 +205,7 @@ def _undecided(entry: str) -> str:
     i = 0
     while i < len(lines):
         if _DECIDED_LINE.match(lines[i]):
-            i = _decision_end(lines, i)
+            i = _block_end(lines, i)
             continue
         kept.append(_INLINE_DECIDED.sub("", lines[i]))
         i += 1
@@ -219,22 +219,27 @@ def _decision(entry: str) -> list[str] | None:
     lines = entry.split("\n")
     for i, ln in enumerate(lines):
         if _DECIDED_LINE.match(ln):
-            return lines[i:_decision_end(lines, i)]
+            return lines[i:_block_end(lines, i)]
     value = _DECIDED_VALUE.search(entry)
     return [f"  decided: {value.group(1)}"] if value else None
 
 
-def _decision_text(decision: list[str]) -> str:
-    """`decision`'s wording with its line breaks and indentation dropped --
-    what two decisions must share to be the same one."""
-    return " ".join(" ".join(decision).split())
+def _wording(lines: list[str]) -> str:
+    """`lines` with their line breaks and indentation dropped -- what two
+    decisions, or two entries, must share to be the same one."""
+    return " ".join(" ".join(lines).split())
 
 
 def _decide(entry: str, decision: list[str]) -> str:
     """`entry` carrying `decision` as its last lines, in place of any it had."""
-    lines = _undecided(entry).split("\n")
+    return _append_lines(_undecided(entry), decision)
+
+
+def _append_lines(entry: str, added: list[str]) -> str:
+    """`entry` with `added` after its last non-blank line."""
+    lines = entry.split("\n")
     last = max(i for i, ln in enumerate(lines) if ln.strip())
-    lines[last + 1:last + 1] = decision
+    lines[last + 1:last + 1] = added
     return "\n".join(lines)
 
 
@@ -332,9 +337,7 @@ def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str
     (`moot_entries()`) for the operator to act on."""
     restored: list[str] = []
     text = after
-    current = {
-        m.group(1): entry for entry in _entries(after) if (m := _KEY_VALUE.search(entry))
-    }
+    current = _entries_by_key(after)
     for key, (operator_entry, decision) in _decided_by_key(operator).items():
         entry = current.get(key)
         if entry is None:
@@ -342,11 +345,129 @@ def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str
             restored.append(key)
             continue
         now = _decision(entry)
-        if now and _decision_text(now) == _decision_text(decision):
+        if now and _wording(now) == _wording(decision):
             continue
         text = text.replace(entry, _decide(entry, decision), 1)
         restored.append(key)
     return text, sorted(restored)
+
+
+def _entries_by_key(plan_text: str) -> dict[str, str]:
+    return {m.group(1): entry for entry in _entries(plan_text) if (m := _KEY_VALUE.search(entry))}
+
+
+#: A line dev may add to a decided entry: `  - note: PR 3 is now PR 4`,
+#: `  - moot: <why>`. Every other line of the entry is the operator's.
+_DEV_LINE = re.compile(r"^\s+(?:-\s+)?(?:note|moot):", re.I)
+
+
+def _split_dev_lines(entry: str) -> tuple[list[str], list[str]]:
+    """`entry`'s lines as `(the operator's, dev's notes)`."""
+    lines = entry.split("\n")
+    own: list[str] = []
+    notes: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _DEV_LINE.match(lines[i]):
+            end = _block_end(lines, i)
+            notes += lines[i:end]
+            i = end
+            continue
+        own.append(lines[i])
+        i += 1
+    return own, notes
+
+
+def freeze_decided_entries(before: str, after: str) -> tuple[str, list[str]]:
+    """`after` with every entry `before` shows decided put back as `before`
+    has it, and the keys that needed it. dev's own `note:` and `moot:`
+    lines stay.
+
+    The whole entry is the operator's once decided, not only its
+    `decided:`: against 69 decisions in project-e plans 60-64-1, dev reworded a
+    decided entry's question and Options, so the archive showed the
+    operator choosing an option they never saw (65-plan). A decision
+    the body can no longer follow goes to a new entry carrying
+    `revisits: [key: ...]` (`revisit_entries()`)."""
+    text = after
+    frozen: list[str] = []
+    current = _entries_by_key(after)
+    for key, (entry, _) in _decided_by_key(before).items():
+        now = current.get(key)
+        if now is None:
+            text = _append_entry(text, entry)
+            frozen.append(key)
+            continue
+        own, notes = _split_dev_lines(now)
+        if _wording(own) == _wording(_split_dev_lines(entry)[0]):
+            continue
+        kept = entry.split("\n")
+        text = text.replace(now, _append_lines(entry, [ln for ln in notes if ln not in kept]), 1)
+        frozen.append(key)
+    return text, sorted(frozen)
+
+
+_REVISITS = re.compile(r"^\s+(?:-\s+)?revisits:\s*(.*\S)", re.I | re.MULTILINE)
+
+
+def revisit_entries(plan_text: str) -> list[tuple[str, tuple[str, ...]]]:
+    """`(key, the decided keys it revisits)` for every entry dev opened
+    with `revisits: [key: ...]` -- a finding the body could not satisfy
+    without changing what the operator decided."""
+    out = []
+    for entry in _entries(plan_text):
+        key, revisits = _KEY_VALUE.search(entry), _REVISITS.search(entry)
+        if key and revisits:
+            out.append((key.group(1), tuple(_KEY_VALUE.findall(revisits.group(1)))))
+    return out
+
+
+_TABLE_ROW = re.compile(r"^\s*\|")
+_LIST_ITEM = re.compile(r"^(\s*)(?:[-*+]|\d+[.)])\s")
+
+
+def cited_text_changed(before: str, after: str) -> list[str]:
+    """Decided keys whose citing body text differs between `before` and
+    `after`, sorted. A report, never a revert: the same paragraph also
+    takes a renumbered PR or a corrected path.
+
+    Citing text is a paragraph or top-level list item naming
+    `[key: <key>]`, with the table right after it (project-e plan 63: "the table
+    below is the over-limit disposition (`[key: ...]`)"). Moved text is not
+    a change. Body text that implements a decision without naming its key
+    goes unseen."""
+    return [key for key in decided_keys(before) if _cited_units(before, key) != _cited_units(after, key)]
+
+
+def _cited_units(plan_text: str, key: str) -> list[str]:
+    tag = re.compile(rf"\[key:\s*{re.escape(key)}\s*\]")
+    blocks = [b for b in re.split(r"\n\s*\n", _outside_section(plan_text)) if b.strip()]
+    out: list[str] = []
+    for i, block in enumerate(blocks):
+        units = _list_items(block)
+        for j, unit in enumerate(units):
+            if not tag.search(unit):
+                continue
+            if j == len(units) - 1 and i + 1 < len(blocks) and _TABLE_ROW.match(blocks[i + 1]):
+                unit += "\n" + blocks[i + 1]
+            out.append(" ".join(unit.split()))
+    return sorted(out)
+
+
+def _list_items(block: str) -> list[str]:
+    """`block` split at its top-level list items; a block that is not a
+    list stays whole."""
+    lines = block.split("\n")
+    first = _LIST_ITEM.match(lines[0])
+    if not first:
+        return [block]
+    items: list[list[str]] = []
+    for ln in lines:
+        item = _LIST_ITEM.match(ln)
+        if not items or (item and item.group(1) == first.group(1)):
+            items.append([])
+        items[-1].append(ln)
+    return ["\n".join(item) for item in items]
 
 
 def _append_entry(plan_text: str, entry: str) -> str:

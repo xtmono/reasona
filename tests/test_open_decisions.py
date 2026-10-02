@@ -3,10 +3,13 @@ import pytest
 from reasona.open_decisions import (
     DecisionEditError,
     decided_keys,
+    cited_text_changed,
     decision_keys_cited,
     entry_summary,
+    freeze_decided_entries,
     moot_entries,
     restore_operator_decisions,
+    revisit_entries,
     strip_self_decided,
     take_decisions,
     unbacked_decisions,
@@ -451,3 +454,121 @@ def test_dev_deciding_over_several_lines_is_stripped_whole():
 
     assert stripped == ["retry-cap"]
     assert cleaned == _UNDECIDED_ENTRY
+
+
+# --- a decided entry is the operator's, every line of it (65-plan, project-e 60-64-1) --
+#
+# Against 69 operator decisions, dev rewrote six without asking: the question
+# and Options of a decided entry reworded (plan 61, 62), and the body that
+# implements a decision changed (plan 60, 62, 63). The `decided:` line alone
+# was guarded.
+
+_DECIDED_BEFORE = _UNDECIDED_ENTRY + "  - decided: (i) -- the operator's own choice\n"
+
+
+def test_a_reworded_question_or_option_of_a_decided_entry_is_put_back():
+    reworded = _DECIDED_BEFORE.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key")
+
+    frozen, keys = freeze_decided_entries(_DECIDED_BEFORE, reworded)
+
+    assert keys == ["retry-cap"]
+    assert frozen == _DECIDED_BEFORE
+
+
+def test_a_removed_decided_entry_is_put_back_whole():
+    empty_section = PLAN_NO_SECTION + "\n## Open decisions (human)\n"
+
+    frozen, keys = freeze_decided_entries(_DECIDED_BEFORE, empty_section)
+
+    assert keys == ["retry-cap"]
+    assert "[key: retry-cap]" in frozen and "Options: (i) 3 (ii) 5" in frozen
+
+
+def test_dev_notes_beside_a_decided_entry_are_kept():
+    noted = _DECIDED_BEFORE + "  - note: PR 3 is now PR 4 and PR 5\n  - moot: PR 5 no longer reads it\n"
+
+    assert freeze_decided_entries(_DECIDED_BEFORE, noted) == (noted, [])
+
+
+def test_a_note_survives_the_rewording_it_came_with():
+    reworded = _DECIDED_BEFORE.replace("retry budget", "retry cap") + "  - note: PR 3 is now PR 4\n"
+
+    frozen, keys = freeze_decided_entries(_DECIDED_BEFORE, reworded)
+
+    assert keys == ["retry-cap"]
+    assert frozen == _DECIDED_BEFORE + "  - note: PR 3 is now PR 4\n"
+
+
+def test_an_undecided_entry_is_not_frozen():
+    """Rewording an open question is dev's job; `strip_self_decided()`
+    guards its `decided:`."""
+    reworded = _UNDECIDED_ENTRY.replace("retry budget", "retry cap")
+
+    assert freeze_decided_entries(_UNDECIDED_ENTRY, reworded) == (reworded, [])
+    assert freeze_decided_entries(_DECIDED_BEFORE, _DECIDED_BEFORE) == (_DECIDED_BEFORE, [])
+
+
+_REVISIT = (
+    "- [key: retry-cap-revisit] The review wants 5 retries, the decision says 3.\n"
+    "  - escalated: the body cannot follow both\n"
+    "  - revisits: [key: retry-cap]\n"
+)
+
+
+def test_an_entry_revisiting_a_decision_is_listed():
+    assert revisit_entries(_DECIDED_BEFORE + _REVISIT) == [("retry-cap-revisit", ("retry-cap",))]
+
+
+def test_an_entry_only_mentioning_a_key_revisits_nothing():
+    mentioning = _DECIDED_BEFORE + "- [key: other] Unlike [key: retry-cap], this one is open.\n"
+
+    assert revisit_entries(mentioning) == []
+
+
+_BODY = PLAN_NO_SECTION + """
+The table below is the over-limit disposition (`[key: retry-cap]`).
+
+| case | default |
+| --- | --- |
+| request | fail_open |
+
+- Item one cites [key: retry-cap] for its budget.
+- Item two cites nothing.
+
+An unrelated paragraph.
+"""
+_BODY_DECIDED = _BODY + _DECIDED_BEFORE[len(PLAN_NO_SECTION):]
+
+
+def test_a_changed_table_after_a_citing_paragraph_is_reported():
+    changed = _BODY_DECIDED.replace("| request | fail_open |", "| request | fail_closed |")
+
+    assert cited_text_changed(_BODY_DECIDED, changed) == ["retry-cap"]
+
+
+def test_a_changed_citing_list_item_is_reported():
+    changed = _BODY_DECIDED.replace("for its budget.", "for its budget, five retries.")
+
+    assert cited_text_changed(_BODY_DECIDED, changed) == ["retry-cap"]
+
+
+def test_text_not_citing_a_decided_key_is_not_reported():
+    changed = _BODY_DECIDED.replace("Item two cites nothing.", "Item two now says more.").replace(
+        "An unrelated paragraph.", "A rewritten paragraph."
+    )
+
+    assert cited_text_changed(_BODY_DECIDED, changed) == []
+
+
+def test_a_moved_citing_paragraph_is_not_reported():
+    paragraph = "- Item one cites [key: retry-cap] for its budget.\n"
+    moved = _BODY_DECIDED.replace(paragraph, "").replace("An unrelated paragraph.\n", "An unrelated paragraph.\n\n" + paragraph)
+
+    assert cited_text_changed(_BODY_DECIDED, moved) == []
+
+
+def test_text_citing_an_undecided_key_is_not_reported():
+    undecided = _BODY_DECIDED.replace("  - decided: (i) -- the operator's own choice\n", "")
+    changed = undecided.replace("| request | fail_open |", "| request | fail_closed |")
+
+    assert cited_text_changed(undecided, changed) == []

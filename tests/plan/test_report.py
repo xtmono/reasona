@@ -474,3 +474,39 @@ def test_a_moot_note_is_listed_for_the_operator(tmp_path):
 
     assert "citation-scope" in text and "PR 3 was split into PR 4/5" in text
     assert "operator" in text
+
+
+def test_an_entry_revisiting_a_decision_is_listed_for_the_operator(tmp_path):
+    """65-plan, project-e plans 60-64-1: a finding the body could not satisfy
+    without changing a decision goes to a `revisits:` entry, never into
+    the body. The report names the decision it reopens."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + "\n## Open decisions (human)\n\n"
+        "- [key: overlimit-default] Which default on an over-limit body?\n"
+        "  - decided: (i) fail_open\n"
+        "- [key: overlimit-default-revisit] Review wants fail_closed.\n"
+        "  - escalated: the body cannot follow both\n"
+        "  - revisits: [key: overlimit-default]\n",
+        encoding="utf-8",
+    )
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    text = report.render(orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths))
+
+    assert "[key: overlimit-default-revisit] reopens [key: overlimit-default]" in text
+
+
+def test_no_revisit_section_without_a_revisits_entry(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(
+        VALID_PLAN + "\n## Open decisions (human)\n\n- [key: a] Question?\n  - decided: yes\n",
+        encoding="utf-8",
+    )
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    text = report.render(orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths))
+
+    assert "reopens" not in text

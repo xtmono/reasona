@@ -3486,6 +3486,63 @@ def test_dev_fix_lets_dev_write_back_the_operators_own_decision(tmp_path, monkey
     assert "decided: exponential" in paths.plan_file.read_text(encoding="utf-8")
 
 
+def test_dev_fix_keeps_a_decided_entry_and_reports_what_it_cannot_keep(tmp_path, monkeypatch, capsys):
+    """65-plan, project-e plans 60-64-1: dev reworded decided entries and changed
+    the body implementing them without asking. The entry is put back; a
+    `revisits:` entry and a changed citing paragraph are reported."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    cited = VALID_PLAN.replace("- [ ] do the thing", "- [ ] retry three times (`[key: retry]`)")
+    plan.write_text(cited + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        text = text.replace("What retry policy?", "What retry policy, per PR?")
+        text = text.replace("retry three times", "retry five times")
+        text += "- [key: retry-revisit] Five retries or three?\n  - escalated: review wants five\n  - revisits: [key: retry]\n"
+        paths.plan_file.write_text(text, encoding="utf-8")
+        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    text = paths.plan_file.read_text(encoding="utf-8")
+    assert "- [key: retry] What retry policy?\n" in text
+    assert "retry five times" in text  # reported, never reverted
+    err = capsys.readouterr().err
+    assert "decided entry [key: retry]" in err
+    assert "revisit [key: retry] in [key: retry-revisit]" in err
+    assert "body text citing the decided [key: retry]" in err
+
+
+def test_dev_fix_reports_nothing_when_dev_leaves_decisions_alone(tmp_path, monkeypatch, capsys):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    cited = VALID_PLAN.replace("- [ ] do the thing", "- [ ] retry three times (`[key: retry]`)")
+    plan.write_text(cited + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        paths.plan_file.write_text(text.replace("**Rollback**: revert", "**Rollback**: git revert"), encoding="utf-8")
+        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    err = capsys.readouterr().err
+    assert "[key: retry]" not in err
+
+
 def test_dev_fix_from_final_review_requires_a_pass_number(tmp_path):
     """Without this, a caller that forgets `pass_number` would silently
     reach `DispatchDescriptor(cycle="cNone", ...)` -- a non-empty `cycle`

@@ -25,11 +25,19 @@ Standing rules while revising:
 - WRITE THE PLAN SO IT SURVIVES OTHER PLANS MERGING — the PLAN-FORMAT block above states the rule
   (`DRIFT DISCIPLINE`), its substitutions, and what still blocks despite them; this line does not
   repeat them. Apply it to every edit you make this cycle, not only where a finding names it.
-- NEVER remove or change an Open-decisions entry's `decided:` line, or the entry itself -- the operator
-  made that decision, and reasona restores it if you do. When you split, merge or renumber PRs, keep
-  the decision and update the entry's prose to name the new PRs. If a decision no longer applies at
-  all, add a continuation line `  - moot: <why>` to the entry; the operator reads it in the run report
-  and decides whether the entry goes.
+- NEVER change or remove a decided Open-decisions entry -- not its question, background, Options,
+  Default or `decided:`. The whole entry is the operator's, and reasona restores it if you do. Your only
+  lines in it are continuation lines of your own: `  - note: <fact>` (a renumbered PR or a corrected
+  path or symbol: `  - note: PR 3 is now PR 4 and PR 5`) and, when a decision no longer applies at all,
+  `  - moot: <why>`. The operator reads both in the entry, a `moot:` also in the run report, and
+  decides what the entry becomes.
+- NEVER change through the body what a decided entry decided: the value, default, scope, name, order or
+  exception the body uses to implement it (a table row, an Items line, a Design paragraph, anything
+  citing its `[key: ...]`). When a finding cannot be fixed without that, leave the body as the decision
+  has it and escalate: a new entry tagged `escalated: <reason>` with its own `[key: ...]` and
+  `[sig: ...]` (as below) and a continuation line `  - revisits: [key: <the decided key>]`. A finding
+  that offers "if the intent differs, move it to Open decisions" is always escalated this way, never
+  applied to the body.
 - Maintain a final `## Open decisions (human)` section that COLLECTS every unresolved external decision,
   cross-artifact conflict (the plan's policy vs a spec/test-matrix/source it derives from), and
   unknown-fact TBD. NEVER bury a TBD/assumption/conflict silently in prose; surface it here so the human

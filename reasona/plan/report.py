@@ -259,6 +259,15 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         # operator's call, made on the plan file after this run.
         lines.append("Decisions dev judged no longer apply (the operator decides whether to remove each entry):")
         lines += [f"  - [key: {key}] -- {reason}" for key, reason in moot]
+    revisits = open_decisions.revisit_entries(plan_text)
+    if revisits:
+        # dev may not change a decision or the body implementing it
+        # (`open_decisions.freeze_decided_entries()`); a finding it could
+        # not satisfy otherwise reopens the decision here instead.
+        lines.append("Decisions dev asks the operator to revisit (each is open until decided):")
+        lines += [
+            f"  - [key: {key}] reopens [key: {'], [key: '.join(revisited)}]" for key, revisited in revisits
+        ]
     if not entries and ("TBD" in plan_text or "assumption" in plan_text.lower()):
         lines.append("Human decisions: section is absent/empty but the plan body still carries TBDs/assumptions -- this is a mis-authoring the reviewers should have caught.")
 

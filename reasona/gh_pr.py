@@ -451,7 +451,7 @@ def generate_pr_summary(
             result=ReviewResult(role_status=RoleStatus.ERROR if result.error_detail else RoleStatus.COMPLETE),
             error_detail=result.error_detail,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
-            timed_out=result.timed_out,
+            started_at=result.started_at, timed_out=result.timed_out,
         )
     if result.error_detail or not result.raw_output_path.is_file():
         return None
@@ -1936,7 +1936,7 @@ def run_gh_pr(
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
-                timed_out=fix_result.timed_out, ci_fail_log=fail_log,
+                started_at=fix_result.started_at, timed_out=fix_result.timed_out, ci_fail_log=fail_log,
             )
             # `run_full()` folds nothing of its own, unlike `run_fast()`.
             ci_gate.fold_uncommitted(workdir, pre_fix_head)

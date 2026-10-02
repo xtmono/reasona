@@ -476,7 +476,7 @@ def run_sync_cycle(
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
-                timed_out=fix_result.timed_out,
+                started_at=fix_result.started_at, timed_out=fix_result.timed_out,
             )
         changed = True
         if fix_result.raw_output_path.is_file():
@@ -552,7 +552,7 @@ def run_sync_cycle(
                     result=ci_fix_result.review_result, error_detail=ci_fix_result.error_detail,
                     session_id=ci_fix_result.session_id or None,
                     returncode=ci_fix_result.returncode, duration_seconds=ci_fix_result.duration_seconds,
-                    timed_out=ci_fix_result.timed_out, ci_fail_log=fail_log,
+                    started_at=ci_fix_result.started_at, timed_out=ci_fix_result.timed_out, ci_fail_log=fail_log,
                 )
 
         sync_fixes = ci_fix.run_rounds(
@@ -2645,7 +2645,7 @@ def run_final_audit(
             role="final_audit", model=audit_model, result=result.review_result,
             error_detail=result.error_detail,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
-            timed_out=result.timed_out,
+            started_at=result.started_at, timed_out=result.timed_out,
         )
         # Every cycle -- see `RecurrenceTracker.record_cycle`. The audit is a
         # single role, so it has no cross-reviewer convergence signal, and it
@@ -2963,7 +2963,7 @@ def run_final_audit(
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None, fix_account=dispatch.fix_account,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out,
+                started_at=dispatch.started_at, timed_out=dispatch.timed_out,
                 ci_discard_log=dispatch.ci_discard_log, ci_fail_log=dispatch.ci_fail_log,
             )
 
@@ -3227,7 +3227,7 @@ def run_ship_cycle(
                 result=dispatch.review_result, error_detail=dispatch.error_detail,
                 session_id=dispatch.session_id or None,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out,
+                started_at=dispatch.started_at, timed_out=dispatch.timed_out,
                 ci_discard_log=dispatch.ci_discard_log, ci_fail_log=dispatch.ci_fail_log,
             )
         changed = True

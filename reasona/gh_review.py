@@ -1086,7 +1086,7 @@ def _dispatch_fix_and_push(
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
-            timed_out=result.timed_out,
+            started_at=result.started_at, timed_out=result.timed_out,
         )
     has_account = not result.error_detail and result.raw_output_path.is_file()
     text = result.raw_output_path.read_text(encoding="utf-8") if has_account else ""

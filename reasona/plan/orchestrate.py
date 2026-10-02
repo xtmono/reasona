@@ -741,7 +741,8 @@ def dispatch_role(
             result=_DispatchReviewResult(role_status=role_status),
             error_detail=None if dr.returncode == 0 else f"dispatch exit={dr.returncode}: {dr.stderr_tail[:200]!r}",
             session_id=session_id or None,
-            returncode=dr.returncode, duration_seconds=dr.duration_seconds, timed_out=dr.timed_out,
+            returncode=dr.returncode, duration_seconds=dr.duration_seconds,
+            started_at=dr.started_at, timed_out=dr.timed_out,
         )
         if new_session and session_id and log_path.is_file() and session_id in log_path.read_text(encoding="utf-8", errors="replace"):
             # `claude`'s own contract (docs/plans/01-2-session-reuse.md:119,

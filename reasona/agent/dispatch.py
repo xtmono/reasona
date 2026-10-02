@@ -416,11 +416,17 @@ class DispatchResult:
     `RoleRunResult` and `cycles_log.record_dispatch()`'s durable record --
     see `docs/ARCHITECTURE.md` §3.72/§3.73 for the incident neither of
     these existed to answer.
+
+    `started_at` is the wall-clock epoch the child was started at. The
+    `cycles_log` row's own `ts` is when the row was written, which for a
+    parallel batch is when the slowest member ended, so it cannot place
+    any one dispatch in time.
     """
 
     returncode: int
     stderr_tail: str
     duration_seconds: float = 0.0
+    started_at: float | None = None
     timed_out: bool = False
     classification: DispatchClassification | None = None
 
@@ -1006,6 +1012,7 @@ def _run_role_once(
         new_session=new_session,
     )
 
+    started_at = time.time()
     dispatch_started_at = time.monotonic()
     result = run(
         cmd,
@@ -1048,7 +1055,7 @@ def _run_role_once(
         return DispatchResult(
             returncode=1,
             stderr_tail=f"no output at {log_path.name}: dispatch produced no log file",
-            duration_seconds=duration_seconds, timed_out=result.timed_out,
+            duration_seconds=duration_seconds, started_at=started_at, timed_out=result.timed_out,
             classification=DispatchClassification(_empty_kind(count), consecutive_empty=count),
         )
 
@@ -1060,6 +1067,6 @@ def _run_role_once(
     tail = log_text.strip()[-400:]
     return DispatchResult(
         returncode=result.rc, stderr_tail=tail, duration_seconds=duration_seconds,
-        timed_out=result.timed_out,
+        started_at=started_at, timed_out=result.timed_out,
         classification=classification,
     )

@@ -179,7 +179,9 @@ tests/                      pytest, ~4000 cases (tests/plan/ mirrors reasona/pla
 
 Every dispatch under `<repo>/.reasona/log/dev/<plan>/<stage>/` (`run-plan`) or
 `<repo>/.reasona/log/plan/<plan>/logs/` (`make-plan`) names its prompt, its answer, and its raw
-process log the same way:
+process log the same way. The plan directory itself (`.reasona/log/dev/<plan>/`, or `--rundir`;
+`.reasona/log/plan/<plan>/`) also holds `run.log`: every progress line the run printed, `--quiet` or
+not, each stamped with local time and UTC offset (`2026-10-02T14:03:11+09:00 [pr-3] worktree ready`).
 
 ```
 <phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-<artifact>_<model><ext>

@@ -1172,7 +1172,7 @@ def dispatch_unit_cycle0(
             result=result.review_result, error_detail=result.error_detail,
             session_id=result.session_id or None,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
-            timed_out=result.timed_out,
+            started_at=result.started_at, timed_out=result.timed_out,
         )
 
     try:
@@ -1600,7 +1600,7 @@ def _process_unit(
                 result=fix_result.review_result, error_detail=fix_result.error_detail,
                 session_id=fix_result.session_id or None,
                 returncode=fix_result.returncode, duration_seconds=fix_result.duration_seconds,
-                timed_out=fix_result.timed_out, ci_fail_log=fail_log,
+                started_at=fix_result.started_at, timed_out=fix_result.timed_out, ci_fail_log=fail_log,
             )
 
         cycle0_fixes = ci_fix.run_rounds(

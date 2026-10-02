@@ -1540,7 +1540,7 @@ def test_dispatch_role_logs_to_cycles_log(tmp_path, monkeypatch):
 
     def fake_run_role(**kw):
         return agent_dispatch.DispatchResult(
-            returncode=0, stderr_tail="", duration_seconds=2.5, timed_out=False,
+            returncode=0, stderr_tail="", duration_seconds=2.5, started_at=1790917391.0, timed_out=False,
         )
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -1554,7 +1554,8 @@ def test_dispatch_role_logs_to_cycles_log(tmp_path, monkeypatch):
 
     rows = cycles_log.read_records(paths.workdir)
     assert any(
-        r["stage_name"] == orchestrate.CYCLES_LOG_STAGE_NAME and r["duration_seconds"] == 2.5 for r in rows
+        r["stage_name"] == orchestrate.CYCLES_LOG_STAGE_NAME and r["duration_seconds"] == 2.5
+        and r["started_at"] == 1790917391.0 for r in rows
     )
 
 

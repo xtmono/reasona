@@ -648,7 +648,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     def fake_run(*, role, prompt, model, workdir, log_path, timeout=None, limits=None, port=8052, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         write_result_log(log_path, PASS_TEXT)
         return agent_dispatch.DispatchResult(
-            returncode=124, stderr_tail="", duration_seconds=3600.0, timed_out=True,
+            returncode=124, stderr_tail="", duration_seconds=3600.0, started_at=1790917391.0, timed_out=True,
         )
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run)
@@ -660,6 +660,7 @@ def test_run_role_carries_returncode_duration_and_timed_out_into_the_result(tmp_
     )
     assert r.returncode == 124
     assert r.duration_seconds == 3600.0
+    assert r.started_at == 1790917391.0
     assert r.timed_out is True
 
 

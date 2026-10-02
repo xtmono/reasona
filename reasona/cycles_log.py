@@ -135,6 +135,7 @@ def record_dispatch(
     fix_account: dict | None = None,
     returncode: int | None = None,
     duration_seconds: float | None = None,
+    started_at: float | None = None,
     timed_out: bool = False,
     ci_discard_log: str | None = None,
     ci_fail_log: str | None = None,
@@ -236,6 +237,10 @@ def record_dispatch(
             "findings": _finding_rows(result),
             "returncode": returncode,
             "duration_seconds": duration_seconds,
+            # When the dispatch began (epoch). `ts` is when this row was
+            # written -- after the whole batch, for parallel reviewers --
+            # so `ts - duration_seconds` misplaces all but the slowest.
+            "started_at": started_at,
             "timed_out": timed_out,
             # Where this dispatch's DISCARDED CI output was preserved in
             # full (`ci_gate.discard(preserve_dir=...)`), or `None` when

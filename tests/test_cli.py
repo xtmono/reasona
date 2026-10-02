@@ -225,6 +225,72 @@ def test_run_plan_defaults_to_ship_and_merge(tmp_path, monkeypatch):
     assert seen == {"ship": True, "merge": True}
 
 
+def test_run_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypatch, capsys):
+    """The run's own progress lines land beside its ledgers, so an audit
+    after the run reads when each step happened without a stderr redirect;
+    the file is released once the run returns."""
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+
+    def _fake_run_plan(**kw):
+        console.report("pr-1", "worktree ready")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    rc = main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"])
+    console.report("pr-9", "after the run")
+
+    assert rc == 0
+    lines = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert lines[0].endswith(" [pr-1] worktree ready")
+    console.set_enabled(True)
+
+
+def test_run_plan_run_log_follows_rundir(tmp_path, monkeypatch):
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    rundir = tmp_path / "elsewhere"
+
+    def _fake_run_plan(**kw):
+        console.report("pr-1", "worktree ready")
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--rundir", str(rundir), "--quiet"])
+
+    assert (rundir / console.RUN_LOG).is_file()
+    assert not (ledger.run_dir(workdir, "plan") / console.RUN_LOG).exists()
+    console.set_enabled(True)
+
+
+def test_make_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypatch):
+    from reasona import console
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+
+    def _fake_run(*_a, **_kw):
+        console.report("make-plan", "cycle 1 dev")
+        return plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1)
+
+    monkeypatch.setattr(plan_orchestrate, "run", _fake_run)
+
+    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+    console.report("pr-9", "after the run")
+
+    log = plan_orchestrate.paths_for(str(plan), tmp_path).rundir / console.RUN_LOG
+    lines = log.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert lines[0].endswith(" [make-plan] cycle 1 dev")
+    console.set_enabled(True)
+
+
 def test_run_plan_no_merge_stops_at_the_open_pr(tmp_path, monkeypatch):
     from reasona import orchestrate
 

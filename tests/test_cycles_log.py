@@ -69,11 +69,12 @@ def test_dispatch_row_carries_returncode_duration_and_timed_out(tmp_path):
     cycles_log.record_dispatch(
         workdir=tmp_path, stage_name="pr-1", stage="review", cycle=1,
         role="reviewer", model=ResolvedModel("r", "opus", "claude", "high", "flag"), result=_result(),
-        returncode=124, duration_seconds=3600.5, timed_out=True,
+        returncode=124, duration_seconds=3600.5, started_at=1790917391.25, timed_out=True,
     )
     row = cycles_log.read_records(tmp_path)[0]
     assert row["returncode"] == 124
     assert row["duration_seconds"] == 3600.5
+    assert row["started_at"] == 1790917391.25
     assert row["timed_out"] is True
 
 
@@ -86,6 +87,7 @@ def test_dispatch_row_defaults_returncode_and_timed_out_when_omitted(tmp_path):
     )
     row = cycles_log.read_records(tmp_path)[0]
     assert row["returncode"] is None
+    assert row["started_at"] is None
     assert row["timed_out"] is False
 
 

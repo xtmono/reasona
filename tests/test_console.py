@@ -1,16 +1,68 @@
 import threading
+import time
+
+import pytest
 
 from reasona import console
+
+# 2026-10-02 05:03:11 UTC -- a different calendar hour in Seoul (14:03),
+# so a stamp rendered in UTC instead of local time fails the assertion.
+_EPOCH = 1790917391
+
+
+@pytest.fixture
+def seoul_clock(monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Seoul")
+    time.tzset()
+    monkeypatch.setattr(console, "_clock", lambda: _EPOCH)
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 def teardown_function(_fn):
     console.set_enabled(True)  # tests must not leak a disabled state to the next one
+    console.set_log_file(None)
 
 
-def test_report_prefixes_the_stage_name(capsys):
+def test_report_prefixes_the_stage_name(capsys, seoul_clock):
     console.report("pr-3", "worktree ready")
     err = capsys.readouterr().err
-    assert err == "[pr-3] worktree ready\n"
+    assert err == "2026-10-02T14:03:11+09:00 [pr-3] worktree ready\n"
+
+
+def test_report_appends_the_same_line_to_the_log_file(tmp_path, capsys, seoul_clock):
+    log = tmp_path / "dev" / "plan" / console.RUN_LOG
+    console.set_log_file(log)
+    console.report("pr-1", "first")
+    console.report("pr-2", "second")
+    assert log.read_text(encoding="utf-8") == capsys.readouterr().err == (
+        "2026-10-02T14:03:11+09:00 [pr-1] first\n"
+        "2026-10-02T14:03:11+09:00 [pr-2] second\n"
+    )
+
+
+def test_report_writes_no_file_without_a_log_file(tmp_path, capsys):
+    console.report("pr-1", "terminal only")
+    assert "terminal only" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_quiet_still_records_to_the_log_file(tmp_path, capsys):
+    log = tmp_path / console.RUN_LOG
+    console.set_log_file(log)
+    console.set_enabled(False)
+    console.report("pr-1", "recorded")
+    assert capsys.readouterr().err == ""
+    assert log.read_text(encoding="utf-8").endswith(" [pr-1] recorded\n")
+
+
+def test_unwritable_log_file_never_fails_report(tmp_path, capsys):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("")
+    console.set_log_file(blocker / console.RUN_LOG)
+    console.report("pr-1", "still printed")
+    assert "still printed" in capsys.readouterr().err
 
 
 def test_report_goes_to_stderr_not_stdout(capsys):
@@ -50,5 +102,5 @@ def test_report_from_concurrent_threads_never_interleaves_a_single_line(capsys):
     lines = capsys.readouterr().err.splitlines()
     assert len(lines) == 200
     for line in lines:
-        assert line.startswith("[pr-")
+        assert " [pr-" in line
         assert line.endswith("x" * 200)

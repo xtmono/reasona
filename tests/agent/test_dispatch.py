@@ -336,6 +336,34 @@ def test_missing_output_file_is_reported_as_an_error_not_a_silent_success(tmp_pa
     assert result.classification.consecutive_empty == 1
 
 
+@pytest.mark.parametrize("write_outfile", [True, False])
+def test_run_role_records_the_wall_clock_start_of_the_dispatch(tmp_path, write_outfile):
+    """`started_at` is taken before the child runs, on both return paths --
+    a row written after a parallel batch ends cannot otherwise tell when
+    this dispatch began."""
+    import time
+
+    class _ClockSpy(_Spy):
+        def __call__(self, cmd, **kwargs):
+            self.ran_at = time.time()
+            time.sleep(0.01)
+            return super().__call__(cmd, **kwargs)
+
+    spy = _ClockSpy(write_outfile=write_outfile)
+    before = time.time()
+    result = dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(),
+        workdir=tmp_path, log_path=tmp_path / "r-c0.log", run_process_fn=spy,
+        prompt_path=tmp_path / "r-c0.prompt.txt",
+    )
+    assert before <= result.started_at <= spy.ran_at
+    assert result.duration_seconds >= 0.01
+
+
+def test_a_directly_built_dispatch_result_has_no_start_time():
+    assert dispatch.DispatchResult(returncode=0, stderr_tail="").started_at is None
+
+
 def test_nonzero_exit_still_returns_a_normal_result_with_the_log_tail(tmp_path):
     spy = _Spy(rc=1, outfile_text="something went wrong\n")
     result = dispatch.run_role(

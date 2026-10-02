@@ -179,8 +179,10 @@ class RoleRunResult:
     # `False` for the `provider is None` file-wait fallback path in
     # `run_role()` below, which never sees a `DispatchResult` at all -- see
     # `docs/ARCHITECTURE.md` §3.73 for the incident this closes.
+    # `started_at` is `DispatchResult.started_at`, `None` on the same path.
     returncode: int | None = None
     duration_seconds: float = 0.0
+    started_at: float | None = None
     timed_out: bool = False
 
 
@@ -386,7 +388,7 @@ def _collect_stdout_result(
             raw_output_path=raw_output_path, error_detail=detail,
             session_id=session_id,
             returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-            timed_out=dispatch.timed_out,
+            started_at=dispatch.started_at, timed_out=dispatch.timed_out,
         )
 
     if not log_path.is_file():
@@ -420,7 +422,7 @@ def _collect_stdout_result(
         review_result=parse_ocr_result(payload), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
         returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-        timed_out=dispatch.timed_out,
+        started_at=dispatch.started_at, timed_out=dispatch.timed_out,
     )
 
 
@@ -460,7 +462,7 @@ def _collect_extracted_text_result(
             raw_output_path=raw_output_path, error_detail=detail,
             session_id=session_id,
             returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-            timed_out=dispatch.timed_out,
+            started_at=dispatch.started_at, timed_out=dispatch.timed_out,
         )
 
     if not log_path.is_file():
@@ -496,7 +498,7 @@ def _collect_extracted_text_result(
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
         returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-        timed_out=dispatch.timed_out,
+        started_at=dispatch.started_at, timed_out=dispatch.timed_out,
     )
 
 
@@ -1184,7 +1186,7 @@ def run_role(
                 ),
                 session_id=session_id,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out,
+                started_at=dispatch.started_at, timed_out=dispatch.timed_out,
             )
         marker = dispatch.classification.marker or (
             f"{dispatch.classification.consecutive_empty} consecutive empty/unparseable dispatches"
@@ -1200,7 +1202,7 @@ def run_role(
                 raw_output_path=raw_output_path,
                 error_detail=reason, session_id=session_id,
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-                timed_out=dispatch.timed_out,
+                started_at=dispatch.started_at, timed_out=dispatch.timed_out,
             ),
             reason=reason, model=model,
         )
@@ -1268,7 +1270,7 @@ def run_role(
             ),
             session_id=session_id,
             returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-            timed_out=dispatch.timed_out,
+            started_at=dispatch.started_at, timed_out=dispatch.timed_out,
         )
 
     text = raw_output_path.read_text(encoding="utf-8")
@@ -1291,7 +1293,7 @@ def run_role(
         review_result=parse_role_output(text), raw_output_path=raw_output_path,
         error_detail=error_detail, session_id=session_id,
         returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
-        timed_out=dispatch.timed_out,
+        started_at=dispatch.started_at, timed_out=dispatch.timed_out,
     )
 
 
@@ -3023,7 +3025,7 @@ def run_pr_cycle(
             session_id=result.session_id or None,
             fix_account=result.fix_account,
             returncode=result.returncode, duration_seconds=result.duration_seconds,
-            timed_out=result.timed_out,
+            started_at=result.started_at, timed_out=result.timed_out,
             ci_discard_log=result.ci_discard_log, ci_fail_log=result.ci_fail_log,
         )
 

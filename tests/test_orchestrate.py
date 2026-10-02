@@ -2631,7 +2631,7 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
     def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
         write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
         return agent_dispatch.DispatchResult(
-            returncode=0, stderr_tail="", duration_seconds=1.5, timed_out=False,
+            returncode=0, stderr_tail="", duration_seconds=1.5, started_at=1790917391.0, timed_out=False,
         )
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2642,7 +2642,9 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log(tmp_path, monkeypatch):
     )
     assert ok, reason
     rows = cycles_log.read_records(repo)
-    assert any(r["stage"] == "cycle0" and r["duration_seconds"] == 1.5 for r in rows)
+    assert any(
+        r["stage"] == "cycle0" and r["duration_seconds"] == 1.5 and r["started_at"] == 1790917391.0 for r in rows
+    )
 
 
 def test_dispatch_unit_cycle0_writes_all_three_artifacts_with_the_logs_own_answer(tmp_path, monkeypatch):
@@ -2895,7 +2897,7 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log_on_model_unavailable(tmp_path, 
         )
         return agent_dispatch.DispatchResult(
             returncode=1, stderr_tail="", classification=classification,
-            duration_seconds=2.5, timed_out=False,
+            duration_seconds=2.5, started_at=1790917391.0, timed_out=False,
         )
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
@@ -2911,6 +2913,7 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log_on_model_unavailable(tmp_path, 
     row = next(r for r in rows if r["stage"] == "cycle0")
     assert row["role_status"] == "ERROR"
     assert row["duration_seconds"] == 2.5
+    assert row["started_at"] == 1790917391.0
 
 
 def test_dispatch_unit_cycle0_reports_an_unextractable_answer_as_failure_not_a_silent_success(tmp_path, monkeypatch):

@@ -475,7 +475,7 @@ def _unit_indexes(value: str | None) -> list[str] | None:
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
-        config_file, console, cycles_query, merge_ci, orchestrate, plan_report, run_lock,
+        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_report, run_lock,
     )
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
@@ -540,6 +540,10 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
 
+    # Beside the units' own logs: `--rundir` moves both, `run_plan()`'s
+    # `log_base` rule.
+    rundir = Path(opts["rundir"]).resolve() if opts["rundir"] else None
+    console.set_log_file((rundir or ledger.run_dir(workdir, plan_name)) / console.RUN_LOG)
     try:
         _maybe_start_dashboard(args, workdir, plan_name, plan_text, mode="run-plan", host=opts["dashboard_host"], port=opts["dashboard_port"])
 
@@ -594,7 +598,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 plan_name=plan_name,
                 plan_text=plan_text,
                 resolved=resolved,
-                rundir=Path(opts["rundir"]).resolve() if opts["rundir"] else None,
+                rundir=rundir,
                 # `None`, not `opts["job"]` -- `job` is `config_file.LIVE_OPTIONS`,
                 # so the CLI takes `run_plan()`'s live-resolver branch and lets
                 # `_run_units_concurrently()` re-read it every round; `opts["job"]`
@@ -664,6 +668,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         )
         return 0 if result.passed else 1
     finally:
+        console.set_log_file(None)
         lock.__exit__(None, None, None)
 
 
@@ -805,6 +810,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     plan_path = Path(args.plan_file)
     try:
         with run_lock.acquire(workdir, plan_path.stem, "make-plan"):
+            console.set_log_file(plan_orchestrate.paths_for(plan_path, workdir).rundir / console.RUN_LOG)
             if plan_path.is_file():
                 # A missing plan_file is a graceful ABORT inside
                 # `plan_orchestrate.run()` itself (`plan_path_check.
@@ -820,6 +826,8 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
     except run_lock.LockHeld as exc:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
+    finally:
+        console.set_log_file(None)
     print(plan_report.render(result), file=sys.stderr)
     return 0 if result.passed else 1
 

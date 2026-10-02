@@ -58,6 +58,33 @@ def test_advisories_carry_the_plan_checks_advisories(tmp_path):
     assert any("PR 2 depends_on 1 shares only non-source" in a for a in advisories(p, tmp_path))
 
 
+#: Two units sharing an extensionless file, with no edge between them.
+SHARED_MAKEFILE = DOC_EDGE.replace("docs/a.md", "Makefile").replace("    depends_on: [1]\n", "")
+
+
+def _plan_beside_a_repo_holding_makefile(tmp_path):
+    """The plan sits outside the repository, so only the passed root can
+    tell that `Makefile` is a file."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "Makefile").write_text("all:\n")
+    p = tmp_path / "plans" / "plan.md"
+    p.parent.mkdir()
+    p.write_text(SHARED_MAKEFILE, encoding="utf-8")
+    return p, repo
+
+
+def test_advisories_judge_shared_files_against_the_workdir(tmp_path):
+    p, repo = _plan_beside_a_repo_holding_makefile(tmp_path)
+    assert any("share non-source ['Makefile']" in a for a in advisories(p, repo))
+
+
+def test_the_gate_judges_shared_files_against_the_repo_root(tmp_path, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    p, repo = _plan_beside_a_repo_holding_makefile(tmp_path)
+    assert any("share non-source ['Makefile']" in a for a in gate(p, repo)["advisories"])
+
+
 def test_a_clean_plan_has_no_advisories(tmp_path):
     p = tmp_path / "plan.md"
     p.write_text(VALID, encoding="utf-8")

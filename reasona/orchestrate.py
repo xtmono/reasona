@@ -390,7 +390,7 @@ def order_units(units: list[UnitPlan]) -> list[UnitPlan]:
     return ordered
 
 
-def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
+def _shares_source_files(a: UnitPlan, b: UnitPlan, root: Path) -> bool:
     """dev-ralf's implicit DAG edge (execution-plan.md): two PR units whose
     `files:` share a source entry (not docs/config), with no explicit
     `depends_on` between them, are serialized -- a cap of 1
@@ -399,12 +399,12 @@ def _shares_source_files(a: UnitPlan, b: UnitPlan) -> bool:
     dependency-readiness and would otherwise let two units edit the same
     source file in two worktrees at once whenever the cap allows more than
     one in flight. A directory or glob entry shares every file it covers
-    (`overlap()`), and one naming no extension counts as source
-    (`is_source()`) -- the same judgment
+    (`overlap()`), and one naming no extension counts as source unless
+    `root` holds it as a file (`is_source()`) -- the same judgment
     `check_plan.py`'s advisories make, so the plan review and this
     scheduling guard never disagree on what two units share.
     """
-    return any(is_source(p) for p in overlap(a.unit.files, b.unit.files))
+    return any(is_source(p, root) for p in overlap(a.unit.files, b.unit.files))
 
 
 def _match_unit_pr(
@@ -2211,7 +2211,7 @@ def _run_units_concurrently(
                 # skipped or failed; it is not blocked forever, only until
                 # the conflicting unit finishes and frees its slot.
                 source_conflict = any(
-                    _shares_source_files(up, units_by_index[idx]) for idx in in_flight
+                    _shares_source_files(up, units_by_index[idx], workdir) for idx in in_flight
                 )
                 # `max(1, job)`: a cap below 1 is floored to 1, never a
                 # round that dispatches nothing -- without the floor an

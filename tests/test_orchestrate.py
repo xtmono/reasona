@@ -1244,15 +1244,76 @@ def test_job_greater_than_one_still_respects_dependency_order(tmp_path):
 
 @pytest.mark.parametrize(("a", "b", "shares"), [
     (["crates/x/src/"], ["crates/x/src/main.rs"], True),   # a directory holds the file
+    (["crates/x/src"], ["crates/x/src/main.rs"], True),    # so does one without the slash
     (["crates/x/src/*.rs"], ["crates/x/src/lib.rs"], True),  # so does a glob
     (["docs/*.md"], ["docs/a.md"], False),                  # a shared doc runs concurrently
+    (["Makefile"], ["Makefile"], False),                    # so does an extensionless file
     (["crates/x/src/"], ["crates/y/src/lib.rs"], False),    # nothing shared
 ])
-def test_a_directory_or_glob_entry_shares_the_source_it_covers(a, b, shares):
+def test_a_directory_or_glob_entry_shares_the_source_it_covers(tmp_path, a, b, shares):
     """64-plan: `crates/x/src/` has no extension, so two units editing
     the same source file under it ran concurrently."""
+    (tmp_path / "crates" / "x" / "src").mkdir(parents=True)
+    (tmp_path / "Makefile").write_text("all:\n")
     unit = lambda files: SimpleNamespace(unit=SimpleNamespace(files=files))
-    assert orchestrate._shares_source_files(unit(a), unit(b)) is shares
+    assert orchestrate._shares_source_files(unit(a), unit(b), tmp_path) is shares
+
+
+#: `SHARED_FILE_PLAN` with pr-2 and pr-3 sharing an extensionless file.
+SHARED_MAKEFILE_PLAN = SHARED_FILE_PLAN.replace("crates/flow/src/shared.rs", "Makefile")
+
+
+def test_units_sharing_only_an_extensionless_file_run_concurrently(tmp_path):
+    """project-d plan 05: two units sharing `Makefile` alone were
+    serialized, since an extensionless entry read as a directory. The
+    repository holds it as a file, so both must reach the barrier."""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def cycle_fn(**kw):
+        if kw["stage_name"] in ("pr-2", "pr-3"):
+            barrier.wait()
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    repo = _repo(tmp_path)
+    (repo / "Makefile").write_text("all:\n")
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_MAKEFILE_PLAN, workdir_override=repo, job=2)
+    assert result.passed
+
+
+def test_units_sharing_an_extensionless_path_not_yet_in_the_tree_serialize(tmp_path):
+    """The same plan with no `Makefile` in the repository: the entry may
+    be a directory a unit creates, so the two never overlap."""
+    import threading
+
+    lock = threading.Lock()
+    running: set[str] = set()
+    overlapped = threading.Event()
+
+    def cycle_fn(**kw):
+        name = kw["stage_name"]
+        with lock:
+            if running & {"pr-2", "pr-3"}:
+                overlapped.set()
+            running.add(name)
+        if name in ("pr-2", "pr-3"):
+            import time
+
+            time.sleep(0.05)  # give a real concurrency bug time to manifest
+        with lock:
+            running.discard(name)
+        return _pass_cycle()
+
+    def ship_fn(workdir, stage_name, **kw):
+        return _pass_ship()
+
+    result = _run(tmp_path, cycle_fn, ship_fn, plan=SHARED_MAKEFILE_PLAN, job=2)
+    assert result.passed
+    assert not overlapped.is_set()
 
 
 def test_job_greater_than_one_never_overlaps_units_sharing_a_source_file(tmp_path):

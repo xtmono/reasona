@@ -13385,3 +13385,28 @@ reported, while moved text, uncited text and text citing an undecided key are no
 three; an unrelated edit reports nothing. `tests/plan/test_report.py`: the report lists a `revisits:`
 entry, and has no such line without one. The guards leave project-e plans 60-65 unchanged when nothing changed.
 Full suite green (4242).
+
+## 3.242 An extensionless file in `files` is not source
+
+`is_source()` counted every extensionless entry as a directory (§3.209), so `Makefile`, `Dockerfile` or
+`.gitignore` read as source. project-d plan 05's PR 24 and PR 25 shared only `Makefile`, the CI
+workflow and a README, with `depends_on` already merged, and `run-plan` ran them one after the other.
+
+- `is_source(entry, root)` asks the target repository: an extensionless entry `root` holds as a file is
+  judged by its (empty) extension, so it is not source. A trailing `/`, a glob, a path not in the tree
+  yet, or no `root` still counts as source, since the entry may be a directory a unit creates.
+- `_shares_source_files()` passes `run-plan`'s workdir. `check_plan.check()` takes an optional `root`;
+  `format_gate.gate()`, `format_gate.advisories()` and the plan report pass the repository they already
+  hold, so the advisories and the scheduler keep one judgment. Callers reading only the structure or the
+  open decisions pass none.
+- A run checks the main checkout, while a plan review checks the tree it was given. An earlier unit
+  that creates a directory under an extensionless name can therefore be judged differently at the two
+  points; an existing file name cannot.
+- Not done: an extensionless file a unit creates, such as a new `Makefile`, still serializes.
+
+**Verification.** `tests/test_plan_compile.py`: `is_source()` over a real directory without the slash,
+a glob, an absent extensionless path and no `root` (source), and over an existing `Makefile` and
+`.gitignore` (not source). `tests/test_orchestrate.py`: `_shares_source_files()` over both; with
+`job=2`, two units sharing only an existing `Makefile` run concurrently, and serialize when it is
+absent. `tests/plan/test_check_plan.py`, `tests/plan/test_format_gate.py`, `tests/plan/test_report.py`:
+the advisory reads `Makefile` as non-source when the repository holds it. Full suite green (4255).

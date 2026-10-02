@@ -187,19 +187,38 @@ def test_disjoint_files_lists_share_nothing(a, b):
     assert overlap(a, b) == set()
 
 
+@pytest.fixture
+def tree(tmp_path):
+    """A target repository holding a source directory and two
+    extensionless files."""
+    (tmp_path / "crates" / "x" / "src").mkdir(parents=True)
+    (tmp_path / "Makefile").write_text("all:\n")
+    (tmp_path / ".gitignore").write_text(".worktrees/\n")
+    return tmp_path
+
+
 @pytest.mark.parametrize("entry", [
     "crates/x/src/lib.rs",  # a source extension
     "crates/x/src/",        # a directory: its files are unknown here
     "crates/x/src",         # the same directory without the slash
     "crates/x/**",          # a glob that names no extension
+    "tools/fresh",          # extensionless and not in the tree yet: may be a directory
 ])
-def test_an_entry_that_may_hold_source_is_source(entry):
-    assert is_source(entry)
+def test_an_entry_that_may_hold_source_is_source(entry, tree):
+    assert is_source(entry, tree)
 
 
-@pytest.mark.parametrize("entry", ["docs/a.md", "config/x.yaml", "docs/*.md"])
-def test_a_doc_or_config_entry_is_not_source(entry):
-    assert not is_source(entry)
+@pytest.mark.parametrize("entry", [
+    "docs/a.md", "config/x.yaml", "docs/*.md",
+    "Makefile",    # an extensionless file the tree holds
+    ".gitignore",  # so is a dotfile
+])
+def test_a_doc_or_config_entry_is_not_source(entry, tree):
+    assert not is_source(entry, tree)
+
+
+def test_an_extensionless_entry_with_no_tree_is_source():
+    assert is_source("Makefile", None)
 
 
 _KEPT_PLAN = """---

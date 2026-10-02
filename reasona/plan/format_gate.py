@@ -84,7 +84,7 @@ def gate(plan_file: str | Path, repo_root: str | Path | None = None) -> dict:
     else:
         repo_root = Path(repo_root)
 
-    report = check(str(plan_file))
+    report = check(str(plan_file), repo_root)
     lint = _lint(plan_file, repo_root)
     report["lint"] = lint
     if not lint["ok"]:
@@ -98,7 +98,7 @@ def advisories(plan_file: str | Path, workdir: str | Path) -> list[str]:
     advisories plus `doc_move_check`'s. The one list consolidate, the plan
     reviewers, `make-prd` and `compile-plan` all show."""
     plan_file = str(plan_file)
-    return check_plan.check(plan_file).get("advisories", []) + doc_move_check.check(plan_file, workdir)
+    return check_plan.check(plan_file, Path(workdir)).get("advisories", []) + doc_move_check.check(plan_file, workdir)
 
 
 def _git_toplevel(start: Path) -> Path | None:

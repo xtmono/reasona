@@ -117,7 +117,8 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
   a real ordering, never a shared file. List files, not directories: a directory entry (`crates/x/src/`) or
   a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
-  any PR declaring a file it covers.
+  any PR declaring a file it covers. An extensionless file the repository already holds (`Makefile`,
+  `.gitignore`) is not source.
 - depends_on TEST: PR B depends_on PR A iff B, merged to main without A, would not build, pass its own
   Tests, or read true. Decide by content, never by `files`:
   * EDGE — B calls, imports, implements or configures a type/function/schema/config key A introduces or

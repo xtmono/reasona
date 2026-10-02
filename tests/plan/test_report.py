@@ -72,6 +72,23 @@ def test_a_converged_run_reports_outcome_pr_count_and_per_reviewer_verdict(tmp_p
     assert "per-reviewer final verdicts: reviewer 0: PASS" in text
 
 
+def test_the_report_judges_shared_files_against_the_repo_root(tmp_path, monkeypatch):
+    """A `Makefile` the repository holds is reported as non-source, so the
+    two units it is shared by read as concurrent."""
+    second = VALID_PLAN.split("---\n", 2)[2].replace("PR 1: Add a feature", "PR 2: Add another")
+    units = (
+        VALID_PLAN.split("---\n", 2)[1].replace("[src/x.py]", "[Makefile]")
+        + '  - index: 2\n    title: "Add another"\n    type: feat\n    depends_on: []\n    files: [Makefile]\n'
+    )
+    plan = tmp_path / "plan.md"
+    plan.write_text(f"---\n{units}---\n{VALID_PLAN.split('---\n', 2)[2]}\n{second}", encoding="utf-8")
+    (tmp_path / "Makefile").write_text("all:\n")
+    _no_lint(monkeypatch)
+    monkeypatch.setattr(orchestrate, "dispatch_role", lambda *, role, **kw: REVIEW_PASS if role == "plan_reviewer" else DEV_PASS)
+    text = report.render(orchestrate.run(str(plan), workdir=tmp_path))
+    assert "share non-source ['Makefile']" in text
+
+
 def test_a_converged_run_reports_the_consolidation_summary(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

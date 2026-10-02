@@ -105,12 +105,20 @@ _SOURCE_EXT = (
 )
 
 
-def is_source(entry: str) -> bool:
+def is_source(entry: str, root: Path | None) -> bool:
     """Whether a `files:` entry may hold source. A directory or a glob
     naming no extension counts: the files under it are unknown here
-    (`crates/x/src/`, `crates/x/**`)."""
+    (`crates/x/src/`, `crates/x/**`). An extensionless entry the target
+    repository `root` holds as a file does not (`Makefile`, `.gitignore`);
+    one it does not hold yet may be a directory a unit creates, and so
+    may any entry when there is no `root` to consult."""
     suffix = Path(entry.rstrip("/")).suffix.lower()
-    return not suffix or suffix in _SOURCE_EXT
+    if suffix:
+        return suffix in _SOURCE_EXT
+
+    if root is None or entry.endswith("/") or any(c in entry for c in _GLOB_CHARS):
+        return True
+    return not (root / entry).is_file()
 
 
 def overlap(a: list[str], b: list[str]) -> set[str]:

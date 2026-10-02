@@ -24,14 +24,17 @@ list instead of re-deriving it by judgment.
 `dag` reports the parallel-wave decomposition and one longest chain —
 `report.py`'s "PR execution order" reads this instead of recomputing it.
 
-Structure only (repo-independent). Markdown lint is a separate, repo-scoped
-concern handled by `format_gate.gate()`.
+Structure only: the repository is consulted solely when a `root` is
+passed, to tell an extensionless file from a directory in the shared-file
+advisories. Markdown lint is a separate, repo-scoped concern handled by
+`format_gate.gate()`.
 """
 
 from __future__ import annotations
 
 import itertools
 import re
+from pathlib import Path
 
 from reasona.plan import finding_key
 from reasona.plan_compile import is_source, overlap
@@ -333,7 +336,11 @@ def _has_cycle(graph: dict[str, list[str]]) -> bool:
     return any(color[n] == WHITE and visit(n) for n in graph)
 
 
-def check(path: str) -> dict:
+def check(path: str, root: Path | None = None) -> dict:
+    """The structure report for the plan at `path`. `root` is the target
+    repository its `files:` entries are judged against for the shared-file
+    advisories (`is_source()`); with none, an extensionless entry counts
+    as source."""
     v: list[str] = []
     d = parse(path)
 
@@ -429,7 +436,7 @@ def check(path: str) -> dict:
         if b in reach.get(a, set()) or a in reach.get(b, set()):
             continue
         shared = overlap(files_of.get(a, []), files_of.get(b, []))
-        src = {p for p in shared if is_source(p)}
+        src = {p for p in shared if is_source(p, root)}
         other = shared - src
         if src:
             adv.append(
@@ -451,7 +458,7 @@ def check(path: str) -> dict:
     for b in sorted(graph):
         for a in sorted(set(graph[b])):
             shared = overlap(files_of.get(a, []), files_of.get(b, []))
-            if shared and not any(is_source(p) for p in shared):
+            if shared and not any(is_source(p, root) for p in shared):
                 adv.append(
                     f"PR {b} depends_on {a} shares only non-source {sorted(shared)} -- "
                     "run-plan reconciles a shared doc or config at merge; drop the edge "

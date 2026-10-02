@@ -276,6 +276,21 @@ def test_a_directory_over_a_file_with_no_edge_shares_source(tmp_path):
     assert any("share source ['crates/x/src/main.rs']" in a for a in adv)
 
 
+@pytest.mark.parametrize(("in_tree", "expected"), [
+    (True, "share non-source ['Makefile']"),  # the repository holds it as a file
+    (False, "share source ['Makefile']"),     # not there yet: may be a directory
+])
+def test_a_shared_extensionless_entry_is_judged_against_the_repository(tmp_path, in_tree, expected):
+    """project-d plan 05: a shared `Makefile` read as source, so two
+    units that could run concurrently were serialized."""
+    if in_tree:
+        (tmp_path / "Makefile").write_text("all:\n")
+    p = tmp_path / "plan.md"
+    units = _pr(1, "First", files=["Makefile"]) + _pr(2, "Second", files=["Makefile"])
+    p.write_text(_plan(units, _section(1, "First") + _section(2, "Second")), encoding="utf-8")
+    assert any(expected in a for a in check(str(p), tmp_path)["advisories"])
+
+
 def test_a_transitive_path_over_a_shared_doc_is_no_advisory(tmp_path):
     """Only the edge itself is judged: 3 reaches 1 through 2, and dropping
     nothing would change that."""

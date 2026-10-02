@@ -152,7 +152,7 @@ def test_a_decision_on_the_operators_own_entry_lands_in_the_revision():
     revised, keys = take_decisions(_BASELINE, edited, _REVISION)
 
     assert keys == ["retry"]
-    assert "per PR?\n  - Default if unresolved: none\n  decided: exponential\n" in revised
+    assert "per PR?\n  - Default if unresolved: none\n  - decided: exponential\n" in revised
     assert undecided_entries(revised) == [e for e in undecided_entries(_REVISION) if "PR-1|cap" in e]
 
 
@@ -398,3 +398,56 @@ def test_a_decision_one_backer_records_is_backed():
 def test_decided_keys_names_every_decided_entry():
     assert decided_keys(_OPERATOR_DECIDED) == ["retry-cap"]
     assert decided_keys(_UNDECIDED_ENTRY) == []
+
+
+# --- a decision written over several lines (65-plan, project-e plan 65) ------------
+#
+# The operator's `decided:` ran three lines, the last two indented under it.
+# dev dropped it, and the restore put back only the first line, cut
+# mid-sentence and without its `- ` marker; the choice token `(i)+(ii)` then
+# matched, so nothing ever repaired it.
+
+_MULTILINE_DECISION = (
+    "  - decided: (i)+(ii) -- 2026-10-02. With no option, write to the\n"
+    "    `default_band` label; with a profile option, write to that profile's\n"
+    "    `threshold_overrides`. PR 7 names the option.\n"
+)
+_OPERATOR_MULTILINE = _UNDECIDED_ENTRY + _MULTILINE_DECISION
+
+
+def test_a_dropped_multiline_decision_is_restored_whole():
+    restored_text, restored = restore_operator_decisions(_OPERATOR_MULTILINE, _UNDECIDED_ENTRY)
+
+    assert restored == ["retry-cap"]
+    assert restored_text == _OPERATOR_MULTILINE
+
+
+def test_a_reworded_detail_under_the_same_choice_is_put_back():
+    reworded = _UNDECIDED_ENTRY + "  - decided: (i)+(ii) -- dev's shorter summary\n"
+
+    restored_text, restored = restore_operator_decisions(_OPERATOR_MULTILINE, reworded)
+
+    assert restored == ["retry-cap"]
+    assert restored_text == _OPERATOR_MULTILINE
+
+
+def test_an_intact_multiline_decision_restores_nothing():
+    assert restore_operator_decisions(_OPERATOR_MULTILINE, _OPERATOR_MULTILINE) == (_OPERATOR_MULTILINE, [])
+
+
+def test_a_multiline_decision_lands_in_the_revision_whole():
+    edited = _BASELINE + _MULTILINE_DECISION
+
+    revised, keys = take_decisions(_BASELINE, edited, _REVISION)
+
+    assert keys == ["retry"]
+    assert "per PR?\n  - Default if unresolved: none\n" + _MULTILINE_DECISION in revised
+
+
+def test_dev_deciding_over_several_lines_is_stripped_whole():
+    after = _UNDECIDED_ENTRY + _MULTILINE_DECISION
+
+    cleaned, stripped = strip_self_decided(_UNDECIDED_ENTRY, after)
+
+    assert stripped == ["retry-cap"]
+    assert cleaned == _UNDECIDED_ENTRY

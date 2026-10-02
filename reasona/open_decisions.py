@@ -157,12 +157,12 @@ def take_decisions(baseline: str, edited: str, revision: str) -> tuple[str, list
         owed.discard(_undecided(entry))
         if entry in untouched:
             continue
-        key, decided = _KEY_VALUE.search(entry), _DECIDED_VALUE.search(entry)
+        key, decided = _KEY_VALUE.search(entry), _decision(entry)
         if not key or not decided:
             raise DecisionEditError(
                 f"entry {entry_summary(entry)!r} was edited but carries no `[key: ...]` and `decided:`"
             )
-        decisions[key.group(1)] = decided.group(1)
+        decisions[key.group(1)] = decided
     if owed:
         raise DecisionEditError(f"entry {entry_summary(next(iter(owed)))!r} was reworded or removed")
 
@@ -184,17 +184,57 @@ def _outside_section(plan_text: str) -> str:
     return "\n".join(lines[: start - 1] + lines[end:])
 
 
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+def _decision_end(lines: list[str], start: int) -> int:
+    """Where the decision on `lines[start]` ends: past every non-blank line
+    indented deeper than it, the rest of a decision written over several
+    lines (65-plan, project-e plan 65)."""
+    end = start + 1
+    while end < len(lines) and lines[end].strip() and _indent(lines[end]) > _indent(lines[start]):
+        end += 1
+    return end
+
+
 def _undecided(entry: str) -> str:
-    """`entry` with its decision taken out."""
-    kept = [ln for ln in entry.split("\n") if not _DECIDED_LINE.match(ln)]
-    return "\n".join(_INLINE_DECIDED.sub("", ln) for ln in kept)
+    """`entry` with its decision taken out, every line of it."""
+    lines = entry.split("\n")
+    kept: list[str] = []
+    i = 0
+    while i < len(lines):
+        if _DECIDED_LINE.match(lines[i]):
+            i = _decision_end(lines, i)
+            continue
+        kept.append(_INLINE_DECIDED.sub("", lines[i]))
+        i += 1
+    return "\n".join(kept)
 
 
-def _decide(entry: str, decided: str) -> str:
-    """`entry` carrying `decided` as its last line, in place of any it had."""
+def _decision(entry: str) -> list[str] | None:
+    """The lines holding `entry`'s decision, as written: its `decided:` line
+    and the lines continuing it. An inline one (`- [key: x] decided: 3`)
+    becomes a line of its own. `None` when `entry` is undecided."""
+    lines = entry.split("\n")
+    for i, ln in enumerate(lines):
+        if _DECIDED_LINE.match(ln):
+            return lines[i:_decision_end(lines, i)]
+    value = _DECIDED_VALUE.search(entry)
+    return [f"  decided: {value.group(1)}"] if value else None
+
+
+def _decision_text(decision: list[str]) -> str:
+    """`decision`'s wording with its line breaks and indentation dropped --
+    what two decisions must share to be the same one."""
+    return " ".join(" ".join(decision).split())
+
+
+def _decide(entry: str, decision: list[str]) -> str:
+    """`entry` carrying `decision` as its last lines, in place of any it had."""
     lines = _undecided(entry).split("\n")
     last = max(i for i, ln in enumerate(lines) if ln.strip())
-    lines.insert(last + 1, f"  decided: {decided}")
+    lines[last + 1:last + 1] = decision
     return "\n".join(lines)
 
 
@@ -222,7 +262,7 @@ def strip_self_decided(before: str, after: str, *, operator: str = "") -> tuple[
     already_decided = {
         m.group(1) for e in _entries(before) if (m := _KEY_VALUE.search(e)) and _DECIDED.search(e)
     }
-    operator_choices = {key: _choice(value) for key, (_, value) in _decided_by_key(operator).items()}
+    operator_choices = {key: _choice(value) for key, value in _decided_values(operator).items()}
     stripped: list[str] = []
     cleaned = after
     for entry in _entries(after):
@@ -246,14 +286,23 @@ def _choice(decided_value: str) -> str:
     return decided_value.split()[0] if decided_value.split() else ""
 
 
-def _decided_by_key(plan_text: str) -> dict[str, tuple[str, str]]:
-    """`{key: (entry, decided value)}` for every decided entry."""
-    out: dict[str, tuple[str, str]] = {}
+def _decided_by_key(plan_text: str) -> dict[str, tuple[str, list[str]]]:
+    """`{key: (entry, decision lines)}` for every decided entry."""
+    out: dict[str, tuple[str, list[str]]] = {}
     for entry in _entries(plan_text):
-        key, value = _KEY_VALUE.search(entry), _DECIDED_VALUE.search(entry)
-        if key and value:
-            out[key.group(1)] = (entry, value.group(1))
+        key, decision = _KEY_VALUE.search(entry), _decision(entry)
+        if key and decision:
+            out[key.group(1)] = (entry, decision)
     return out
+
+
+def _decided_values(plan_text: str) -> dict[str, str]:
+    """`{key: decided value}` for every decided entry."""
+    return {
+        key: m.group(1)
+        for key, (entry, _) in _decided_by_key(plan_text).items()
+        if (m := _DECIDED_VALUE.search(entry))
+    }
 
 
 def decided_keys(plan_text: str) -> list[str]:
@@ -265,18 +314,17 @@ def unbacked_decisions(text: str, *backers: str) -> list[str]:
     """Keys `text` decides with a choice no `backer` records for them --
     a decision that came from none of them (62-1-dev, project-e plan 62-1: one
     typed into the run's copy rather than the operator's file)."""
-    backed = [
-        {key: _choice(value) for key, (_, value) in _decided_by_key(backer).items()} for backer in backers
-    ]
+    backed = [{key: _choice(value) for key, value in _decided_values(backer).items()} for backer in backers]
     return sorted(
-        key for key, (_, value) in _decided_by_key(text).items()
+        key for key, value in _decided_values(text).items()
         if not any(b.get(key) == _choice(value) for b in backed)
     )
 
 
 def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str]]:
     """`after` with every decision `operator` records put back, and the keys
-    that needed it: a `decided:` dropped or changed, or the whole entry
+    that needed it: a `decided:` dropped or changed -- any line of its
+    wording, not only the choice (65-plan, project-e plan 65) -- or the whole entry
     removed. The mirror of `strip_self_decided()` -- dev neither adds a
     decision nor takes one away (62-1-dev, project-e plan 62-1: consolidation
     dropped `decided: (ii)` while splitting a PR). A decision dev thinks
@@ -287,16 +335,16 @@ def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str
     current = {
         m.group(1): entry for entry in _entries(after) if (m := _KEY_VALUE.search(entry))
     }
-    for key, (operator_entry, value) in _decided_by_key(operator).items():
+    for key, (operator_entry, decision) in _decided_by_key(operator).items():
         entry = current.get(key)
         if entry is None:
             text = _append_entry(text, operator_entry)
             restored.append(key)
             continue
-        now = _DECIDED_VALUE.search(entry)
-        if now and _choice(now.group(1)) == _choice(value):
+        now = _decision(entry)
+        if now and _decision_text(now) == _decision_text(decision):
             continue
-        text = text.replace(entry, _decide(entry, value), 1)
+        text = text.replace(entry, _decide(entry, decision), 1)
         restored.append(key)
     return text, sorted(restored)
 

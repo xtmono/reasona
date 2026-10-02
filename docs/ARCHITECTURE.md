@@ -13326,3 +13326,26 @@ both return paths. `tests/test_cycles_log.py`, `tests/test_orchestrate.py`, `tes
 `tests/test_bounded_recheck.py`: the value reaches the row. `tests/test_cli.py`: `run-plan` and `make-plan`
 write `run.log` in the plan directory, `--rundir` moves it, and a later report does not reach it. Full suite
 green (4221).
+
+## 3.240 An operator decision written over several lines survives whole
+
+project-e plan 65's operator wrote a three-line `decided:`, the last two lines indented under the first. After a
+dev fix dropped it, `restore_operator_decisions()` put back only the first line, cut mid-sentence and without
+its `- ` marker. It compared only the choice token `(i)+(ii)`, so the cut text counted as the same decision
+and was never repaired, and copy-back would have written it over the operator's file. A multi-line decision
+the operator added mid-run was refused outright: `_undecided()` left the continuation lines behind, so
+`take_decisions()` read the entry as reworded.
+
+- A decision is its `decided:` line plus every following non-blank line indented deeper than it.
+  `_undecided()` removes all of it, and `_decide()` writes the operator's lines back as written. An inline
+  `decided:` on the bullet line still becomes a `  decided: <value>` line.
+- `restore_operator_decisions()` compares the whole wording, whitespace collapsed. A changed detail under
+  the same choice is put back.
+- `strip_self_decided()` and `unbacked_decisions()` still compare the choice: they ask who made the
+  decision, not how it is worded. When dev writes back the operator's choice with other wording, the
+  restore that follows `strip_self_decided()` replaces it with the operator's text.
+
+**Verification.** `tests/test_open_decisions.py`: a dropped multi-line decision and a reworded detail under
+the same choice are restored to the operator's exact text; an intact one restores nothing; a multi-line
+decision taken mid-run lands whole; dev's own multi-line decision is stripped whole. The existing take test
+now expects the operator's `- ` marker kept. Full suite green (4226).

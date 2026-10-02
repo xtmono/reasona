@@ -62,6 +62,7 @@ from enum import Enum
 from pathlib import Path
 
 from reasona import config_file
+from reasona.agent import runner
 from reasona.config_file import RUN_PLAN_DEFAULTS
 
 # worker.md's markdown-only CI substitution: "*.md only -> ci.doc, not
@@ -289,21 +290,22 @@ def _run(command: str, workdir: Path, timeout: int) -> tuple[CiOutcome, str]:
     line landed after the assertion and filled the tail
     (target-repo plan 56)."""
     try:
-        proc = subprocess.run(
-            command, shell=True, cwd=str(workdir),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired:
-        return CiOutcome.UNKNOWN, f"timed out after {timeout}s"
+        proc = runner.capture(command, cwd=str(workdir), timeout=timeout)
     except OSError as exc:
         return CiOutcome.UNKNOWN, str(exc)
-    full = proc.stdout
-    outcome = CiOutcome.PASS if proc.returncode == 0 else CiOutcome.FAIL
+    # What it printed before the kill names what it was stuck on, e.g.
+    # cargo's "Blocking waiting for file lock".
+    if proc.timed_out:
+        printed = proc.output.rstrip("\n")
+        verdict = f"timed out after {timeout}s"
+        return CiOutcome.UNKNOWN, f"{printed}\n{verdict}" if printed else verdict
+    full = proc.output
+    outcome = CiOutcome.PASS if proc.rc == 0 else CiOutcome.FAIL
     # A shell reports "could not start the program" as 126/127 rather than
     # by failing to spawn -- the OSError above never sees it, because the
     # SHELL started fine. Same non-verdict as a timeout: the check did not
     # run, so it said nothing about the code.
-    if proc.returncode in (126, 127):
+    if proc.rc in (126, 127):
         outcome = CiOutcome.UNKNOWN
     return outcome, full
 
@@ -508,13 +510,10 @@ def _apply_formatter(command: str, workdir: Path, pre_fix_head: str, timeout: in
     if not head or head == pre_fix_head:
         return False
     try:
-        proc = subprocess.run(
-            command, shell=True, cwd=str(workdir),
-            capture_output=True, text=True, timeout=timeout,
-        )
-    except (subprocess.TimeoutExpired, OSError):
+        proc = runner.capture(command, cwd=str(workdir), timeout=timeout)
+    except OSError:
         return False
-    if proc.returncode != 0:
+    if proc.rc != 0:
         return False
 
     return fold_uncommitted(workdir, pre_fix_head)

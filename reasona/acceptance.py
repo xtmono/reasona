@@ -85,11 +85,11 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from reasona.agent import runner
 from reasona.config_file import RUN_PLAN_DEFAULTS
 
 EXPECT_EXIT0 = "exit0"
@@ -226,15 +226,8 @@ def run_criterion(criterion: AcceptanceCriterion, workdir: Path) -> ACResult:
     """
     started = time.monotonic()
     try:
-        proc = subprocess.run(
-            criterion.cmd, shell=True, cwd=str(workdir),
-            capture_output=True, text=True, timeout=criterion.timeout_s,
-        )
-    except subprocess.TimeoutExpired:
-        return ACResult(
-            id=criterion.id, cmd=criterion.cmd, expect=criterion.expect, passed=False,
-            exit_code=None, stdout_tail="", duration_s=time.monotonic() - started,
-            error=f"timed out after {criterion.timeout_s}s",
+        proc = runner.capture(
+            criterion.cmd, cwd=str(workdir), timeout=criterion.timeout_s, stderr=runner.Stderr.DISCARDED,
         )
     except OSError as exc:
         return ACResult(
@@ -243,11 +236,18 @@ def run_criterion(criterion: AcceptanceCriterion, workdir: Path) -> ACResult:
             error=f"could not execute: {exc}",
         )
 
-    stdout = proc.stdout or ""
+    stdout = proc.output
+    if proc.timed_out:
+        return ACResult(
+            id=criterion.id, cmd=criterion.cmd, expect=criterion.expect, passed=False,
+            exit_code=None, stdout_tail=stdout[-2000:], duration_s=time.monotonic() - started,
+            error=f"timed out after {criterion.timeout_s}s",
+        )
+
     return ACResult(
         id=criterion.id, cmd=criterion.cmd, expect=criterion.expect,
-        passed=_judge(criterion, proc.returncode, stdout),
-        exit_code=proc.returncode,
+        passed=_judge(criterion, proc.rc, stdout),
+        exit_code=proc.rc,
         # Tail, not head: a test runner's verdict is at the end of its output.
         stdout_tail=stdout[-2000:],
         duration_s=time.monotonic() - started,

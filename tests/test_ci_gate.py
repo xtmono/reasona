@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 from reasona import ci_gate
+from tests.procs import gone_within
 
 
 def _repo(tmp_path):
@@ -255,6 +256,48 @@ def test_discard_does_not_revert_when_the_command_timed_out(tmp_path):
     assert run.passed is False
     assert _head(repo) == fix  # kept -- nothing was proven about it
     assert run.discarded is None
+
+
+def test_a_timed_out_check_takes_what_it_started_with_it(tmp_path):
+    """project-e plan 65 pr-5: a timeout killed only `/bin/sh`, and the build it
+    had started kept the build lock the next full CI then waited on."""
+    repo = _repo(tmp_path)
+    pidfile = tmp_path / "gc.pid"
+
+    run = ci_gate.run_full(repo, f"sleep 30 & echo $! > {pidfile}; wait", timeout=1)
+
+    assert run.outcome is ci_gate.CiOutcome.UNKNOWN
+    assert gone_within(int(pidfile.read_text()), 3), "the check's child survived the timeout"
+
+
+def test_a_timed_out_check_keeps_what_it_printed(tmp_path):
+    """A timeout reported as one line left the fix role nothing to read;
+    cargo names the lock it is waiting on before it waits."""
+    repo = _repo(tmp_path)
+
+    run = ci_gate.run_full(repo, "echo 'Blocking waiting for file lock'; sleep 30", timeout=1)
+
+    assert run.tail == "Blocking waiting for file lock\ntimed out after 1s"
+
+
+def test_a_timed_out_check_that_printed_nothing_says_only_that(tmp_path):
+    run = ci_gate.run_full(_repo(tmp_path), "sleep 30", timeout=1)
+    assert run.tail == "timed out after 1s"
+
+
+def test_a_timed_out_formatter_takes_what_it_started_with_it(tmp_path):
+    repo = _repo(tmp_path)
+    pre = _head(repo)
+    _commit(repo, "content\n")
+    pidfile = tmp_path / "gc.pid"
+
+    run = ci_gate.run_fast(
+        repo, "true", pre_fix_head=pre, timeout=1,
+        format_command=f"sleep 30 & echo $! > {pidfile}; wait",
+    )
+
+    assert run.passed and run.formatted is False
+    assert gone_within(int(pidfile.read_text()), 3), "the formatter's child survived the timeout"
 
 
 def test_discard_still_reverts_on_a_real_failure(tmp_path):

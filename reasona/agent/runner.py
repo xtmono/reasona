@@ -480,6 +480,92 @@ def _run_pty(cmd: list[str], *, cwd: str, timeout: int, outfile: str, env: dict[
     return RunResult(rc=rc, timed_out=timed_out)
 
 
+class Stderr(enum.Enum):
+    """Where `capture()` sends the command's stderr."""
+
+    #: Into the same pipe as stdout, so the output reads in printed order.
+    JOINED = "joined"
+    DISCARDED = "discarded"
+
+
+class Captured(NamedTuple):
+    """What `capture()` observed. `rc` is 124 when `timed_out`."""
+
+    rc: int
+    output: str
+    timed_out: bool
+
+
+def capture(command: str, *, cwd: str, timeout: int, stderr: Stderr = Stderr.JOINED) -> Captured:
+    """Run shell `command` in a session of its own and return its output.
+
+    A project's CI, formatter and acceptance commands come here instead of
+    `subprocess.run(shell=True, timeout=...)`, whose timeout kills only
+    `/bin/sh`. project-e plan 65 pr-5: the `cargo fix` a timed-out `ci.format`
+    had started kept the build lock, and the next full CI waited on it for
+    its whole 3600s. Its group is reaped like an agent's -- on a timeout,
+    after an exit, and on a stop. Output is held in memory, not written to
+    a file with a done marker as `run()` does: callers read it as text.
+
+    Raises `OSError` when the shell cannot start (a missing `cwd`).
+    """
+    proc = subprocess.Popen(
+        command, shell=True, cwd=cwd,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if stderr is Stderr.JOINED else subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    _track(proc.pid)
+    try:
+        out, timed_out = _await_capture(proc, timeout)
+    finally:
+        _untrack(proc.pid)
+
+    rc = 124 if timed_out else proc.returncode
+    return Captured(rc=rc, output=out.decode("utf-8", errors="replace"), timed_out=timed_out)
+
+
+def _await_capture(proc: subprocess.Popen, timeout: int) -> tuple[bytes, bool]:
+    """The output and whether the timeout killed the group.
+
+    `communicate()` keeps what it has read across its own timeouts, so the
+    loop polls in short slices without losing output.
+    """
+    deadline = time.monotonic() + timeout
+    exited_at: float | None = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            _kill_tree(proc.pid)
+            return _collect(proc), True
+
+        try:
+            out, _ = proc.communicate(timeout=min(remaining, 1.0))
+        except subprocess.TimeoutExpired:
+            pass
+        else:
+            _kill_tree(proc.pid, _Leader.REAPED)
+            return out, False
+
+        # The shell exited but a process it left holds the pipe open.
+        if exited_at is None and proc.poll() is not None:
+            exited_at = time.monotonic()
+        if exited_at is not None and time.monotonic() - exited_at > _EXIT_GRACE:
+            _kill_tree(proc.pid, _Leader.REAPED)
+            return _collect(proc), False
+
+
+def _collect(proc: subprocess.Popen) -> bytes:
+    """What the command printed, once its group is gone. A process that
+    left the group (`setsid`) may still hold the pipe; its output is lost."""
+    try:
+        out, _ = proc.communicate(timeout=_EXIT_GRACE)
+        return out
+    except subprocess.TimeoutExpired as exc:
+        proc.wait()
+        return exc.output or b""
+
+
 def reap_on_stop() -> None:
     """Make SIGINT, SIGTERM and SIGHUP take every live agent down with
     this process. Main thread only, as `signal.signal()` is."""

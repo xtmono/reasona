@@ -7,6 +7,7 @@ from reasona import acceptance, ledger, plan_compile, ship_gate
 from reasona.cycle_gate import FixBudget
 from reasona.acceptance import AcceptanceCriterion, parse_criteria, run_all, run_criterion
 from reasona.plan_compile import PlanError, compile_plan_units, parse_manifest_units, parse_plan_units
+from tests.procs import gone_within
 
 MANIFEST_PLAN = """\
 ---
@@ -311,3 +312,22 @@ def test_the_driver_tells_the_gate_which_plan_the_unit_belongs_to():
         ship_gate_fn=_fake_gate, plan_name="testplan",
     )
     assert seen.get("plan_name") == "testplan"
+
+
+def test_a_timeout_kills_what_the_command_started(tmp_path):
+    pidfile = tmp_path / "gc.pid"
+    r = run_criterion(
+        AcceptanceCriterion(id="a", cmd=f"echo started; sleep 30 & echo $! > {pidfile}; wait", timeout_s=1),
+        tmp_path,
+    )
+    assert not r.passed
+    assert r.stdout_tail == "started\n"
+    assert gone_within(int(pidfile.read_text()), 3)
+
+
+def test_stderr_never_reaches_a_stdout_match(tmp_path):
+    r = run_criterion(
+        AcceptanceCriterion(id="a", cmd="echo risk_model >&2", expect="stdout_matches", pattern="risk_model"),
+        tmp_path,
+    )
+    assert not r.passed

@@ -9,6 +9,7 @@ import pytest
 
 from reasona.agent import runner
 from reasona.agent.runner import Mode
+from tests.procs import gone_within
 
 _DONE_RE_PREFIX = "=== REASONA-AGENT DONE"
 
@@ -20,17 +21,6 @@ def _py(code: str) -> list[str]:
 def _read(path):
     with open(path, encoding="utf-8") as f:
         return f.read()
-
-
-def _gone_within(pid: int, seconds: float) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        time.sleep(0.1)
-    return False
 
 
 def test_normal_exit_writes_output_and_returns_exit_code(tmp_path):
@@ -174,7 +164,7 @@ def test_timeout_kills_grandchild_processes(tmp_path):
     assert digits, f"grandchild pid was not captured in output: {text!r}"
     gc_pid = int(digits)
 
-    assert _gone_within(gc_pid, 3), "grandchild process survived the timeout"
+    assert gone_within(gc_pid, 3), "grandchild process survived the timeout"
 
 
 # --- a child that exits on its own takes what it started with it ------------
@@ -202,7 +192,7 @@ def test_a_normal_exit_kills_what_the_child_left_running(tmp_path, mode, merge_l
         mode=mode, merge_logs=merge_logs,
     )
     assert result == runner.RunResult(rc=0, timed_out=False)
-    assert _gone_within(int(pidfile.read_text()), 3), "a process the child started survived its exit"
+    assert gone_within(int(pidfile.read_text()), 3), "a process the child started survived its exit"
 
 
 def test_a_normal_exit_that_left_nothing_pays_no_kill_grace(tmp_path):
@@ -340,7 +330,7 @@ def test_a_stop_signal_kills_every_live_agent(tmp_path, fresh_stop, signum, rais
     for thread, pid in threads:
         thread.join(10)
         assert not thread.is_alive()
-        assert _gone_within(pid, 3), "an agent outlived the signal that stopped reasona"
+        assert gone_within(pid, 3), "an agent outlived the signal that stopped reasona"
 
 
 def test_nothing_starts_once_reasona_is_stopping(tmp_path, fresh_stop):
@@ -389,3 +379,72 @@ def test_pipe_child_leaves_inherited_stderr_blocking(tmp_path, child_code):
 
     assert rc == 0
     assert blocking
+
+
+# --- a shell command's whole tree goes with it ------------------------------
+
+def test_capture_returns_the_output_and_the_exit_code(tmp_path):
+    result = runner.capture("echo out; echo err >&2; exit 3", cwd=str(tmp_path), timeout=10)
+    assert result == runner.Captured(rc=3, output="out\nerr\n", timed_out=False)
+
+
+def test_capture_can_leave_stderr_out(tmp_path):
+    result = runner.capture(
+        "echo out; echo err >&2", cwd=str(tmp_path), timeout=10, stderr=runner.Stderr.DISCARDED,
+    )
+    assert result.output == "out\n"
+
+
+def test_a_capture_timeout_kills_what_the_shell_started(tmp_path):
+    """project-e plan 65 pr-5: `subprocess.run(shell=True, timeout=...)` killed
+    only `/bin/sh`. The `cargo fix` it had started kept the build lock, and
+    the next full CI waited on that lock for its whole 3600s."""
+    pidfile = tmp_path / "gc.pid"
+    result = runner.capture(
+        f"echo started; sleep 30 & echo $! > {pidfile}; wait", cwd=str(tmp_path), timeout=1,
+    )
+
+    assert result.timed_out is True
+    assert result.rc == 124
+    assert result.output == "started\n", "what the command printed before the kill was lost"
+    assert gone_within(int(pidfile.read_text()), 3), "the shell's child survived the timeout"
+
+
+def test_a_capture_that_exits_kills_what_it_left_running(tmp_path):
+    """The leftover holds the output pipe too, as a background build does:
+    the capture must neither wait for it nor leave it behind."""
+    pidfile = tmp_path / "gc.pid"
+    start = time.monotonic()
+    result = runner.capture(f"sleep 30 & echo $! > {pidfile}; exit 0", cwd=str(tmp_path), timeout=30)
+
+    assert result == runner.Captured(rc=0, output="", timed_out=False)
+    assert time.monotonic() - start < 10
+    assert gone_within(int(pidfile.read_text()), 3), "a process the command started survived its exit"
+
+
+def test_a_capture_that_left_nothing_pays_no_kill_grace(tmp_path):
+    start = time.monotonic()
+    assert runner.capture("true", cwd=str(tmp_path), timeout=30).rc == 0
+    assert time.monotonic() - start < 1.5
+
+
+def test_a_stop_signal_kills_a_running_capture(tmp_path, fresh_stop):
+    """A capture sits in a session of its own like an agent, out of reach
+    of Ctrl-C to reasona's terminal, so a stop must reap it the same way."""
+    pidfile = tmp_path / "sh.pid"
+    thread = threading.Thread(
+        target=runner.capture, args=(f"echo $$ > {pidfile}; sleep 30",),
+        kwargs={"cwd": str(tmp_path), "timeout": 60},
+    )
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    thread.join(10)
+    assert not thread.is_alive()
+    assert gone_within(int(pidfile.read_text()), 3)
+    assert runner._live == set()

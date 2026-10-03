@@ -346,16 +346,16 @@ def test_no_rejection_when_lint_skipped_for_want_of_configuration(tmp_path, monk
 
 
 def test_shippable_document_actually_passes_the_lint_gate(tmp_path, monkeypatch):
-    import subprocess
+    from reasona.agent import runner
 
     def fake_which(name):
         return "/usr/bin/markdownlint-cli2" if name == "markdownlint-cli2" else None
 
-    def fake_run(cmd, cwd, capture_output, text, timeout, check):
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    def fake_capture(command, *, cwd, timeout):
+        return runner.Captured(rc=0, output="", timed_out=False)
 
     monkeypatch.setattr("shutil.which", fake_which)
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(runner, "capture", fake_capture)
     p = tmp_path / "plan.md"
     p.write_text(_plan(), encoding="utf-8")
     r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))
@@ -366,16 +366,16 @@ def test_shippable_document_actually_passes_the_lint_gate(tmp_path, monkeypatch)
 
 
 def test_lint_failure_rejects(tmp_path, monkeypatch):
-    import subprocess
+    from reasona.agent import runner
 
     def fake_which(name):
         return "/usr/bin/markdownlint-cli2" if name == "markdownlint-cli2" else None
 
-    def fake_run(cmd, cwd, capture_output, text, timeout, check):
-        return subprocess.CompletedProcess(cmd, 1, stdout="plan.md:3 MD013 line too long", stderr="")
+    def fake_capture(command, *, cwd, timeout):
+        return runner.Captured(rc=1, output="plan.md:3 MD013 line too long", timed_out=False)
 
     monkeypatch.setattr("shutil.which", fake_which)
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(runner, "capture", fake_capture)
     p = tmp_path / "plan.md"
     p.write_text(_plan(), encoding="utf-8")
     r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))
@@ -384,16 +384,16 @@ def test_lint_failure_rejects(tmp_path, monkeypatch):
 
 
 def test_structure_violations_survive_a_simultaneous_lint_failure(tmp_path, monkeypatch):
-    import subprocess
+    from reasona.agent import runner
 
     def fake_which(name):
         return "/usr/bin/markdownlint-cli2" if name == "markdownlint-cli2" else None
 
-    def fake_run(cmd, cwd, capture_output, text, timeout, check):
-        return subprocess.CompletedProcess(cmd, 1, stdout="plan.md:3 MD013 line too long", stderr="")
+    def fake_capture(command, *, cwd, timeout):
+        return runner.Captured(rc=1, output="plan.md:3 MD013 line too long", timed_out=False)
 
     monkeypatch.setattr("shutil.which", fake_which)
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(runner, "capture", fake_capture)
     p = tmp_path / "plan.md"
     p.write_text("# no frontmatter here\n", encoding="utf-8")
     r = preflight(plan_file=str(p), tracked=False, working_tree_changed=False, repo_root=str(tmp_path))

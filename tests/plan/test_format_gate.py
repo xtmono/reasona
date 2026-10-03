@@ -1,6 +1,10 @@
+import os
 import subprocess
 
+from reasona.agent import runner
+from reasona.plan import format_gate
 from reasona.plan.format_gate import advisories, gate
+from tests.procs import gone_within
 
 VALID = """---
 plan: sample
@@ -122,13 +126,34 @@ def test_a_lint_failure_attributable_to_the_plan_fails_the_gate(tmp_path, monkey
     def fake_which(name):
         return "/usr/bin/markdownlint-cli2" if name == "markdownlint-cli2" else None
 
-    def fake_run(cmd, cwd, capture_output, text, timeout, check):
-        return subprocess.CompletedProcess(cmd, 1, stdout="plan.md:3 MD013 line too long", stderr="")
+    def fake_capture(command, *, cwd, timeout):
+        return runner.Captured(rc=1, output="plan.md:3 MD013 line too long", timed_out=False)
 
     monkeypatch.setattr("shutil.which", fake_which)
-    monkeypatch.setattr("subprocess.run", fake_run)
+    monkeypatch.setattr(runner, "capture", fake_capture)
     p = tmp_path / "plan.md"
     p.write_text(VALID, encoding="utf-8")
     r = gate(str(p), repo_root=str(tmp_path))
     assert r["verdict"] == "FAIL"
     assert r["lint"]["ok"] is False
+
+
+def test_a_lint_that_runs_past_its_timeout_is_skipped_with_what_it_started(tmp_path, monkeypatch):
+    """A stuck linter says nothing about the plan, and must not take the
+    gate down with an exception or leave its children running."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    pidfile = tmp_path / "gc.pid"
+    lint = bindir / "markdownlint-cli2"
+    lint.write_text(f"#!/bin/sh\nsleep 30 &\necho $! > {pidfile}\nwait\n")
+    lint.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setattr(format_gate, "_LINT_TIMEOUT", 1)
+    p = tmp_path / "plan.md"
+    p.write_text(VALID, encoding="utf-8")
+
+    r = gate(str(p), repo_root=str(tmp_path))
+
+    assert r["verdict"] == "PASS"
+    assert r["lint"] == {"tool": "markdownlint-cli2", "ok": True, "output": "lint: skipped (timed out after 1s)"}
+    assert gone_within(int(pidfile.read_text()), 3)

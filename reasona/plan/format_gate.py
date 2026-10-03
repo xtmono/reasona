@@ -16,38 +16,55 @@ if it were one.
 
 from __future__ import annotations
 
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
 
+from reasona.agent import runner
 from reasona.plan import check_plan, doc_move_check
 from reasona.plan.check_plan import check
 
 _LINT_TIMEOUT = 60
 
 
-def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=_LINT_TIMEOUT, check=False)
+class _TimedOut(Exception):
+    """A lint step ran past `_LINT_TIMEOUT`: nothing was learned about the plan."""
+
+
+def _run(tool: str, cmd: list[str], cwd: Path) -> runner.Captured:
+    proc = runner.capture(shlex.join(cmd), cwd=str(cwd), timeout=_LINT_TIMEOUT)
+    if proc.timed_out:
+        raise _TimedOut(tool)
+    return proc
 
 
 def _lint(plan_file: Path, repo_root: Path) -> dict:
+    """`_lint_with()`, with a lint step that hung read as a skip."""
+    try:
+        return _lint_with(plan_file, repo_root)
+    except _TimedOut as hung:
+        return {"tool": str(hung), "ok": True, "output": f"lint: skipped (timed out after {_LINT_TIMEOUT}s)"}
+
+
+def _lint_with(plan_file: Path, repo_root: Path) -> dict:
     basename = plan_file.name
 
     if shutil.which("markdownlint-cli2"):
-        proc = _run(["markdownlint-cli2", str(plan_file)], repo_root)
-        if proc.returncode == 0:
+        proc = _run("markdownlint-cli2", ["markdownlint-cli2", str(plan_file)], repo_root)
+        if proc.rc == 0:
             return {"tool": "markdownlint-cli2", "ok": True, "output": ""}
-        return {"tool": "markdownlint-cli2", "ok": False, "output": (proc.stdout + proc.stderr).strip()}
+        return {"tool": "markdownlint-cli2", "ok": False, "output": proc.output.strip()}
 
     if shutil.which("npx"):
-        proc = _run(["npx", "--no-install", "markdownlint-cli2", str(plan_file)], repo_root)
-        if proc.returncode == 0:
+        proc = _run("npx markdownlint-cli2", ["npx", "--no-install", "markdownlint-cli2", str(plan_file)], repo_root)
+        if proc.rc == 0:
             return {"tool": "npx markdownlint-cli2", "ok": True, "output": ""}
         # `npx --no-install` on a package that isn't installed exits non-zero
         # with its own "not found" message rather than a lint failure --
         # treat that as "skip", not "fail", the same way the shell fallback
         # chain moves on to `make lint-md` rather than blaming the plan.
-        combined = (proc.stdout + proc.stderr).strip()
+        combined = proc.output.strip()
         if "could not determine executable" in combined.lower() or "npm error" in combined.lower():
             pass  # fall through to make lint-md
         else:
@@ -55,11 +72,11 @@ def _lint(plan_file: Path, repo_root: Path) -> dict:
 
     makefile = repo_root / "Makefile"
     if makefile.is_file() and shutil.which("make"):
-        dry = _run(["make", "-n", "lint-md"], repo_root)
-        if dry.returncode == 0:
-            proc = _run(["make", "lint-md"], repo_root)
-            output = (proc.stdout + proc.stderr)
-            if proc.returncode == 0:
+        dry = _run("make lint-md", ["make", "-n", "lint-md"], repo_root)
+        if dry.rc == 0:
+            proc = _run("make lint-md", ["make", "lint-md"], repo_root)
+            output = proc.output
+            if proc.rc == 0:
                 return {"tool": "make lint-md", "ok": True, "output": ""}
             # Repo-wide target -- only count it against THIS plan if the
             # plan's own basename appears in the failing output.

@@ -585,14 +585,18 @@ def _on_stop(signum: int, frame) -> None:
     _stopping.set()
     with _live_lock:
         groups = list(_live)
+    table = _ps_table() if groups else {}
+    strays = {pid: proc for pgid in groups for pid, proc in _strays(pgid, table).items()}
     # Group-only (`REAPED`): a unit thread may reap its leader meanwhile,
     # and a group id stays reserved while any member still carries it.
     for pgid in groups:
         _signal_tree(pgid, signal.SIGTERM, _Leader.REAPED)
+    strays = _signal_strays(strays, signal.SIGTERM)
     if groups:
         time.sleep(_KILL_GRACE)
         for pgid in groups:
             _signal_tree(pgid, signal.SIGKILL, _Leader.REAPED)
+        _signal_strays(strays, signal.SIGKILL)
 
     if signum == signal.SIGINT:
         raise KeyboardInterrupt
@@ -635,13 +639,119 @@ def _kill_tree(pid: int, leader: _Leader = _Leader.RUNNING) -> None:
     Whatever it started is still in its group -- project-e plan 56 PR-7's bugbot
     agent left 22 load-test loops holding the host at 100% CPU, because only
     the timeout branch ever came here. An empty group returns at once.
+
+    A running leader's strays go too (`_strays()`). A reaped leader's are
+    already reparented and out of reach.
     """
-    if not _signal_tree(pid, signal.SIGTERM, leader):
+    # Collected before the first signal: once `pid` is gone, what it left
+    # is reparented to init and no longer traceable to it.
+    strays = _strays(pid, _ps_table()) if leader is _Leader.RUNNING else {}
+
+    reached = _signal_tree(pid, signal.SIGTERM, leader)
+    strays = _signal_strays(strays, signal.SIGTERM)
+    if not reached and not strays:
         return
 
     _await_group_exit(pid, leader)
 
     _signal_tree(pid, signal.SIGKILL, leader)
+    _signal_strays(strays, signal.SIGKILL)
+
+
+class _Proc(NamedTuple):
+    """One `ps` row. `started` tells a process from a later one that took
+    its pid."""
+
+    ppid: int
+    pgid: int
+    started: str
+
+
+def _ps_table() -> dict[int, _Proc]:
+    """Every process on the host by pid, from one `ps` read; empty when
+    `ps` cannot answer, which leaves only the group to signal."""
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,pgid=,lstart="],
+            capture_output=True, text=True, timeout=10, check=False,
+        ).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+
+    table: dict[int, _Proc] = {}
+    for line in out.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) < 4:
+            continue
+        try:
+            pid, ppid, pgid = int(fields[0]), int(fields[1]), int(fields[2])
+        except ValueError:
+            continue
+        table[pid] = _Proc(ppid, pgid, fields[3].strip())
+    return table
+
+
+def _below(roots: set[int], table: dict[int, _Proc]) -> dict[int, _Proc]:
+    """Every process under `roots` by parentage, roots excluded."""
+    children: dict[int, list[int]] = {}
+    for pid, proc in table.items():
+        children.setdefault(proc.ppid, []).append(pid)
+
+    found: dict[int, _Proc] = {}
+    frontier = list(roots)
+    while frontier:
+        for pid in children.get(frontier.pop(), []):
+            if pid not in found:
+                found[pid] = table[pid]
+                frontier.append(pid)
+    return found
+
+
+def _strays(pid: int, table: dict[int, _Proc]) -> dict[int, _Proc]:
+    """What our child `pid` started outside its group, e.g. a codex shell
+    command, which codex runs in a group of its own -- `killpg(pid)` never
+    reaches it, and it outlived a timed-out codex when measured.
+
+    Only under a child of this process: a pid that is not ours may be an
+    unrelated process that took a reaped child's pid.
+    """
+    root = table.get(pid)
+    if root is None or root.ppid != os.getpid():
+        return {}
+    return {p: proc for p, proc in _below({pid}, table).items() if proc.pgid != pid}
+
+
+def _signal_strays(strays: dict[int, _Proc], sig: int) -> dict[int, _Proc]:
+    """Signal each stray still running as the process collected, what it
+    has started since, and any group one of them leads. Returns that set,
+    for the next signal.
+
+    A stray's own group holds only its session's processes, so signalling
+    it reaches nothing of reasona's -- reasona's own group excepted
+    explicitly all the same.
+    """
+    if not strays:
+        return {}
+
+    table = _ps_table()
+    alive = {
+        pid: table[pid] for pid, seen in strays.items()
+        if pid in table and table[pid].started == seen.started
+    }
+    alive.update(_below(set(alive), table))
+
+    own_group = os.getpgrp()
+    for pid, proc in alive.items():
+        if proc.pgid == pid and pid != own_group:
+            try:
+                os.killpg(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+    return alive
 
 
 def _await_group_exit(pid: int, leader: _Leader) -> None:

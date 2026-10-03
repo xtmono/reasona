@@ -1,6 +1,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -448,3 +449,124 @@ def test_a_stop_signal_kills_a_running_capture(tmp_path, fresh_stop):
     assert not thread.is_alive()
     assert gone_within(int(pidfile.read_text()), 3)
     assert runner._live == set()
+
+
+# --- what an agent started outside its own group goes with it ---------------
+
+def _stray_code(pidfile) -> str:
+    """A child that starts a process in a group of its own, as codex does
+    for each shell command, then waits."""
+    return (
+        "import subprocess, time; "
+        "gc = subprocess.Popen(['sleep', '30'], start_new_session=True); "
+        f"open({str(pidfile)!r}, 'w').write(str(gc.pid)); "
+        "time.sleep(30)"
+    )
+
+
+def _wait_for(pidfile) -> int:
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return int(pidfile.read_text())
+
+
+def test_a_timeout_kills_what_the_child_started_outside_its_group(tmp_path):
+    """Measured: codex runs a shell command in a group of its own, and that
+    command outlived the codex a timeout had killed."""
+    pidfile = tmp_path / "stray.pid"
+    result = runner.run(
+        _py(_stray_code(pidfile)), cwd=str(tmp_path), timeout=2, outfile=str(tmp_path / "out.log"),
+    )
+    assert result.timed_out is True
+    assert gone_within(int(pidfile.read_text()), 3), "a process outside the child's group survived the timeout"
+
+
+def test_a_capture_timeout_kills_what_left_the_shell_group(tmp_path):
+    pidfile = tmp_path / "stray.pid"
+    code = _stray_code(pidfile).replace("'", '"')
+    result = runner.capture(f"{sys.executable} -c '{code}'", cwd=str(tmp_path), timeout=2)
+    assert result.timed_out is True
+    assert gone_within(int(pidfile.read_text()), 3)
+
+
+def test_a_stop_signal_kills_what_an_agent_started_outside_its_group(tmp_path, fresh_stop):
+    pidfile = tmp_path / "stray.pid"
+    thread = threading.Thread(
+        target=runner.run, args=(_py(_stray_code(pidfile)),),
+        kwargs={"cwd": str(tmp_path), "timeout": 60, "outfile": str(tmp_path / "out.log")},
+    )
+    thread.start()
+    stray = _wait_for(pidfile)
+
+    with pytest.raises(SystemExit):
+        runner._on_stop(signal.SIGTERM, None)
+
+    thread.join(10)
+    assert gone_within(stray, 3), "a process outside the agent's group outlived the stop"
+
+
+def test_a_timeout_leaves_processes_outside_the_child_alone(tmp_path):
+    """Siblings -- another unit's agent, reasona's own group -- are never
+    under the child, whichever group they sit in."""
+    own_group = subprocess.Popen(["sleep", "30"])
+    own_session = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        runner.run(
+            _py(_stray_code(tmp_path / "stray.pid")), cwd=str(tmp_path), timeout=2,
+            outfile=str(tmp_path / "out.log"),
+        )
+        assert own_group.poll() is None
+        assert own_session.poll() is None
+    finally:
+        own_group.kill()
+        own_session.kill()
+        own_group.wait()
+        own_session.wait()
+
+
+def _table(**procs):
+    return {int(pid[1:]): runner._Proc(*fields) for pid, fields in procs.items()}
+
+
+def test_a_stray_whose_pid_was_reused_is_never_signalled(monkeypatch):
+    """Between collecting a stray and signalling it, its pid may pass to an
+    unrelated process; the start time tells the two apart."""
+    sent = []
+    monkeypatch.setattr(runner.os, "kill", lambda pid, sig: sent.append(pid))
+    monkeypatch.setattr(runner.os, "killpg", lambda pgid, sig: sent.append(-pgid))
+    monkeypatch.setattr(runner, "_ps_table", lambda: _table(p500=(1, 500, "later")))
+
+    runner._signal_strays({500: runner._Proc(400, 500, "earlier")}, signal.SIGKILL)
+    assert sent == []
+
+
+def test_a_stray_is_signalled_with_the_group_it_leads(monkeypatch):
+    sent = []
+    monkeypatch.setattr(runner.os, "kill", lambda pid, sig: sent.append(pid))
+    monkeypatch.setattr(runner.os, "killpg", lambda pgid, sig: sent.append(-pgid))
+    monkeypatch.setattr(runner, "_ps_table", lambda: _table(p500=(1, 500, "t"), p501=(500, 500, "t")))
+
+    runner._signal_strays({500: runner._Proc(400, 500, "t")}, signal.SIGTERM)
+    assert sorted(sent) == [-500, 500, 501]
+
+
+def test_reasonas_own_group_is_never_signalled_as_a_stray(monkeypatch):
+    own = os.getpgrp()
+    sent = []
+    monkeypatch.setattr(runner.os, "kill", lambda pid, sig: sent.append(pid))
+    monkeypatch.setattr(runner.os, "killpg", lambda pgid, sig: sent.append(-pgid))
+    monkeypatch.setattr(runner, "_ps_table", lambda: {own: runner._Proc(1, own, "t")})
+
+    runner._signal_strays({own: runner._Proc(1, own, "t")}, signal.SIGTERM)
+    assert -own not in sent
+
+
+def test_strays_are_only_collected_under_a_child_of_this_process():
+    """A pid that is not our child may be an unrelated process that took a
+    reaped child's pid; nothing under it is ours."""
+    table = _table(p700=(1, 700, "t"), p701=(700, 701, "t"))
+    assert runner._strays(700, table) == {}
+
+    table = _table(p700=(os.getpid(), 700, "t"), p701=(700, 701, "t"), p702=(700, 700, "t"))
+    assert set(runner._strays(700, table)) == {701}

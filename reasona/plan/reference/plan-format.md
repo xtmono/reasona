@@ -119,6 +119,12 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
   any PR declaring a file it covers. An extensionless file the repository already holds (`Makefile`,
   `.gitignore`) is not source.
+- SHARED HELPER — when PRs that are otherwise independent (no depends_on path between them, each owning its
+  own module) would each edit one shared SOURCE file (a boundary check, a util, a shared table), move every
+  edit of that file into ONE foundation PR that lands first; the others depend_on it, consume what it adds,
+  and leave the file out of their `files`. Left spread, run-plan's serialization runs every one of them one
+  at a time, so one file chains groups that could have run in parallel. PRs inside one module editing that
+  module's own file stay as they are: that order is real.
 - depends_on TEST: PR B depends_on PR A iff B, merged to main without A, would not build, pass its own
   Tests, or read true. Decide by content, never by `files`:
   * EDGE — B calls, imports, implements or configures a type/function/schema/config key A introduces or
@@ -314,7 +320,8 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **Atomic & green** — each PR is independently reviewable, mergeable, and leaves CI green.
    - **One deliverable per PR** — the PLAN-FORMAT block above defines the count, its two boundary cases,
      and the three shapes that stay whole; this step only applies it while decomposing.
-   - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`.
+   - **Foundations first** — shared traits/schemas/contracts as early PRs that later PRs `depends_on`. A shared helper
+     source file is one of these — the PLAN-FORMAT block's SHARED HELPER rule.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
    - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs, and list files rather than directories. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
@@ -341,7 +348,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    silent scope loss. **Loop back to step 3 until nothing is uncovered.**
 6. **Verify parseability.** Run `reasona compile-plan <file>` → `plan valid: <n> unit(s)`, where `<n>`
    equals the number of PRs you authored. Each `ADVISORY:` line after it is a shape `make-plan`'s reviewers
-   will judge (a shared-file pair, an edge over a shared doc); settle it now. Then run the **Invariants**
+   will judge (a shared-file pair, a source file's serial span, an edge over a shared doc); settle it now. Then run the **Invariants**
    checklist above. `compile-plan`
    checks structure only — parsing, profile resolution, acceptance-file generation — never the Open
    Decisions Gate above, and neither does `make-plan`'s own convergence loop. An undecided entry compiles

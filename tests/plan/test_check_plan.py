@@ -230,6 +230,62 @@ def _advisories(tmp_path, units: str, sections: str) -> list[str]:
     return check(str(p))["advisories"]
 
 
+def _span(units: list[str], tmp_path) -> list[str]:
+    sections = "".join(_section(int(u.split("index: ")[1].split("\n")[0]), "T") for u in units)
+    return [a for a in _advisories(tmp_path, "".join(units), sections) if "serial span" in a]
+
+
+def test_a_source_file_shared_across_independent_prs_reports_its_serial_span(tmp_path):
+    """project-d plan 06: ten label PRs each added a check to one
+    helper; the pair lines never said that one file set the critical path."""
+    units = [_pr(i, "T", files=["src/x.py"]) for i in (1, 2, 3)]
+    assert _span(units, tmp_path) == [
+        "`src/x.py` is declared by 3 PRs ['1', '2', '3'] -- "
+        "run-plan runs them one at a time, a serial span of 3 PRs against a longest "
+        "depends_on chain of 1; if they belong to independent groups, move every edit of "
+        "`src/x.py` into one foundation PR the others depend_on"
+    ]
+
+
+def test_a_shared_foundation_does_not_hide_the_serial_span(tmp_path):
+    """Every label PR depends_on the foundation, so all of them sit in one
+    connected component; the span is still there."""
+    units = [_pr(1, "T", files=["src/x.py"])] + [
+        _pr(i, "T", deps=[1], files=["src/x.py"]) for i in (2, 3, 4)
+    ]
+    [line] = _span(units, tmp_path)
+    assert "declared by 4 PRs" in line
+    assert "a serial span of 4 PRs against a longest depends_on chain of 2" in line
+
+
+def test_spans_are_listed_widest_first(tmp_path):
+    units = [_pr(i, "T", files=["src/a.py"]) for i in (1, 2, 3)] + [
+        _pr(i, "T", files=["src/b.py"]) for i in (4, 5, 6, 7)
+    ]
+    assert [line.split("`")[1] for line in _span(units, tmp_path)] == ["src/b.py", "src/a.py"]
+
+
+def test_a_span_lists_its_prs_in_plan_order(tmp_path):
+    units = [_pr(i, "T", files=["src/x.py"]) for i in (2, 10, 3)]
+    assert "declared by 3 PRs ['2', '10', '3']" in _span(units, tmp_path)[0]
+
+
+@pytest.mark.parametrize("units", [
+    # depends_on already orders every sharer: the serialization is explicit
+    [_pr(1, "T", files=["src/x.py"]), _pr(2, "T", deps=[1], files=["src/x.py"]),
+     _pr(3, "T", deps=[2], files=["src/x.py"])],
+    # two sharers: the pair line already says it
+    [_pr(1, "T", files=["src/x.py"]), _pr(2, "T", files=["src/x.py"])],
+    # a shared doc runs concurrently
+    [_pr(i, "T", files=["docs/a.md"]) for i in (1, 2, 3)],
+    # depends_on is already as long as the span: the file sets no new critical path
+    [_pr(i, "T", files=["src/x.py"]) for i in (1, 2, 3)]
+    + [_pr(4, "T"), _pr(5, "T", deps=[4]), _pr(6, "T", deps=[5])],
+])
+def test_no_serial_span_without_implicit_serialization(tmp_path, units):
+    assert _span(units, tmp_path) == []
+
+
 def test_an_edge_over_only_a_shared_doc_is_an_advisory(tmp_path):
     """plan-format.md used to ask for this edge; run-plan reconciles a
     shared doc at merge, so it only costs a parallel wave."""

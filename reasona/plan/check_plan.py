@@ -61,6 +61,10 @@ _CRATE_OF = re.compile(r"^(crates/[^/]+)/")
 # 3 is a nudge, not a hard cap -- see the advisory text.
 _BLAST_RADIUS_CRATE_THRESHOLD = 3
 
+# Sharers of one source file before it gets a line of its own; two are
+# already one pair line.
+_SERIAL_SPAN_THRESHOLD = 3
+
 # `## Open decisions (human)` -- a NON-PR section (the `## PR <n>:` 1:1
 # check never sees it). Its entries are the substrate of the
 # escalation-drop. Two tags split the two roles a single `[key: ...]` used
@@ -317,6 +321,43 @@ def _longest_chain(graph: dict[str, list[str]]) -> list[str]:
     return max(chains, key=len) if chains else []
 
 
+def _serial_spans(
+    graph: dict[str, list[str]], files_of: dict[str, list[str]], root: Path | None,
+) -> list[str]:
+    """One line per source file whose sharers outnumber the longest
+    depends_on chain.
+
+    The pair lines name each pair; this names the file, because run-plan
+    runs its sharers one at a time, and when there are more of them than
+    the longest chain, that one file sets the critical path (project-d
+    plan 06: one helper across ten label PRs, a span of 10 against a chain
+    of 6). A sharer count is used, not connectivity: a foundation PR every
+    sharer depends_on joins them into one connected component.
+    """
+    sharers: dict[str, set[str]] = {}
+    for a, b in itertools.combinations(files_of, 2):
+        for p in overlap(files_of[a], files_of[b]):
+            if is_source(p, root):
+                sharers.setdefault(p, set()).update((a, b))
+
+    chain = len(_longest_chain(graph))
+    order = {idx: k for k, idx in enumerate(files_of)}
+    spans = [
+        (path, sorted(prs, key=order.__getitem__))
+        for path, prs in sharers.items()
+        if len(prs) >= _SERIAL_SPAN_THRESHOLD and len(prs) > chain
+    ]
+
+    spans.sort(key=lambda s: (-len(s[1]), s[0]))
+    return [
+        f"`{path}` is declared by {len(prs)} PRs {prs} -- "
+        f"run-plan runs them one at a time, a serial span of {len(prs)} PRs against a longest "
+        f"depends_on chain of {chain}; if they belong to independent groups, move every edit of "
+        f"`{path}` into one foundation PR the others depend_on"
+        for path, prs in spans
+    ]
+
+
 def _has_cycle(graph: dict[str, list[str]]) -> bool:
     WHITE, GRAY, BLACK = 0, 1, 2
     color = {n: WHITE for n in graph}
@@ -451,6 +492,9 @@ def check(path: str, root: Path | None = None) -> dict:
                 "CONCURRENTLY (the implicit rule covers source paths only); if one "
                 "must land first, declare a depends_on edge"
             )
+
+    if not _has_cycle(graph):
+        adv.extend(_serial_spans(graph, files_of, root))
 
     # An edge over shared files, none of them source: run-plan reconciles a
     # shared doc or config when the later PR merges, so the edge only costs

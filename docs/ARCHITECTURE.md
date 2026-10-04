@@ -13465,3 +13465,32 @@ session of their own, survive; a stray whose pid now has a different start time 
 stray is signalled with the group it leads, never reasona's own; strays are collected only under a
 child of this process. `tests/plan/test_format_gate.py`: a hung linter is a skip and its child is
 killed. Measured again with codex: no `sleep` survived the 45s timeout. Full suite green (4276).
+
+## 3.245 A source file shared across independent PRs is a serial span
+
+project-d plan 06 (41 PRs) had its label groups each add one check to a shared helper,
+`crates/project-d/src/boundary.rs`, so ten PRs declared it. `run-plan` serializes a shared source
+file, so groups that were independent by content ran one at a time: ten PRs in a row against a longest
+`depends_on` chain of 6. `compile-plan` listed the 73 shared-source pairs one by one, and none of them
+said that one file set the critical path; the operator found it by hand.
+
+- `check_plan._serial_spans()` adds one advisory per source file declared by 3 or more PRs when the
+  number of PRs exceeds the longest `depends_on` chain. The line gives both numbers and the PRs in
+  plan order; files are listed widest first. The pair lines stay.
+- The test is the count, not the `depends_on` connected components. A foundation PR every label PR
+  depends on joins them into one component, and the span is still there.
+- The ROLE-INVARIANTS block gains a SHARED HELPER rule: edits that otherwise independent PRs would each
+  make to one shared source file move into one foundation PR that lands first, and the others depend
+  on it and leave the file out of their `files`. PRs inside one module editing that module's own file
+  are exempt. The authoring guide's "Foundations first" step points at the rule.
+- `review.md` grades such a span NON_BLOCKING: it is a structural improvement that changes no scope or
+  contract.
+- The count cannot tell the exempt case apart: after consolidation, plan 06 still reports
+  `address_kr.rs` (7 PRs of one label module). The reviewer judges it by the rule's exemption.
+
+**Verification.** `tests/plan/test_check_plan.py`: three unordered sharers report a span of 3 against a
+chain of 1; a shared foundation PR does not hide a span of 4; spans are listed widest first and PRs in
+plan order; no span when `depends_on` already orders every sharer, for a pair, for a shared doc, or
+when the chain is already as long as the span. Reproduced on plan 06: before consolidation
+`boundary.rs` (10 against 6) and `address_kr.rs` (7 against 6) are reported, after it `address_kr.rs`
+only. Full suite green (4284).

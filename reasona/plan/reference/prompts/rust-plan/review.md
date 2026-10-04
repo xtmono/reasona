@@ -46,7 +46,8 @@ Evaluate, and mark each issue BLOCKING or NON_BLOCKING:
    Rollback is real. Judge EVERY depends_on edge in this pass, and list every one that fails, so dev
    fixes them in one cycle. A missing real dep is BLOCKING, and an edge that fails the PLAN-FORMAT block's
    depends_on test is BLOCKING too: it serializes two PRs run-plan would run at once. Name the edge and
-   the clause it fails.
+   the clause it fails. A source file's serial span that the PLAN-FORMAT block's SHARED HELPER rule would
+   remove is NON_BLOCKING: name the file and the foundation PR to move its edits into.
 $advisories_block
 
 5. RECONCILE WITH SHIPPED CODE — **BOUNDED: you are reviewing a PLAN, not auditing the codebase.** This

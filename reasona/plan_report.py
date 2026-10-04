@@ -504,7 +504,12 @@ def scope_divergence(outcomes, *, workdir=None, plan_name=None) -> ScopeReport:
         if not changed:
             continue
         report.measured_units += 1
-        declared = list(getattr(getattr(outcome, "unit", None), "files", None) or [])
+        # What the unit had widened its `files:` to, where the merge recorded
+        # it; the conflicts above keep the startup `files:` the scheduler used.
+        tail = getattr(outcome, "tail", None)
+        declared = list(
+            getattr(tail, "declared_files", None) or getattr(getattr(outcome, "unit", None), "files", None) or []
+        )
         extra = sorted(p for p in changed if _scoped(p) and not plan_compile.covers(p, declared))
         if extra:
             report.undeclared[outcome.stage_name] = extra

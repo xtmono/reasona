@@ -155,6 +155,11 @@ class TailResult:
     # `plan_report.scope_divergence()`; empty when the capture failed or
     # the unit never reached the merge step.
     changed_files: list[str] = field(default_factory=list)
+    # The unit's `files:` as its worktree's plan read at the same moment,
+    # then the plan document (`_live_manifest()`): what it had widened its
+    # own declaration to. Feeds `plan_report.scope_divergence()`'s
+    # per-unit check; empty when there was no plan to read.
+    declared_files: list[str] = field(default_factory=list)
     # The squash commit this unit put on the base branch, when the merge
     # succeeded and `gh` could name it (`merge_commit_sha()`). Feeds
     # `reasona.merge_ci`, which reads the BASE BRANCH's own CI verdict for
@@ -1905,7 +1910,9 @@ def capture_changed_files(workdir: Path, *, base: str = "origin/main") -> list[s
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
-def _report_undeclared_files(stage_name: str, unit, changed_files: list[str]) -> None:
+def _report_undeclared_files(
+    stage_name: str, unit, changed_files: list[str], live: list[str] | None = None,
+) -> None:
     """Advisory only, never blocking: `console.report()` the files `unit`'s
     own diff actually touched that its `files:` declaration does not
     cover (`plan_compile.covers()` -- a directory prefix or glob counts).
@@ -1925,11 +1932,32 @@ def _report_undeclared_files(stage_name: str, unit, changed_files: list[str]) ->
     No `unit.files` at all is not an omission worth reporting -- a unit
     that declared nothing to begin with gets nothing checked here, the
     same "no files declared" reading `_is_docs_only()` (`pr_cycle.py`)
-    already gives it elsewhere."""
+    already gives it elsewhere.
+
+    `live` is `_live_manifest()`'s read: the unit's `files:` as its
+    worktree's plan now reads, then the plan document. A unit widens its
+    own `files:` there (plan-rules §6), and judged against the startup
+    snapshot every such file and the plan document itself read as
+    undeclared -- project-e plan 65-1: 89 reported, 71 widened by the unit, 17
+    the plan document, 1 really undeclared. What the unit widened is
+    reported apart: it is how far make-plan's `files:` fell short."""
     declared = getattr(unit, "files", None)
     if not declared:
         return
-    undeclared = [f for f in changed_files if not plan_compile.covers(f, declared)]
+    live_files, plan_doc = (live[:-1], live[-1]) if live else (declared, None)
+    touched = [f for f in changed_files if f != plan_doc]
+
+    widened = [
+        f for f in touched
+        if not plan_compile.covers(f, declared) and plan_compile.covers(f, live_files)
+    ]
+    if widened:
+        console.report(
+            stage_name,
+            f"widened `files:` by {len(widened)} file(s) during the run: {', '.join(widened)}",
+        )
+
+    undeclared = [f for f in touched if not plan_compile.covers(f, live_files)]
     if not undeclared:
         return
     console.report(
@@ -4503,7 +4531,8 @@ def run_final_stage(
         # diff cannot be computed once it is gone (worker.md's *Squash
         # merge*: "Capture `changed_files` FIRST").
         changed_files = capture_changed_files(workdir, base=base)
-        _report_undeclared_files(stage_name, unit, changed_files)
+        declared_files = live_manifest() if live_manifest else []
+        _report_undeclared_files(stage_name, unit, changed_files, declared_files)
 
         # A merge queue waits on GitHub CI for the merge group -- the same
         # wait `gh_review_max_wait_s` bounds for the PR's own CI.
@@ -4585,7 +4614,7 @@ def run_final_stage(
         return TailResult(
             stage_name=stage_name, status=MERGED, reason=merge_reason, pr_url=url,
             squash_message=msg, final_audit=audit, role_results=dispatches,
-            ship_decision=decision, changed_files=changed_files,
+            ship_decision=decision, changed_files=changed_files, declared_files=declared_files,
             # Read here, while the worktree still exists and the PR number
             # is still in hand -- `orchestrate.py` removes the worktree as
             # soon as this returns, the same constraint `changed_files`

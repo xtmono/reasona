@@ -3990,6 +3990,39 @@ def test_no_files_declared_at_all_reports_nothing(monkeypatch):
     assert reports == []
 
 
+def test_files_the_unit_widened_are_reported_as_widened_not_undeclared(monkeypatch):
+    """project-e plan 65-1: 89 files read as undeclared, of which 71 the unit had
+    added to its own `files:` (plan-rules §6) and 17 were the plan document
+    that addition is written in. One was really undeclared."""
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    unit = PRUnit(index="1", title="x", files=["src/a.rs"])
+    plan = "docs/plans/65-1.md"
+    live = ["src/a.rs", "src/widened.rs", plan]
+    final_phase._report_undeclared_files(
+        "pr-1", unit, ["src/a.rs", "src/widened.rs", plan, "src/stray.rs"], live,
+    )
+
+    [widened, undeclared] = reports
+    assert "widened `files:` by 1 file(s)" in widened and "src/widened.rs" in widened
+    assert "touched 1 file(s)" in undeclared and "src/stray.rs" in undeclared
+    assert plan not in widened + undeclared
+    assert "src/widened.rs" not in undeclared
+
+
+def test_a_unit_that_widened_nothing_reports_nothing_widened(monkeypatch):
+    reports = []
+    from reasona import console
+    monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
+
+    unit = PRUnit(index="1", title="x", files=["src/a.rs"])
+    final_phase._report_undeclared_files("pr-1", unit, ["src/a.rs"], ["src/a.rs", "docs/plans/p.md"])
+
+    assert reports == []
+
+
 def test_run_final_stage_reports_undeclared_files_before_the_merge(tmp_path, monkeypatch):
     """End to end: `capture_changed_files()`'s own result feeds straight
     into the advisory, and the merge still goes through -- this never

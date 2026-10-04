@@ -136,6 +136,31 @@ def _outcome(stage_name, declared, changed):
     )
 
 
+def test_a_file_the_unit_widened_its_files_to_is_not_undeclared():
+    """project-e plan 65-1: the end-of-run scope line said 14 of 41 units touched
+    an undeclared source file, judged against the startup `files:`; the
+    units had added all but one of those files to their own `files:`."""
+    out = _outcome("pr-1", ["src/a.py"], ["src/a.py", "src/widened.py", "src/stray.py"])
+    out.tail.declared_files = ["src/a.py", "src/widened.py", "docs/plans/p.md"]
+
+    r = plan_report.scope_divergence([out])
+
+    assert r.undeclared["pr-1"] == ["src/stray.py"]
+
+
+def test_two_units_widening_to_one_file_still_conflict():
+    """The conflict line says the scheduler could not have serialized the
+    pair, and it scheduled from the startup `files:`."""
+    outs = [_outcome(f"pr-{i}", ["src/a.py"], ["src/shared.py"]) for i in (1, 2)]
+    for out in outs:
+        out.tail.declared_files = ["src/a.py", "src/shared.py"]
+
+    r = plan_report.scope_divergence(outs)
+
+    assert r.conflicts == {"src/shared.py": ["pr-1", "pr-2"]}
+    assert r.undeclared == {}
+
+
 def test_a_unit_that_stayed_inside_its_declared_files_is_clean():
     r = plan_report.scope_divergence([_outcome("pr-1", ["src/a.py"], ["src/a.py"])])
     assert r.clean

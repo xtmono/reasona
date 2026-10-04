@@ -1,6 +1,8 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from reasona import ci_gate
 from tests.procs import gone_within
 
@@ -123,6 +125,27 @@ def test_run_full_reports_failure_without_reverting_anything(tmp_path):
     assert run.passed is False
     assert _head(repo) == after  # run_full never reverts -- see its own docstring
     assert _head(repo) != pre
+
+
+@pytest.mark.parametrize("gate", ["fast", "full"])
+def test_a_failing_gate_keeps_its_whole_output(tmp_path, gate):
+    """project-e plan 65-1 pr-24: `make -j3` printed clippy's error first and
+    coverage's table last, and `run_full()` kept only the last 2000 bytes
+    -- the saved log and the fix prompt both lost the error."""
+    repo = _repo(tmp_path)
+    command = f"echo 'error: very complex type used'; python3 -c 'print(\"x\" * {ci_gate.TAIL_BYTES * 2})'; exit 1"
+    run = (
+        ci_gate.run_full(repo, command) if gate == "full"
+        else ci_gate.run_fast(repo, command, pre_fix_head=None)
+    )
+    assert "error: very complex type used" not in run.tail
+    assert run.output.startswith("error: very complex type used")
+
+
+def test_a_passing_full_gate_keeps_its_output_too(tmp_path):
+    run = ci_gate.run_full(_repo(tmp_path), "echo ok")
+    assert run.passed is True
+    assert run.output == "ok\n"
 
 
 def test_is_markdown_only_true_when_every_file_is_md():

@@ -660,4 +660,4 @@ def run_full(workdir: Path, command: str | None, *, timeout: int = DEFAULT_FULL_
     if not command:
         return CiRun(CiOutcome.PASS, "")
     outcome, full = _run(command, workdir, timeout)
-    return CiRun(outcome, full[-TAIL_BYTES:])
+    return CiRun(outcome, full[-TAIL_BYTES:], output=full)

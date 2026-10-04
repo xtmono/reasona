@@ -13494,3 +13494,17 @@ plan order; no span when `depends_on` already orders every sharer, for a pair, f
 when the chain is already as long as the span. Reproduced on plan 06: before consolidation
 `boundary.rs` (10 against 6) and `address_kr.rs` (7 against 6) are reported, after it `address_kr.rs`
 only. Full suite green (4284).
+
+## 3.246 The pre-PR CI gate keeps its whole output
+
+`ci_gate.run_full()` returned only the last `TAIL_BYTES` of its output, while every other gate also
+kept the whole of it in `CiRun.output`. `ci_fix._keep_failure()` writes `output or tail`, so the
+pre-PR gate's saved `ci-fail-*.log` and the fix prompt that names it held the tail alone. In
+target-repo plan 65-1 (pr-24, pr-42) `make ci` ran its gates with `-j3`: clippy failed first,
+coverage finished last, and the 2000-byte log held only the coverage table. The fix dev re-ran each
+gate to find the error.
+
+- `run_full()` fills `CiRun.output` as `run_fast()` does.
+
+**Verification.** `tests/test_ci_gate.py`: a failing fast or full gate whose error scrolled out of the
+tail keeps it in `output`; a passing full gate keeps its output too.

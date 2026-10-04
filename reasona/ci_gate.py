@@ -54,6 +54,7 @@ every time it is called, not once per unit.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -253,6 +254,31 @@ class CiRun:
     def passed(self) -> bool:
         return self.outcome is CiOutcome.PASS
 
+    @property
+    def headline(self) -> str:
+        """What failed, on one line, read from the whole output:
+        `target=clippy -- error: very complex type used --> src/x.rs:41:17`.
+        Empty for a pass, or when nothing printed reads as an error."""
+        target, section = self._failure()
+        parts = [f"target={target}"] if target else []
+        if section:
+            where = section[1].strip() if len(section) > 1 and section[1].lstrip().startswith("-->") else ""
+            parts.append(f"{section[0].strip()} {where}".rstrip())
+        return " -- ".join(parts)
+
+    @property
+    def first_error(self) -> str:
+        """The failed make target and the first error's block, for a fix
+        prompt whose tail another gate's output filled."""
+        target, section = self._failure()
+        return "\n".join(([f"target={target}"] if target else []) + section)
+
+    def _failure(self) -> tuple[str | None, list[str]]:
+        if self.outcome is not CiOutcome.FAIL:
+            return None, []
+        lines = (self.output or self.tail).splitlines()
+        return _failed_target(lines), _error_block(lines)
+
     def summary(self, full_log: str | None = None) -> str:
         """Verb, recovery path, evidence -- for an operator reading a
         blocked run. Says nothing about reverting: only `discard()` ever
@@ -269,7 +295,36 @@ class CiRun:
             if self.discarded else ""
         )
         where = f" (full output: {full_log})" if full_log else ""
-        return f"{verb}{kept}{where}: {self.tail[-500:]}"
+        headline = f" [{self.headline}]" if self.headline else ""
+        return f"{verb}{headline}{kept}{where}: {self.tail[-500:]}"
+
+
+# A make recipe that failed. `make -j` runs gates side by side, so the
+# failing one's line comes first and the outer `make: *** [ci]` last.
+# make 3.81 prints `[clippy]`, make 4 `[Makefile:159: clippy]`.
+_MAKE_FAILED = re.compile(r"^make(?:\[\d+\])?: \*\*\* \[(?:.*?:\d+: )?([^\]]+)\] Error")
+# The first line of an error: rustc/clippy `error:` / `error[E0308]:`,
+# pytest's `FAILED`, a Rust panic.
+_ERROR_LINE = re.compile(r"^\s*(?:error(?:\[\w+\])?:|FAILED\b)|\bpanicked at\b")
+# An error block ends at its first blank line; this caps one that never does.
+_ERROR_BLOCK_LINES = 40
+
+
+def _failed_target(lines: list[str]) -> str | None:
+    return next((m.group(1) for line in lines if (m := _MAKE_FAILED.match(line))), None)
+
+
+def _error_block(lines: list[str]) -> list[str]:
+    start = next((i for i, line in enumerate(lines) if _ERROR_LINE.search(line)), None)
+    if start is None:
+        return []
+
+    block: list[str] = []
+    for line in lines[start:start + _ERROR_BLOCK_LINES]:
+        if not line.strip():
+            break
+        block.append(line)
+    return block
 
 
 #: How much of a CI run's output `CiRun.tail` keeps. Enough to name a

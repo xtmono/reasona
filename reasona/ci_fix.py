@@ -31,7 +31,7 @@ _FAIL_FAST_NOTE = (
 )
 
 
-def build_ci_fix_prompt(lead: str, ci_tail: str, full_log: str | None = None) -> str:
+def build_ci_fix_prompt(lead: str, ci_tail: str, full_log: str | None = None, first_error: str = "") -> str:
     """A dev-fix prompt carrying the CI output that provoked it.
 
     `lead` is the caller's own framing of what the dispatch is looking at
@@ -54,9 +54,15 @@ def build_ci_fix_prompt(lead: str, ci_tail: str, full_log: str | None = None) ->
     `full_log`, when the failure was kept whole, is named beside the tail:
     a test runner can print more after a failing assertion than a prompt
     carries.
+
+    `first_error` (`CiRun.first_error`) leads the tail: gates run side by
+    side print the failing one's error first and leave the tail to the one
+    that finished last (target-repo plan 65-1 pr-24: a clippy
+    error ahead of a full coverage table).
     """
     where = f" -- full output: {full_log}" if full_log else ""
-    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", f"CI output (tail{where}):", ci_tail[-2000:]])
+    error = ["First error in the output:", first_error, ""] if first_error else []
+    return "\n".join([lead, "", _FAIL_FAST_NOTE, "", *error, f"CI output (tail{where}):", ci_tail[-2000:]])
 
 
 def note_formatted(ci: ci_gate.CiRun, *, subject: str, what: str) -> ci_gate.CiRun:
@@ -163,7 +169,7 @@ def run_rounds(
         # repairs is never discarded, so nothing else would keep it
         # (target-repo plan 55's `audit_target_selection`).
         fail_log = _keep_failure(ci, preserve_dir)
-        dispatch(rounds, build_ci_fix_prompt(lead, ci.tail, fail_log), fail_log)
+        dispatch(rounds, build_ci_fix_prompt(lead, ci.tail, fail_log, ci.first_error), fail_log)
 
         previous = ci.tail
         ci = note_formatted(rerun(), subject=subject, what=what)

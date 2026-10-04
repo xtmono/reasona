@@ -148,6 +148,73 @@ def test_a_passing_full_gate_keeps_its_output_too(tmp_path):
     assert run.output == "ok\n"
 
 
+#: `make ci` running its gates with `-j3` (project-e plan 65-1 pr-24): clippy
+#: fails first, coverage finishes last and owns the tail.
+_PARALLEL_MAKE = (
+    "    Checking target-engine v0.1.0\n"
+    "warning: unused import\n"
+    "error: very complex type used. Consider factoring parts into `type` definitions\n"
+    "  --> services/engine/tests/streaming_inspection_wiring.rs:41:17\n"
+    "   |\n"
+    "41 |     let calls: Arc<Mutex<Vec<(String, Vec<u8>)>>> = Default::default();\n"
+    "   = help: for further information visit https://rust-lang.github.io/rust-clippy\n"
+    "\n"
+    "error: could not compile `target-engine` (test \"streaming_inspection_wiring\") due to 1 previous error\n"
+    "make[1]: *** [Makefile:159: clippy] Error 101\n"
+    "make[1]: *** Waiting for unfinished jobs....\n"
+    + "TOTAL  185614  9307  94.99%\n" * 80
+    + "Coverage gate passed (minimum 60% lines).\n"
+    "make: *** [ci] Error 2\n"
+)
+
+
+def _failed(output: str) -> ci_gate.CiRun:
+    return ci_gate.CiRun(ci_gate.CiOutcome.FAIL, output[-ci_gate.TAIL_BYTES:], output=output)
+
+
+def test_a_failure_names_its_make_target_and_first_error():
+    run = _failed(_PARALLEL_MAKE)
+
+    assert run.headline == (
+        "target=clippy -- error: very complex type used. Consider factoring parts into `type` "
+        "definitions --> services/engine/tests/streaming_inspection_wiring.rs:41:17"
+    )
+    assert run.first_error.splitlines()[0] == "target=clippy"
+    assert run.first_error.splitlines()[1].startswith("error: very complex type used")
+    assert "= help:" in run.first_error
+    assert "could not compile" not in run.first_error
+
+
+@pytest.mark.parametrize(("output", "expected"), [
+    # make 3.81 prints the bare target
+    ("error: boom\nmake[1]: *** [lint] Error 1\nmake: *** [ci] Error 2\n", "target=lint -- error: boom"),
+    # a test runner, no make
+    ("tests/a.py::t PASSED\nFAILED tests/a.py::u - AssertionError\n", "FAILED tests/a.py::u - AssertionError"),
+    ("thread 'x' panicked at src/x.rs:1:1:\nleft == right\n", "thread 'x' panicked at src/x.rs:1:1:"),
+    # a target with nothing error-shaped printed
+    ("compiling\nmake: *** [build] Error 1\n", "target=build"),
+])
+def test_a_failure_headline_reads_each_shape(output, expected):
+    assert _failed(output).headline == expected
+
+
+def test_a_failure_with_nothing_error_shaped_has_no_headline():
+    run = _failed("compiling\nexit status 3\n")
+    assert run.headline == ""
+    assert run.first_error == ""
+    assert run.summary() == "failed: compiling\nexit status 3\n"
+
+
+def test_the_summary_leads_with_the_headline_ahead_of_the_tail():
+    run = _failed(_PARALLEL_MAKE)
+    assert run.summary().startswith(f"failed [{run.headline}]: ")
+    assert run.summary().endswith(run.tail[-500:])
+
+
+def test_a_passing_run_has_no_headline():
+    assert ci_gate.CiRun(ci_gate.CiOutcome.PASS, "error: printed by a passing test\n").headline == ""
+
+
 def test_is_markdown_only_true_when_every_file_is_md():
     assert ci_gate.is_markdown_only(["README.md", "docs/plan.md"]) is True
 

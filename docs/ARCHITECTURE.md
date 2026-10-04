@@ -13508,3 +13508,27 @@ gate to find the error.
 
 **Verification.** `tests/test_ci_gate.py`: a failing fast or full gate whose error scrolled out of the
 tail keeps it in `output`; a passing full gate keeps its output too.
+
+## 3.247 A CI failure names its make target and first error
+
+With §3.246 the pre-PR gate keeps the whole output, but the run log still printed the last 500 bytes,
+and with gates run side by side (`make -j3`) that is the coverage table of the gate that finished last.
+An operator reading `full CI failed:` in plan 65-1 saw no error, and the fix prompt's tail had none.
+
+- `CiRun.headline`, read from the whole output of a FAIL: the first `make[N]: *** [target] Error`
+  line's target (make 3.81 `[clippy]`, make 4 `[Makefile:159: clippy]`) and the first error line, with
+  rustc's `-->` location when it follows. An error line is rustc/clippy `error:` or `error[E…]:`,
+  pytest's `FAILED`, or a Rust `panicked at`. Empty for a pass or when nothing reads as an error.
+- `CiRun.summary()` puts it in brackets ahead of the tail, so every gate's report line reads
+  `full CI failed [target=clippy -- error: very complex type used … --> services/…rs:41:17]: …`.
+- `CiRun.first_error` is the target and the first error's block, up to its first blank line and at most
+  40 lines. `ci_fix.run_rounds()` passes it to `build_ci_fix_prompt()`, which prints it ahead of the
+  tail. The discarded-fix notices still carry the tail alone: they keep no `CiRun`.
+- The first error is the first one printed, not necessarily the cause: with gates run side by side, two
+  failing gates print in the order they fail.
+
+**Verification.** `tests/test_ci_gate.py`: a `-j3` shaped output names `clippy`, the clippy error and
+its location, and the block stops before `could not compile`; make 3.81's bare target, a pytest
+`FAILED`, a panic and a target with no error line each read correctly; nothing error-shaped and a pass
+give no headline; the summary leads with the headline. `tests/test_ci_fix.py`: a round's prompt carries
+a panic its tail lost; a prompt with no first error has no such block.

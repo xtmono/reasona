@@ -78,6 +78,20 @@ def test_the_failure_a_round_answers_is_kept_whole_and_named_in_its_prompt(tmp_p
     assert fail_log in prompt
 
 
+def test_a_round_is_handed_the_first_error_its_tail_lost(tmp_path):
+    """project-e plan 65-1 pr-24/pr-42: the error sat ahead of the coverage table
+    that filled the tail, and each fix dev re-ran the gates to find it."""
+    [(prompt, _)] = _one_round(tmp_path / "logs")
+
+    assert "panicked at src/x.rs:1:1" not in _OUTPUT[-ci_gate.TAIL_BYTES:]
+    assert "panicked at src/x.rs:1:1" in prompt
+
+
+def test_a_prompt_without_a_first_error_carries_no_such_block():
+    prompt = ci_fix.build_ci_fix_prompt("fix it", "the tail")
+    assert "First error" not in prompt
+
+
 def test_a_round_given_no_preserve_dir_keeps_nothing(tmp_path):
     [(prompt, fail_log)] = _one_round(None)
 

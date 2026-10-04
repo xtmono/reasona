@@ -119,6 +119,12 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
   any PR declaring a file it covers. An extensionless file the repository already holds (`Makefile`,
   `.gitignore`) is not source.
+  ENUMERATE, never sample: for every type, trait, field, variant, function or config key a PR changes,
+  renames or removes, search the repository for its uses (`git grep -w <name>`) and list each file the
+  change breaks or falsifies: implementors, struct literals and match arms, re-exports (`lib.rs`,
+  `mod.rs`), examples, unit and integration tests and their support files, and docs that state the
+  old name or behavior (runbooks, glossary, observability, test guides). A dependency change lists the
+  manifest and the lockfile; a file the Items create is listed too.
 - SHARED HELPER — when PRs that are otherwise independent (no depends_on path between them, each owning its
   own module) would each edit one shared SOURCE file (a boundary check, a util, a shared table), move every
   edit of that file into ONE foundation PR that lands first; the others depend_on it, consume what it adds,

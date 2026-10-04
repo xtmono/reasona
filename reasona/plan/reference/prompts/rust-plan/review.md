@@ -63,7 +63,9 @@ $advisories_block
        the wrong crate/module per the project's layering;
    (c) the plan makes an explicit RUNTIME-SEMANTICS claim the code it names contradicts (e.g. "excluding
        X from the score avoids blocking" when that path still feeds the verdict);
-   (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file);
+   (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file).
+       For each symbol or config key the PR changes, renames or removes, run the PLAN-FORMAT block's
+       ENUMERATE search and name every file it returns that `files` omits, in one finding per PR;
    (e) a CROSS-PR PREMISES conflict (PLAN-FORMAT block above): a premise one PR states about shipped code
        that a PR merging before it removes, renames, or changes, or a deletion whose footprint its own PR
        does not name. Cite both PR sections and the `repo file:line` + symbol of the premise — the line in

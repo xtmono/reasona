@@ -112,6 +112,32 @@ def _same_dir(dir_fd: int, path: Path) -> bool:
     return (now.st_dev, now.st_ino) == (opened.st_dev, opened.st_ino)
 
 
+def _probe_dir(project_dir: Path, session_id: str) -> tuple[SessionExistence, str] | None:
+    """`session_id`'s conversation in one project directory, or `None` when
+    that directory is not there -- see `ClaudeProvider._probe()`."""
+    try:
+        dir_fd = os.open(project_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} could not be read")
+
+    try:
+        try:
+            session_mode = os.stat(f"{session_id}.jsonl", dir_fd=dir_fd).st_mode
+        except FileNotFoundError:
+            if _same_dir(dir_fd, project_dir):
+                return (SessionExistence.ABSENT, "")
+            return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} moved during the probe")
+        except OSError:
+            return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} could not be read")
+        if stat.S_ISREG(session_mode):
+            return (SessionExistence.PRESENT, "")
+        return (SessionExistence.ABSENT, "")
+    finally:
+        os.close(dir_fd)
+
+
 _RESULT_EVENT = "result"
 
 #: The keys `_redact_event()` keeps per event type, and nothing else. An
@@ -251,6 +277,14 @@ class ClaudeProvider(Provider):
         content, not a value this probe minted itself, and must answer "not
         known" rather than stat a file outside the project directory or
         raise past this method's own promise never to.
+
+        `created_in` is the cwd as dispatched, which may pass through a
+        symlink (project-e's `.worktrees` is one onto another volume). `claude`
+        keys a conversation by the cwd's REAL path, but one stored before
+        the directory became a link sits under the path as written -- so
+        both keys are probed: either holding the file is PRESENT, and
+        ABSENT needs every key's directory that exists to lack it, with at
+        least one existing.
         """
         if not created_in:
             return (SessionExistence.NOT_KNOWN, "the entry has no created_in")
@@ -271,25 +305,14 @@ class ClaudeProvider(Provider):
         if not root_is_dir:
             return (SessionExistence.NOT_KNOWN, f"config root {root} is not there")
 
-        project_dir = root / "projects" / _encode_project_key(created_in)
-        try:
-            dir_fd = os.open(project_dir, os.O_RDONLY | os.O_DIRECTORY)
-        except (FileNotFoundError, NotADirectoryError):
-            return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} is not there")
-        except OSError:
-            return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} could not be read")
+        keys = dict.fromkeys((_encode_project_key(os.path.realpath(created_in)), _encode_project_key(created_in)))
+        dirs = [root / "projects" / key for key in keys]
+        answers = [answer for answer in (_probe_dir(d, session_id) for d in dirs) if answer is not None]
 
-        try:
-            try:
-                session_mode = os.stat(f"{session_id}.jsonl", dir_fd=dir_fd).st_mode
-            except FileNotFoundError:
-                if _same_dir(dir_fd, project_dir):
-                    return (SessionExistence.ABSENT, "")
-                return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} moved during the probe")
-            except OSError:
-                return (SessionExistence.NOT_KNOWN, f"project directory {project_dir} could not be read")
-            if stat.S_ISREG(session_mode):
-                return (SessionExistence.PRESENT, "")
-            return (SessionExistence.ABSENT, "")
-        finally:
-            os.close(dir_fd)
+        if any(existence is SessionExistence.PRESENT for existence, _ in answers):
+            return (SessionExistence.PRESENT, "")
+        if not answers:
+            missing = " nor ".join(str(d) for d in dirs)
+            return (SessionExistence.NOT_KNOWN, f"project directory {missing} is not there")
+        unsure = [answer for answer in answers if answer[0] is not SessionExistence.ABSENT]
+        return unsure[0] if unsure else (SessionExistence.ABSENT, "")

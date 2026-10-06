@@ -1158,6 +1158,69 @@ def test_claude_session_exists_reports_absent_when_the_project_directory_exists_
     assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.ABSENT
 
 
+def _linked_worktree(tmp_path):
+    """project-e's layout: `.worktrees` a symlink onto another volume. Returns the
+    unit cwd as dispatched (through the link), and the project directories
+    keyed by its real path and by the link path as written."""
+    from reasona.agent.providers import claude
+
+    (tmp_path / "volume" / "worktrees").mkdir(parents=True)
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / ".worktrees").symlink_to(tmp_path / "volume" / "worktrees")
+    cwd = str(tmp_path / "repo" / ".worktrees" / "65-1-plan" / "pr-42")
+    projects = tmp_path / "cfg" / "projects"
+    real_dir = projects / claude._encode_project_key(os.path.realpath(cwd))
+    link_dir = projects / claude._encode_project_key(cwd)
+    assert real_dir != link_dir
+    return cwd, real_dir, link_dir
+
+
+@pytest.mark.parametrize("stored_under", ["real", "link"])
+def test_claude_session_exists_finds_a_conversation_through_a_symlinked_cwd(tmp_path, monkeypatch, stored_under):
+    """`claude` keys a conversation by its cwd's real path; one stored before
+    the directory became a link sits under the path as written."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    cwd, real_dir, link_dir = _linked_worktree(tmp_path)
+    home = real_dir if stored_under == "real" else link_dir
+    home.mkdir(parents=True)
+    (home / "sess-1.jsonl").write_text("{}\n")
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.PRESENT
+
+
+@pytest.mark.parametrize("dirs", ["both", "real-only"])
+def test_claude_session_exists_reports_absent_through_a_symlinked_cwd(tmp_path, monkeypatch, dirs):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    cwd, real_dir, link_dir = _linked_worktree(tmp_path)
+    real_dir.mkdir(parents=True)
+    if dirs == "both":
+        link_dir.mkdir(parents=True)
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.ABSENT
+
+
+def test_claude_session_exists_reports_not_known_when_neither_symlink_key_has_a_directory(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    cwd, _real_dir, _link_dir = _linked_worktree(tmp_path)
+    (tmp_path / "cfg" / "projects").mkdir(parents=True)
+
+    assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.NOT_KNOWN
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores the directory mode this test relies on")
+def test_claude_session_exists_reports_not_known_when_one_symlink_key_is_unreadable(tmp_path, monkeypatch):
+    """음성 -- an unreadable directory may hold the conversation."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cfg"))
+    cwd, real_dir, link_dir = _linked_worktree(tmp_path)
+    real_dir.mkdir(parents=True)
+    link_dir.mkdir(parents=True)
+    link_dir.chmod(0o000)
+    try:
+        assert registry.get("claude").session_exists("sess-1", created_in=cwd) is SessionExistence.NOT_KNOWN
+    finally:
+        link_dir.chmod(0o700)
+
+
 def test_claude_session_exists_reports_not_known_when_created_in_is_missing(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     assert registry.get("claude").session_exists("sess-1", created_in=None) is SessionExistence.NOT_KNOWN

@@ -114,6 +114,8 @@ _ITEM_DIAGNOSTIC_KEYS: dict[str, tuple[str, ...]] = {
 _UNNAMED_EVENT_KEYS = ("type", "subtype", "error", "errors")
 
 _ERROR_TYPE = "error"
+_TURN_STARTED_EVENT = "turn.started"
+_TURN_COMPLETED_EVENT = "turn.completed"
 _TURN_FAILED_EVENT = "turn.failed"
 
 #: What the CLI writes, in its own error fields, when the workspace has no
@@ -180,6 +182,38 @@ def _error_field(event: dict) -> tuple[str, object] | None:
     return ("item.message", item.get("message"))
 
 
+def _drop_recovered(raw_output: str) -> str:
+    """`raw_output` less the error reports inside every turn that went on
+    to `turn.completed` -- the CLI recovered from those itself. Measured on
+    project-d plan 06 pr-18: a refused websocket logged `Reconnecting...
+    (unexpected status 403 Forbidden ...)` and `Falling back from WebSockets
+    to HTTPS transport`, then the turn completed with the role's answer.
+
+    An error outside a turn, in a turn that failed, or in one the log ends
+    inside is kept.
+    """
+    lines = raw_output.splitlines()
+    recovered: set[int] = set()
+    open_errors: list[int] = []
+    for index, line in enumerate(lines):
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+
+        event_type = event.get("type")
+        if event_type == _TURN_STARTED_EVENT:
+            open_errors = []
+        elif event_type == _TURN_COMPLETED_EVENT:
+            recovered.update(open_errors)
+            open_errors = []
+        elif event_type != _TURN_FAILED_EVENT and _error_field(event) is not None:
+            open_errors.append(index)
+    return "\n".join(line for index, line in enumerate(lines) if index not in recovered)
+
+
 class CodexProvider(Provider):
     name = "codex"
     exec_spec = ExecSpec(mode=Mode.PIPE)
@@ -240,13 +274,13 @@ class CodexProvider(Provider):
         return result
 
     def diagnostic_text(self, raw_output: str) -> str:
-        return redact_json_lines(raw_output, _redact_event)
+        return redact_json_lines(_drop_recovered(raw_output), _redact_event)
 
     def structured_marker(self, raw_output: str) -> str | None:
         # Read from the raw log, not `diagnostic_text()`, and only from the
         # CLI's own error fields: a role quoting the phrase in an
         # `agent_message` or a command's output never reaches it.
-        for event in iter_json_lines(raw_output):
+        for event in iter_json_lines(_drop_recovered(raw_output)):
             found = _error_field(event)
             if found is None:
                 continue

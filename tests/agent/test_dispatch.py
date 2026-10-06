@@ -1045,7 +1045,48 @@ def test_classify_a_codex_error_event_keeps_its_message_and_drops_its_other_keys
     assert failed.marker == "usage limit"
 
 
+#: project-d plan 06 pr-18 (2026-10-06): the websocket was refused, codex
+#: fell back to HTTPS, and the turn completed.
+_WS_403 = "unexpected status 403 Forbidden: Unknown error, url: wss://chatgpt.com/backend-api/codex/responses"
+_RECOVERED_403 = [
+    {"type": "thread.started", "thread_id": "t1"},
+    {"type": "turn.started"},
+    {"type": "error", "message": f"Reconnecting... 5/5 ({_WS_403})"},
+    {"type": "item.completed", "item": {"type": "error", "message": f"Falling back from WebSockets to HTTPS transport. {_WS_403}"}},
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "VERDICT: PASS"}},
+]
+
+
+def test_classify_a_codex_error_its_turn_recovered_from_as_completed(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [*_RECOVERED_403, {"type": "turn.completed"}])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize("ending", [
+    pytest.param([{"type": "turn.failed", "error": {"message": "stream disconnected"}}], id="turn-failed"),
+    pytest.param([], id="no-turn-end"),
+    pytest.param([{"type": "turn.completed"}, {"type": "turn.started"}, _RECOVERED_403[2]], id="next-turn-open"),
+])
+def test_classify_a_codex_error_no_completed_turn_followed_as_model_unavailable(tmp_path, ending):
+    log_path = _write_stream(tmp_path / "r-c0.log", [*_RECOVERED_403, *ending], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "status 403"
+
+
 _CREDITS_TEXT = "Your workspace is out of credits. Add credits to continue."
+
+
+def test_classify_a_codex_credits_report_its_turn_recovered_from_as_completed(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "turn.started"},
+        {"type": "error", "message": _CREDITS_TEXT},
+        {"type": "turn.completed"},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
 
 
 def _codex_credit_log(tmp_path, event):

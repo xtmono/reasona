@@ -624,7 +624,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         except PlanError as exc:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
-        print(result.render(), file=sys.stderr)
+        console.summary(result.render())
+        reports = []
         # Plan-level teardown, after every unit has already reached a terminal
         # outcome: what the plan promised that the repo never got, and what its
         # units touched beyond their declared `files:`. Reports only -- it can
@@ -640,32 +641,39 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             units = orchestrate.resolve_plan_units(_read_plan_file(plan_file), workdir)
         except (PlanError, PlanFileNotFoundError):
             units = []
-        print(
-            plan_report.build(
-                workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
-            ),
-            file=sys.stderr,
-        )
+        reports.append(plan_report.build(
+            workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
+        ))
+        console.summary(reports[-1])
         # Silent on an ordinary run -- printed only when some check reached
         # green without taking part in it, which is the one case a reader of
         # this report has to know about before trusting the greens above.
         ci_events_line = cycles_query.ci_events_line(workdir)
         if ci_events_line:
-            print(ci_events_line, file=sys.stderr)
+            reports.append(ci_events_line)
+            console.summary(ci_events_line)
         # Last, because it is the only part of the teardown that can WAIT: the
         # base branch's own CI on the final merge is still running when the run
         # ends. Everything above is already on screen by the time this blocks.
-        print(
-            merge_ci.build(
-                workdir, result.outcomes,
-                wait_s=config_file.resolve_limit(
-                    config_file.RUN_PLAN, "gh_review_max_wait_s",
-                    project_cfg=config_file.load_project(workdir),
-                    global_cfg=config_file.load_global(),
-                ),
+        reports.append(merge_ci.build(
+            workdir, result.outcomes,
+            wait_s=config_file.resolve_limit(
+                config_file.RUN_PLAN, "gh_review_max_wait_s",
+                project_cfg=config_file.load_project(workdir),
+                global_cfg=config_file.load_global(),
             ),
-            file=sys.stderr,
-        )
+        ))
+        console.summary(reports[-1])
+        console.summary_record({
+            "command": "run-plan", "plan": plan_name,
+            "shipped": len(result.shipped), "failed": len(result.failed),
+            "blocked": len(result.blocked), "skipped": len(result.skipped),
+            "outcomes": [
+                {"stage": o.stage_name, "profile": o.profile, "status": o.status, "reason": o.reason}
+                for o in result.outcomes
+            ],
+            "reports": reports,
+        })
         return 0 if result.passed else 1
     finally:
         console.set_log_file(None)
@@ -823,12 +831,16 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
                 dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
                 max_cycles=args.max_cycles, restart=args.restart,
             )
+            console.summary(plan_report.render(result))
+            console.summary_record({
+                "command": "make-plan", "plan": plan_path.stem,
+                "outcome": result.outcome, "cycles": result.cycles, "reason": result.reason,
+            })
     except run_lock.LockHeld as exc:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
     finally:
         console.set_log_file(None)
-    print(plan_report.render(result), file=sys.stderr)
     return 0 if result.passed else 1
 
 

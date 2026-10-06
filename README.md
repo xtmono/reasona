@@ -182,6 +182,8 @@ Every dispatch under `<repo>/.reasona/log/dev/<plan>/<stage>/` (`run-plan`) or
 process log the same way. The plan directory itself (`.reasona/log/dev/<plan>/`, or `--rundir`;
 `.reasona/log/plan/<plan>/`) also holds `run.log`: every progress line the run printed, `--quiet` or
 not, each stamped with local time and UTC offset (`2026-10-02T14:03:11+09:00 [pr-3] worktree ready`).
+The end-of-run summary lands there too, each block under a `[summary]` stamp, and as one JSON line
+per run in `summary.jsonl` beside it; a rerun appends below the earlier one.
 
 ```
 <phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-<artifact>_<model><ext>

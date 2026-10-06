@@ -13601,3 +13601,24 @@ blocked 9 units this way (PR #238 head `06d196e`, run 37177770757).
 **Verification.** `tests/test_gh_review_watch.py`: a disabled workflow's failure passes, an active one's
 still fails, the checks left beside it decide pending or failing, a truncated walk keeps the rollup.
 Full suite 4305.
+
+## 3.251 The end-of-run summary is kept in the run's log
+
+`console.report()` writes each progress line to `run.log` (§3.239), but `cli.py` printed the end-of-run
+summary to stderr alone: the `plan run:` tally, `plan_report.build()` (scope, human-review list, dangling
+doc references), the CI events line and `merge_ci.build()`. A reboot on 2026-10-06 removed the `/tmp` console
+copies of project-e plans 65-1 and 65-2, and none of their three `run.log` files held a summary line.
+
+- `console.summary(text)` prints one block, regardless of `--quiet` as before, and appends it to `run.log`
+  under a `<stamp> [summary]` header. Each block is written as it is produced, so `merge_ci.build()`'s wait
+  still comes after everything else is on screen.
+- `console.summary_record(record)` appends one stamped JSON line to `summary.jsonl` beside `run.log`. A
+  run-plan line carries the plan, the four counts, each unit's stage, profile, status and reason, and the
+  report blocks as text; a make-plan line carries outcome, cycles and reason. The report blocks stay text:
+  splitting them into fields means changing `plan_report` and `merge_ci` return types, for no reader yet.
+- make-plan prints its summary before the log file is released, not after.
+- Not done: ship-plan, which has no `run.log` and a one-block summary.
+
+**Verification.** `tests/test_console.py`: blocks and JSON lines accumulate per call, `--quiet` still
+prints, no log file writes nothing. `tests/test_cli.py`: two run-plan runs leave two summary blocks and two
+JSON lines; make-plan's summary ends its log.

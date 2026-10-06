@@ -243,9 +243,39 @@ def test_run_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypa
     console.report("pr-9", "after the run")
 
     assert rc == 0
-    lines = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 1
-    assert lines[0].endswith(" [pr-1] worktree ready")
+    text = (ledger.run_dir(workdir, "plan") / console.RUN_LOG).read_text(encoding="utf-8")
+    assert text.splitlines()[0].endswith(" [pr-1] worktree ready")
+    assert "after the run" not in text
+    console.set_enabled(True)
+
+
+def test_run_plan_keeps_each_runs_summary_in_its_log(tmp_path, monkeypatch, capsys):
+    """The summary printed once at the end is the only record of what the
+    run shipped; a console copy under /tmp did not survive a reboot."""
+    import json
+
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"])
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"])
+
+    rundir = ledger.run_dir(workdir, "plan")
+    log = (rundir / console.RUN_LOG).read_text(encoding="utf-8")
+    assert log.count(" [summary]\nplan run: 1 shipped, 0 failed, 0 blocked, 0 skipped\n") == 2
+    assert "plan report (reporting only" in log
+    assert "post-merge CI" in log
+
+    rows = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 2
+    assert rows[0]["command"] == "run-plan"
+    assert rows[0]["plan"] == "plan"
+    assert (rows[0]["shipped"], rows[0]["failed"], rows[0]["blocked"], rows[0]["skipped"]) == (1, 0, 0, 0)
+    assert rows[0]["outcomes"] == [{"stage": "pr-1", "profile": "rust-dev", "status": "shipped", "reason": "ok"}]
+    assert rows[0]["reports"][0].startswith("plan report (reporting only")
+    assert rows[0]["reports"][-1].startswith("post-merge CI")
     console.set_enabled(True)
 
 
@@ -285,9 +315,34 @@ def test_make_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeyp
     console.report("pr-9", "after the run")
 
     log = plan_orchestrate.paths_for(str(plan), tmp_path).rundir / console.RUN_LOG
-    lines = log.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 1
-    assert lines[0].endswith(" [make-plan] cycle 1 dev")
+    text = log.read_text(encoding="utf-8")
+    assert text.splitlines()[0].endswith(" [make-plan] cycle 1 dev")
+    assert "after the run" not in text
+    console.set_enabled(True)
+
+
+def test_make_plan_keeps_its_summary_in_its_log(tmp_path, monkeypatch, capsys):
+    import json
+
+    from reasona import console
+    from reasona.plan import orchestrate as plan_orchestrate, report as plan_report
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    result = plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1)
+    monkeypatch.setattr(plan_orchestrate, "run", lambda *_a, **_kw: result)
+
+    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+
+    rundir = plan_orchestrate.paths_for(str(plan), tmp_path).rundir
+    assert (rundir / console.RUN_LOG).read_text(encoding="utf-8").endswith(
+        " [summary]\n" + plan_report.render(result) + "\n"
+    )
+    rows = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert (rows[0]["command"], rows[0]["plan"], rows[0]["outcome"], rows[0]["cycles"]) == (
+        "make-plan", "plan", "CONVERGED", 1,
+    )
     console.set_enabled(True)
 
 

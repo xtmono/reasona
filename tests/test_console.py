@@ -104,3 +104,47 @@ def test_report_from_concurrent_threads_never_interleaves_a_single_line(capsys):
     for line in lines:
         assert " [pr-" in line
         assert line.endswith("x" * 200)
+
+
+# --- the end-of-run summary --------------------------------------------------------
+
+def test_summary_appends_a_stamped_block_per_call(tmp_path, capsys, seoul_clock):
+    """A rerun's summary lands below the first one, each under its own
+    stamp -- the console copy is gone after a reboot, the log is not."""
+    log = tmp_path / console.RUN_LOG
+    console.set_log_file(log)
+    console.summary("plan run: 1 shipped\n  [shipped] pr-1")
+    console.summary("plan run: 0 shipped")
+    assert log.read_text(encoding="utf-8") == (
+        "2026-10-02T14:03:11+09:00 [summary]\n"
+        "plan run: 1 shipped\n  [shipped] pr-1\n"
+        "2026-10-02T14:03:11+09:00 [summary]\n"
+        "plan run: 0 shipped\n"
+    )
+    assert capsys.readouterr().err == "plan run: 1 shipped\n  [shipped] pr-1\nplan run: 0 shipped\n"
+
+
+def test_quiet_still_prints_the_summary(tmp_path, capsys):
+    """`--quiet` silences progress lines; the summary is the run's answer."""
+    console.set_enabled(False)
+    console.summary("plan run: 1 shipped")
+    assert capsys.readouterr().err == "plan run: 1 shipped\n"
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_summary_record_appends_one_json_line_beside_the_log(tmp_path, seoul_clock):
+    import json
+
+    console.set_log_file(tmp_path / console.RUN_LOG)
+    console.summary_record({"command": "run-plan", "shipped": 1})
+    console.summary_record({"command": "run-plan", "shipped": 0})
+    rows = [json.loads(r) for r in (tmp_path / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    assert rows == [
+        {"at": "2026-10-02T14:03:11+09:00", "command": "run-plan", "shipped": 1},
+        {"at": "2026-10-02T14:03:11+09:00", "command": "run-plan", "shipped": 0},
+    ]
+
+
+def test_summary_record_writes_nothing_without_a_log_file(tmp_path):
+    console.summary_record({"command": "run-plan"})
+    assert list(tmp_path.iterdir()) == []

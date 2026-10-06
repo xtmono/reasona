@@ -23,6 +23,7 @@ redirected stderr:
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -31,6 +32,10 @@ from pathlib import Path
 
 #: The log file's name inside a run's own log directory.
 RUN_LOG = "run.log"
+
+#: Beside `RUN_LOG`: one JSON line per finished run -- the summary in a form
+#: a script reads, appended so a rerun never overwrites the earlier one.
+SUMMARY_LOG = "summary.jsonl"
 
 _LOCK = threading.Lock()
 
@@ -54,14 +59,19 @@ def set_log_file(path: Path | None) -> None:
     _log_file = path
 
 
-def _append(line: str) -> None:
-    """A failed write is swallowed: the audit record is a cost to lose,
-    never a reason to fail the run reporting it."""
+def _stamp() -> str:
+    return datetime.fromtimestamp(_clock()).astimezone().isoformat(timespec="seconds")
+
+
+def _append(line: str, name: str = RUN_LOG) -> None:
+    """`line` to the file `name` beside the log file. A failed write is
+    swallowed: the audit record is a cost to lose, never a reason to fail
+    the run reporting it."""
     if _log_file is None:
         return
     try:
         _log_file.parent.mkdir(parents=True, exist_ok=True)
-        with _log_file.open("a", encoding="utf-8") as fh:
+        with _log_file.with_name(name).open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
     except OSError:
         pass
@@ -74,9 +84,29 @@ def report(stage_name: str, message: str) -> None:
     `run-plan`'s output from a role's raw logs keeps this in the same
     place as everything else the driver itself says.
     """
-    stamp = datetime.fromtimestamp(_clock()).astimezone().isoformat(timespec="seconds")
-    line = f"{stamp} [{stage_name}] {message}"
+    line = f"{_stamp()} [{stage_name}] {message}"
     with _LOCK:
         _append(line)
         if _enabled:
             print(line, file=sys.stderr, flush=True)
+
+
+def summary(text: str) -> None:
+    """One block of a run's end-of-run summary. Printed whatever `--quiet`
+    says -- it is the run's answer, not progress -- and appended to the log
+    under its own stamped header, so a rerun's summary lands below the
+    first one instead of living only in a console a reboot discards:
+
+        2026-10-02T14:03:11+09:00 [summary]
+        plan run: 1 shipped, 0 failed, 0 blocked, 0 skipped
+    """
+    with _LOCK:
+        _append(f"{_stamp()} [summary]\n{text}")
+        print(text, file=sys.stderr, flush=True)
+
+
+def summary_record(record: dict) -> None:
+    """`record`, stamped with `at`, as one line of `SUMMARY_LOG` -- the
+    same summary as `summary()`'s blocks, for a reader that parses."""
+    with _LOCK:
+        _append(json.dumps({"at": _stamp(), **record}, ensure_ascii=False), SUMMARY_LOG)

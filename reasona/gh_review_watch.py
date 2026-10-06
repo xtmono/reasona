@@ -185,7 +185,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                     status
                     conclusion
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } workflowRun { databaseId } }
+                    checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
                   }
                   ... on StatusContext {
                     context
@@ -260,7 +260,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                     status
                     conclusion
                     isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId } workflowRun { databaseId } }
+                    checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
                   }
                   ... on StatusContext {
                     context
@@ -408,6 +408,11 @@ CI_FAIL_CONCLUSIONS = {
 #: would hold a watch against a requirement GitHub has already cleared.
 CI_OK_CONCLUSIONS = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
 
+#: The one `Workflow.state` whose checks still judge this PR. Any other --
+#: `DISABLED_MANUALLY`, `DISABLED_INACTIVITY`, `DELETED` -- means no new run
+#: will ever replace the record on this head, so its last result is stale.
+WORKFLOW_ACTIVE = "ACTIVE"
+
 
 class CiFailure(str, Enum):
     """Why a check failed, which decides who is asked to do something.
@@ -506,6 +511,11 @@ def parse_ci(pr_data: dict) -> dict:
     `apply_required()` checks for, against the mapping
     `fetch_required_checks()` returns.
 
+    The one exception: a `CheckRun` whose workflow is not `ACTIVE` is
+    dropped from every list, and when any was dropped from an exhausted
+    walk the remaining contexts decide `state` -- the rollup still counts
+    the stale record of a workflow that will never run again.
+
     `contexts` carries one entry per context node: `name`, `ok` (whether
     that record satisfies the merge, per the satisfaction table), and
     `producer` (the check suite's app id, or `None` when the record names
@@ -537,12 +547,21 @@ def parse_ci(pr_data: dict) -> dict:
     contexts_truncated = bool(contexts_page_info and contexts_page_info.get("hasNextPage"))
 
     failing = []
+    dropped = False
     failing_details = []
     pending = []
     context_entries = []
     for c in contexts:
         tn = c.get("__typename")
         if tn == "CheckRun":
+            # A check from a turned-off workflow. Its run -- e.g. an Actions
+            # quota run whose jobs never started -- stays FAILURE on this
+            # head forever, so it is no verdict on this PR's code.
+            workflow = ((c.get("checkSuite") or {}).get("workflowRun") or {}).get("workflow") or {}
+            if workflow.get("state") not in (None, WORKFLOW_ACTIVE):
+                dropped = True
+                continue
+
             name = c.get("name") or "<unnamed>"
             status = c.get("status") or ""
             conclusion = c.get("conclusion") or ""
@@ -583,7 +602,11 @@ def parse_ci(pr_data: dict) -> dict:
         entry["producer"] = producer
         context_entries.append(entry)
 
-    if rollup_state == "SUCCESS":
+    if dropped and not contexts_truncated:
+        # The rollup still counts the dropped checks, so the walked rest
+        # decides instead -- the walk was exhausted, so nothing is unseen.
+        state = "failing" if failing else "pending" if pending else "passing"
+    elif rollup_state == "SUCCESS":
         state = "passing"
     elif rollup_state in ("FAILURE", "ERROR"):
         state = "failing"

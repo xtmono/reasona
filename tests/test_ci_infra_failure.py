@@ -397,9 +397,9 @@ def test_parse_ci_carries_the_actions_run_behind_each_failing_check():
 
 def test_both_context_queries_ask_for_the_run_behind_a_check():
     """`MORE_CONTEXTS_QUERY` pages the same connection, so a check past the
-    first page must not arrive without its run."""
+    first page must not arrive without its run or that run's workflow state."""
     for query in (watch.SNAPSHOT_QUERY, watch.MORE_CONTEXTS_QUERY):
-        assert "workflowRun { databaseId }" in query
+        assert "workflowRun { databaseId workflow { state } }" in query
 
 
 # --- a GitHub issue: what happens once the reruns are spent --------------------------

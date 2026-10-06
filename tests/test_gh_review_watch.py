@@ -63,6 +63,61 @@ def test_parse_ci_pending_check_run_is_pending_not_failing():
     assert result["failing_checks"] == []
 
 
+# --- parse_ci: a check from a workflow someone turned off ------------------------
+
+def _run_of(workflow_state):
+    return {"checkSuite": {"workflowRun": {"databaseId": 1, "workflow": {"state": workflow_state}}}}
+
+
+def test_a_disabled_workflows_failed_check_does_not_gate():
+    """An Actions quota run that never started stays on the head as FAILURE
+    after the workflow is disabled, and no new run will ever replace it."""
+    contexts = [
+        {"__typename": "CheckRun", "name": "changes", "status": "COMPLETED", "conclusion": "FAILURE",
+         **_run_of("DISABLED_MANUALLY")},
+        {"__typename": "CheckRun", "name": "rust-ci", "status": "COMPLETED", "conclusion": "SKIPPED",
+         **_run_of("DISABLED_MANUALLY")},
+    ]
+    result = watch.parse_ci(_commit("FAILURE", contexts))
+    assert result["state"] == "passing"
+    assert result["failing_checks"] == []
+    assert result["contexts"] == []
+
+
+def test_an_active_workflows_failed_check_still_gates():
+    contexts = [
+        {"__typename": "CheckRun", "name": "changes", "status": "COMPLETED", "conclusion": "FAILURE",
+         **_run_of("ACTIVE")},
+    ]
+    result = watch.parse_ci(_commit("FAILURE", contexts))
+    assert result["state"] == "failing"
+    assert result["failing_checks"] == ["changes"]
+
+
+def test_the_checks_left_beside_a_disabled_workflow_decide_the_state():
+    disabled = {"__typename": "CheckRun", "name": "changes", "status": "COMPLETED", "conclusion": "FAILURE",
+                **_run_of("DISABLED_MANUALLY")}
+    pending = {"__typename": "CheckRun", "name": "review", "status": "IN_PROGRESS", "conclusion": "",
+               **_run_of("ACTIVE")}
+    external = {"__typename": "CheckRun", "name": "external", "status": "COMPLETED", "conclusion": "FAILURE"}
+    legacy = {"__typename": "StatusContext", "context": "legacy", "state": "ERROR"}
+
+    assert watch.parse_ci(_commit("FAILURE", [disabled, pending]))["state"] == "pending"
+    assert watch.parse_ci(_commit("FAILURE", [disabled, external]))["failing_checks"] == ["external"]
+    assert watch.parse_ci(_commit("FAILURE", [disabled, legacy]))["state"] == "failing"
+
+
+def test_a_truncated_walk_keeps_the_rollup_despite_a_disabled_workflow():
+    """The rollup counts contexts past the page cap that this walk never
+    read; a red one among them must not be recomputed away."""
+    contexts = [
+        {"__typename": "CheckRun", "name": "changes", "status": "COMPLETED", "conclusion": "FAILURE",
+         **_run_of("DISABLED_MANUALLY")},
+    ]
+    result = watch.parse_ci(_commit("FAILURE", contexts, page_info={"hasNextPage": True}))
+    assert result["state"] == "failing"
+
+
 # --- parse_ci: ci["contexts"] -----------------------------------------------------
 
 def _check_run(name, status="COMPLETED", conclusion="SUCCESS", **extra):

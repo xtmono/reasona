@@ -330,9 +330,20 @@ def test_no_wait_reads_once():
 # ── collect: only the last merge is waited for ──────────────────────────
 
 
-def test_only_the_last_merge_is_waited_for():
-    """Every earlier unit's run finished while later units were still being
-    developed, so spending the wait on them would buy nothing."""
+def _workflows(answer):
+    """A `_shell.run` stand-in answering `gh workflow list` with `answer`,
+    a list of workflow states, or failing outright when it is `None`."""
+
+    def _run(cmd, workdir, *, timeout=0, retries=0):
+        assert cmd[:3] == ["gh", "workflow", "list"]
+        if answer is None:
+            return 1, "", "HTTP 502"
+        return 0, json.dumps([{"name": f"w{i}", "state": st} for i, st in enumerate(answer)]), ""
+
+    return _run
+
+
+def _waits(workflows, wait_s=900):
     waited: list[tuple[str, float]] = []
 
     def _fake_verdict(workdir, stage_name, sha, *, wait_s, **kwargs):
@@ -347,12 +358,32 @@ def test_only_the_last_merge_is_waited_for():
             [_Outcome(_Tail("pr-1", "a" * 8)),
              _Outcome(_Tail("pr-2", "b" * 8)),
              _Outcome(_Tail("pr-3", "c" * 8))],
-            wait_s=900,
+            wait_s=wait_s,
+            run_fn=_workflows(workflows),
         )
     finally:
         merge_ci.verdict = original
+    return waited
 
-    assert waited == [("pr-1", 0.0), ("pr-2", 0.0), ("pr-3", 900)]
+
+def test_only_the_last_merge_is_waited_for():
+    """Every earlier unit's run finished while later units were still being
+    developed, so spending the wait on them would buy nothing."""
+    assert _waits(["active", "disabled_manually"]) == [("pr-1", 0.0), ("pr-2", 0.0), ("pr-3", 900)]
+
+
+def test_no_wait_when_every_workflow_is_turned_off():
+    """project-d turned its workflows off (2026-10-06): no run would
+    ever come, and the finished run sat out all 1200s for `no run found`."""
+    assert _waits(["disabled_manually", "disabled_inactivity"]) == [
+        ("pr-1", 0.0), ("pr-2", 0.0), ("pr-3", 0.0),
+    ]
+    assert _waits([]) == [("pr-1", 0.0), ("pr-2", 0.0), ("pr-3", 0.0)]
+
+
+def test_an_unanswered_workflow_list_keeps_the_wait():
+    """음성 -- `gh` failing says nothing about the workflows."""
+    assert _waits(None)[-1] == ("pr-3", 900)
 
 
 def test_units_that_never_merged_are_skipped():

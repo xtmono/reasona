@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from reasona import _shell
+from reasona.gh_review_watch import WORKFLOW_ACTIVE
 
 #: `gh run list` conclusions that mean this commit has no green run.
 #: `cancelled`/`startup_failure` are GitHub's own infrastructure giving up
@@ -248,11 +249,34 @@ def verdict(
         sleep_fn(min(poll_s, max(0.0, deadline - monotonic_fn())))
 
 
+def _no_active_workflow(workdir: Path, *, run_fn, timeout: int) -> bool:
+    """True only when `gh` answered and no workflow is active -- every one
+    turned off, or none at all -- so no run will ever come to wait for.
+    project-d (2026-10-06) turned its workflows off at the Actions
+    quota, and a finished run then sat out the whole wait to report
+    `no run found`. A `gh` that cannot answer says nothing either way."""
+    code, out, _err = run_fn(
+        ["gh", "workflow", "list", "--all", "--json", "name,state"], workdir, timeout=timeout,
+    )
+    if code != 0:
+        return False
+    try:
+        workflows = json.loads(out)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(workflows, list):
+        return False
+    return not any(
+        isinstance(w, dict) and str(w.get("state", "")).upper() == WORKFLOW_ACTIVE for w in workflows
+    )
+
+
 def collect(workdir: Path, outcomes, *, wait_s: float, **kwargs) -> list[MergeCiVerdict]:
     """One verdict per merged unit, in the order the units merged.
 
     `wait_s` is spent on the LAST merge only -- see this module's own
-    docstring for why the earlier ones need none.
+    docstring for why the earlier ones need none -- and not even there
+    when the repository has no active workflow (`_no_active_workflow()`).
     """
     merged = [
         outcome
@@ -260,6 +284,11 @@ def collect(workdir: Path, outcomes, *, wait_s: float, **kwargs) -> list[MergeCi
         if getattr(outcome, "tail", None) is not None
         and getattr(outcome.tail, "merge_sha", None)
     ]
+    if merged and wait_s > 0 and _no_active_workflow(
+        workdir, run_fn=kwargs.get("run_fn") or _shell.run,
+        timeout=kwargs.get("gh_timeout", _GH_TIMEOUT),
+    ):
+        wait_s = 0.0
     return [
         verdict(
             workdir,

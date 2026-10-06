@@ -13658,3 +13658,19 @@ kept error text, and `MODEL_UNAVAILABLE` never retries.
 the same ending `turn.failed`, ending without a turn end, or followed by an open turn is `MODEL_UNAVAILABLE`
 on `status 403`; an out-of-credits report its turn completed after is `COMPLETED`. The pr-18 log itself
 classifies `COMPLETED`.
+
+## 3.254 No post-merge CI wait without an active workflow
+
+project-d plan 06's run (2026-10-06) printed its summary at 14:58 and then sat in `merge_ci.verdict()`
+for the full `gh_review_max_wait_s` (1200s): both of its workflows were `disabled_manually` (§3.250), so no
+run would come to the last merge commit, and the wait could only end in `no run found`.
+
+- `merge_ci.collect()` asks `gh workflow list --all` once before waiting. When it answers and no workflow is
+  active -- every one turned off, or none at all -- the last merge is read once like the others. Active is
+  `gh_review_watch.WORKFLOW_ACTIVE`, compared case-insensitively: the REST form is lower case.
+- A `gh` that cannot answer keeps the wait; it says nothing about the workflows.
+- Asked only when a unit merged and `wait_s` is positive.
+
+**Verification.** `tests/test_merge_ci.py`: all workflows off, or none, waits for nothing; one active keeps
+the wait on the last merge; an unanswered list keeps it. Against the live repositories, project-d answers
+no active workflow and reasona answers one.

@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Collection
 from dataclasses import dataclass
 from enum import Enum
@@ -1335,11 +1336,25 @@ def issue_num_from_branch(branch: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+#: Serializes `git branch -m` across one run's unit threads. Every unit
+#: worktree shares the main checkout's `.git`, and git moves a renamed
+#: branch's reflog through the one fixed path `.git/logs/refs/
+#: .tmp-renamed-log` -- even for a rename to the same name. Units shipping
+#: in the same second collided there (`unable to move logfile`), the same
+#: shape as `worktree._WORKTREE_ADD_LOCK`.
+_BRANCH_RENAME_LOCK = threading.Lock()
+
+
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
     """`git branch -m issue/<N>-<slug>` -- always the rename path (see
-    module docstring on why `checkout -b` never applies here)."""
+    module docstring on why `checkout -b` never applies here). A branch
+    already so named -- a resumed unit -- is left as it is."""
     branch = branch_name(issue_num, subject)
-    code, out, err = _shell.run(["git", "branch", "-m", branch], workdir, timeout=30)
+    if final_phase._current_branch(workdir) == branch:
+        return branch, "branch already named"
+
+    with _BRANCH_RENAME_LOCK:
+        code, out, err = _shell.run(["git", "branch", "-m", branch], workdir, timeout=30)
     if code != 0:
         return None, f"git branch -m failed: {(err or out).strip()[:200]}"
     return branch, "branch renamed"

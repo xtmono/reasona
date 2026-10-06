@@ -13622,3 +13622,20 @@ copies of project-e plans 65-1 and 65-2, and none of their three `run.log` files
 **Verification.** `tests/test_console.py`: blocks and JSON lines accumulate per call, `--quiet` still
 prints, no log file writes nothing. `tests/test_cli.py`: two run-plan runs leave two summary blocks and two
 JSON lines; make-plan's summary ends its log.
+
+## 3.252 Branch renames are serialized and skipped when already done
+
+project-d plan 06, resumed on 2026-10-06, put several held units into ship in the same second; pr-28
+blocked with `git branch -m failed: error: unable to move logfile .git/logs/refs/.tmp-renamed-log`. Every
+unit worktree shares the main checkout's `.git`, and git moves a renamed branch's reflog through that one
+fixed path, also when the new name equals the current one (reproduced with git 2.54). pr-28 was already on
+its issue branch.
+
+- `gh_pr.rename_branch_for_pr()` returns the branch untouched when `final_phase._current_branch()` already
+  names it.
+- `git branch -m` runs under `_BRANCH_RENAME_LOCK`, the shape of `worktree._WORKTREE_ADD_LOCK`. A run's
+  units are threads of one process, so this covers them; ship-plan calls the same function.
+- Not done: two processes renaming in one repository, e.g. two plans run at once. No retry was added.
+
+**Verification.** `tests/test_gh_pr.py`: an already-named branch runs no git command, a differently named
+one is renamed, four concurrent renames never overlap.

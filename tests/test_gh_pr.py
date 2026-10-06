@@ -623,6 +623,56 @@ def test_rename_branch_for_pr_builds_the_issue_slug(tmp_path, monkeypatch):
     assert calls == [["git", "branch", "-m", branch]]
 
 
+def test_rename_branch_for_pr_skips_a_branch_already_named(tmp_path, monkeypatch):
+    """A resumed unit is already on its issue branch; `git branch -m` to the
+    same name still moves the reflog through a shared temp file."""
+    calls = []
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: calls.append(cmd) or (0, "", ""))
+    monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "issue/42-add-subtract")
+    branch, _reason = gh_pr.rename_branch_for_pr(tmp_path, issue_num=42, subject="Add Subtract()!")
+    assert branch == "issue/42-add-subtract"
+    assert calls == []
+
+
+def test_rename_branch_for_pr_renames_a_differently_named_branch(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: calls.append(cmd) or (0, "", ""))
+    monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "reasona/65/pr-1")
+    branch, _reason = gh_pr.rename_branch_for_pr(tmp_path, issue_num=42, subject="Add Subtract()!")
+    assert calls == [["git", "branch", "-m", branch]]
+
+
+def test_concurrent_branch_renames_never_overlap(tmp_path, monkeypatch):
+    """Every worktree shares one `.git`, and git moves each renamed reflog
+    through the fixed `.git/logs/refs/.tmp-renamed-log`: units shipping in
+    the same second collided there (`unable to move logfile`)."""
+    import threading
+    import time
+
+    active, peak, lock = [0], [0], threading.Lock()
+
+    def _fake_run(cmd, workdir, **kw):
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.05)
+        with lock:
+            active[0] -= 1
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
+    monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "reasona/65/pr-1")
+    threads = [
+        threading.Thread(target=gh_pr.rename_branch_for_pr, args=(tmp_path,), kwargs={"issue_num": n, "subject": "s"})
+        for n in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == 1
+
+
 def test_issue_num_from_branch_reverses_branch_name():
     assert gh_pr.issue_num_from_branch(gh_pr.branch_name(42, "Add Subtract()!")) == 42
 

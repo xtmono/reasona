@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, cycles_log, final_phase, open_decisions, run_artifacts, session_store, worktree
+from reasona import config_file, console, cycles_log, final_phase, open_decisions, plan_history, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -238,6 +238,9 @@ class RunResult:
     # removed after a copy-back (CONVERGED) -- report.py's own answer to
     # "where is the partially revised document" for an operator to resume.
     worktree_path: Path | None = None
+    # CONVERGED only: the delivered plan's decisions against the ones the
+    # operator authorized (`plan_history.audit()`); `None` without a history.
+    decision_audit: plan_history.Audit | None = None
 
     @property
     def passed(self) -> bool:
@@ -867,6 +870,11 @@ def setup(paths: RunPaths) -> list[str]:
     paths.logdir.mkdir(parents=True, exist_ok=True)
     if not paths.draft_orig.exists():
         shutil.copy(paths.operator_plan_file, paths.draft_orig)
+        _record_operator(paths, "make-plan-start", paths.operator_plan_file)
+    elif not plan_history.has_records(paths.workdir, paths.plan_name):
+        # A run this history did not exist for yet: its baseline is the
+        # operator's text the run started from.
+        _record_operator(paths, "make-plan-start", paths.draft_orig)
     if not paths.is_git_repo:
         return warnings
     existed = worktree.run_worktree_path(paths.workdir, paths.plan_name, segment=worktree.RunSegment.MAKE).is_dir()
@@ -890,6 +898,15 @@ def setup(paths: RunPaths) -> list[str]:
     return warnings
 
 
+def _record_operator(paths: RunPaths, event: str, source: Path) -> None:
+    """The operator's text at `source` into the plan's history
+    (`plan_history`) -- what the converged plan's decisions are compared
+    against."""
+    plan_history.record(
+        paths.workdir, paths.plan_name, event, plan_history.Source.OPERATOR, source.read_text(encoding="utf-8"),
+    )
+
+
 def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
     """Carry the `decided:` tags the operator added to their own file into
     the run's revision (`open_decisions.take_decisions()`), and make that
@@ -911,6 +928,7 @@ def _take_operator_decisions(paths: RunPaths, wt_plan_file: Path) -> list[str]:
         ) from exc
     wt_plan_file.write_text(revised, encoding="utf-8")
     shutil.copy(paths.operator_plan_file, paths.draft_orig)
+    _record_operator(paths, "make-plan-decisions", paths.operator_plan_file)
     if not keys:
         return []
 
@@ -1896,6 +1914,7 @@ def _finish_converged(paths: RunPaths) -> list[str]:
         revision = paths.plan_file.read_text(encoding="utf-8")
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
+            _record_operator(paths, "make-plan-pre-copyback", paths.operator_plan_file)
             # The revision replaces the operator's file whole. A decision
             # the operator wrote there while the run went, with no dev
             # dispatch after it to carry it over, would go with it (62-1-dev,
@@ -2190,7 +2209,12 @@ def run(
                         console.report(paths.plan_name, "converged -- plan copied back to the operator's file")
                         return RunResult(
                             outcome="CONVERGED", cycles=st.cycle, final_verdict="PASS", warnings=run_warnings,
-                            non_blocking_closed=nb_closed_log, paths=paths, **result_kwargs,
+                            non_blocking_closed=nb_closed_log, paths=paths,
+                            decision_audit=plan_history.audit(
+                                paths.workdir, paths.plan_name, "make-plan-converged",
+                                paths.operator_plan_file.read_text(encoding="utf-8"),
+                            ),
+                            **result_kwargs,
                         )
 
                     escalated_keys = _effective_escalated_keys(paths, st)

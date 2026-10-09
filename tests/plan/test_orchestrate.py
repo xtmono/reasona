@@ -1,15 +1,17 @@
 import dataclasses
 import json
 import pathlib
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from reasona import config_file, run_artifacts, session_store
+from reasona import config_file, plan_history, run_artifacts, session_store
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup as warmup_mod
 from reasona.plan import finding_key, orchestrate, roles
+from reasona.plan import report as plan_report
 from reasona.plan.model_config import ResolvedModel
 from tests.conftest import out_for_log
 
@@ -4720,3 +4722,75 @@ def test_make_plan_hands_its_exhausted_retry_limits_to_the_warmup(tmp_path, monk
         )
 
     assert seen == [{"exhausted_retries": 3, "exhausted_retry_wait_s": 1200}]
+
+
+# ---------------------------------------------------------------------------
+# Decision drift (plan_history): the converged plan against the one the
+# operator authorized -- the original, plus every decision they made since.
+# ---------------------------------------------------------------------------
+
+_CITED = VALID_PLAN + "\nRetries follow [key: retry].\n" + _SECTION + "  - decided: exponential\n"
+
+
+def _converge(tmp_path, monkeypatch, plan_text, *, dev_edit=None):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    plan.write_text(plan_text, encoding="utf-8")
+    _no_lint(monkeypatch)
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role == "dev" and dev_edit:
+            paths.plan_file.write_text(dev_edit(paths.plan_file.read_text(encoding="utf-8")), encoding="utf-8")
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    return repo, plan, orchestrate.run(str(plan), workdir=repo, max_cycles=8)
+
+
+def test_a_converged_run_reports_body_text_dev_changed_under_a_decision(tmp_path, monkeypatch):
+    """65-plan, project-e plans 60-64-1: the body implementing a decision changed
+    without the operator, and the run's guard only logged it mid-run."""
+    _, _, result = _converge(
+        tmp_path, monkeypatch, _CITED,
+        dev_edit=lambda text: text.replace("follow [key: retry].", "follow [key: retry], capped at 3."),
+    )
+
+    assert result.outcome == "CONVERGED"
+    assert list(result.decision_audit.drift.body) == ["retry"]
+    assert "body citing a decision changed: [key: retry]" in plan_report.render(result)
+
+
+def test_a_converged_run_dev_left_alone_reports_its_decisions_clean(tmp_path, monkeypatch):
+    _, _, result = _converge(tmp_path, monkeypatch, _CITED)
+
+    assert result.decision_audit.drift.clean
+    assert "1 decided, none changed" in plan_report.render(result)
+
+
+def test_a_decision_taken_on_resume_joins_the_authorized_plan(tmp_path):
+    repo, plan, _ = _resumable(tmp_path)
+    plan.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+
+    assert "decided: exponential" in plan_history.authorized(repo, "plan")
+
+
+def test_a_decision_made_while_the_run_goes_joins_the_authorized_plan(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    plan.write_text(VALID_PLAN + _SECTION, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    plan.write_text(VALID_PLAN + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+
+    orchestrate._finish_converged(paths)
+
+    assert "decided: exponential" in plan_history.authorized(repo, "plan")
+
+
+def test_a_run_started_before_the_history_existed_seeds_it_from_its_baseline(tmp_path):
+    repo, plan, paths = _resumable(tmp_path)
+    shutil.rmtree(plan_history.history_dir(repo, "plan"))
+
+    orchestrate.setup(orchestrate.paths_for(str(plan), repo))
+
+    assert plan_history.authorized(repo, "plan") == paths.draft_orig.read_text(encoding="utf-8")

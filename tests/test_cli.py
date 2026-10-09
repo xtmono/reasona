@@ -346,6 +346,27 @@ def test_make_plan_keeps_its_summary_in_its_log(tmp_path, monkeypatch, capsys):
     console.set_enabled(True)
 
 
+def test_make_plan_keeps_its_decision_audit_in_its_summary_record(tmp_path, monkeypatch, capsys):
+    import json
+
+    from reasona import console, open_decisions, plan_history
+    from reasona.plan import orchestrate as plan_orchestrate
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_MAKE_PLAN_VALID_PLAN, encoding="utf-8")
+    decided = "\n## Open decisions (human)\n\n- [key: retry] Retry policy?\n  - decided: none\n"
+    audit = plan_history.Audit(open_decisions.drift(decided, decided), tmp_path, None)
+    result = plan_orchestrate.RunResult(outcome="CONVERGED", cycles=1, decision_audit=audit)
+    monkeypatch.setattr(plan_orchestrate, "run", lambda *_a, **_kw: result)
+
+    main(["make-plan", str(plan), "--workdir", str(tmp_path), "--quiet"])
+
+    rundir = plan_orchestrate.paths_for(str(plan), tmp_path).rundir
+    [row] = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    assert row["decisions"] == audit.as_record()
+    console.set_enabled(True)
+
+
 def test_run_plan_no_merge_stops_at_the_open_pr(tmp_path, monkeypatch):
     from reasona import orchestrate
 

@@ -31,6 +31,7 @@ worth flagging -- this gate only enforces the entries that DO exist).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 
 _OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
@@ -494,3 +495,56 @@ def moot_entries(plan_text: str) -> list[tuple[str, str]]:
         if key and moot:
             out.append((key.group(1), moot.group(1)))
     return out
+
+
+@dataclass(frozen=True)
+class DecisionDrift:
+    """`drift()`'s answer: what a finished plan did to the decisions the
+    authorized one records. `decided` counts the authorized decisions;
+    every other field empty means none of them moved."""
+
+    decided: int
+    removed: list[str]
+    #: `{key: (authorized wording, final wording)}`, dev's notes left out.
+    reworded: dict[str, tuple[str, str]]
+    #: `{key: decided value}` for a decision `authorized` never records.
+    self_decided: dict[str, str]
+    #: `{key: (citing text only authorized has, citing text only final has)}`.
+    body: dict[str, tuple[list[str], list[str]]]
+
+    @property
+    def clean(self) -> bool:
+        return not (self.removed or self.reworded or self.self_decided or self.body)
+
+
+def drift(authorized: str, final: str) -> DecisionDrift:
+    """`final`'s decisions against `authorized`, the plan the operator
+    authorized: a decided entry removed or reworded (dev's `note:` and
+    `moot:` lines aside), a decision `authorized` never records, and body
+    text citing a decided key changed (`cited_text_changed()`'s units).
+
+    The check after a whole stage, where the guards above act inside its
+    dev turns: a rewording still reached the archive past them (65-plan,
+    project-e plan 65)."""
+    decided = _decided_by_key(authorized)
+    current = _entries_by_key(final)
+    removed: list[str] = []
+    reworded: dict[str, tuple[str, str]] = {}
+    for key, (entry, _) in decided.items():
+        now = current.get(key)
+        if now is None:
+            removed.append(key)
+            continue
+        before, after = (_wording(_split_dev_lines(e)[0]) for e in (entry, now))
+        if before != after:
+            reworded[key] = (before, after)
+
+    values = _decided_values(final)
+    self_decided = {key: values[key] for key in unbacked_decisions(final, authorized) if key not in decided}
+
+    body: dict[str, tuple[list[str], list[str]]] = {}
+    for key in sorted(decided):
+        was, now = _cited_units(authorized, key), _cited_units(final, key)
+        if was != now:
+            body[key] = ([u for u in was if u not in now], [u for u in now if u not in was])
+    return DecisionDrift(len(decided), sorted(removed), reworded, self_decided, body)

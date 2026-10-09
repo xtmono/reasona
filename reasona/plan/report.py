@@ -206,6 +206,8 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
         lines.append(f"plan: {paths.plan_file}  PR count: {rep['pr_count']}  index_family: {rep.get('index_family')}")
     if paths.draft_orig.is_file():
         lines.append(f"diff vs draft: {_diff_stat(paths.draft_orig, paths.plan_file)}")
+    if result.decision_audit:
+        lines.append(result.decision_audit.render())
     if st and st.consolidate_changes:
         lines.append(f"consolidation: {st.consolidate_changes}")
 

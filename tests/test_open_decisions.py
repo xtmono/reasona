@@ -5,6 +5,7 @@ from reasona.open_decisions import (
     decided_keys,
     cited_text_changed,
     decision_keys_cited,
+    drift,
     entry_summary,
     freeze_decided_entries,
     moot_entries,
@@ -572,3 +573,82 @@ def test_text_citing_an_undecided_key_is_not_reported():
     changed = undecided.replace("| request | fail_open |", "| request | fail_closed |")
 
     assert cited_text_changed(undecided, changed) == []
+
+
+# --- drift: the finished plan against the one the operator authorized -------
+#
+# The guards above run inside make-plan's dev turns. `drift()` is the check
+# after the fact, over any stage: what a finished plan's decisions look like
+# against the text the operator authorized.
+
+
+def test_an_untouched_plan_has_no_drift():
+    d = drift(_BODY_DECIDED, _BODY_DECIDED)
+
+    assert d.clean
+    assert d.decided == 1
+
+
+def test_a_removed_decided_entry_is_drift():
+    d = drift(_DECIDED_BEFORE, PLAN_NO_SECTION + "\n## Open decisions (human)\n")
+
+    assert d.removed == ["retry-cap"]
+    assert not d.clean
+
+
+def test_a_reworded_decided_entry_is_drift_with_both_wordings():
+    reworded = _DECIDED_BEFORE.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key")
+
+    d = drift(_DECIDED_BEFORE, reworded)
+
+    assert list(d.reworded) == ["retry-cap"]
+    before, after = d.reworded["retry-cap"]
+    assert "(iii) a config key" not in before and "(iii) a config key" in after
+
+
+def test_a_changed_choice_is_a_rewording_not_a_fresh_decision():
+    changed = _DECIDED_BEFORE.replace("decided: (i)", "decided: (ii)")
+
+    d = drift(_DECIDED_BEFORE, changed)
+
+    assert list(d.reworded) == ["retry-cap"]
+    assert d.self_decided == {}
+
+
+def test_notes_beside_a_decided_entry_are_not_drift():
+    noted = _DECIDED_BEFORE + "  - note: PR 3 is now PR 4\n  - moot: PR 4 no longer reads it\n"
+
+    assert drift(_DECIDED_BEFORE, noted).clean
+
+
+def test_a_decision_the_operator_never_made_is_drift():
+    decided = _UNDECIDED_ENTRY + "  - decided: (ii) -- dev's pick\n"
+
+    d = drift(_UNDECIDED_ENTRY, decided)
+
+    assert d.self_decided == {"retry-cap": "(ii) -- dev's pick"}
+    assert d.decided == 0
+
+
+def test_rewording_an_open_question_is_not_drift():
+    assert drift(_UNDECIDED_ENTRY, _UNDECIDED_ENTRY.replace("retry budget", "retry cap")).clean
+
+
+def test_changed_citing_body_text_is_drift_with_both_sides():
+    changed = _BODY_DECIDED.replace("for its budget.", "for its budget, five retries.")
+
+    d = drift(_BODY_DECIDED, changed)
+
+    assert list(d.body) == ["retry-cap"]
+    gone, added = d.body["retry-cap"]
+    assert gone == ["- Item one cites [key: retry-cap] for its budget."]
+    assert added == ["- Item one cites [key: retry-cap] for its budget, five retries."]
+
+
+def test_moved_citing_body_text_is_not_drift():
+    paragraph = "- Item one cites [key: retry-cap] for its budget.\n"
+    moved = _BODY_DECIDED.replace(paragraph, "").replace(
+        "An unrelated paragraph.\n", "An unrelated paragraph.\n\n" + paragraph
+    )
+
+    assert drift(_BODY_DECIDED, moved).clean

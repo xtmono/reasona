@@ -1,0 +1,160 @@
+import json
+
+import pytest
+
+from reasona import plan_history
+from reasona.plan_history import Source
+
+PLAN = "65-3-sample-plan"
+
+_HEAD = """\
+---
+pr_units:
+  - index: 1
+    title: x
+---
+
+## PR 1: x
+
+- The retry budget follows [key: retry-cap].
+
+Unrelated body text.
+
+## Open decisions (human)
+
+"""
+
+_RETRY = (
+    "- [key: retry-cap] What is the per-PR retry budget?\n"
+    "  - Options: (i) 3 (ii) 5\n"
+    "  - decided: (i) -- the operator's own choice\n"
+)
+
+_SCOPE = (
+    "- [key: scope] Does PR 1 cover the CLI?\n"
+    "  - Options: (i) yes (ii) no\n"
+)
+
+ORIGINAL = _HEAD + _RETRY + _SCOPE
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = [1790917391.0]
+    monkeypatch.setattr(plan_history, "_clock", lambda: now[0])
+    return now
+
+
+def _index(tmp_path):
+    lines = (plan_history.history_dir(tmp_path, PLAN) / plan_history.INDEX).read_text(encoding="utf-8")
+    return [json.loads(line) for line in lines.splitlines()]
+
+
+def test_the_first_operator_record_is_the_authorized_plan(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+
+    assert plan_history.authorized(tmp_path, PLAN) == ORIGINAL
+    [entry] = _index(tmp_path)
+    assert entry["event"] == "make-plan-start" and entry["source"] == "operator"
+    assert (plan_history.history_dir(tmp_path, PLAN) / entry["file"]).read_text(encoding="utf-8") == ORIGINAL
+
+
+def test_no_operator_record_means_no_audit(tmp_path, clock):
+    assert plan_history.audit(tmp_path, PLAN, "make-plan-converged", ORIGINAL) is None
+
+
+def test_an_untouched_plan_audits_clean(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    noted = ORIGINAL.replace(_SCOPE, "  - note: PR 1 is now PR 2\n" + _SCOPE)
+
+    audit = plan_history.audit(tmp_path, PLAN, "make-plan-converged", noted)
+
+    assert audit.drift.clean and audit.detail is None
+    assert "1 decided, none changed" in audit.render()
+
+
+def test_a_reworded_decision_is_reported_with_its_detail(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    reworded = ORIGINAL.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key")
+
+    audit = plan_history.audit(tmp_path, PLAN, "make-plan-converged", reworded)
+
+    assert list(audit.drift.reworded) == ["retry-cap"]
+    assert "reworded: [key: retry-cap]" in audit.render()
+    assert "(iii) a config key" in audit.detail.read_text(encoding="utf-8")
+    assert audit.as_record()["reworded"] == ["retry-cap"]
+
+
+def test_a_dev_revision_stays_unauthorized_across_a_later_operator_edit(tmp_path, clock):
+    """The operator reads and edits dev's converged plan before the next
+    stage; only their own edit joins the authorized plan."""
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    revised = ORIGINAL.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key").replace(
+        "follows [key: retry-cap].", "follows [key: retry-cap], five retries."
+    )
+    plan_history.record(tmp_path, PLAN, "make-plan-converged", Source.REASONA, revised)
+    edited = revised + "  - decided: (ii)\n"
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, edited)
+
+    audit = plan_history.audit(tmp_path, PLAN, "run-plan-end", edited)
+
+    assert list(audit.drift.reworded) == ["retry-cap"]
+    assert list(audit.drift.body) == ["retry-cap"]
+    assert audit.drift.self_decided == {}
+    assert plan_history.authorized(tmp_path, PLAN) == ORIGINAL + "  - decided: (ii)\n"
+
+
+def test_the_operators_side_wins_a_clash_with_dev(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(
+        tmp_path, PLAN, "make-plan-converged", Source.REASONA,
+        ORIGINAL.replace("Unrelated body text.", "Dev's body text."),
+    )
+    plan_history.record(
+        tmp_path, PLAN, "run-plan-start", Source.OPERATOR,
+        ORIGINAL.replace("Unrelated body text.", "The operator's body text."),
+    )
+
+    authorized = plan_history.authorized(tmp_path, PLAN)
+
+    assert "The operator's body text." in authorized and "Dev's" not in authorized
+
+
+def test_an_accepted_change_joins_the_authorized_plan_alone(tmp_path, clock):
+    """A held unit's plan change, accepted: only its own diff from the
+    unit's base is the operator's -- not what another unit merged before
+    it synced."""
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
+    other_unit = ORIGINAL.replace("follows [key: retry-cap].", "follows [key: retry-cap], five retries.")
+    held = other_unit + "  - decided: (i)\n"
+
+    plan_history.accept(tmp_path, PLAN, "run-plan-accepted-pr-2", base=other_unit, text=held)
+    audit = plan_history.audit(tmp_path, PLAN, "run-plan-end", held)
+
+    assert plan_history.authorized(tmp_path, PLAN) == ORIGINAL + "  - decided: (i)\n"
+    assert audit.drift.self_decided == {}
+    assert list(audit.drift.body) == ["retry-cap"]
+
+
+def test_a_record_equal_to_the_last_one_is_skipped(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "make-plan-decisions", Source.OPERATOR, ORIGINAL)
+
+    assert len(_index(tmp_path)) == 1
+
+
+def test_records_in_the_same_second_keep_their_own_files(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.record(tmp_path, PLAN, "run-plan-start", Source.OPERATOR, ORIGINAL + "\nmore\n")
+
+    files = [e["file"] for e in _index(tmp_path)]
+    assert len(set(files)) == 2
+
+
+def test_a_record_that_cannot_be_written_never_raises(tmp_path, clock):
+    blocker = tmp_path / ".reasona"
+    blocker.write_text("not a directory", encoding="utf-8")
+
+    plan_history.record(tmp_path, PLAN, "make-plan-start", Source.OPERATOR, ORIGINAL)
+
+    assert plan_history.audit(tmp_path, PLAN, "make-plan-converged", ORIGINAL) is None

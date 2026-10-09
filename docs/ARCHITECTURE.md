@@ -13699,3 +13699,41 @@ root: a conversation under either key is PRESENT; both directories, or only the 
 is ABSENT; neither directory, or one unreadable, is NOT_KNOWN. Against `~/.claude/projects`: project-e 65-1 pr-42's
 `c2020a95…` is PRESENT through the link, an unknown id there is ABSENT, and a plan 54-1 conversation stored
 under its link path is still PRESENT.
+
+## 3.256 A plan's history, and its decisions audited against what the operator authorized
+
+project-e plans 60-65 shipped decisions dev had changed without asking (§3.241). The guards in make-plan's dev
+turns put a decided entry back, but body text implementing a decision is only reported mid-run, and the
+baseline a reader would compare against, `draft.orig.md`, moves: `--restart` sets it aside and a resume
+that takes decisions replaces it. On 2026-10-09 the operator of project-e plan 65-3 found that run's original only
+because a restart had happened to keep it.
+
+- `plan_history` keeps every version of a plan its stages saw under `.reasona/log/plan-history/<plan>/`,
+  apart from any run's own state and never cleared: `<stamp>-<event>.md` per record, `index.jsonl` with
+  event, source (`operator` or `reasona`), file and sha256, and `authorized.md`.
+- `authorized.md` moves only by the operator's edits. An operator record merges what changed since the last
+  whole record, whoever wrote it, into the authorized plan (`git merge-file --theirs`, the operator's side
+  winning a clash). A revision dev made therefore stays unauthorized in every later stage, however often
+  the operator's file is read again. A record equal to the last whole one is skipped.
+- `open_decisions.drift(authorized, final)` reports what the final plan did to the authorized decisions:
+  an entry removed or reworded (dev's `note:`/`moot:` lines aside), a decision the authorized plan never
+  records, and changed text citing a decided key (`cited_text_changed()`'s units, each side's own).
+- `plan_history.audit()` records the final text as `reasona` and returns the drift: one summary line when
+  nothing moved, the changed keys otherwise, with both wordings in `<stamp>-<event>.drift.md`.
+- make-plan records the operator's file as `make-plan-start` when `draft.orig.md` is captured,
+  `make-plan-decisions` when a resume takes the operator's decisions, and `make-plan-pre-copyback` before
+  copy-back. On CONVERGED it audits the delivered file as `make-plan-converged`; the run report shows the
+  result and `summary.jsonl`'s `decisions` carries it. A run whose `draft.orig.md` predates the history
+  seeds it from that file.
+- Nothing here fails a run: a write that fails is reported on the console and the audit is `None`.
+- Not done: body text implementing a decision without citing its key is still unseen (§3.241).
+
+**Verification.** `tests/test_open_decisions.py`: a removed or reworded decided entry, a changed choice
+(reported as a rewording only), a decision the operator never made, and changed citing text are drift;
+dev's notes, a reworded open question and moved citing text are not. `tests/test_plan_history.py`: the first
+operator record is the authorized plan; dev's revision stays unauthorized across a later operator edit; the
+operator's side wins a clash; an accepted change joins alone; repeated and same-second records; an
+unwritable history never raises. `tests/plan/test_orchestrate.py`: a converged run reports body text dev
+changed under a decision and reports clean when dev left it alone; decisions taken on resume or made
+mid-run join the authorized plan; a run older than the history seeds it. `tests/test_cli.py`: the make-plan
+summary record carries the audit. Full suite green (4352).

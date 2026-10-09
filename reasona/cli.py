@@ -835,6 +835,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
             console.summary_record({
                 "command": "make-plan", "plan": plan_path.stem,
                 "outcome": result.outcome, "cycles": result.cycles, "reason": result.reason,
+                "decisions": result.decision_audit.as_record() if result.decision_audit else None,
             })
     except run_lock.LockHeld as exc:
         print(f"reasona: {exc}", file=sys.stderr)

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reasona import config_file, orchestrate
+from reasona import config_file, orchestrate, plan_history
 from reasona.model_config import ResolvedModel, resolve
 from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.pr_cycle import RoleRunResult
@@ -4055,6 +4055,43 @@ def test_accept_reads_validates_and_resolves_the_held_text(tmp_path):
     assert result.resolution_by_index == {"1": PlanChangeResolution.ACCEPT}
     assert result.accepted_units["1"].unit.title == "shared contract, accepted"
     assert result.scope == {"1"}
+
+
+def test_an_accepted_plan_change_joins_the_authorized_plan(tmp_path):
+    """Accepting a held change is the operator's decision: only that unit's
+    own diff, base blob to head blob, joins what the run-plan-end audit
+    compares against."""
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    plan_history.record(workdir, "testplan", "run-plan-start", plan_history.Source.OPERATOR, MIXED_PLAN)
+    accepted_text = MIXED_PLAN.replace('title: "shared contract"', 'title: "shared contract, accepted"')
+    head = _accept_worktree(workdir, "testplan", "pr-1", accepted_text)
+    unit_dir = _worktree_mod.unit_worktree_path(workdir, "testplan", "pr-1")
+    (unit_dir / "base.md").write_text(MIXED_PLAN)
+    base = _git(["hash-object", "-w", "base.md"], unit_dir).stdout.strip()
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=head, base_blob=base))
+
+    orchestrate._resolve_plan_change_flags(
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+    )
+
+    assert plan_history.authorized(workdir, "testplan") == accepted_text
+
+
+def test_an_unreadable_base_blob_still_accepts_but_authorizes_nothing(tmp_path):
+    workdir = _repo(tmp_path)
+    units = resolve_plan_units(MIXED_PLAN, workdir)
+    plan_history.record(workdir, "testplan", "run-plan-start", plan_history.Source.OPERATOR, MIXED_PLAN)
+    accepted_text = MIXED_PLAN.replace('title: "shared contract"', 'title: "shared contract, accepted"')
+    head = _accept_worktree(workdir, "testplan", "pr-1", accepted_text)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=head))
+
+    result = orchestrate._resolve_plan_change_flags(
+        workdir=workdir, plan_name="testplan", units=units, accept=["1"], reject=None, until_pr_closure=None,
+    )
+
+    assert result.resolution_by_index == {"1": PlanChangeResolution.ACCEPT}
+    assert plan_history.authorized(workdir, "testplan") == MIXED_PLAN
 
 
 def test_accept_with_a_blob_that_does_not_parse_is_refused(tmp_path):

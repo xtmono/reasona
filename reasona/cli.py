@@ -475,7 +475,7 @@ def _unit_indexes(value: str | None) -> list[str] | None:
 
 def _cmd_run_plan(args: argparse.Namespace) -> int:
     from reasona import (
-        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_report, run_lock,
+        config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_history, plan_report, run_lock,
     )
     from reasona.model_config import resolve_all
     from reasona.plan_compile import PlanError
@@ -592,6 +592,9 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 return 1
             orchestrate.restart_units(workdir, plan_name, units)
 
+        # What the operator handed this run: the baseline its own audit
+        # below, and every later stage's, compares decisions against.
+        plan_history.record(workdir, plan_name, "run-plan-start", plan_history.Source.OPERATOR, plan_text)
         try:
             result = orchestrate.run_plan(
                 workdir=workdir,
@@ -645,6 +648,10 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
             workdir, [u.unit for u in units], result.outcomes, plan_path=plan_file,
         ))
         console.summary(reports[-1])
+        decisions = _audit_decisions(workdir, plan_name, plan_file)
+        if decisions:
+            reports.append(decisions.render())
+            console.summary(reports[-1])
         # Silent on an ordinary run -- printed only when some check reached
         # green without taking part in it, which is the one case a reader of
         # this report has to know about before trusting the greens above.
@@ -673,11 +680,25 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
                 for o in result.outcomes
             ],
             "reports": reports,
+            "decisions": decisions.as_record() if decisions else None,
         })
         return 0 if result.passed else 1
     finally:
         console.set_log_file(None)
         lock.__exit__(None, None, None)
+
+
+def _audit_decisions(workdir: Path, plan_name: str, plan_file: str) -> plan_history.Audit | None:
+    """The plan on disk after the run -- `main`'s, once the base is
+    fast-forwarded -- audited against the decisions the operator
+    authorized (`plan_history.audit()`)."""
+    from reasona import plan_history
+
+    try:
+        final = _read_plan_file(plan_file)
+    except PlanFileNotFoundError:
+        return None
+    return plan_history.audit(workdir, plan_name, "run-plan-end", final)
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:

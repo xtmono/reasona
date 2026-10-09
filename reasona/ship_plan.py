@@ -80,12 +80,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
 from reasona import (
-    _shell, config_file, console, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, role_preamble,
-    run_artifacts, worktree,
+    _shell, config_file, console, gh_review, ledger, open_decisions, plan_doc, plan_doc_body, plan_history,
+    role_preamble, run_artifacts, worktree,
 )
 from reasona import final_phase as final_phase_mod
 from reasona import gh_pr as gh_pr_mod
@@ -260,6 +261,9 @@ class ShipPlanResult:
     #: document into the ship branch's revision; see `run_ship_plan()`'s own
     #: draft-baseline comparison.
     baseline_note: str | None = None
+    #: Merged only: the shipped document's decisions against the ones the
+    #: operator authorized (`plan_history.audit()`).
+    decision_audit: plan_history.Audit | None = None
 
     def render(self) -> str:
         lines = [
@@ -283,9 +287,27 @@ class ShipPlanResult:
         lines.append(f"  units: {self.unit_count}, undecided decisions: {self.undecided_count}")
         if self.baseline_note:
             lines.append(f"  from your copy: {self.baseline_note}")
+        if self.decision_audit:
+            lines.append(textwrap.indent(self.decision_audit.render(), "  "))
         if self.cleanup_warning:
             lines.append(f"  cleanup warning: {self.cleanup_warning}")
         return "\n".join(lines)
+
+
+def _record_operator(repo_root: Path, plan_name: str, event: str, source: Path) -> None:
+    """The operator's text at `source` into the plan's history
+    (`plan_history`) -- what the shipped document's decisions are compared
+    against."""
+    plan_history.record(repo_root, plan_name, event, plan_history.Source.OPERATOR, source.read_text(encoding="utf-8"))
+
+
+def _audit_decisions(repo_root: Path, plan_name: str, shipped: Path) -> plan_history.Audit | None:
+    try:
+        text = shipped.read_text(encoding="utf-8")
+    except OSError as exc:
+        console.report(STAGE_NAME, f"could not read the shipped document for its decision audit: {exc}")
+        return None
+    return plan_history.audit(repo_root, plan_name, "ship-plan-merged", text)
 
 
 # --- git plumbing ------------------------------------------------------------
@@ -1679,8 +1701,13 @@ def run_ship_plan(
         try:
             draft_orig.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(repo_doc_path, draft_orig)
+            _record_operator(repo_root, plan_name, "ship-plan-start", repo_doc_path)
         except OSError as exc:
             console.report(STAGE_NAME, f"could not capture the baseline copy at {draft_orig}: {exc}")
+    elif draft_orig.is_file() and not plan_history.has_records(repo_root, plan_name):
+        # A run this history did not exist for yet: its baseline is the
+        # operator's text the run started from.
+        _record_operator(repo_root, plan_name, "ship-plan-start", draft_orig)
 
     # --- create (or resume) the ship worktree, and rebind git/gh work to it ----
     try:
@@ -1850,6 +1877,7 @@ def run_ship_plan(
                 )
                 wt_doc_path.write_text(revised, encoding="utf-8")
                 shutil.copy(repo_doc_path, draft_orig)
+                _record_operator(repo_root, plan_name, "ship-plan-decisions", repo_doc_path)
             except open_decisions.DecisionEditError as exc:
                 return _fail(
                     f"{repo_doc_path} was edited since this run started ({exc}) -- a resumed ship takes only "
@@ -2346,6 +2374,8 @@ def run_ship_plan(
     base_outcome.merged = True
     base_outcome.reason = merge_reason
     base_outcome.merge_sha = _merge_commit_sha(worktree_dir, pr_url)
+    # Before the cleanup below removes the worktree holding what shipped.
+    base_outcome.decision_audit = _audit_decisions(repo_root, plan_name, wt_doc_path)
     base_synced, branch_deleted, kept_worktree, cleanup_reason = _cleanup_after_merge(
         worktree_dir, repo_root, plan_name=plan_name, ship_set_path=ship_set_path, ship_branch=branch, base=base,
     )

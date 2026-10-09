@@ -279,6 +279,47 @@ def test_run_plan_keeps_each_runs_summary_in_its_log(tmp_path, monkeypatch, caps
     console.set_enabled(True)
 
 
+_RUN_PLAN_DECIDED = "\nRetries follow [key: retry].\n\n## Open decisions (human)\n\n- [key: retry] Retry?\n  - decided: none\n"
+
+
+def _run_plan_with_decision(tmp_path, monkeypatch, edit):
+    import json
+
+    from reasona import console, ledger, orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    plan.write_text(plan.read_text() + _RUN_PLAN_DECIDED)
+
+    def _fake_run_plan(**kw):
+        plan.write_text(edit(plan.read_text()))
+        return _shipped_result()
+
+    monkeypatch.setattr(orchestrate, "run_plan", _fake_run_plan)
+    main(["run-plan", str(plan), "--workdir", str(workdir), "--quiet"])
+    console.set_enabled(True)
+    rundir = ledger.run_dir(workdir, "plan")
+    [row] = [json.loads(r) for r in (rundir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    return row, (rundir / console.RUN_LOG).read_text(encoding="utf-8")
+
+
+def test_run_plan_reports_decision_drift_against_the_plan_it_started_from(tmp_path, monkeypatch, capsys):
+    """A unit's merge changed the body citing a decision; the plan the run
+    started from is the operator's."""
+    row, log = _run_plan_with_decision(
+        tmp_path, monkeypatch, lambda text: text.replace("follow [key: retry].", "follow [key: retry], twice."),
+    )
+
+    assert row["decisions"]["body"] == {"retry": [1, 1]}
+    assert "body citing a decision changed: [key: retry]" in log
+
+
+def test_run_plan_reports_its_decisions_clean_when_no_unit_touched_them(tmp_path, monkeypatch, capsys):
+    row, log = _run_plan_with_decision(tmp_path, monkeypatch, lambda text: text + "\nA unit's own note.\n")
+
+    assert row["decisions"]["decided"] == 1 and row["decisions"]["body"] == {}
+    assert "1 decided, none changed" in log
+
+
 def test_run_plan_run_log_follows_rundir(tmp_path, monkeypatch):
     from reasona import console, ledger, orchestrate
 

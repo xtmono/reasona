@@ -13725,8 +13725,18 @@ because a restart had happened to keep it.
   copy-back. On CONVERGED it audits the delivered file as `make-plan-converged`; the run report shows the
   result and `summary.jsonl`'s `decisions` carries it. A run whose `draft.orig.md` predates the history
   seeds it from that file.
+- ship-plan records the operator's document as `ship-plan-start` when it captures its baseline and
+  `ship-plan-decisions` when a resume takes decisions, and audits what shipped as `ship-plan-merged`
+  before the merge cleanup removes the worktree; `ShipPlanResult.render()` shows it.
+- run-plan records the plan it read as `run-plan-start` and audits the plan on disk after the run as
+  `run-plan-end`, in the summary and `summary.jsonl`. `--accept-plan-change` records the held text with
+  `plan_history.accept()`: only its diff from the hold record's base blob joins the authorized plan, and
+  it is never a base for a later record, since it carries what other units merged before that unit
+  synced. An unreadable base blob costs the record, not the acceptance.
 - Nothing here fails a run: a write that fails is reported on the console and the audit is `None`.
-- Not done: body text implementing a decision without citing its key is still unseen (§3.241).
+- Not done: body text implementing a decision without citing its key is still unseen (§3.241). A
+  run-plan killed before its end audit leaves its merged units' plan changes to be read as the operator's
+  by the next `run-plan-start`.
 
 **Verification.** `tests/test_open_decisions.py`: a removed or reworded decided entry, a changed choice
 (reported as a rewording only), a decision the operator never made, and changed citing text are drift;
@@ -13736,4 +13746,8 @@ operator's side wins a clash; an accepted change joins alone; repeated and same-
 unwritable history never raises. `tests/plan/test_orchestrate.py`: a converged run reports body text dev
 changed under a decision and reports clean when dev left it alone; decisions taken on resume or made
 mid-run join the authorized plan; a run older than the history seeds it. `tests/test_cli.py`: the make-plan
-summary record carries the audit. Full suite green (4352).
+summary record carries the audit; run-plan reports body text a unit changed under a decision and reports
+clean when no unit touched one. `tests/test_ship_plan.py`: a merged run reports citing text its revision
+changed, and a decision taken on resume is authorized. `tests/test_orchestrate.py`: an accepted plan change
+joins the authorized plan; an unreadable base blob still accepts but authorizes nothing. Full suite green
+(4358).

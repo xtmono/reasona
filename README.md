@@ -185,6 +185,12 @@ not, each stamped with local time and UTC offset (`2026-10-02T14:03:11+09:00 [pr
 The end-of-run summary lands there too, each block under a `[summary]` stamp, and as one JSON line
 per run in `summary.jsonl` beside it; a rerun appends below the earlier one.
 
+`<repo>/.reasona/log/plan-history/<plan>/` keeps every version of the plan document that `make-plan`,
+`ship-plan` and `run-plan` read or produced, marked `operator` or `reasona`, and `authorized.md`: the
+original plan plus only the operator's own edits and accepted plan changes. Each command's summary
+ends by comparing the plan's decisions against it (`decisions: ...`, and `decisions` in
+`summary.jsonl`); `<stamp>-<event>.drift.md` beside them holds both wordings of whatever changed.
+
 ```
 <phase>[-<scope>]-<cycle>-<kind>[<index>][-<suffix>]...-<artifact>_<model><ext>
 ```

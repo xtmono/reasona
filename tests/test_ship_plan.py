@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, run_artifacts, ship_plan
+from reasona import final_phase, gh_pr, gh_review, ledger, plan_doc, plan_history, run_artifacts, ship_plan
 from reasona.gh_review import GhReviewResult
 from reasona.model_config import ResolvedModel
 from reasona.squash import SquashMessage
@@ -4081,3 +4081,41 @@ def test_an_absorbed_revision_is_reported(repo):
     )
 
     assert path in detail and "origin/main" in detail
+
+
+# --- decision drift (plan_history) -------------------------------------------
+
+_CITED_DECIDED = (
+    "\nRetries follow [key: retry].\n\n## Open decisions (human)\n\n"
+    "- [key: retry] What retry policy?\n  - decided: none\n"
+)
+
+
+def test_a_merged_run_reports_citing_text_its_revision_changed(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan.write_text(_plan_text() + _CITED_DECIDED, encoding="utf-8")
+    _, wt_path, _ = _ship_then_revise(repo, monkeypatch, plan)
+    wt_doc = wt_path / "docs" / "plans" / plan.name
+    wt_doc.write_text(wt_doc.read_text(encoding="utf-8").replace("follow [key: retry].", "follow [key: retry], twice."), encoding="utf-8")
+    _git(wt_path, "commit", "-am", "docs: address review findings (cycle 2)")
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.merged is True
+    assert list(second.decision_audit.drift.body) == ["retry"]
+    assert "body citing a decision changed: [key: retry]" in second.render()
+
+
+def test_a_decision_taken_on_resume_is_authorized_for_the_merged_audit(repo, monkeypatch):
+    _skip_lint(monkeypatch)
+    plan = _write_plan(repo)
+    plan.write_text(_plan_text() + _CITED_DECIDED, encoding="utf-8")
+    _ship_then_revise(repo, monkeypatch, plan)
+    plan.write_text(plan.read_text(encoding="utf-8").replace("decided: none", "decided: exponential"), encoding="utf-8")
+
+    second = _resume(repo, monkeypatch, plan)
+
+    assert second.merged is True
+    assert second.decision_audit.drift.clean
+    assert "decided: exponential" in plan_history.authorized(repo, plan.stem)

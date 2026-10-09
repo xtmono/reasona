@@ -50,7 +50,7 @@ import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, plan_contract, session_store, worktree
+from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase as final_phase_mod, gh_pr, ledger, open_decisions, plan_contract, plan_history, session_store, worktree
 from reasona import gh_review as gh_review_mod
 from reasona import ship_gate
 from reasona.agent import role_prompt
@@ -906,9 +906,30 @@ def _resolve_plan_change_flags(
             raise PlanError(f"--accept-plan-change {idx}: the held text carries no unit at index {idx}")
         resolution_by_index[idx] = plan_contract.PlanChangeResolution.ACCEPT
         accepted_units[idx] = candidate
+        _record_accepted(workdir, plan_name, up.stage_name, unit_workdir, record.get("base_blob"), text)
 
     scope = (accept_set | reject_set) if accept_set else None
     return _PlanChangeResolutions(resolution_by_index, accepted_units, scope)
+
+
+def _record_accepted(
+    workdir: Path, plan_name: str, stage_name: str, unit_workdir: Path, base_blob: str | None, text: str,
+) -> None:
+    """The held change the operator accepted into the plan's history
+    (`plan_history.accept()`): only its own diff from the plan at the
+    unit's base. An unreadable base blob costs the record, not the
+    acceptance."""
+    base = ""
+    if base_blob:
+        code, base, err = _shell.run(["git", "cat-file", "blob", base_blob], unit_workdir, timeout=15)
+        if code != 0:
+            console.report(
+                stage_name,
+                f"plan history: the accepted change is not recorded, base blob {base_blob} unreadable: "
+                f"{(err or base).strip()[:200]}",
+            )
+            return
+    plan_history.accept(workdir, plan_name, f"run-plan-accepted-{stage_name}", base=base, text=text)
 
 
 def _apply_reject_resolutions(

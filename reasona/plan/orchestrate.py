@@ -50,7 +50,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from reasona import config_file, console, cycles_log, final_phase, open_decisions, plan_history, run_artifacts, session_store, worktree
+from reasona import _shell, config_file, console, cycles_log, final_phase, open_decisions, plan_doc, plan_history, run_artifacts, session_store, worktree
 from reasona.agent import dispatch as agent_dispatch
 from reasona.agent import warmup
 from reasona.agent import worktree_guard
@@ -1932,6 +1932,9 @@ def _finish_converged(paths: RunPaths) -> list[str]:
 
     try:
         revision = paths.plan_file.read_text(encoding="utf-8")
+        revision, absorbed = _absorb_main_revision(paths, revision)
+        if absorbed:
+            warnings.append(absorbed)
         if paths.operator_plan_file.is_file():
             shutil.copy(paths.operator_plan_file, paths.rundir / "operator.pre-copyback.md")
             _record_operator(paths, "make-plan-pre-copyback", paths.operator_plan_file)
@@ -1956,6 +1959,48 @@ def _finish_converged(paths: RunPaths) -> list[str]:
         ) from exc
     paths.plan_file = paths.operator_plan_file
     return warnings
+
+
+def _absorb_main_revision(paths: RunPaths, revision: str) -> tuple[str, str]:
+    """`revision` with what `origin/main` changed in the plan since the run
+    worktree was cut, and a line saying so; `(revision, "")` when main left
+    the plan alone.
+
+    The copy-back above has just advanced the checkout to `origin/main`, and
+    the revision was written against the older base. Written over a plan a
+    PR unit revised meanwhile, it reverts that revision against a HEAD that
+    already matches main, so ship-plan's own base check sees nothing to
+    absorb and ships the revert (66-plan; plan 56 #1572's loss).
+
+    Raises `AbortRun` when the two changed the same place, or main added the
+    plan during the run: which one is meant is the operator's to decide, and
+    the finished document stays in the run worktree."""
+    rel = paths.operator_plan_file.resolve().relative_to(paths.repo_root.resolve()).as_posix()
+    code, head, _ = _shell.run(["git", "rev-parse", "HEAD"], paths.worktree, timeout=30)
+    if code != 0:
+        return revision, ""
+    code, start, _ = _shell.run(["git", "merge-base", head.strip(), RUN_WORKTREE_BASE], paths.repo_root, timeout=30)
+    if code != 0:
+        return revision, ""
+
+    at_start = plan_doc.blob_bytes(paths.repo_root, start.strip(), rel)
+    on_main = plan_doc.blob_bytes(paths.repo_root, RUN_WORKTREE_BASE, rel)
+    if on_main is None or on_main == at_start:
+        return revision, ""
+    keep = f"the finished document is still in the run worktree at {paths.worktree}"
+    if at_start is None:
+        raise AbortRun(f"converged, but {RUN_WORKTREE_BASE} added {rel} while the run went -- {keep}; reconcile the two by hand")
+
+    merged, why = plan_doc.merge_revision(
+        revision.encode("utf-8"), at_start, on_main,
+        labels=(f"{rel} (this run)", f"{rel} (run start)", f"{RUN_WORKTREE_BASE} (revised since)"),
+    )
+    if merged is None:
+        raise AbortRun(
+            f"converged, but {RUN_WORKTREE_BASE} revised {rel} while the run went and the two do not merge "
+            f"({why}) -- {keep}; merge {RUN_WORKTREE_BASE}'s revision into it by hand"
+        )
+    return merged.decode("utf-8"), f"merged the revision {RUN_WORKTREE_BASE} made to {rel} during the run into the finished plan"
 
 
 def run(

@@ -13938,3 +13938,27 @@ way.
 Tests: `tests/test_plan_compile.py` -- the last unit stops at Open decisions on both the manifest and the
 prose path, a heading between two units belongs to neither, a fenced heading stays in its section;
 `tests/test_plan_report.py`'s Open decisions case now goes through the parser. Full suite green (4385).
+
+## 3.266 make-plan's copy-back keeps what main revised during the run
+
+ship-plan guards a stale copy (`_base_divergence()`, plan 56): it absorbs a revision `base` made to the plan
+since the checkout's merge base. make-plan's copy-back opened a path around that guard. It fast-forwards the
+operator's checkout to `origin/main` and then writes the converged revision, cut from `origin/main` as it
+stood when the run began, over the plan. A PR unit that revised the plan meanwhile (66-plan's report; plan
+56 #1572's shape) was reverted in the working tree against a HEAD that already matched main, so ship-plan
+found no divergence and would ship the revert.
+
+- `_absorb_main_revision()` compares the plan at the run worktree's merge base with `origin/main`. When main
+  changed it, the change is merged into the revision (`plan_doc.merge_revision()`, the merge ship-plan
+  runs) and reported as a warning. When main did not, nothing happens -- the ordinary run, and every run on
+  a plan main has never held.
+- A conflict, or a plan main added during the run, raises `AbortRun` before anything is written, the way
+  a failed delivery already does: the operator's file keeps main's version, and the finished document stays
+  in the run worktree. Both changed the same place; which one is meant is the operator's call, as in
+  ship-plan.
+- `plan_doc.blob_bytes()` and `merge_revision()` moved out of `ship_plan` for this, unchanged.
+
+Tests: `tests/plan/test_orchestrate.py` -- a revision main made elsewhere in the plan is merged into the
+delivered file; a conflicting one aborts and leaves the operator's file without the run's text; the
+existing copy-back tests, where main does not touch the plan, still deliver with no warning. Full suite green
+(4387).

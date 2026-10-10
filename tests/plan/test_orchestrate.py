@@ -4556,6 +4556,51 @@ def test_the_document_is_delivered_even_when_the_base_cannot_be_advanced(tmp_pat
     assert len(warnings) == 1 and "uncommitted" in warnings[0]
 
 
+def _main_revises_plan(tmp_path, repo, edit):
+    """Another clone lands `edit(text)` of the plan on `origin/main` -- a PR
+    unit revising the plan while make-plan runs."""
+    clone = tmp_path / "unit"
+    subprocess.run(["git", "clone", "-q", str(_origin_of(repo)), str(clone)], check=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=str(clone), check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=str(clone), check=True)
+    doc = clone / "plan.md"
+    doc.write_text(edit(doc.read_text(encoding="utf-8")), encoding="utf-8")
+    subprocess.run(["git", "commit", "-qam", "unit revises the plan"], cwd=str(clone), check=True)
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=str(clone), check=True)
+
+
+def test_a_converged_plan_keeps_what_main_revised_during_the_run(tmp_path):
+    """66-plan (plan 56 #1572's shape): copy-back advanced the checkout to
+    `origin/main` and then wrote the run's revision, cut from the older
+    base, over a plan main had revised meanwhile. HEAD then matched main, so
+    ship-plan saw nothing to absorb and shipped the revert."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    _main_revises_plan(tmp_path, repo, lambda t: t + "\n<!-- main's revision -->\n")
+    paths.plan_file.write_text(VALID_PLAN.replace("do the thing", "do the thing well"), encoding="utf-8")
+
+    warnings = orchestrate._finish_converged(paths)
+
+    delivered = plan.read_text(encoding="utf-8")
+    assert "do the thing well" in delivered and "<!-- main's revision -->" in delivered
+    assert any("merged" in w and "plan.md" in w for w in warnings)
+
+
+def test_a_converged_plan_conflicting_with_mains_revision_is_not_delivered(tmp_path):
+    repo, plan = _git_repo_with_plan(tmp_path)
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    _main_revises_plan(tmp_path, repo, lambda t: t.replace("do the thing", "do the thing on main"))
+    paths.plan_file.write_text(VALID_PLAN.replace("do the thing", "do the thing in the run"), encoding="utf-8")
+
+    with pytest.raises(orchestrate.AbortRun, match="conflict"):
+        orchestrate._finish_converged(paths)
+
+    assert "do the thing in the run" not in plan.read_text(encoding="utf-8")
+    assert paths.plan_file.is_file()  # the finished document stays in the run worktree
+
+
 def _review_paths(tmp_path, monkeypatch, desc: str):
     """A set-up run whose every review/final dispatch raises `desc`."""
     plan = tmp_path / "plan.md"

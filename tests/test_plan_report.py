@@ -544,6 +544,40 @@ def test_a_commit_id_or_a_version_is_not_a_promised_name(tmp_path):
     assert r.absent == {"1": ["deadbeef", "missing_fn"]}
 
 
+def test_a_section_after_the_last_unit_is_not_its_promise(tmp_path):
+    """project-e plan 65-3: the last PR's section ran to the end of the plan, so
+    the options its operator left unchosen in `## Open decisions (human)`
+    were reported as names that PR never built."""
+    (tmp_path / "src.py").write_text("x = 1\n")
+    section = (
+        "Adds `missing_fn`.\n\n"
+        "## Open decisions (human)\n\n"
+        "- [key: deadline] Options: (i) `on_block_deadline_ms` · (ii) `stage_skipped_by_on_redact`\n"
+    )
+
+    r = plan_report.completeness(tmp_path, [_unit(section=section)])
+
+    assert r.absent == {"1": ["missing_fn"]}
+
+
+def test_a_name_cited_from_another_plan_is_not_a_promise(tmp_path):
+    (tmp_path / "src.py").write_text("x = 1\n")
+    section = "band 조정은 plan 66 §PR 6의 `band_offsets`가 맡고, 이 PR은 `missing_fn`을 더한다."
+
+    r = plan_report.completeness(tmp_path, [_unit(section=section)])
+
+    assert r.absent == {"1": ["missing_fn"]}
+
+
+def test_a_manifest_key_is_not_a_promise(tmp_path):
+    (tmp_path / "src.py").write_text("x = 1\n")
+    section = "plan 문서는 `kept_references`로 보존하고 `depends_on`은 두지 않으며 `missing_fn`을 더한다."
+
+    r = plan_report.completeness(tmp_path, [_unit(section=section)])
+
+    assert r.absent == {"1": ["missing_fn"]}
+
+
 def _commit(root: Path, files: dict[str, str | None]) -> None:
     """Write (or, for `None`, delete) `files` and commit them."""
     for rel, content in files.items():

@@ -13839,3 +13839,25 @@ longer matched the baseline. Inserting the new entry before the last one avoided
 
 Tests: `tests/test_open_decisions.py` -- an entry appended after a blank line is taken as a decision; an
 entry reworded alongside its decision is still refused. Full suite green (4368).
+
+## 3.261 What completeness counts as a unit's promise
+
+project-e plan 65-3's closing report (2026-10-10) listed 7 promised names missing from the repo; all 7 were
+false. `plan_report._candidate_names()` read every backticked name in a unit's section, and:
+
+- The last unit's section runs to the end of the plan (`plan_compile._sections_by_index()`), so PR 21
+  carried `## Open decisions (human)` and with it 5 names from options the operator did not choose. Only
+  the text before the next top-level heading counts now. The section itself is unchanged; its other
+  consumers are out of this change's scope.
+- `band_offsets` followed "plan 66 §PR 6의": another plan's name. A backticked name within 40 characters
+  after a `plan N §` citation is skipped -- only the first one, so a name the same sentence promises later
+  still counts.
+- `kept_references` is a manifest key. `plan_compile.MANIFEST_ENTRY_KEYS` names every `pr_units` entry key
+  and none of them counts.
+
+On the 65-3 plan against the current project-e tree the report goes from those 7 to none, checking 514 names
+instead of 580.
+
+Tests: `tests/test_plan_report.py` -- options under the section after the last unit, a name cited from
+another plan and a manifest key are not reported, while a name beside each of them still is. Full suite
+green (4371).

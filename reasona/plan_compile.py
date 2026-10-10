@@ -164,6 +164,13 @@ def _parse_manifest(plan_text: str) -> tuple[dict | None, str]:
     return data, plan_text[m.end():]
 
 
+#: Every key a `pr_units` entry may carry, as `parse_manifest_units()` reads
+#: them. A plan names them in prose as manifest vocabulary, not as code.
+MANIFEST_ENTRY_KEYS = frozenset(
+    {"index", "title", "type", "profile", "depends_on", "files", "acceptance", "kept_references"}
+)
+
+
 def _sections_by_index(body: str) -> dict[str, str]:
     headings = list(_PR_HEADING_RE.finditer(body))
     out: dict[str, str] = {}

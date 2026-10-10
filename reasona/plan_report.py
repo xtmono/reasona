@@ -55,6 +55,14 @@ _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{3,}$")
 _COMMIT_ID_RE = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+")
 
+# A name right after a citation of another plan's section (`plan 66 §PR 6의
+# `band_offsets``) is that plan's promise, not this one's.
+_OTHER_PLAN_NAME_RE = re.compile(r"\bplan\s+\d+(?:-\d+)*\s*§[^`\n]{0,40}`[^`\n]*`", re.I)
+
+# The next top-level heading ends a unit's own text: the last unit's section
+# otherwise runs on through `## Open decisions (human)` to the end of the plan.
+_TOP_HEADING_RE = re.compile(r"^## ", re.M)
+
 # A path cited from inside another directory (`../src/ext_proc.rs`); the
 # corpus holds repository-relative paths.
 _PARENT_PREFIX_RE = re.compile(r"^(?:\.\.?/)+")
@@ -115,10 +123,18 @@ class ScopeReport:
         return not self.undeclared
 
 
+def _own_text(section: str) -> str:
+    """`section` up to the next top-level heading, citations of another
+    plan's names taken out."""
+    end = _TOP_HEADING_RE.search(section)
+    own = section[: end.start()] if end else section
+    return _OTHER_PLAN_NAME_RE.sub("", own)
+
+
 def _candidate_names(section: str) -> set[str]:
     """Backticked tokens from a plan section that look like a real artifact."""
     names: set[str] = set()
-    for raw in _BACKTICK_RE.findall(section):
+    for raw in _BACKTICK_RE.findall(_own_text(section)):
         tok = raw.strip().strip("(),;:")
         if not tok or " " in tok:
             continue
@@ -127,6 +143,8 @@ def _candidate_names(section: str) -> set[str]:
         if not tok:
             continue
         if _VERSION_RE.fullmatch(tok) or (_COMMIT_ID_RE.fullmatch(tok) and any(c.isdigit() for c in tok)):
+            continue
+        if tok in plan_compile.MANIFEST_ENTRY_KEYS:
             continue
         if _PATHLIKE_RE.match(tok) or _QUALIFIED_RE.match(tok) or _IDENT_RE.match(tok):
             names.add(tok)

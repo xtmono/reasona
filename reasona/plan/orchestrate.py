@@ -1106,13 +1106,33 @@ def _guard_decided_entries(paths: RunPaths, before_text: str) -> None:
             "-- run-plan waits for that decision",
         )
 
-    changed = open_decisions.cited_text_changed(before_text, text)
-    if changed:
+    changes = open_decisions.cited_text_diffs(before_text, text)
+    if changes:
+        detail = _record_cited_changes(paths, changes)
         console.report(
             paths.plan_name,
-            f"dev changed body text citing the decided [key: {'], [key: '.join(changed)}] "
-            "-- check it still follows the decision",
+            f"dev changed body text citing the decided [key: {'], [key: '.join(c.key for c in changes)}] "
+            f"-- check it still follows the decision (changed text: {detail})",
         )
+
+
+#: Appended once per dev turn that changed body text citing a decision.
+CITED_CHANGES_FILE = "decided-body-changes.md"
+
+
+def _record_cited_changes(paths: RunPaths, changes: list[open_decisions.CitedChange]) -> Path:
+    """Append where and how each decision's citing text changed to the run's
+    `CITED_CHANGES_FILE`, and return its path: the diff is too long for
+    one `run.log` line."""
+    lines = [f"## {time.strftime('%Y-%m-%dT%H:%M:%S%z')}", ""]
+    for c in changes:
+        lines.append(f"### [key: {c.key}] under {', '.join(c.sections) or '(no section heading)'}")
+        lines += ["", "```diff", *c.diff, "```", ""]
+    path = paths.logdir / CITED_CHANGES_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return path
 
 
 def _revert_self_decided(paths: RunPaths, before_text: str, operator_text: str) -> tuple[str, ...]:

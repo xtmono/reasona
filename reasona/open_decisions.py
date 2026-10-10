@@ -30,6 +30,7 @@ worth flagging -- this gate only enforces the entries that DO exist).
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass
 
@@ -442,19 +443,70 @@ def cited_text_changed(before: str, after: str) -> list[str]:
     return [key for key in decided_keys(before) if _cited_units(before, key) != _cited_units(after, key)]
 
 
-def _cited_units(plan_text: str, key: str) -> list[str]:
+@dataclass(frozen=True)
+class CitedChange:
+    """Where body text citing one decided key changed: the `## ` headings
+    it sits under, and a unified diff of the citing text with one line of
+    context."""
+
+    key: str
+    sections: list[str]
+    diff: list[str]
+
+
+#: A top-level heading: what a changed citing unit is said to sit under.
+_TOP_HEADING = re.compile(r"^##\s.*$", re.M)
+
+
+def cited_text_diffs(before: str, after: str) -> list[CitedChange]:
+    """`cited_text_changed()`'s keys, each with where its citing text
+    changed and how -- what an operator checks against the decision.
+
+    66-plan (project-e plan 66): eight warnings named the key alone, and each
+    meant finding the change in the diff by hand."""
+    out: list[CitedChange] = []
+    for key in cited_text_changed(before, after):
+        was, now = _citing(before, key), _citing(after, key)
+        kept = {_flat(u) for _, u in was} & {_flat(u) for _, u in now}
+        removed = [(h, u) for h, u in was if _flat(u) not in kept]
+        added = [(h, u) for h, u in now if _flat(u) not in kept]
+        sections = sorted({h for h, _ in removed + added if h})
+        diff = difflib.unified_diff(
+            "\n".join(u for _, u in removed).splitlines(), "\n".join(u for _, u in added).splitlines(),
+            lineterm="", n=1,
+        )
+        out.append(CitedChange(key=key, sections=sections, diff=[ln for ln in diff if not ln.startswith(("---", "+++"))]))
+    return out
+
+
+def _flat(unit: str) -> str:
+    return " ".join(unit.split())
+
+
+def _citing(plan_text: str, key: str) -> list[tuple[str, str]]:
+    """Every paragraph or top-level list item naming `[key: <key>]`, with
+    the table right after it, as written, each with the `## ` heading it
+    sits under."""
     tag = re.compile(rf"\[key:\s*{re.escape(key)}\s*\]")
     blocks = [b for b in re.split(r"\n\s*\n", _outside_section(plan_text)) if b.strip()]
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
+    heading = ""
     for i, block in enumerate(blocks):
+        headings = _TOP_HEADING.findall(block)
+        if headings:
+            heading = headings[-1].strip()
         units = _list_items(block)
         for j, unit in enumerate(units):
             if not tag.search(unit):
                 continue
             if j == len(units) - 1 and i + 1 < len(blocks) and _TABLE_ROW.match(blocks[i + 1]):
                 unit += "\n" + blocks[i + 1]
-            out.append(" ".join(unit.split()))
-    return sorted(out)
+            out.append((heading, unit))
+    return out
+
+
+def _cited_units(plan_text: str, key: str) -> list[str]:
+    return sorted(_flat(unit) for _, unit in _citing(plan_text, key))
 
 
 def _list_items(block: str) -> list[str]:

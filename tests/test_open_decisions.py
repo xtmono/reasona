@@ -4,6 +4,7 @@ from reasona.open_decisions import (
     DecisionEditError,
     decided_keys,
     cited_text_changed,
+    cited_text_diffs,
     decision_keys_cited,
     drift,
     entry_summary,
@@ -563,6 +564,25 @@ def test_a_changed_citing_list_item_is_reported():
     changed = _BODY_DECIDED.replace("for its budget.", "for its budget, five retries.")
 
     assert cited_text_changed(_BODY_DECIDED, changed) == ["retry-cap"]
+
+
+def test_a_changed_citing_item_names_its_section_and_the_changed_lines():
+    """66-plan (project-e plan 66): eight such warnings named only the key, and
+    each one meant finding the change in the diff by hand."""
+    changed = _BODY_DECIDED.replace("for its budget.", "for its budget, five retries.")
+
+    (change,) = cited_text_diffs(_BODY_DECIDED, changed)
+
+    assert change.key == "retry-cap"
+    assert change.sections == ["## PR 1: x"]
+    assert "-- Item one cites [key: retry-cap] for its budget." in change.diff
+    assert "+- Item one cites [key: retry-cap] for its budget, five retries." in change.diff
+
+
+def test_unchanged_citing_text_has_no_diff():
+    moved = _BODY_DECIDED.replace("An unrelated paragraph.", "A rewritten paragraph.")
+
+    assert cited_text_diffs(_BODY_DECIDED, moved) == []
 
 
 def test_text_not_citing_a_decided_key_is_not_reported():

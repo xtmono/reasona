@@ -13898,3 +13898,20 @@ pairs merged, none over 300.
 
 Tests: `tests/test_plan_report.py` -- one reference at two line numbers is one line, a different reference
 in the same file stays apart, a long row is cut around its target. Full suite green (4378).
+
+## 3.264 The decided-body warning says where the text changed
+
+make-plan reports "dev changed body text citing the decided [key: ...]" after a dev turn and never reverts
+it (`_guard_decided_entries()`). project-e plan 66 (2026-10-10) raised it 8 times; every one followed the
+decision, and every one meant finding the change in the diff by hand.
+
+- `open_decisions.cited_text_diffs()` returns, per key, the `## ` headings the changed citing text sits
+  under and a unified diff of that text with one line of context. It reads the same units as
+  `cited_text_changed()`, which it calls; `_citing()` now yields them as written, with their heading, and
+  `_cited_units()` flattens them as before.
+- The diff does not fit one `run.log` line, so `_record_cited_changes()` appends it to
+  `decided-body-changes.md` in the run's log directory, under a timestamp, and the warning names that file.
+
+Tests: `tests/test_open_decisions.py` -- a changed citing item names its section and its old and new lines,
+unchanged citing text has no diff; `tests/plan/test_orchestrate.py` -- the warning names the file, which
+holds the section and the changed lines. Full suite green (4381).

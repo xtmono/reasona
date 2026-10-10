@@ -3522,6 +3522,35 @@ def test_dev_fix_keeps_a_decided_entry_and_reports_what_it_cannot_keep(tmp_path,
     assert "body text citing the decided [key: retry]" in err
 
 
+def test_dev_fix_writes_where_body_text_citing_a_decision_changed(tmp_path, monkeypatch, capsys):
+    """66-plan (project-e plan 66): the warning named the key only; it now names
+    a file holding the section and the changed lines."""
+    repo, plan = _git_repo_with_plan(tmp_path)
+    cited = VALID_PLAN.replace("- [ ] do the thing", "- [ ] retry three times (`[key: retry]`)")
+    plan.write_text(cited + _SECTION + "  - decided: exponential\n", encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), repo)
+    orchestrate.setup(paths)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+
+    def fake_run_role(**kw):
+        text = paths.plan_file.read_text(encoding="utf-8")
+        paths.plan_file.write_text(text.replace("retry three times", "retry five times"), encoding="utf-8")
+        out_for_log(Path(kw["log_path"])).write_text(DEV_PASS, encoding="utf-8")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    dev_model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    orchestrate.dev_fix(paths=paths, dev_model=dev_model, cycle=0, blocking=[])
+
+    err = capsys.readouterr().err
+    detail = paths.logdir / "decided-body-changes.md"
+    assert str(detail) in err
+    written = detail.read_text(encoding="utf-8")
+    assert "[key: retry]" in written and "## PR 1:" in written
+    assert "-- [ ] retry three times" in written and "+- [ ] retry five times" in written
+
+
 def test_dev_fix_reports_nothing_when_dev_leaves_decisions_alone(tmp_path, monkeypatch, capsys):
     repo, plan = _git_repo_with_plan(tmp_path)
     cited = VALID_PLAN.replace("- [ ] do the thing", "- [ ] retry three times (`[key: retry]`)")

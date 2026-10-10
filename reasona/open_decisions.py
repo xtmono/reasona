@@ -80,7 +80,9 @@ def _entries(plan_text: str) -> list[str]:
     if cur is not None:
         blocks.append(cur)
 
-    return ["\n".join(blk) for blk in blocks]
+    # A blank line separates entries rather than belonging to one: kept, the
+    # blank before an entry appended at the end would change the entry above.
+    return ["\n".join(blk).rstrip("\n") for blk in blocks]
 
 
 def undecided_entries(plan_text: str) -> list[str]:

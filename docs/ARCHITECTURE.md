@@ -13826,3 +13826,16 @@ straight back to the audit.
 
 Tests: none added for wording; `tests/plan/test_roles.py`'s re-read and citation checks still hold. Full suite
 green (4367).
+
+## 3.260 A blank line belongs to no Open-decisions entry
+
+`open_decisions._entries()` appended blank lines to the entry above them. project-e plan 66 (2026-10-10): the
+operator appended a decided entry for an escalated key at the section's end, after a blank line, and the
+resume aborted with the last existing entry "reworded or removed" -- the blank had joined it, so its text no
+longer matched the baseline. Inserting the new entry before the last one avoided it.
+
+- Each entry drops its trailing blank lines, so an entry appended after a blank leaves the one above
+  unchanged. `_append_lines()` already places added lines after an entry's last non-blank line.
+
+Tests: `tests/test_open_decisions.py` -- an entry appended after a blank line is taken as a decision; an
+entry reworded alongside its decision is still refused. Full suite green (4368).

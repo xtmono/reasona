@@ -172,6 +172,18 @@ def test_a_new_entry_decides_one_only_the_revision_has():
     assert "## PR 1: x (revised)" in revised  # the run's revision, not the operator's text
 
 
+def test_a_new_entry_after_a_blank_line_leaves_the_last_entry_untouched():
+    """66-plan (project-e plan 66, 2026-10-10): the blank line before an entry
+    appended at the section's end joined the entry above it, which then read
+    as reworded and aborted the resume."""
+    edited = _BASELINE + "\n- [key: PR-1|cap] decided: 3\n"
+
+    revised, keys = take_decisions(_BASELINE, edited, _REVISION)
+
+    assert keys == ["PR-1|cap"]
+    assert "  - escalated: recurred 3 cycles\n  decided: 3\n" in revised
+
+
 def test_an_edit_outside_the_section_is_refused():
     edited = _BASELINE.replace("## PR 1: x", "## PR 1: y") + "  - decided: exponential\n"
     with pytest.raises(DecisionEditError, match="outside"):

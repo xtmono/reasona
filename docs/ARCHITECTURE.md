@@ -13915,3 +13915,26 @@ decision, and every one meant finding the change in the diff by hand.
 Tests: `tests/test_open_decisions.py` -- a changed citing item names its section and its old and new lines,
 unchanged citing text has no diff; `tests/plan/test_orchestrate.py` -- the warning names the file, which
 holds the section and the changed lines. Full suite green (4381).
+
+## 3.265 A PR section ends at the next top-level heading
+
+`plan_compile` ended each PR section at the next `## PR` heading, so the last unit's section ran to the end
+of the plan and carried `## Open decisions (human)`, and a `## ` section between two units (project-e plan 66's
+"## 모듈 분할 공통 사항 (§PR 25~30)") went to the unit before it. §3.261 bounded only completeness's reading;
+every other consumer of `PRUnit.section` -- the dev prompt, the issue and PR body, the prose fallback's
+`files` -- still got the extra text. `plan_contract._split_body()` had already bounded its own split this
+way.
+
+- `_sections_by_index()` and the prose fallback end a section at the next `## ` line outside a code fence.
+  Real plans quote PR body templates with `## Changes` inside a fence (project-e plans 09-11), so a bare `## `
+  match would have cut those sections short. `fenced_lines()` moved into `plan_compile` for this.
+- `plan_report._own_text()` no longer bounds the section itself; it only drops another plan's names.
+- A unit loses text that was never its own: for the last unit, the Open decisions entries. No unit
+  received them by design.
+- Not changed: a `## PR <n>:` line inside a fence still starts a section, as before, and
+  `plan_contract._split_body()` still splits at fenced `## ` lines; moving it would change the identity of
+  held contract entries.
+
+Tests: `tests/test_plan_compile.py` -- the last unit stops at Open decisions on both the manifest and the
+prose path, a heading between two units belongs to neither, a fenced heading stays in its section;
+`tests/test_plan_report.py`'s Open decisions case now goes through the parser. Full suite green (4385).

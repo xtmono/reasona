@@ -18,6 +18,7 @@ demand.
 
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import json
 import re
@@ -211,13 +212,31 @@ MANIFEST_ENTRY_KEYS = frozenset(
 )
 
 
+def _top_headings(text: str) -> list[int]:
+    """The offset of every `## ` line in `text` outside a code fence."""
+    offsets: list[int] = []
+    at = 0
+    lines = text.splitlines(keepends=True)
+    for line, fenced in zip(lines, fenced_lines(lines)):
+        if line.startswith("## ") and not fenced:
+            offsets.append(at)
+        at += len(line)
+    return offsets
+
+
+def _section_end(headings: list[int], start: int, length: int) -> int:
+    """Where a PR section whose heading ends at `start` ends: the next
+    top-level heading of any kind, so the last unit does not run on through
+    `## Open decisions (human)` (project-e plan 65-3), or the end of the text."""
+    i = bisect.bisect_right(headings, start)
+    return headings[i] if i < len(headings) else length
+
+
 def _sections_by_index(body: str) -> dict[str, str]:
-    headings = list(_PR_HEADING_RE.finditer(body))
+    headings = _top_headings(body)
     out: dict[str, str] = {}
-    for i, m in enumerate(headings):
-        start = m.end()
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(body)
-        out[m.group("index")] = body[start:end].strip()
+    for m in _PR_HEADING_RE.finditer(body):
+        out[m.group("index")] = body[m.end():_section_end(headings, m.end(), len(body))].strip()
     return out
 
 
@@ -290,12 +309,10 @@ def parse_plan_units(plan_text: str) -> list[PRUnit]:
     if units:
         return units
 
-    headings = list(_PR_HEADING_RE.finditer(plan_text))
+    top = _top_headings(plan_text)
     units: list[PRUnit] = []
-    for i, m in enumerate(headings):
-        start = m.end()
-        end = headings[i + 1].start() if i + 1 < len(headings) else len(plan_text)
-        section = plan_text[start:end]
+    for m in _PR_HEADING_RE.finditer(plan_text):
+        section = plan_text[m.end():_section_end(top, m.end(), len(plan_text))]
 
         depends_match = _DEPENDS_RE.search(section)
         depends_on = []

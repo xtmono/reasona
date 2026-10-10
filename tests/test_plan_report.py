@@ -548,14 +548,16 @@ def test_a_section_after_the_last_unit_is_not_its_promise(tmp_path):
     """project-e plan 65-3: the last PR's section ran to the end of the plan, so
     the options its operator left unchosen in `## Open decisions (human)`
     were reported as names that PR never built."""
+    from reasona.plan_compile import parse_plan_units
+
     (tmp_path / "src.py").write_text("x = 1\n")
-    section = (
-        "Adds `missing_fn`.\n\n"
+    plan = (
+        "## PR 1: last unit\n\nAdds `missing_fn`.\n\n"
         "## Open decisions (human)\n\n"
         "- [key: deadline] Options: (i) `on_block_deadline_ms` · (ii) `stage_skipped_by_on_redact`\n"
     )
 
-    r = plan_report.completeness(tmp_path, [_unit(section=section)])
+    r = plan_report.completeness(tmp_path, parse_plan_units(plan))
 
     assert r.absent == {"1": ["missing_fn"]}
 

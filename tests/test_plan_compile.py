@@ -47,6 +47,58 @@ def test_only_index_matching_nothing_raises(tmp_path):
         compile_plan_units(PLAN, workdir=tmp_path, only_index="99")
 
 
+_MANIFEST = """---
+plan: p
+index_family: arabic
+pr_units:
+  - index: 1
+    title: one
+    files: [a.py]
+  - index: 2
+    title: two
+    files: [b.py]
+---
+"""
+
+_TAIL = """
+## Open decisions (human)
+
+- [key: cap] Which cap? Options: `option_not_chosen`
+"""
+
+
+@pytest.mark.parametrize("head", [_MANIFEST, ""], ids=["manifest", "prose"])
+def test_the_last_units_section_ends_at_the_next_top_level_heading(head):
+    """project-e plan 65-3: the last PR's section ran on through `## Open
+    decisions (human)`, so that unit carried every entry as its own."""
+    text = head + PLAN.replace("bootstrap config", "one").replace("use config in server", "two") + _TAIL
+
+    last = parse_plan_units(text)[-1]
+
+    assert "wire config into src/server.rs" in last.section
+    assert "Open decisions" not in last.section and "option_not_chosen" not in last.section
+
+
+def test_a_heading_between_two_units_belongs_to_neither():
+    text = PLAN.replace("## PR 2:", "## Notes for later\n\nnot a unit's text\n\n## PR 2:")
+
+    first = parse_plan_units(text)[0]
+
+    assert "add config.rs" in first.section
+    assert "not a unit's text" not in first.section
+
+
+def test_a_fenced_heading_inside_a_section_stays_in_it():
+    """project-e plans 09-11 quote a PR body template, `## Changes` included,
+    inside a code fence of the unit's own section."""
+    fenced = "- [ ] add config.rs\n\n```markdown\n## Changes\nbody template\n```\n\nafter the fence\n"
+    text = PLAN.replace("- [ ] add config.rs\n", fenced)
+
+    first = parse_plan_units(text)[0]
+
+    assert "body template" in first.section and "after the fence" in first.section
+
+
 def test_no_pr_markers_falls_back_to_single_unit():
     units = parse_plan_units("just prose, no PR headings")
     assert len(units) == 1

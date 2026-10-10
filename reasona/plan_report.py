@@ -60,10 +60,6 @@ _VERSION_RE = re.compile(r"v?\d+(?:\.\d+)+")
 # `band_offsets``) is that plan's promise, not this one's.
 _OTHER_PLAN_NAME_RE = re.compile(r"\bplan\s+\d+(?:-\d+)*\s*§[^`\n]{0,40}`[^`\n]*`", re.I)
 
-# The next top-level heading ends a unit's own text: the last unit's section
-# otherwise runs on through `## Open decisions (human)` to the end of the plan.
-_TOP_HEADING_RE = re.compile(r"^## ", re.M)
-
 # A path cited from inside another directory (`../src/ext_proc.rs`); the
 # corpus holds repository-relative paths.
 _PARENT_PREFIX_RE = re.compile(r"^(?:\.\.?/)+")
@@ -125,11 +121,8 @@ class ScopeReport:
 
 
 def _own_text(section: str) -> str:
-    """`section` up to the next top-level heading, citations of another
-    plan's names taken out."""
-    end = _TOP_HEADING_RE.search(section)
-    own = section[: end.start()] if end else section
-    return _OTHER_PLAN_NAME_RE.sub("", own)
+    """`section` with citations of another plan's names taken out."""
+    return _OTHER_PLAN_NAME_RE.sub("", section)
 
 
 def _candidate_names(section: str) -> set[str]:

@@ -29,6 +29,7 @@ from enum import Enum
 from pathlib import Path
 
 from reasona.plan import format_gate
+from reasona.plan_compile import fenced_lines
 from reasona.plan import parse_plan as plan_parser
 from reasona.squash import SquashMessage, display_width
 from reasona.squash import guard as squash_guard
@@ -45,7 +46,6 @@ _PLAN_PATH_RE = re.compile(r"docs/plans/\S+\.md")
 _KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 _PR_HEADING_RE = re.compile(r"^##\s+PR\s+\S+:")
-_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
 class DocState(str, Enum):
@@ -283,41 +283,6 @@ def scope_guard(*, diff_against_base: Iterable[str], delta: Iterable[str]) -> li
     return violations
 
 
-def _fenced_lines(lines: Sequence[str]) -> list[bool]:
-    """True for every line that opens, closes or sits inside a fenced code
-    block -- a `# ...`/`## PR <n>:` line that is only an EXAMPLE of markdown
-    inside one must not be mistaken by either scan below for the real H1 or
-    the real first PR section.
-
-    A fence still open at the last line is a DIFFERENT case, not this one:
-    it was never legitimately closed, so the mask is rolled back to `False`
-    from its opening line on -- the same fence that would otherwise mark
-    every remaining line, `## PR <n>:` headings included, as an example
-    inside it. Without the rollback, one dangling fence anywhere in the
-    background prose hides the real first PR heading from
-    `_extract_h1_and_background()`'s own scan, and "the prose between the
-    H1 and the first `## PR` heading" silently grows to swallow the rest of
-    the document."""
-    mask = [False] * len(lines)
-    fence: str | None = None
-    fence_start = -1
-    for i, line in enumerate(lines):
-        m = _FENCE_RE.match(line)
-        if fence is not None:
-            mask[i] = True
-            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
-                fence = None
-            continue
-        if m:
-            fence = m.group(1)
-            fence_start = i
-            mask[i] = True
-    if fence is not None:
-        for i in range(fence_start, len(lines)):
-            mask[i] = False
-    return mask
-
-
 def _extract_h1_and_background(lines: list[str]) -> tuple[str, str]:
     body_start = 0
     if lines and lines[0].strip() == "---":
@@ -326,7 +291,7 @@ def _extract_h1_and_background(lines: list[str]) -> tuple[str, str]:
                 body_start = i + 1
                 break
 
-    fenced = _fenced_lines(lines)
+    fenced = fenced_lines(lines)
 
     h1_idx = None
     h1_text = ""

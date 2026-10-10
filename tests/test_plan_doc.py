@@ -581,7 +581,7 @@ def test_background_scan_still_finds_the_first_pr_heading_past_an_unclosed_fence
     """A fence the background opens and never closes: unlike the closed
     example above, this fence must not be allowed to mask every line after
     it -- the real `## PR 1:` heading included -- as still being "inside"
-    it. Before the fix, `_fenced_lines()` left the mask `True` from the
+    it. Before the fix, `fenced_lines()` left the mask `True` from the
     open marker all the way to end of file once the fence never found its
     close, so this scan never saw the real heading and `background` grew to
     swallow the rest of the document."""

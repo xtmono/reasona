@@ -21,6 +21,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -162,6 +163,45 @@ def _parse_manifest(plan_text: str) -> tuple[dict | None, str]:
     if not isinstance(data, dict) or not isinstance(data.get("pr_units"), list):
         return None, plan_text
     return data, plan_text[m.end():]
+
+
+_FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def fenced_lines(lines: Sequence[str]) -> list[bool]:
+    """True for every line that opens, closes or sits inside a fenced code
+    block -- a `# ...`/`## PR <n>:` line that is only an EXAMPLE of markdown
+    inside one must not be mistaken by a scan for the real H1, a
+    real PR section or the heading that ends one.
+
+    A fence still open at the last line is a DIFFERENT case, not this one:
+    it was never legitimately closed, so the mask is rolled back to `False`
+    from its opening line on -- the same fence that would otherwise mark
+    every remaining line, `## PR <n>:` headings included, as an example
+    inside it. Without the rollback, one dangling fence anywhere in the
+    background prose hides the real first PR heading from
+    `plan_doc._extract_h1_and_background()`'s own scan, and "the prose between the
+    H1 and the first `## PR` heading" silently grows to swallow the rest of
+    the document."""
+    mask = [False] * len(lines)
+    fence: str | None = None
+    fence_start = -1
+    for i, line in enumerate(lines):
+        m = _FENCE_RE.match(line)
+        if fence is not None:
+            mask[i] = True
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence):
+                fence = None
+            continue
+        if m:
+            fence = m.group(1)
+            fence_start = i
+            mask[i] = True
+    if fence is not None:
+        for i in range(fence_start, len(lines)):
+            mask[i] = False
+    return mask
+
 
 
 #: Every key a `pr_units` entry may carry, as `parse_manifest_units()` reads

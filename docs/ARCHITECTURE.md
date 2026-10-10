@@ -13784,3 +13784,22 @@ Tests: `tests/test_final_phase.py` -- two fixes in one round share one session, 
 round starts a fresh one; a fix that did not complete leaves no id to resume; an escalation on the same
 tool keeps the session and another tool gets its own; a failed warmup runs session-less; ship and conflict
 fixes carry no session. Full suite green (4364).
+
+## 3.258 A unit listing one entry twice fails the format gate
+
+The format gate (`check_plan.check()`) judged `files` entries one at a time and never compared them. project-e
+plan 66 (2026-10-10) merged split units back into their original PRs by concatenating their `files`, and
+one make-plan dev fix left 1,364 duplicate paths across 21 of 48 units, up to 168 in one unit. `compile-plan`
+reported `plan valid`; only a reviewer noticed, as NON_BLOCKING, and removing them a cycle later left every
+unit's path set unchanged.
+
+- A unit whose `files` or `depends_on` names one entry twice is a violation, reported once per field with the
+  repeated entries. A second copy changes no scheduling, but the next edit to that entry fixes one copy and
+  leaves the other stale, and a reviewer spends a cycle on it.
+- A violation rather than load-time deduplication: dropping the copy in `plan_compile` would leave it in the
+  plan text, which is where the stale-copy edit happens. The gate's FAIL hands it to make-plan's dev to
+  delete.
+- One path in two units is not a duplicate; it stays the shared-file advisory.
+
+Tests: `tests/plan/test_check_plan.py` -- a repeated `files` entry and a repeated `depends_on` entry each
+fail with the entry named; one path in two units passes. Full suite green (4367).

@@ -170,6 +170,35 @@ def test_absolute_files_path_is_a_violation(tmp_path):
     assert any("not repo-relative" in v for v in r["violations"])
 
 
+def test_a_files_entry_listed_twice_is_a_violation(tmp_path):
+    text = _plan(_pr(1, "Add a feature", files=["src/x.py", "src/y.py", "src/x.py"]), _section(1, "Add a feature"))
+    p = tmp_path / "plan.md"
+    p.write_text(text, encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "FAIL"
+    assert "PR 1: duplicate files entries: ['src/x.py']" in r["violations"]
+
+
+def test_a_dependency_listed_twice_is_a_violation(tmp_path):
+    units = _pr(1, "First") + _pr(2, "Second", deps=[1, 1])
+    sections = _section(1, "First") + _section(2, "Second")
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(units, sections), encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "FAIL"
+    assert "PR 2: duplicate depends_on entries: ['1']" in r["violations"]
+
+
+def test_one_path_in_two_units_is_no_duplicate(tmp_path):
+    units = _pr(1, "First", files=["src/x.py"]) + _pr(2, "Second", deps=[1], files=["src/x.py"])
+    sections = _section(1, "First") + _section(2, "Second")
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(units, sections), encoding="utf-8")
+    r = check(str(p))
+    assert r["verdict"] == "PASS"
+    assert not any("duplicate" in v for v in r["violations"])
+
+
 def test_a_fully_parallel_two_pr_plan_is_one_wave(tmp_path):
     units = _pr(1, "First") + _pr(2, "Second")
     sections = _section(1, "First") + _section(2, "Second")

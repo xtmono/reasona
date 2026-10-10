@@ -12,6 +12,9 @@ Zero-LLM structural checks against `reference/plan-format.md`:
      and none of the four is an empty header.
   7. `files` entries are repo-relative (no absolute path / `..` parent
      escape).
+  8. no unit lists the same `files` or `depends_on` entry twice: a second
+     copy changes nothing downstream, but a later edit fixes one copy and
+     leaves the other stale.
 
 Alongside `violations` (which set the verdict) the report carries
 `advisories` and a `dag` block. Advisories NEVER fail a plan — they name
@@ -377,6 +380,17 @@ def _has_cycle(graph: dict[str, list[str]]) -> bool:
     return any(color[n] == WHITE and visit(n) for n in graph)
 
 
+def _repeated(entries: list[str]) -> list[str]:
+    """Each entry listed more than once, in first-seen order."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for e in entries:
+        if e in seen and e not in out:
+            out.append(e)
+        seen.add(e)
+    return out
+
+
 def check(path: str, root: Path | None = None) -> dict:
     """The structure report for the plan at `path`. `root` is the target
     repository its `files:` entries are judged against for the shared-file
@@ -433,6 +447,12 @@ def check(path: str, root: Path | None = None) -> dict:
         for p in (u.get("pr_files") or []):
             if p.startswith("/") or p.startswith("~") or ".." in p.split("/"):
                 v.append(f"PR {u['pr_index']}: files entry not repo-relative: {p!r}")
+
+    for u in units:
+        for field in ("files", "depends_on"):
+            dup = _repeated(u.get(f"pr_{field}") or [])
+            if dup:
+                v.append(f"PR {u['pr_index']}: duplicate {field} entries: {dup}")
 
     idx_set = set(manifest_idx)
     graph: dict[str, list[str]] = {}

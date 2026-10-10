@@ -330,7 +330,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      source file is one of these — the PLAN-FORMAT block's SHARED HELPER rule.
    - **Vertical when possible** — prefer an end-to-end increment over pure horizontal layers.
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
-   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs, and list files rather than directories. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
+   - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs, list files rather than directories, and list each one once per unit. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the

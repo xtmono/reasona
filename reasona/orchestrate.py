@@ -163,7 +163,7 @@ class PlanRunResult:
             f"{len(self.skipped)} skipped"
         ]
         for o in self.outcomes:
-            lines.append(f"  [{o.status:>7}] {o.stage_name} ({o.profile}): {o.reason}")
+            lines.append(f"  [{o.status:>7}] {o.stage_name} ({o.profile}): {plan_contract.plain_text(o.reason)}")
         return "\n".join(lines)
 
 

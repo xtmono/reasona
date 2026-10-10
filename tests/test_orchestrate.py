@@ -12,6 +12,7 @@ from reasona.finding_adapter import ReviewResult, RoleStatus
 from reasona.pr_cycle import RoleRunResult
 from reasona.orchestrate import (
     PlanRunResult,
+    UnitOutcome,
     UnitPlan,
     order_units,
     resolve_plan_units,
@@ -419,6 +420,16 @@ def test_render_names_status_and_profile_per_unit(tmp_path):
     assert "1 shipped" not in out  # nothing shipped
     assert "pr-3 (python)" in out
     assert "skipped" in out
+
+
+def test_render_shows_a_contract_excerpt_without_its_markdown_escapes():
+    """The reason carries the PR comment's text, escaped for markdown; the
+    summary is read in a terminal (project-e plan 65-3: `part\\_evaluator\\_impl.rs`)."""
+    reason = "squash-merged\nPR 2 rewrote the plan contract (1 reported):\n      added: crates/target-flow/src/part\\_evaluator\\_impl.rs"
+    out = PlanRunResult(outcomes=[UnitOutcome(stage_name="pr-2", profile="rust-dev", status="shipped", reason=reason)]).render()
+
+    assert "added: crates/target-flow/src/part_evaluator_impl.rs" in out
+    assert "\\_" not in out
 
 
 # --- merge tail wiring ------------------------------------------------------

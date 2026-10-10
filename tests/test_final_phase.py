@@ -7916,7 +7916,7 @@ def test_a_worst_case_stale_acceptance_posts_the_withdrawn_list_without_excerpts
     def _entries(count: int, tier: str, prefix: str) -> list[ContractChange]:
         return [
             ContractChange(
-                category="unit-files", tier=tier, location=f"unit:1:{prefix}#{i}",
+                category="unit-manifest", tier=tier, location=f"unit:1:{prefix}#{i}",
                 description=f"{prefix} {i:05d}", base_digest=f"b{i}", head_digest=f"h{i}",
                 base_value="a" * 700, head_value="b" * 700,
             )
@@ -8307,7 +8307,7 @@ def test_a_body_over_the_limit_keeps_every_provenance_line_and_drops_excerpts_fi
     def _entries(count: int) -> list[ContractChange]:
         return [
             ContractChange(
-                category="unit-files", tier="blocking", location=f"unit:1:files#{i}",
+                category="unit-manifest", tier="blocking", location=f"unit:1:files#{i}",
                 description=f"entry {i:05d}", base_digest=f"b{i}", head_digest=f"h{i}",
                 base_value="a" * 700, head_value="b" * 700,
             )

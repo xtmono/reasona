@@ -1258,6 +1258,7 @@ def diff_contract(
 class _ExcerptKind(Enum):
     PROSE = "prose"
     STRUCTURED = "structured"
+    SET = "set"
     NONE = "none"
 
 
@@ -1275,7 +1276,7 @@ _EXCERPT_KINDS = {
     "other-heading": _ExcerptKind.PROSE,
     "pr-heading": _ExcerptKind.PROSE,
     "other-unit": _ExcerptKind.STRUCTURED,
-    "unit-files": _ExcerptKind.STRUCTURED,
+    "unit-files": _ExcerptKind.SET,
     "unit-acceptance-added": _ExcerptKind.STRUCTURED,
     "unit-acceptance-changed": _ExcerptKind.STRUCTURED,
     "unit-manifest": _ExcerptKind.STRUCTURED,
@@ -1297,6 +1298,8 @@ EXCERPT_LIMIT = 400
 
 _BASE_LABEL = "base: "
 _HEAD_LABEL = "head: "
+_ADDED_LABEL = "added: "
+_REMOVED_LABEL = "removed: "
 _EMPTY_SIDE = "(empty)"
 _SHARED_CUT = "…"
 
@@ -1413,6 +1416,30 @@ def _side_excerpt(tokens: _Tokens, values: Sequence[str], start: int, end: int, 
     return f"{lead}{span}{trail}"
 
 
+def _listing(label: str, entries: list[str]) -> str:
+    """`entries` after `label`, as many as fit in `EXCERPT_LIMIT` characters,
+    then how many more there are."""
+    shown: list[str] = []
+    for entry in entries:
+        rest = len(entries) - len(shown) - 1
+        line = label + ", ".join([*shown, entry]) + (f" (+{rest} more)" if rest else "")
+        if len(line) > EXCERPT_LIMIT:
+            break
+        shown.append(entry)
+    rest = len(entries) - len(shown)
+    return label + ", ".join(shown) + (f" (+{rest} more)" if rest else "")
+
+
+def _set_excerpt(change: ContractChange) -> list[str]:
+    """A list entry's lines: what `head` added and what it removed, never
+    the entries both sides keep (project-e plan 65-3: two whole `files:` lists,
+    cut in the middle, did not show which paths changed)."""
+    base = set(json.loads(change.base_value or "[]"))
+    head = set(json.loads(change.head_value or "[]"))
+    sides = ((_ADDED_LABEL, sorted(head - base)), (_REMOVED_LABEL, sorted(base - head)))
+    return [_listing(label, entries) for label, entries in sides if entries]
+
+
 def change_excerpt(change: ContractChange) -> list[str]:
     """The lines a human reads for one entry: its `base:` and its `head:`
     side, or the one side present when the other is absent (an Item removed
@@ -1424,6 +1451,8 @@ def change_excerpt(change: ContractChange) -> list[str]:
     side shows its first and last differing token with `_Tokens.context`
     tokens of shared text around them, within `EXCERPT_LIMIT` characters
     label included: see `_side_excerpt()` for what is given up first."""
+    if _excerpt_kind(change) is _ExcerptKind.SET:
+        return _set_excerpt(change)
     tokens = _EXCERPT_TOKENS.get(_excerpt_kind(change))
     base, head = change.base_value, change.head_value
     if tokens is None or (base is None and head is None):
@@ -1464,6 +1493,23 @@ def _inert(text: str) -> str:
     text = " ".join(text.splitlines())
     for raw, escaped in _INERT:
         text = text.replace(raw, escaped)
+    return text
+
+
+#: `_INERT`'s backslash escapes, matched in one pass so an escaped backslash
+#: is never read as the start of another escape.
+_UNESCAPE_RE = re.compile(
+    "\\\\([" + re.escape("".join(raw for raw, escaped in _INERT if escaped == "\\" + raw)) + "])"
+)
+
+
+def plain_text(text: str) -> str:
+    """`text` with `_inert()`'s escapes undone -- for a terminal, where a
+    body rendered for markdown would show every backslash."""
+    text = _UNESCAPE_RE.sub(r"\1", text)
+    for raw, escaped in reversed(_INERT):
+        if escaped.startswith("&"):
+            text = text.replace(escaped, raw)
     return text
 
 

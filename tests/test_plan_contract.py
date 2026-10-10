@@ -1696,7 +1696,7 @@ def _excerpted(
     excerpt is two full-size lines."""
     return [
         ContractChange(
-            category="unit-files", tier=tier, location=f"unit:1:{prefix}#{i}",
+            category="unit-manifest", tier=tier, location=f"unit:1:{prefix}#{i}",
             description=f"{prefix} {i:05d} " + "x" * width, base_digest=f"b{i}", head_digest=f"h{i}",
             base_value="a" * span, head_value="b" * span,
         )
@@ -1765,7 +1765,7 @@ def test_a_structured_difference_between_a_long_prefix_and_suffix_shows_on_both_
 
 def test_a_structured_span_over_the_cap_keeps_its_ends_and_counts_what_it_left_out():
     span = "".join(f"{i:04d}" for i in range(400))
-    change = _direct("unit-files", span, "short")
+    change = _direct("unit-manifest", span, "short")
 
     base_line, head_line = change_excerpt(change)
 
@@ -1794,7 +1794,7 @@ def test_a_prose_span_over_the_cap_counts_the_words_it_left_out():
 
 
 def test_an_entry_longer_than_the_cap_is_cut_on_both_sides_and_says_so():
-    change = _direct("unit-files", "a" * 900, "b" * 900)
+    change = _direct("unit-manifest", "a" * 900, "b" * 900)
     lines = change_excerpt(change)
     assert len(lines) == 2
     for line in lines:
@@ -1803,10 +1803,43 @@ def test_an_entry_longer_than_the_cap_is_cut_on_both_sides_and_says_so():
 
 
 def test_a_span_under_the_cap_renders_whole_with_no_elision_marker():
-    change = _direct("unit-files", "x" * 50 + "OLD" + "y" * 50, "x" * 50 + "NEW" + "y" * 50)
+    change = _direct("unit-manifest", "x" * 50 + "OLD" + "y" * 50, "x" * 50 + "NEW" + "y" * 50)
     for line in change_excerpt(change):
         assert "not shown" not in line
     assert change_excerpt(_direct("unit-body", "a b c", "a b d")) == ["base: a b c", "head: a b d"]
+
+
+def test_a_files_change_lists_the_paths_added_and_removed():
+    """project-e plan 65-3: the two whole lists, cut in the middle, did not show
+    which paths had changed."""
+    change = _direct("unit-files", json.dumps(["a.py", "src/kept_file.rs"]), json.dumps(["docs/new_guide.md", "src/kept_file.rs"]))
+
+    assert change_excerpt(change) == ["added: docs/new_guide.md", "removed: a.py"]
+
+
+def test_a_files_change_that_only_adds_has_no_removed_line():
+    change = _direct("unit-files", json.dumps(["a.py"]), json.dumps(["a.py", "b.py"]))
+
+    assert change_excerpt(change) == ["added: b.py"]
+
+
+def test_a_long_files_change_lists_what_fits_and_counts_the_rest():
+    added = [f"crates/target-flow/src/module_{i:03d}.rs" for i in range(200)]
+    change = _direct("unit-files", json.dumps([]), json.dumps(added))
+
+    (line,) = change_excerpt(change)
+
+    assert len(line) <= EXCERPT_LIMIT
+    shown = line[len("added: "):].rsplit(" (+", 1)[0].split(", ")
+    assert shown == added[: len(shown)]
+    assert line.endswith(f" (+{len(added) - len(shown)} more)")
+
+
+def test_plain_text_undoes_what_inert_escaped():
+    text = "crates/tas_flow/[x]*`y`~ $5 & <a> back\\slash \\_ end"
+
+    assert plan_contract.plain_text(plan_contract._inert(text)) == text
+    assert plan_contract.plain_text("no markup here") == "no markup here"
 
 
 def test_an_unattributed_entry_at_an_order_location_shows_a_structured_excerpt():
@@ -1850,7 +1883,9 @@ def test_an_entry_without_values_has_no_excerpt():
 
 
 def test_an_excerpt_is_capped_whatever_its_kind_and_shape():
-    for category in _EXCERPT_KINDS:
+    for category, kind in _EXCERPT_KINDS.items():
+        if kind is plan_contract._ExcerptKind.SET:
+            continue  # its values are lists: test_a_long_files_change_lists_what_fits_and_counts_the_rest
         for base, head in (("a" * 2000, "b" * 2000), ("a " * 1000, "b " * 1000), (None, "c" * 2000), ("d" * 2000, None)):
             for line in change_excerpt(_direct(category, base, head, location="loc")):
                 assert len(line) <= EXCERPT_LIMIT

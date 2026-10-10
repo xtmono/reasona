@@ -95,6 +95,7 @@ from reasona import (
 )
 from reasona import gh_review as gh_review_mod
 from reasona.agent import warmup, worktree_guard
+from reasona.agent.providers import registry
 from reasona.cycle_gate import (
     FINAL_CONVERGENCE_WINDOW,
     MAX_FINAL_PHASE_ROUNDS,
@@ -2070,6 +2071,81 @@ def _warm_audit_session(
     return outcome.session_id if outcome.ok else ""
 
 
+class _FixSession:
+    """The one conversation every fix dispatch answering ONE round's audit
+    shares -- the fix, its CI-fix rounds and its timeout resumes alike.
+
+    The audit gets a fresh session per round for independence; dev gets one
+    per round for memory: the fix answering cycle 2 knows what the fix of
+    cycle 1 changed. A round boundary ends it, as it ends the audit's: a new
+    round follows a sync or ship fix that changed the tree, so the previous
+    round's memory describes a tree that is gone.
+
+    Held here, never in `session_store`, the same way `_warm_audit_session()`
+    holds the audit's: a resumed run starts a fresh round, and so a fresh
+    session, with nothing stored to clear.
+
+    A dispatch that did not complete may never have created its conversation
+    (a locally minted `claude` id is only created by its first dispatch), so
+    its id is dropped and the next dispatch warms a fresh one -- resuming it
+    would fail on a conversation that does not exist. A warmup that yields
+    no id runs the dispatch session-less, as every final fix ran before.
+    """
+
+    def __init__(self, *, workdir: Path, rundir: Path, round_num: int, limits: dict | None = None, warm_fn=None):
+        self._workdir = Path(workdir)
+        self._rundir = rundir
+        self._round_num = round_num
+        self._limits = limits
+        self._warm_fn = warm_fn or warmup.warm
+        self._session_id = ""
+        self._new_session = False
+        self._model: ResolvedModel | None = None
+
+    def wrap(self, run_role_fn):
+        """`run_role_fn`, with this round's session attached to every call."""
+        def _run(**kwargs):
+            self._ensure(kwargs["model"])
+            if not self._session_id:
+                return run_role_fn(**kwargs)
+
+            result = run_role_fn(**kwargs, session_id=self._session_id, new_session=self._new_session)
+            if result.review_result.role_status is RoleStatus.COMPLETE:
+                self._new_session = False
+            else:
+                self._session_id = ""
+            return result
+
+        return _run
+
+    def _ensure(self, model: ResolvedModel) -> None:
+        """Keep the session for `model`, or warm one: a different tool never
+        resumes another tool's id, and a different model on the same tool
+        resumes only where the provider says the model can swap."""
+        provider = registry.get(model.adapter)
+        if self._session_id and self._model is not None and self._model.adapter == model.adapter:
+            if self._model == model or provider.session_model_swappable:
+                self._model = model
+                return
+
+        self._session_id, self._new_session, self._model = "", False, model
+        try:
+            outcome = self._warm_fn(
+                model=model, workdir=self._workdir, limits=self._limits,
+                log_path=run_artifacts.warmup_log_path(
+                    self._rundir, phase="final", scope=f"r{self._round_num}", kind="dev",
+                    model=f"{model.adapter}:{model.model}:{model.effort}",
+                ),
+            )
+        except (warmup.WarmupNotSupportedError, OSError):
+            return
+        if not outcome.ok:
+            return
+        self._session_id = outcome.session_id
+        # A locally minted id names no conversation until its first dispatch creates it.
+        self._new_session = not provider.warmup_required
+
+
 #: Opens the follow-up's list of previous MUST_FIX dev declined with a reason.
 _DECLINED_HEADER = "Dev declined these previous MUST_FIX, each with a reason:"
 
@@ -2378,10 +2454,10 @@ def run_final_audit(
     `_warm_audit_session()`'s own docstring describes -- never promoted to
     `session_store`'s plan-wide persistence, which would let this audit
     resume across ROUNDS or across a resumed run, undermining the very
-    independence it exists for. The dev-fix dispatches below carry no
-    session identity either way (`run_role()`'s own docstring: `final_phase.
-    py`'s callers never pass `plan_name`/`stage_name`), so refreshing
-    `dev`/`dev_escalation` per cycle needs no equivalent care.
+    independence it exists for. The dev-fix dispatches below share this
+    call's `_FixSession`, which makes the same comparison itself on every
+    dispatch, so refreshing `dev`/`dev_escalation` per cycle needs no care
+    here either.
 
     **The PR's own title and body ride along in the prompt trailer, read
     fresh every cycle.** `existing_pr_url()`/`pr_meta()` -- the same `gh`
@@ -2478,6 +2554,7 @@ def run_final_audit(
     audit_session_id = _warm_audit_session(
         model=audit_model, workdir=workdir, rundir=rundir, round_num=round_num, limits=warm_limits,
     )
+    fix_session = _FixSession(workdir=workdir, rundir=rundir, round_num=round_num, limits=warm_limits)
 
     dispatches: list[RoleRunResult] = []
     cycle = 0
@@ -2947,8 +3024,8 @@ def run_final_audit(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=models["dev"],
             escalated_model=models["dev_escalation"] if decision.escalated_model else None, rundir=rundir,
-            cycle=cycle, run_role_fn=run_role_fn, pre_fix_head=pre_fix_head, ci_fast_command=ci_fast_command,
-            ci_doc_command=ci_doc_command, ci_format_command=ci_format_command,
+            cycle=cycle, run_role_fn=fix_session.wrap(run_role_fn), pre_fix_head=pre_fix_head,
+            ci_fast_command=ci_fast_command, ci_doc_command=ci_doc_command, ci_format_command=ci_format_command,
             ci_timeout=dev_limits["ci_fast_timeout_s"],
             timeout_resumes=dev_limits["inconclusive_attempts"], base_branch=base,
             recurring_keys=set(decision.evidence.get("recurring_keys", []) if decision.evidence else []),

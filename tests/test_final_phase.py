@@ -2826,6 +2826,150 @@ def test_a_resumed_follow_up_does_not_resend_the_whole_pr_audit(tmp_path, rust_d
     assert "Follow-up audit (cycle 2)" in prompts[1]
 
 
+_SECOND_MUST_FIX_TEXT = (
+    "MUST_FIX:\n- [HIGH] src/b.py:1 g\n  || contract: c\n  || scenario: s\n  || fix: x\n\nVERDICT: FAIL\n"
+)
+
+
+def _audit_round(tmp_path, round_num: int, verdicts: list[str]) -> list[tuple[str, bool]]:
+    """One `run_final_audit()` round whose audits answer `verdicts` in turn;
+    returns each dev fix dispatch's `(session_id, new_session)`."""
+    fixes: list[tuple[str, bool]] = []
+    audits = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+        if role != "compliance":
+            fixes.append((session_id, new_session))
+            (Path(workdir) / "a.txt").write_text(f"fix {len(fixes)} of round {round_num}\n")
+            _run_git("git", "commit", "-qam", f"fix {len(fixes)}", cwd=workdir)
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = verdicts[audits["n"]]
+        audits["n"] += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn, round_num=round_num,
+    )
+    assert passed is True, reason
+    return fixes
+
+
+def test_the_audit_fix_keeps_one_session_within_a_round(tmp_path, rust_dev_prompts):
+    """A fix answering the audit's follow-up resumes the conversation of the
+    fix before it, so dev still knows what it changed one cycle ago."""
+    _init_repo(tmp_path)
+    fixes = _audit_round(tmp_path, 1, [MUST_FIX_TEXT, _SECOND_MUST_FIX_TEXT, PASS_TEXT])
+
+    assert len(fixes) == 2
+    assert fixes[0][0] and fixes[0][1] is True     # the first fix creates it
+    assert fixes[1] == (fixes[0][0], False)        # the second resumes it
+
+
+def test_each_round_starts_a_fresh_fix_session(tmp_path, rust_dev_prompts):
+    """A new round follows a sync or ship fix that changed the tree; dev's
+    memory of the previous round describes a tree that is gone."""
+    _init_repo(tmp_path)
+    first = _audit_round(tmp_path, 1, [MUST_FIX_TEXT, PASS_TEXT])
+    second = _audit_round(tmp_path, 2, [_SECOND_MUST_FIX_TEXT, PASS_TEXT])
+
+    assert first[0][1] is True and second[0][1] is True
+    assert first[0][0] != second[0][0]
+
+
+def _fix_result(status: RoleStatus) -> RoleRunResult:
+    return RoleRunResult(role="backend", cycle=1, review_result=ReviewResult(role_status=status),
+                         raw_output_path=Path("/dev/null"))
+
+
+def _fix_session(tmp_path, outcomes: list):
+    """A `_FixSession` whose warmups answer `outcomes` in turn, and the
+    `(session_id, new_session)` every dispatch through it received."""
+    from reasona.agent import warmup
+
+    warms = iter(outcomes)
+
+    def _warm(*, model, workdir, log_path, limits=None):
+        ok, session_id = next(warms)
+        return warmup.WarmupOutcome(ok=ok, tool=model.adapter, spec="s", session_id=session_id,
+                                    reason="" if ok else "warmup failed")
+
+    session = final_phase._FixSession(workdir=tmp_path, rundir=tmp_path / "r", round_num=1, warm_fn=_warm)
+    seen: list[tuple[str, bool]] = []
+
+    def _with_status(status: RoleStatus):
+        def _fn(*, session_id="", new_session=False, **_):
+            seen.append((session_id, new_session))
+            return _fix_result(status)
+        return session.wrap(_fn)
+
+    return _with_status, seen
+
+
+def test_a_fix_that_did_not_complete_leaves_no_session_to_resume(tmp_path):
+    """A dispatch that produced no usable result may never have created its
+    conversation; resuming that id would fail on a conversation that does
+    not exist, so the next fix starts its own."""
+    with_status, seen = _fix_session(tmp_path, [(True, "s1"), (True, "s2")])
+    dev = _RESOLVED["dev"]
+
+    with_status(RoleStatus.INCONCLUSIVE)(model=dev)
+    with_status(RoleStatus.COMPLETE)(model=dev)
+    with_status(RoleStatus.COMPLETE)(model=dev)
+
+    assert seen == [("s1", True), ("s2", True), ("s2", False)]
+
+
+def test_a_fix_on_another_tool_starts_its_own_session(tmp_path):
+    """An escalation on the same tool keeps the conversation (claude swaps
+    the model on resume); a different tool never resumes another tool's id."""
+    with_status, seen = _fix_session(tmp_path, [(True, "s1"), (True, "s2")])
+    run = with_status(RoleStatus.COMPLETE)
+
+    run(model=_RESOLVED["dev"])
+    run(model=_RESOLVED["dev_escalation"])
+    run(model=ResolvedModel("dev", "gpt", "codex", "high", "d"))
+
+    assert seen == [("s1", True), ("s1", False), ("s2", False)]
+
+
+def test_a_failed_fix_warmup_dispatches_without_a_session(tmp_path):
+    """A warmup failure is no reason to block a PR at its last gate; the fix
+    runs session-less, as every final fix did before."""
+    with_status, seen = _fix_session(tmp_path, [(False, "")])
+
+    with_status(RoleStatus.COMPLETE)(model=ResolvedModel("dev", "gpt", "codex", "high", "d"))
+
+    assert seen == [("", False)]
+
+
+def test_ship_and_conflict_fixes_carry_no_session(tmp_path):
+    """Only the audit's own fixes share a conversation; a ship-gate fix and
+    a merge-conflict fix stay one fresh dispatch each."""
+    calls: list[dict] = []
+
+    def _fn(**kwargs):
+        calls.append(kwargs)
+        return _fix_result(RoleStatus.COMPLETE)
+
+    final_phase._run_ship_fix(
+        workdir=tmp_path, pr_title="t", decision=ShipDecision(stage_name="pr-1", passed=False),
+        dev_model=_RESOLVED["dev"], rundir=tmp_path / "r", cycle=1, run_role_fn=_fn, label="l", round_num=1,
+    )
+    final_phase._run_conflict_fix(
+        workdir=tmp_path, pr_title="t", base="main", conflicted_files=["a.txt"],
+        dev_model=_RESOLVED["dev"], rundir=tmp_path / "r", cycle=1, run_role_fn=_fn, label="l",
+        phase="final", name_scope="r1",
+    )
+
+    assert len(calls) == 2
+    assert all("session_id" not in c and "new_session" not in c for c in calls)
+
+
 def _audit_prompts_after_dev_account(tmp_path, dev_dir, account: str) -> list[str]:
     """Audit prompts of a two-cycle run whose one dev fix wrote `account`."""
     _init_repo(tmp_path)

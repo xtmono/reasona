@@ -7522,7 +7522,7 @@ consults the store at all — a final-phase fix, a conflict fix, a sync-CI fix, 
 stored session before this change and still resolve none after it. `run_final_audit()`'s own session
 (`_warm_audit_session()`, held in a local and handed to `run_role()` as an explicit `session_id`) bypasses
 the store the same way it always has — `resolve_session()`'s `FINAL_AUDIT_ROLE` exemption returns before
-`phase` is ever read.
+`phase` is ever read. The audit's own fixes later got a per-round session held the same way (§3.257).
 
 **The cost is accepted, not overlooked.** Warmups now multiply by the number of store-backed phases that
 dispatch a fix (`main` and `bugbot`) — the scan stage files its merged bugbot+compliance fix under
@@ -13751,3 +13751,36 @@ clean when no unit touched one. `tests/test_ship_plan.py`: a merged run reports 
 changed, and a decision taken on resume is authorized. `tests/test_orchestrate.py`: an accepted plan change
 joins the authorized plan; an unreadable base blob still accepts but authorizes nothing. Full suite green
 (4358).
+
+## 3.257 The final audit's fixes share one session per round
+
+Every dispatch in the run-plan final phase ran session-less. That was not a decision: the commit wiring
+the dev half's sessions (`6fa6ab7`, `docs/plans/01-2-session-reuse.md` PR 5) left `final_phase.py` out as
+outside that PR's declared files, although the PR's own Items asked for "dev fix cycles alike". A fix
+answering the audit's cycle 2 therefore started from nothing, knowing neither what the cycle-1 fix changed
+nor why, while the scan stage's fix (`bugbot-dev-1`) remembered its earlier cycles. Reading 15 final-audit
+findings on code review had already flagged (2026-10-10, project-e, project-d, reasona) found 3 where a fix
+met the finding at one input or one ordering and missed it at another.
+
+- `final_phase._FixSession` holds one conversation for every fix dispatch answering one round's audit: the
+  fix, its CI-fix rounds and its timeout resumes. `run_final_audit()` hands `_run_dev_fix()` the wrapped
+  `run_role_fn`; the audit's own dispatch and every other final-phase fix (sync conflict, sync CI, ship,
+  gh-review) stay session-less.
+- The round bounds it, as it bounds the audit's (§3.50). A new round follows a sync or ship fix that changed
+  the tree, and a finding recurring across rounds blocks the unit, so a later round's findings are other
+  problems on another tree. Held in the call, never in `session_store`: a resumed run starts a fresh round
+  and a fresh session, with no entry for `--restart` to clear.
+- A different tool warms its own session; a different model on the same tool resumes only where the
+  provider declares `session_model_swappable` (`claude`), so an escalation to `dev_escalation` keeps the
+  conversation.
+- A dispatch that did not complete drops the id, and the next one warms a fresh session: a locally minted
+  `claude` id names no conversation until its first dispatch creates it, and resuming one that was never
+  created fails. A warmup that yields no id runs the fix session-less, as before.
+- The fix prompt is unchanged; the session adds context, it does not replace the prompt (§3.39). The
+  dispatch's `session_id` reaches `cycles.jsonl` as for every other session, so rounds with and without
+  it can be compared.
+
+Tests: `tests/test_final_phase.py` -- two fixes in one round share one session, created by the first; each
+round starts a fresh one; a fix that did not complete leaves no id to resume; an escalation on the same
+tool keeps the session and another tool gets its own; a failed warmup runs session-less; ship and conflict
+fixes carry no session. Full suite green (4364).

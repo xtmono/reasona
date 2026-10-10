@@ -13962,3 +13962,26 @@ Tests: `tests/plan/test_orchestrate.py` -- a revision main made elsewhere in the
 delivered file; a conflicting one aborts and leaves the operator's file without the run's text; the
 existing copy-back tests, where main does not touch the plan, still deliver with no warning. Full suite green
 (4387).
+
+## 3.267 A citation of another plan's PR is checked against that plan
+
+A plan often runs long after it was written, and the plans it cites are split, trimmed and renumbered
+meanwhile (66-plan's report: 65-3's split changed PR numbers the 66-series plans cited; plan 34's §Decisions J
+vanished). The skill now asks for a content check against `main` before `make-plan` and `run-plan`; the one
+part of it a tool can do without false alarms is a citation by number.
+
+- `check_plan.stale_plan_citations()` reads every `plan N §PR M` and reports one that the plans beside it
+  cannot back: no plan N in that directory, or plan N without a `## PR M:` section. A cited plan with no
+  `## PR` sections at all is an older format and is not judged. Only the first index of a list is read.
+- It is an advisory of `check_plan.check()`, so `compile-plan`, consolidate, the plan reviewers and the dev
+  fix all see it before and during `make-plan`; `run-plan` prints each one as a warning before it starts.
+- Measured over every plan in project-e, project-d and reasona (2026-10-10): 7 of 333 citations reported, each
+  one a plan cited for a PR it does not have (plan 29 has PR 1 and 2; plans 28 and 35 cite its §PR 4).
+  Two citations of older-format plans were the only other hits, and are excluded.
+- Not checked: symbols, paths and config keys a plan assumes. A path check flagged dozens per plan --
+  repository-relative paths written from a crate's root, `.tmp/` outputs, files a unit creates -- with no
+  rule that separates a premise from a promise.
+
+Tests: `tests/plan/test_check_plan.py` -- a missing PR and a missing plan are advisories; a citation that
+resolves, one of plan 29-1 beside plan 29, and one of an older-format plan are not; `tests/test_cli.py` --
+run-plan warns before it starts. Full suite green (4392).

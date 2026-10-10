@@ -225,6 +225,20 @@ def test_run_plan_defaults_to_ship_and_merge(tmp_path, monkeypatch):
     assert seen == {"ship": True, "merge": True}
 
 
+def test_run_plan_warns_of_a_stale_citation_before_it_starts(tmp_path, monkeypatch, capsys):
+    """66-plan: a converged plan can lose what it cites to plans merged
+    since; run-plan says so before coding against it."""
+    from reasona import orchestrate
+
+    plan, workdir = _plan(tmp_path)
+    plan.write_text(plan.read_text() + "- [ ] keep plan 99 §PR 3 as is\n")
+    monkeypatch.setattr(orchestrate, "run_plan", lambda **kw: _shipped_result())
+
+    assert main(["run-plan", str(plan), "--workdir", str(workdir)]) == 0
+
+    assert "WARNING: plan 99 §PR 3 is cited, but no plan 99 is in this directory" in capsys.readouterr().err
+
+
 def test_run_plan_records_progress_lines_in_the_plans_run_log(tmp_path, monkeypatch, capsys):
     """The run's own progress lines land beside its ledgers, so an audit
     after the run reads when each step happened without a stderr redirect;

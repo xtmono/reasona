@@ -478,6 +478,7 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         config_file, console, cycles_query, ledger, merge_ci, orchestrate, plan_history, plan_report, run_lock,
     )
     from reasona.model_config import resolve_all
+    from reasona.plan import check_plan
     from reasona.plan_compile import PlanError
 
     _pin_limit_flags(args, config_file.RUN_PLAN)
@@ -550,6 +551,8 @@ def _cmd_run_plan(args: argparse.Namespace) -> int:
         upstream_warning = orchestrate.plan_upstream_warning(workdir, plan_file, base=opts["base"])
         if upstream_warning:
             print(f"reasona: WARNING: {upstream_warning}", file=sys.stderr)
+        for stale in check_plan.stale_plan_citations(plan_file):
+            print(f"reasona: WARNING: {stale}", file=sys.stderr)
 
         until_pr = [p.strip() for p in args.until_pr.split(",") if p.strip()] if args.until_pr else None
         accept_plan_change = _unit_indexes(args.accept_plan_change)

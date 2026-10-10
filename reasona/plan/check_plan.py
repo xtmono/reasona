@@ -391,6 +391,38 @@ def _repeated(entries: list[str]) -> list[str]:
     return out
 
 
+#: `plan 29 §PR 4`: another plan's unit, cited by number. Only the first
+#: index of a list (`§PR 6·17`) is read.
+_PLAN_CITATION = re.compile(r"\bplan\s+(\d+(?:-\d+)*)\s*§\s*PR\s*(\d+)", re.I)
+_PR_SECTION = re.compile(r"^## PR \S+:", re.M)
+
+
+def stale_plan_citations(path: str) -> list[str]:
+    """Each `plan N §PR M` the plan at `path` cites that the plans beside it
+    cannot back: no plan N there, or plan N has no `## PR M:` section. A
+    plan with no `## PR` sections at all is an older format and is not
+    judged.
+
+    A plan runs long after it is written, and the plans it cites are split,
+    trimmed and renumbered meanwhile (project-e plans 28 and 35 cited plan 29
+    §PR 4 and §PR 5; plan 29 has PR 1 and 2). Measured 2026-10-10: 7 of
+    333 citations across project-e, project-d and reasona were stale."""
+    here = Path(path)
+    text = here.read_text(encoding="utf-8")
+    out: list[str] = []
+    for plan, pr in sorted(set(_PLAN_CITATION.findall(text)), key=lambda c: (c[0], int(c[1]))):
+        cited = [f for f in sorted(here.parent.glob(f"{plan}-*.md")) if re.match(rf"{re.escape(plan)}-(?!\d)", f.name)]
+        if not cited:
+            out.append(f"plan {plan} §PR {pr} is cited, but no plan {plan} is in this directory")
+            continue
+        bodies = [f.read_text(encoding="utf-8", errors="ignore") for f in cited]
+        if not any(_PR_SECTION.search(b) for b in bodies):
+            continue
+        if not any(re.search(rf"^## PR {pr}:", b, re.M) for b in bodies):
+            out.append(f"plan {plan} §PR {pr} is cited, but {cited[0].name} has no `## PR {pr}:` section")
+    return out
+
+
 def check(path: str, root: Path | None = None) -> dict:
     """The structure report for the plan at `path`. `root` is the target
     repository its `files:` entries are judged against for the shared-file
@@ -546,6 +578,8 @@ def check(path: str, root: Path | None = None) -> dict:
         "max_width": max((len(w) for w in waves), default=0),
         "longest_chain": [] if _has_cycle(graph) else _longest_chain(graph),
     }
+
+    adv += stale_plan_citations(path)
 
     return {
         "verdict": "PASS" if not v else "FAIL",

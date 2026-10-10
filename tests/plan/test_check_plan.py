@@ -170,6 +170,38 @@ def test_absolute_files_path_is_a_violation(tmp_path):
     assert any("not repo-relative" in v for v in r["violations"])
 
 
+def _cited(tmp_path, cite: str) -> list[str]:
+    """The advisories of a plan citing `cite`, beside plan 29 (PR 1 and 2)
+    and plan 11 (no `## PR` sections, an older format)."""
+    (tmp_path / "29-sse-restore-plan.md").write_text(_section(1, "a") + _section(2, "b"), encoding="utf-8")
+    (tmp_path / "29-1-follow-up-plan.md").write_text(_section(4, "c"), encoding="utf-8")
+    (tmp_path / "11-old-format-plan.md").write_text("### PR 12 — old\n", encoding="utf-8")
+    p = tmp_path / "35-this-plan.md"
+    p.write_text(_plan(_pr(1, "First"), _section(1, "First", extra_items=f"- [ ] follow {cite}")), encoding="utf-8")
+    return [a for a in check(str(p))["advisories"] if "cited" in a]
+
+
+def test_a_cited_pr_another_plan_lacks_is_an_advisory(tmp_path):
+    """project-e plans 28 and 35 cited plan 29 §PR 4 and §PR 5; plan 29 has PR 1
+    and 2. 7 of 333 such citations were stale (2026-10-10)."""
+    advisories = _cited(tmp_path, "plan 29 §PR 4")
+
+    assert advisories == ["plan 29 §PR 4 is cited, but 29-sse-restore-plan.md has no `## PR 4:` section"]
+
+
+def test_a_cited_plan_that_does_not_exist_is_an_advisory(tmp_path):
+    assert _cited(tmp_path, "plan 99 §PR 1") == ["plan 99 §PR 1 is cited, but no plan 99 is in this directory"]
+
+
+def test_a_citation_that_resolves_is_no_advisory(tmp_path):
+    assert _cited(tmp_path, "plan 29 §PR 2") == []
+    assert _cited(tmp_path, "plan 29-1 §PR 4") == []  # plan 29-1, not plan 29
+
+
+def test_a_citation_of_a_plan_without_pr_sections_is_not_judged(tmp_path):
+    assert _cited(tmp_path, "plan 11 §PR 12") == []
+
+
 def test_a_files_entry_listed_twice_is_a_violation(tmp_path):
     text = _plan(_pr(1, "Add a feature", files=["src/x.py", "src/y.py", "src/x.py"]), _section(1, "Add a feature"))
     p = tmp_path / "plan.md"

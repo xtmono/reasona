@@ -79,7 +79,6 @@ import json
 import re
 import shutil
 import subprocess
-import tempfile
 import textwrap
 from dataclasses import dataclass
 from pathlib import Path
@@ -879,35 +878,13 @@ def _absorb_base_revision(
             "--ff-only`, re-apply it on the result, then ship."
         )
 
-    scratch = tempfile.mkdtemp(prefix="reasona-ship-merge-")
-    try:
-        current = Path(scratch) / "current"
-        # A COPY, never the operator's own path: `-p` is documented not to
-        # write the current file, and this module's rule is not to hand
-        # that path to a writer at all.
-        current.write_bytes(ours.read_bytes())
-        base_file = Path(scratch) / "base"
-        base_file.write_bytes(ancestor)
-        other = Path(scratch) / "other"
-        other.write_bytes(theirs)
-        proc = subprocess.run(
-            [
-                "git", "merge-file", "-p",
-                "-L", f"{ship_set_path} (your copy)",
-                "-L", f"{ship_set_path} (common ancestor)",
-                "-L", f"{base} (revised since)",
-                str(current), str(base_file), str(other),
-            ],
-            capture_output=True, check=False,
-        )
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
-
-    if proc.returncode != 0:
-        detail = (
-            f"{proc.returncode} conflict(s)" if proc.returncode > 0
-            else f"git merge-file failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
-        )
+    # A COPY of the operator's file, never its path: this module's rule is
+    # not to hand that path to a writer at all.
+    merged, detail = plan_doc.merge_revision(
+        ours.read_bytes(), ancestor, theirs,
+        labels=(f"{ship_set_path} (your copy)", f"{ship_set_path} (common ancestor)", f"{base} (revised since)"),
+    )
+    if merged is None:
         return None, (
             f"{ship_set_path} was revised on {base} after this checkout's base commit "
             f"({divergence.merge_base[:12]}), and that revision cannot be merged into your "
@@ -915,7 +892,7 @@ def _absorb_base_revision(
             "meant is yours to decide: stash or commit the edit, `git pull --ff-only`, "
             "reconcile the two, then ship."
         )
-    return proc.stdout, (
+    return merged, (
         f"absorbed the revision {base} made to {ship_set_path} since this checkout's base "
         f"commit ({divergence.merge_base[:12]}) -- what ships is your copy with that "
         "revision merged in"

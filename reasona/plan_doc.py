@@ -22,7 +22,9 @@ that `preflight()` never sees.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -281,6 +283,33 @@ def scope_guard(*, diff_against_base: Iterable[str], delta: Iterable[str]) -> li
         if not path.endswith(".md"):
             violations.append(f"{path}: ship-set delta carries a non-markdown path")
     return violations
+
+
+def merge_revision(
+    ours: bytes, ancestor: bytes, theirs: bytes, *, labels: tuple[str, str, str],
+) -> tuple[bytes | None, str]:
+    """`theirs`' changes since `ancestor` merged into `ours`, in memory
+    (`git merge-file -p` on scratch copies): `(merged, "")`, or `(None, why
+    not)` -- how many conflicts, or why the merge could not run. `labels`
+    name the three sides in that order."""
+    scratch = tempfile.mkdtemp(prefix="reasona-plan-merge-")
+    try:
+        sides = []
+        for name, content in (("current", ours), ("base", ancestor), ("other", theirs)):
+            path = Path(scratch) / name
+            path.write_bytes(content)
+            sides.append(str(path))
+        proc = subprocess.run(
+            ["git", "merge-file", "-p", "-L", labels[0], "-L", labels[1], "-L", labels[2], *sides],
+            capture_output=True, check=False,
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    if proc.returncode == 0:
+        return proc.stdout, ""
+    if proc.returncode > 0:
+        return None, f"{proc.returncode} conflict(s)"
+    return None, f"git merge-file failed: {proc.stderr.decode(errors='replace').strip()[:200]}"
 
 
 def _extract_h1_and_background(lines: list[str]) -> tuple[str, str]:

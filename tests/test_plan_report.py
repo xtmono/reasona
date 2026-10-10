@@ -707,6 +707,39 @@ def test_stale_references_list_each_pointer_a_unit_found_already_dangling(tmp_pa
     assert "pr-10" not in out
 
 
+def test_a_stale_reference_found_at_two_line_numbers_is_listed_once(tmp_path):
+    """project-e plan 65-3: units on trees one line apart reported the same
+    reference as `glossary.md:634` and `glossary.md:635`."""
+    from reasona import ledger
+
+    text = "계약 본문은 `config/boot/README.md`(§7.3 을 이  [gone: §7.3]"
+    ledger.save_stale_references(tmp_path, "plan", "pr-17", {"config/boot/README.md": [f"docs/glossary.md:634: {text}"]})
+    ledger.save_stale_references(tmp_path, "plan", "pr-16", {"config/boot/README.md": [f"docs/glossary.md:635: {text}"]})
+    ledger.save_stale_references(tmp_path, "plan", "pr-12", {"config/boot/README.md": ["docs/glossary.md:90: 다른 줄 §7.3  [gone: §7.3]"]})
+    outcomes = [_outcome(s, [], []) for s in ("pr-17", "pr-16", "pr-12")]
+
+    out = plan_report.stale_references(tmp_path, outcomes, plan_name="plan")
+
+    assert out.count("§7.3 을 이") == 1
+    assert f"docs/glossary.md:634, 635: {text}  (pr-17, pr-16)" in out
+    assert "docs/glossary.md:90: 다른 줄 §7.3  [gone: §7.3]  (pr-12)" in out
+
+
+def test_a_long_stale_reference_line_is_cut_around_its_target(tmp_path):
+    """project-e plan 65-3: a table row thousands of characters long was printed whole."""
+    from reasona import ledger
+
+    row = "| " + "가" * 1500 + " `docs/x.md` §7.3 참조 " + "나" * 1500 + " |"
+    ledger.save_stale_references(tmp_path, "plan", "pr-1", {"docs/x.md": [f"docs/glossary.md:53: {row}  [gone: §7.3]"]})
+
+    out = plan_report.stale_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan")
+
+    (line,) = out.splitlines()[1:]
+    assert "`docs/x.md` §7.3 참조" in line and "[gone: §7.3]" in line
+    assert line.count("…") == 2
+    assert len(line) < 300
+
+
 def test_no_stale_reference_section_when_none_was_found(tmp_path):
     assert plan_report.stale_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""
 

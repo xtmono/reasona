@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from reasona import final_phase, ledger, plan_compile, worktree
+from reasona.plan import doc_move_check
 from reasona.plan_compile import _SOURCE_EXT
 
 # Backtick-quoted spans are how a plan document names a concrete artifact.
@@ -613,20 +614,50 @@ def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     return "\n".join(lines)
 
 
+#: Characters of a stale reference's line kept on each side of the target it
+#: names: a table row can run to thousands (project-e plan 65-3, `glossary.md:53`).
+_STALE_CONTEXT = 80
+
+
+def _around_target(text: str, targets: list[str]) -> str:
+    """`text` cut to `_STALE_CONTEXT` characters each side of the first
+    target it names, each cut marked; whole when it is short enough."""
+    at = next((i for t in targets if (i := text.find(t)) >= 0), -1)
+    if at < 0:
+        at = 0
+    start = max(at - _STALE_CONTEXT, 0)
+    end = min(at + len(targets[0] if targets else "") + _STALE_CONTEXT, len(text))
+    return f"{'…' if start else ''}{text[start:end]}{'…' if end < len(text) else ''}"
+
+
 def stale_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     """Lines that point at a heading, section or anchor their doc lost before
     the unit that read them began (`ledger.read_stale_references()`), each
     once with the units that found it. No unit broke them, so none raised
-    them; `""` when there are none."""
-    seen: dict[str, list[str]] = {}
+    them; `""` when there are none.
+
+    One reference is one file, text and target: units on trees a line apart
+    find it at two line numbers (project-e plan 65-3, `glossary.md:634` and `635`),
+    listed together."""
+    seen: dict[tuple[str, str], tuple[list[int], list[str]]] = {}
     for outcome in outcomes:
         stage = outcome.stage_name
         for lines in ledger.read_stale_references(workdir, plan_name, stage).values():
             for line in lines:
-                seen.setdefault(line, []).append(stage)
+                rel, number, _gone = doc_move_check.entry_location(line)
+                numbers, stages = seen.setdefault((rel, line.split(":", 2)[2].lstrip()), ([], []))
+                if number not in numbers:
+                    numbers.append(number)
+                if stage not in stages:
+                    stages.append(stage)
     if not seen:
         return ""
-    body = [f"  {line}  ({', '.join(stages)})" for line, stages in sorted(seen.items())]
+    body = []
+    for (rel, rest), (numbers, stages) in sorted(seen.items(), key=lambda kv: (kv[0][0], min(kv[1][0]))):
+        text, sep, gone = rest.rpartition("  [gone: ")
+        targets = [t for t in gone.rstrip("]").split(", ") if t] if sep else []
+        shown = f"{_around_target(text, targets)}{sep}{gone}" if sep else _around_target(rest, [])
+        body.append(f"  {rel}:{', '.join(map(str, sorted(numbers)))}: {shown}  ({', '.join(stages)})")
     return "\n".join(
         ["dangling doc references found (reporting only -- already dangling before the unit that found them):"]
         + body

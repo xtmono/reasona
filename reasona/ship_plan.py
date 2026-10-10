@@ -835,18 +835,6 @@ def _base_divergence(
     return _BaseDivergence(merge_base=merge_base, at_divergence=at_divergence)
 
 
-def _blob_bytes(repo_root: Path, ref: str, path: str) -> bytes | None:
-    """`path` at `ref`, verbatim. Read with `subprocess` rather than
-    `_shell.run()` because this content is about to BE the shipped
-    document: the text-mode decode/newline translation every other call in
-    this module is happy with would rewrite it in passing."""
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), "cat-file", "blob", f"{ref}:{path}"],
-        capture_output=True, check=False,
-    )
-    return proc.stdout if proc.returncode == 0 else None
-
-
 def _absorb_base_revision(
     repo_root: Path, *, divergence: _BaseDivergence, base: str, ship_set_path: str,
 ) -> tuple[bytes | None, str]:
@@ -868,8 +856,8 @@ def _absorb_base_revision(
     makes guessing the wrong trade to take.
     """
     ours = repo_root / ship_set_path
-    theirs = _blob_bytes(repo_root, base, ship_set_path)
-    ancestor = _blob_bytes(repo_root, divergence.merge_base, ship_set_path)
+    theirs = plan_doc.blob_bytes(repo_root, base, ship_set_path)
+    ancestor = plan_doc.blob_bytes(repo_root, divergence.merge_base, ship_set_path)
     if theirs is None or ancestor is None or not ours.is_file():
         return None, (
             f"{ship_set_path} was revised on {base} after this checkout's base commit "

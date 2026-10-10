@@ -285,6 +285,18 @@ def scope_guard(*, diff_against_base: Iterable[str], delta: Iterable[str]) -> li
     return violations
 
 
+def blob_bytes(repo_root: Path, ref: str, path: str) -> bytes | None:
+    """`path` at `ref`, verbatim, or `None` when `ref` has no such path.
+    Read as bytes because this content is about to BE a shipped or
+    delivered document: a text-mode decode and newline translation would
+    rewrite it in passing."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "blob", f"{ref}:{path}"],
+        capture_output=True, check=False,
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
 def merge_revision(
     ours: bytes, ancestor: bytes, theirs: bytes, *, labels: tuple[str, str, str],
 ) -> tuple[bytes | None, str]:

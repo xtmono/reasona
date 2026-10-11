@@ -14059,3 +14059,27 @@ Tests: `tests/test_cycle_gate.py` -- a spill into a test file of each language's
 config file is `FULL_TESTS_DOCS`; a spill that adds one source file, including one whose name merely
 contains "test", stays FULL; `tests/test_escalation_triggers.py` -- in review and in scan, the second fix
 is not escalated after `FULL_TESTS_DOCS` and is after FULL. Full suite green (4410).
+
+## 3.271 One section-heading grammar, and an abort that names unreadable output
+
+project-e plan 66 PR 11's scan compliance reviewer (claude:opus:high) wrote `**MUST_FIX:**` and `**ADVISORY:**`
+over one MUST_FIX and six ADVISORY items, then `VERDICT: FAIL`. `finding_adapter`'s heading pattern took a
+`#` prefix but not emphasis, so no section opened, no item was read, and the FAIL read as
+`UNSUBSTANTIATED_FAIL`, i.e. INCONCLUSIVE. Three retries fetched the same output; the unit blocked with
+the reason "verification never ran, which is an environment problem", and four dependents were skipped.
+The MUST_FIX never reached dev.
+
+- `finding_adapter.section_heading()` is the one heading grammar: a line holding only `MUST_FIX` or
+  `ADVISORY`, case-insensitive, with an optional `#` prefix, `**` or `__` emphasis and a colon inside or
+  outside it, `must fix` / `must-fix` spelled either way. `parse_text_contract()` and
+  `fix_account.parse()` both call it. `fix_account` already accepted `**`; it gains `__`. The reviewer
+  parser gains emphasis, case and the spaced spelling. A bold phrase inside an item line opens nothing.
+- When the INCONCLUSIVE budget runs out on an `UNSUBSTANTIATED_FAIL`, `cycle_gate.evaluate()`'s abort
+  reason says the role wrote `VERDICT: FAIL` with no readable MUST_FIX and points at the role's output.
+  An INCONCLUSIVE with no verdict claim keeps the environment reason.
+
+Tests: `tests/test_finding_adapter.py` -- four emphasized and mixed-case heading shapes split the
+findings, and an item mentioning **MUST_FIX** mid-sentence stays advisory; `tests/test_fix_account.py`
+-- `**` and `__` headings keep an advisory decline off a MUST_FIX at the same path;
+`tests/test_cycle_gate.py` -- the exhausted abort on an unsubstantiated FAIL names the output, the plain
+INCONCLUSIVE abort still names the environment. Full suite green (4418).

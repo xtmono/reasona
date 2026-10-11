@@ -1714,10 +1714,9 @@ def _process_unit(
     while outcome is None:
         if cycle.verdict not in ("PASS", "PASS_WITH_NOTES"):
             # ABORT (role/model unavailable, or an INCONCLUSIVE role's
-            # retry budget ran out -- verification never actually ran)
-            # is `cycle_gate.evaluate()`'s own "environment problem, not
-            # a code one" case (see pr_cycle.py's review/scan branches
-            # on this), so it reports `blocked`, not `failed`. `STOPPED`
+            # retry budget ran out -- no readable verdict was produced)
+            # is not a verdict on the code (see pr_cycle.py's review/scan
+            # branches on this), so it reports `blocked`, not `failed`. `STOPPED`
             # (`ledger.stop_requested()` honored mid-cycle) is neither --
             # nothing is wrong, the operator asked to pause -- so it gets
             # its own status, resumed the same way any interruption is.

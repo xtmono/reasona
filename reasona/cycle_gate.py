@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from reasona import ci_gate
 from reasona.config_file import RUN_PLAN_DEFAULTS
-from reasona.finding_adapter import PR_META_PATH, Finding, ReviewResult
+from reasona.finding_adapter import PR_META_PATH, Finding, ReviewResult, VerdictMismatch
 from reasona.plan_compile import covers, is_source
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
@@ -721,6 +721,21 @@ def _block_prefix(gate: str, must_fix_count: int, round_num: int | None, cycle: 
     return f"blocked{where}: this verdict still requires {must_fix_count} fix(es) (gate={gate})"
 
 
+def _inconclusive_cause(result: ReviewResult) -> str:
+    """Why an INCONCLUSIVE result carried no verdict, for the abort reason.
+
+    An unsubstantiated FAIL is output the parser could not read, not a role
+    that never ran: project-e plan 66 PR 11 bolded its section headings, and the
+    abort sent the operator looking at the environment.
+    """
+    if result.mismatch is VerdictMismatch.UNSUBSTANTIATED_FAIL:
+        return (
+            "the role wrote VERDICT: FAIL but no MUST_FIX item could be read from its output; "
+            "check the role's output for a section heading or item shape the parser does not read"
+        )
+    return "verification never ran, which is an environment problem, not a code one"
+
+
 def evaluate(
     result: ReviewResult,
     budget: FixBudget,
@@ -943,11 +958,7 @@ def evaluate(
         # reached. A role stuck on INCONCLUSIVE re-dispatched a real agent on
         # an unbounded loop.
         if inconclusive_attempts >= max_inconclusive:
-            return GateDecision(
-                "abort",
-                f"inconclusive retry budget exhausted ({max_inconclusive} attempts) "
-                "-- verification never ran, which is an environment problem, not a code one",
-            )
+            return GateDecision("abort", f"inconclusive retry budget exhausted ({max_inconclusive} attempts) -- {_inconclusive_cause(result)}")
         return GateDecision(
             "inconclusive_retry",
             f"attempt {inconclusive_attempts + 1}/{max_inconclusive}",

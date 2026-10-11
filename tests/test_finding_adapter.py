@@ -651,6 +651,38 @@ def test_a_markdown_section_heading_is_recognized():
     assert len(r.must_fix) == 1 and len(r.advisory) == 1
 
 
+@pytest.mark.parametrize("must_fix,advisory", [
+    ("**MUST_FIX:**", "**ADVISORY:**"),
+    ("**MUST_FIX**:", "**ADVISORY**"),
+    ("__MUST_FIX__", "__ADVISORY:__"),
+    ("### **Must fix**", "Advisory:"),
+])
+def test_an_emphasized_section_heading_is_recognized(must_fix, advisory):
+    """LIVE REGRESSION (project-e plan 66 PR 11, scan compliance c2-c4): the
+    reviewer bolded both headings and wrote `VERDICT: FAIL`. No section was
+    recognized, the FAIL read as unsubstantiated, and three retries fetched
+    the same output until the unit blocked with its MUST_FIX never sent to
+    dev."""
+    out = (
+        f"{must_fix}\n- [MEDIUM] docs/implementation/traffic-classification.md:115\n"
+        "  || contract: the retired stage field is gone\n\n"
+        f"{advisory}\n- [LOW] docs/glossary.md:1559 -- a stale row\n\nVERDICT: FAIL\n"
+    )
+    r = parse_text_contract(out)
+    assert r.gate() == "FIX_REQUIRED"
+    assert [f.path for f in r.must_fix] == ["docs/implementation/traffic-classification.md"]
+    assert [f.path for f in r.advisory] == ["docs/glossary.md"]
+
+
+def test_a_bold_phrase_inside_prose_opens_no_section():
+    """Only a heading alone on its line opens a section: an advisory item
+    that mentions **MUST_FIX** mid-sentence stays advisory."""
+    out = "ADVISORY:\n- [LOW] src/a.py -- not **MUST_FIX** yet, but close\n\nVERDICT: PASS\n"
+    r = parse_text_contract(out)
+    assert r.gate() == "PASS_WITH_NOTES"
+    assert len(r.advisory) == 1 and not r.must_fix
+
+
 @pytest.mark.parametrize("line,expected_path", [
     ("- [HIGH] src/store.py:9-10 [keys function]", "src/store.py:9-10"),
     ("- [HIGH] src/store.py (no test file)", "src/store.py"),

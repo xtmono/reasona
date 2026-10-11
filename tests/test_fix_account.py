@@ -1,3 +1,5 @@
+import pytest
+
 from reasona import fix_account
 from reasona.finding_adapter import Disposition, Finding, Severity
 
@@ -343,6 +345,24 @@ def test_a_shared_path_follows_dev_s_own_section_headings():
     assert acct["by_disposition"]["must_fix"]["fixed"] == 1
     assert acct["by_disposition"]["must_fix"]["reason_missing"] == 0
     assert acct["by_disposition"]["advisory"]["not_fixed"] == 2
+
+
+@pytest.mark.parametrize("must_fix,advisory", [
+    ("**MUST_FIX:**", "**ADVISORY:**"),
+    ("__MUST_FIX__", "__ADVISORY:__"),
+])
+def test_an_emphasized_heading_splits_the_account(must_fix, advisory):
+    """The reviewer's finding parser and this account parser read one
+    heading grammar: a heading that splits a reviewer's findings splits
+    dev's account the same way."""
+    path = "src/shared.rs"
+    text = f"{must_fix}\n\n{advisory}\n- not fixed: {path}\n"
+    mf = _finding(path=path)
+
+    acct = fix_account.summarize(text, [mf], advisory=[_advisory(path=path)])
+
+    assert acct["by_disposition"]["must_fix"]["unaccounted"] == [mf.key()]
+    assert acct["by_disposition"]["advisory"]["not_fixed"] == 1
 
 
 def test_an_advisory_section_never_accounts_for_a_must_fix_at_the_same_path():

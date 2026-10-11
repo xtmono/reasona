@@ -53,7 +53,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from reasona.finding_adapter import Finding
+from reasona.finding_adapter import Disposition, Finding, section_heading
 
 #: `fixed: <loc>` / `not fixed: <loc> -- <why>`, at the start of a line and
 #: tolerant of the bullet or bold marker a model reaches for unprompted.
@@ -117,14 +117,6 @@ _PATH_SPLIT_RE = re.compile(r"\s*,\s*")
 #: a model emits varies by project and by run.
 _PATHISH_RE = re.compile(r"[./]")
 
-#: A heading dev puts over one disposition's account, alone on its line:
-#: `## MUST_FIX`, `MUST_FIX:`, `**ADVISORY**`. Seen in project-d pr-6
-#: bugbot c1 and project-e plan 62-1 PR 2; no prompt asks for it.
-_SECTION_RE = re.compile(
-    r"^\s*(?:#{1,6}\s*)?\**\s*(?P<name>must[\s_-]*fix|advisory)\s*\**\s*:?\s*\**\s*$",
-    re.IGNORECASE,
-)
-
 #: The verdict `fix_task()` asks for on a finding carrying a §3.42 note.
 _PRIOR_RELATED = re.compile(r"also\s+satisfies\s+prior\s+contract", re.IGNORECASE)
 _PRIOR_UNRELATED = re.compile(r"prior\s+contract\s+unrelated", re.IGNORECASE)
@@ -142,7 +134,7 @@ class AccountLine:
     reason: str | None = None  # the `-- <why>` half of a `not fixed:` line
     prior_verdict: str | None = None  # "related" | "unrelated" | None
     # "must_fix" | "advisory" when the line sits under dev's own heading
-    # for that disposition (`_SECTION_RE`), else None.
+    # for that disposition (`section_heading()`), else None.
     section: str | None = None
 
 
@@ -255,8 +247,10 @@ def parse(text: str, dispatched: Collection[str] = ()) -> ParsedAccount:
     counters = 0
     section = None
     for raw in text.splitlines():
-        if heading := _SECTION_RE.match(raw):
-            section = "advisory" if heading.group("name").lower() == "advisory" else "must_fix"
+        # A heading dev puts over one disposition's account; no prompt asks
+        # for it (project-d pr-6 bugbot c1, project-e plan 62-1 PR 2).
+        if (heading := section_heading(raw)) is not None:
+            section = "advisory" if heading is Disposition.ADVISORY else "must_fix"
             continue
         m = _ACCOUNT_RE.match(raw)
         if not m:

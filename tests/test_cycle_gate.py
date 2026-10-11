@@ -21,7 +21,7 @@ from reasona.cycle_gate import (
     evaluate,
     recheck_route,
 )
-from reasona.finding_adapter import Finding, ReviewResult, RoleStatus, Disposition, Severity
+from reasona.finding_adapter import Finding, ReviewResult, RoleStatus, Disposition, Severity, VerdictMismatch
 
 
 def _git_repo(tmp_path):
@@ -750,6 +750,20 @@ def test_inconclusive_retries_then_aborts():
         assert d.action == "inconclusive_retry"
     d = evaluate(inc, FixBudget(), "review", RecurrenceTracker(), 3)
     assert d.action == "abort"
+    assert "environment problem" in d.reason
+
+
+def test_an_unreadable_fail_aborts_naming_the_output_not_the_environment():
+    """project-e plan 66 PR 11: the reviewer wrote `VERDICT: FAIL` over findings
+    the parser could not read, and the abort blamed the environment. The
+    output was there; what failed was reading it."""
+    unread = ReviewResult(
+        role_status=RoleStatus.COMPLETE, findings=[], mismatch=VerdictMismatch.UNSUBSTANTIATED_FAIL,
+    )
+    d = evaluate(unread, FixBudget(), "review", RecurrenceTracker(), 3)
+    assert d.action == "abort"
+    assert "environment problem" not in d.reason
+    assert "VERDICT: FAIL" in d.reason and "no MUST_FIX" in d.reason
 
 
 def test_error_is_hard_blocker_not_retryable():

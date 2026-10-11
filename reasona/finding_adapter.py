@@ -238,11 +238,29 @@ class ReviewResult:
         return "PASS"
 
 
-# Tolerant of a markdown heading and a missing colon. A real reviewer wrote
-# `## MUST_FIX`, the strict form did not match, `current_disposition` stayed
-# None, and EVERY item under it was dropped -- the role reported PASS with two
-# findings sitting in its output.
-_SECTION_RE = re.compile(r"^\s*#{0,6}\s*(MUST_FIX|ADVISORY)\s*:?\s*$", re.MULTILINE)
+# One disposition heading, alone on its line, in every shape a live run wrote:
+# `MUST_FIX:`, `## MUST_FIX`, `**MUST_FIX:**`, `__ADVISORY__`, `Must fix`.
+# Each shape once went unread: `## MUST_FIX` dropped every item under it and
+# the role reported PASS (findings sitting in its output); `**MUST_FIX:**`
+# (project-e plan 66 PR 11) read as an unsubstantiated FAIL and blocked the unit.
+_SECTION_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?[*_]*\s*(?P<name>must[\s_-]*fix|advisory)\s*[*_]*\s*:?\s*[*_]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def section_heading(line: str) -> Disposition | None:
+    """The disposition `line` opens as a section heading, else None.
+
+    Shared by the reviewer's findings (`parse_text_contract()`) and dev's
+    fix account (`fix_account.parse()`): one heading grammar for both.
+    """
+    m = _SECTION_RE.match(line)
+    if not m:
+        return None
+    return Disposition.ADVISORY if m.group("name").lower() == "advisory" else Disposition.MUST_FIX
+
+
 # Tolerances here are not politeness -- each one was a finding LOST in a live
 # run, and a lost MUST_FIX makes the review gate report PASS on output that
 # found a CRITICAL. Observed in one real reviewer response, both at once:
@@ -329,11 +347,10 @@ def parse_text_contract(text: str) -> ReviewResult:
             findings.append(current)
 
     for raw_line in lines:
-        sect = _SECTION_RE.match(raw_line)
-        if sect:
+        if (heading := section_heading(raw_line)) is not None:
             _flush()
             current = None
-            current_disposition = Disposition(sect.group(1))
+            current_disposition = heading
             continue
         # v1 fallback headings
         if raw_line.strip() in ("## BLOCKING", "BLOCKING:"):

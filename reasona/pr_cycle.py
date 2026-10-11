@@ -3781,11 +3781,11 @@ def run_pr_cycle(
                 # not meet the bar (findings survived, or the review budget
                 # ran out chasing real findings): a genuine defect. "abort"
                 # -- ERROR (role/model unavailable), an exhausted
-                # INCONCLUSIVE retry budget (verification never ran), or the
-                # SAME role losing its session a second time in this stage
-                # (its one `session_retry` already spent): all three are
-                # `cycle_gate.evaluate()`'s own "environment problem, not a
-                # code one" cases, so ABORT stays a distinct verdict rather
+                # INCONCLUSIVE retry budget (no readable verdict: the role
+                # never ran, or wrote output the parser could not read), or
+                # the SAME role losing its session a second time in this
+                # stage (its one `session_retry` already spent): none is a
+                # verdict on the code, so ABORT stays a distinct verdict rather
                 # than collapsing into FAIL -- `orchestrate.py` maps it to a
                 # `blocked` unit outcome, not `failed` (§3.7.11.1).
                 verdict = "ABORT" if decision.action == "abort" else "FAIL"

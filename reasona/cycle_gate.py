@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from reasona import ci_gate
 from reasona.config_file import RUN_PLAN_DEFAULTS
 from reasona.finding_adapter import PR_META_PATH, Finding, ReviewResult
-from reasona.plan_compile import covers
+from reasona.plan_compile import covers, is_source
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
 # Every value matched against `~/repository/target-dev-plugins/plugins/dev/
@@ -414,7 +414,8 @@ class RecurrenceTracker:
            the end of the prior cycle, i.e. it survived that cycle's fix
            (`record_cycle()` above).
         3. `scope_exceeded` -- the recheck route came back FULL, so the
-           last fix's diff spilled outside the files its findings named.
+           last fix's diff spilled outside the files its findings named,
+           into more than tests and documents (`FULL_TESTS_DOCS`).
         4. `diverging` -- `ConvergenceTracker.diverging()` fired: no net
            reduction in MUST_FIX count over the window, EVEN THOUGH the
            first three triggers all stayed quiet the whole time. Lowest
@@ -557,7 +558,10 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
 
     fix_files subset of finding_files -> bounded (confirm + regression only).
     Any path outside finding_files -> full (the fix touched new ground, so
-    the initial reviewer set re-runs a fresh omission hunt on it). This is a
+    the initial reviewer set re-runs a fresh omission hunt on it). When every
+    such path is a test or a document/config file (`_supports_a_fix()`), the
+    route is `FULL_TESTS_DOCS`: the same full review, but not `scope_exceeded`
+    -- the fix prompt itself asks for those files (§3.270). This is a
     pure function of `git diff --name-only`, unrelated to any model's
     self-reported severity -- deliberately not routed by severity
     self-classification (dev-ralf-renewal-claude.md §3.3).
@@ -586,7 +590,35 @@ def recheck_route(repo: str, pre_fix_head: str, finding_files: set[str]) -> str:
         capture_output=True, text=True, check=True,
     ).stdout
     fix_files = {line.strip() for line in out.splitlines() if line.strip()}
-    return "BOUNDED" if fix_files and fix_files <= finding_files else "FULL"
+    if fix_files and fix_files <= finding_files:
+        return "BOUNDED"
+
+    spill = fix_files - finding_files
+    if spill and all(_supports_a_fix(p) for p in spill):
+        return "FULL_TESTS_DOCS"
+    return "FULL"
+
+
+#: A path segment or file stem that marks a test, across the target
+#: languages: `tests/x.rs`, `src/x/tests.rs`, `test_x.py`, `x_test.go`.
+_TEST_DIRS = frozenset({"tests", "test", "__tests__"})
+_TEST_STEMS = frozenset({"tests", "test"})
+_TEST_PREFIX = "test_"
+_TEST_SUFFIXES = ("_test", "_tests", ".test", ".spec")
+
+
+def _supports_a_fix(path: str) -> bool:
+    """Whether a file a fix touched beyond its findings is a test or a
+    document/config file -- what `role_prompt.fix_task()` asks a fix to
+    add (one regression test per case) or sweep (a stale claim)."""
+    if not is_source(path, None):
+        return True
+
+    *dirs, name = path.split("/")
+    stem = name.rsplit(".", 1)[0]
+    if _TEST_DIRS.intersection(dirs) or stem in _TEST_STEMS:
+        return True
+    return stem.startswith(_TEST_PREFIX) or stem.endswith(_TEST_SUFFIXES)
 
 
 @dataclass

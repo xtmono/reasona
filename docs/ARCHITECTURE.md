@@ -14005,9 +14005,10 @@ one line for each, chosen by where the findings sit (`plan_compile.is_source()`)
   repository by concept, not by the flagged phrasing, on every cycle. Until now only an escalated cycle
   searched beyond the PR's files (§3.52). The line restricting the edit to the finding's contract now
   appears with it.
-- Expected cost: a document fix that edits a file outside the findings routes the recheck to a full review
-  (`cycle_gate.recheck_route()`), and one outside the unit's `files:` widens it, as any such fix already
-  does. 18 of the 40 previous fixes changed no condition, so the source line costs them nothing.
+- Expected cost: a fix that adds a test or edits a document outside the findings routes the recheck to a
+  full review (`cycle_gate.recheck_route()`), and one outside the unit's `files:` widens it. Until §3.270 it
+  also counted as `scope_exceeded` and spent an escalation. 18 of the 40 previous fixes changed no
+  condition, so the source line costs them nothing.
 - Not changed: plan dev fix (`dev_fix.md`) and gh-review's own sweep (`gh_review._sweep_instruction()`).
 
 Tests: `tests/agent/test_role_prompt.py` -- a source finding gets the case rule and a document-only fix does
@@ -14034,3 +14035,27 @@ a `make-plan` reviewer: a reviewer criterion would add BLOCKING findings.
   serialization.
 
 Tests: none -- prose read by the author only, which no test can check without pinning its wording.
+
+## 3.270 A spill into tests or documents is not `scope_exceeded`
+
+§3.268 asks a fix for a regression test per case and a repository-wide document sweep. Both edit files no
+finding named, and any such file made the recheck route FULL, which `cycle_gate.evaluate()` reads as
+`scope_exceeded` and answers with an escalation. Plan 66 already spent 16 of its 26 review escalations on
+that trigger (66-plan's report, 2026-10-11), and PR 6 and 7 ran out of all five; once they are spent, the next
+genuine recurrence ends the unit. In that repository the escalated dev is the same model, so an escalation
+changes only the prompt.
+
+- `recheck_route()` returns `FULL_TESTS_DOCS` when every file outside the findings is a test or a
+  non-source file (`_supports_a_fix()`): a test directory or file name (`tests/`, `tests.rs`, `test_*.py`,
+  `*_test.go`), or a document or configuration file by `plan_compile.is_source()`, the same split
+  `fix_task()` uses. The recheck is still a full review; only the escalation is skipped.
+- The review loop already counted only `route == "FULL"` as `scope_exceeded`. The scan stage counted any
+  route but BOUNDED, and now matches.
+- A spill that includes one source file other than a test stays FULL and escalates as before. A
+  configuration file counts as a document here, as in `fix_task()`'s sweep, though it can change behaviour;
+  the full review still reads it.
+
+Tests: `tests/test_cycle_gate.py` -- a spill into a test file of each language's shape, a document, or a
+config file is `FULL_TESTS_DOCS`; a spill that adds one source file, including one whose name merely
+contains "test", stays FULL; `tests/test_escalation_triggers.py` -- in review and in scan, the second fix
+is not escalated after `FULL_TESTS_DOCS` and is after FULL. Full suite green (4410).

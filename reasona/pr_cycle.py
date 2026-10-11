@@ -3673,6 +3673,9 @@ def run_pr_cycle(
                 # profile from cycle 2 on, spending the one-per-key
                 # escalation allowance on a signal that never fired (and so
                 # turning the NEXT, genuine recurrence into a FAIL).
+                # `FULL_TESTS_DOCS` is a full review that is not
+                # `scope_exceeded`: the fix only added tests or swept
+                # documents, as its prompt asks (§3.270).
                 # `cycle > 1` because `route` starts at its "FULL" default
                 # before any fix has happened; worker.md likewise computes
                 # the route only "before EVERY review cycle after cycle 1".
@@ -4185,12 +4188,12 @@ def run_pr_cycle(
             for dispatch in (fix_result, *fix_result.ci_fix_rounds):
                 role_results.append(dispatch)
                 _log("scan", cycle, dispatch, dispatch.model)
-            if _safe_recheck_route(workdir, pre_fix_head, finding_files) == "BOUNDED":
+            scan_route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
+            if scan_route == "BOUNDED":
                 scope_suffix = _bounded_scope_suffix(_changed_files(workdir, pre_fix_head))
-                scan_route_full = False
             else:
                 scope_suffix = ""
-                scan_route_full = True
+            scan_route_full = scan_route == "FULL"
             _snapshot(phase="scan", review_cycle=review_cycles_used, route="FULL",
                       pending_confirm=[], scan_cycle=cycle, scope_suffix=scope_suffix)
 

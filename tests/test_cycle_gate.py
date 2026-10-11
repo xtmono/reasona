@@ -67,6 +67,40 @@ def test_recheck_route_full_when_fix_touches_a_file_outside_findings(tmp_path):
     assert recheck_route(str(repo), head, {"src/a.rs"}) == "FULL"
 
 
+def _commit_files(repo, *paths):
+    for path in paths:
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text("x\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "fix"], cwd=repo, check=True)
+
+
+@pytest.mark.parametrize("spill", [
+    "tests/a_cases.rs",
+    "src/ext_proc/tests.rs",
+    "tests/test_a.py",
+    "src/a_test.go",
+    "docs/guide.md",
+    "config/defaults.yaml",
+])
+def test_recheck_route_marks_a_spill_into_tests_or_documents(tmp_path, spill):
+    """A fix asked to add a regression test per case, or to sweep
+    documents by concept (§3.268), edits files no finding named. The
+    recheck stays full, but the route says the spill was only tests or
+    documents, so it does not count as `scope_exceeded`."""
+    repo, head = _git_repo(tmp_path)
+    _commit_files(repo, "src/a.rs", spill)
+    assert recheck_route(str(repo), head, {"src/a.rs"}) == "FULL_TESTS_DOCS"
+
+
+@pytest.mark.parametrize("source", ["src/b.rs", "src/latest.rs", "src/attest.py"])
+def test_recheck_route_stays_full_when_the_spill_includes_source(tmp_path, source):
+    """A name that merely contains "test" is still source."""
+    repo, head = _git_repo(tmp_path)
+    _commit_files(repo, "tests/a_cases.rs", "docs/guide.md", source)
+    assert recheck_route(str(repo), head, {"src/a.rs"}) == "FULL"
+
+
 def test_every_stage_cap_matches_dev_ralfs_budget_py():
     """Pinned against `~/repository/target-dev-plugins/plugins/dev/skills/
     dev-ralf/tools/budget.py`'s `STAGE_CAPS` -- the single authority there,

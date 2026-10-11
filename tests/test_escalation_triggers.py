@@ -137,6 +137,74 @@ def test_scope_exceeded_escalates_when_the_full_route_follows_a_fix(tmp_path, ru
     assert fix_models[1] == "opus"    # cycle 2: FULL route after a fix -- scope_exceeded escalates
 
 
+def _second_fix_model(tmp_path, monkeypatch, route):
+    """The dev model of cycle 2's fix, with the route after cycle 1's fix
+    forced to `route`. Cycle 2 re-raises a different key."""
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: route)
+    fix_models = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            fix_models.append(model.model)
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=parse_text_contract("VERDICT: PASS\n"),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if cycle == 1 else MUST_FIX_TEXT.replace("foo", "bar")
+        return RoleRunResult(role="reviewer", cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    return fix_models[1]
+
+
+def test_a_spill_into_tests_or_documents_does_not_escalate(tmp_path, rust_dev_prompts, monkeypatch):
+    """Plan 66 spent 16 of its 26 review escalations on `scope_exceeded`;
+    a fix that only added tests or swept documents should not spend one."""
+    assert _second_fix_model(tmp_path, monkeypatch, "FULL_TESTS_DOCS") == "sonnet"
+
+
+def test_a_spill_into_source_still_escalates(tmp_path, rust_dev_prompts, monkeypatch):
+    assert _second_fix_model(tmp_path, monkeypatch, "FULL") == "opus"
+
+
+def _second_scan_fix_model(tmp_path, monkeypatch, route):
+    """Same as `_second_fix_model()`, in the scan stage: review passes, and
+    bugbot raises a different key on each of two scan cycles."""
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: route)
+    fix_models = []
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "backend":
+            fix_models.append(model.model)
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=parse_text_contract("VERDICT: PASS\n"),
+                                 raw_output_path=Path("/dev/null"))
+        key = label or role
+        if key == "bugbot" and cycle <= 2:
+            text = MUST_FIX_TEXT if cycle == 1 else MUST_FIX_TEXT.replace("foo", "bar")
+            return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(text),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=key, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+    return fix_models[1]
+
+
+def test_a_scan_spill_into_tests_or_documents_does_not_escalate(tmp_path, rust_dev_prompts, monkeypatch):
+    assert _second_scan_fix_model(tmp_path, monkeypatch, "FULL_TESTS_DOCS") == "sonnet"
+
+
+def test_a_scan_spill_into_source_still_escalates(tmp_path, rust_dev_prompts, monkeypatch):
+    assert _second_scan_fix_model(tmp_path, monkeypatch, "FULL") == "opus"
+
+
 def test_escalated_and_non_escalated_dev_fixes_carry_distinct_labels(tmp_path, rust_dev_prompts, monkeypatch):
     """The tracker-collision bug this closes: `_run_dev_fix()` always
     dispatched under the bare `role="backend"` with no `label` at all, so

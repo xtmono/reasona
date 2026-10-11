@@ -296,6 +296,43 @@ def test_fix_prompt_broaden_sweep_restricts_the_edit_to_the_matching_pattern():
     assert "stays untouched" in wide
 
 
+def test_fix_prompt_asks_for_every_case_a_source_fix_splits():
+    """A fix that changes a condition, default, or return contract broke
+    the neighbouring case in 12 of 40 late review findings sampled from
+    other plans (2026-10-11) -- the prompt asks for each case and caller
+    the change touches, with one regression test per case."""
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "regression test per case" in prompt
+    assert "process-global state" in prompt
+
+
+def test_fix_prompt_skips_the_case_rule_when_only_documents_are_fixed():
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding(path="docs/guide.md")])
+    assert "regression test per case" not in prompt
+
+
+def test_fix_prompt_sweeps_the_repository_by_concept_for_a_document_finding():
+    """A stale claim fixed in one document stayed stale in another in 11
+    of the same 40 findings; the default touched-files sweep cannot reach
+    a document the PR never touched. The edit stays bounded."""
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding(path="docs/guide.md")])
+    assert "by concept" in prompt
+    assert "stays untouched" in prompt
+
+
+def test_fix_prompt_keeps_the_narrow_sweep_for_source_findings():
+    prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
+    assert "by concept" not in prompt
+
+
+def test_fix_prompt_with_both_kinds_carries_both_rules():
+    prompt = role_prompt.fix_task(
+        pr_title="t", findings=[_finding(), _finding(path="docs/guide.md")],
+    )
+    assert "regression test per case" in prompt
+    assert "by concept" in prompt
+
+
 def test_fix_prompt_carries_no_description_block_without_a_pr_url():
     prompt = role_prompt.fix_task(pr_title="t", findings=[_finding()])
     assert "gh pr edit" not in prompt

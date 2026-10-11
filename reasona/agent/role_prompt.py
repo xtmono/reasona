@@ -26,6 +26,7 @@ from pathlib import Path
 
 from reasona import role_preamble
 from reasona.finding_adapter import DispositionBasis
+from reasona.plan_compile import is_source
 from reasona.squash import CC_TYPES
 
 #: The conventional-commit types a PR title may open with, rendered for the
@@ -238,6 +239,35 @@ def _render_findings(
     return lines
 
 
+# Sampled from other plans' late review findings (2026-10-11): in 12 of
+# 40, the previous fix changed a condition and broke the case beside the
+# one it targeted; in 66-plan's own count, a default or a return contract
+# changed the same way. The test conditions answer the side effects the
+# same sample showed: a copied test builder, a test never run, a test
+# racing others over the current directory.
+_CONTRACT_CASES_LINE = (
+    "If your fix changes a decision condition, a default value, or a function's return or "
+    "error contract, list each case that change splits and each caller that consumes the "
+    "changed value, and make sure every one is still handled. Add one regression test per "
+    "case: reuse the existing fixtures and helpers rather than writing new ones, leave "
+    "process-global state (current directory, environment variables) unchanged, and run just "
+    "the tests you added, by name -- never the project-wide build the [CI gate] line rules "
+    "out. This covers the cases and callers of your own change, not a rewrite of the code "
+    "around it."
+)
+
+# The same sample: in 11 of 40, a fixed claim stayed stale in another
+# document, often one this PR never touched and so outside the default
+# sweep -- and a search for the flagged phrasing misses a restatement in
+# other words.
+_DOC_CONCEPT_SWEEP_LINE = (
+    "A finding in a document or configuration file names a claim the repository may state "
+    "in several places and in other words: search every file in this repository for it by "
+    "concept -- its subject, synonyms, the value itself -- not by the flagged phrasing, and "
+    "correct every place that states the same stale claim."
+)
+
+
 def fix_task(
     *,
     pr_title: str,
@@ -351,7 +381,13 @@ def fix_task(
     PR a genuinely different search to run instead of repeating the same
     narrow one.
 
-    A wider SEARCH is not a license for a wider EDIT: `broaden_sweep=True`
+    A finding in a non-source file (`plan_compile.is_source()`) gets the
+    repository-wide search on every cycle, by concept rather than by the
+    flagged phrasing (`_DOC_CONCEPT_SWEEP_LINE`); a finding in a source file
+    gets `_CONTRACT_CASES_LINE`. Both are measured in their own comments.
+
+    A wider SEARCH is not a license for a wider EDIT: `broaden_sweep=True`,
+    or a finding in a non-source file,
     adds an explicit line restricting the fix itself to occurrences that
     match a finding's contract exactly -- anything else noticed along the
     way (an unrelated bug, a style nit, a refactor opportunity) stays
@@ -389,6 +425,12 @@ def fix_task(
         if broaden_sweep
         else "every file this PR has already touched (git diff --name-only origin/main...HEAD)"
     )
+
+    # Which rule a finding needs follows from where it sits: a source fix
+    # can break the case beside the one it changed, a document fix can
+    # leave the same claim stale in a document this PR never touched.
+    source_findings = any(is_source(f.path, None) for f in findings)
+    doc_findings = any(not is_source(f.path, None) for f in findings)
     account_notice = (
         "Before you start: you will end this pass with one `- fixed: <path>` / "
         "`- not fixed: <path> -- <why>` line per MUST_FIX finding below -- exact shape repeated "
@@ -492,6 +534,8 @@ def fix_task(
         "occurrences of the same pattern and fix them in this same pass — a finding that appears in "
         "two places with the same contract should not require two cycles.",
         account_notice,
+        *([_CONTRACT_CASES_LINE] if source_findings else []),
+        *([_DOC_CONCEPT_SWEEP_LINE] if doc_findings else []),
         # Only relevant once the search itself is repo-wide: the narrow,
         # touched-files sweep already bounds what dev can reach, but a
         # repo-wide search surfaces plenty that is NOT a sibling occurrence
@@ -501,7 +545,7 @@ def fix_task(
             "a finding's contract exactly, the same pattern in the same failure mode. Anything "
             "else you notice along the way -- unrelated bugs, style, refactors -- stays "
             "untouched, exactly as it would on a narrow-scope cycle.",
-        ] if broaden_sweep else []),
+        ] if broaden_sweep or doc_findings else []),
         *pr_description_lines,
         "",
         *_render_findings(findings, prior_context, recurring_keys),

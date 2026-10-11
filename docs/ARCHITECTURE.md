@@ -13985,3 +13985,31 @@ part of it a tool can do without false alarms is a citation by number.
 Tests: `tests/plan/test_check_plan.py` -- a missing PR and a missing plan are advisories; a citation that
 resolves, one of plan 29-1 beside plan 29, and one of an older-format plan are not; `tests/test_cli.py` --
 run-plan warns before it starts. Full suite green (4392).
+
+## 3.268 A fix asks for every case it splits, and sweeps documents by concept
+
+Late review findings repeat in two shapes outside plan 66 too. A sample of 40 MUST_FIX findings raised
+after cycle 1 in project-e, project-d and reasona plans (2026-10-11) showed 12 where the previous fix changed
+a condition and broke the case beside the one it targeted, and 11 where a fixed claim stayed stale in
+another place -- often a document the PR never touched, outside the default sweep. 66-plan's own count
+added fixes that changed a default or a return contract the same way. `role_prompt.fix_task()` now adds
+one line for each, chosen by where the findings sit (`plan_compile.is_source()`):
+
+- A finding in a source file adds `_CONTRACT_CASES_LINE`: when the fix changes a decision condition, a
+  default, or a return or error contract, list each case it splits and each caller that consumes it, and
+  add one regression test per case. The same sample's side effects set its conditions -- reuse existing
+  fixtures (two fixes copied a test builder), leave process-global state alone (one test raced others over
+  the current directory), and run the added tests by name (one fix added tests that never compiled). The
+  run is targeted, so it does not contradict the `[CI gate]` line.
+- A finding in a document or configuration file adds `_DOC_CONCEPT_SWEEP_LINE`: search the whole
+  repository by concept, not by the flagged phrasing, on every cycle. Until now only an escalated cycle
+  searched beyond the PR's files (§3.52). The line restricting the edit to the finding's contract now
+  appears with it.
+- Expected cost: a document fix that edits a file outside the findings routes the recheck to a full review
+  (`cycle_gate.recheck_route()`), and one outside the unit's `files:` widens it, as any such fix already
+  does. 18 of the 40 previous fixes changed no condition, so the source line costs them nothing.
+- Not changed: plan dev fix (`dev_fix.md`) and gh-review's own sweep (`gh_review._sweep_instruction()`).
+
+Tests: `tests/agent/test_role_prompt.py` -- a source finding gets the case rule and a document-only fix does
+not; a document finding gets the concept sweep with the edit restriction and a source-only fix does not;
+both kinds together get both. Full suite green (4397).

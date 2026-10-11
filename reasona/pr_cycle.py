@@ -1298,7 +1298,7 @@ def run_role(
 
 
 def restated_keys(
-    recurrence: RecurrenceTracker,
+    previous: list[Finding],
     must_fix: list[Finding],
     *,
     workdir: Path,
@@ -1310,8 +1310,9 @@ def restated_keys(
     run_role_fn=run_role,
     name_scope: str | None = None,
 ) -> dict[str, tuple[str, ...]]:
-    """Which of `must_fix` restate the previous cycle's MUST_FIX in other
-    words, for `RecurrenceTracker.record_cycle(restated=...)` (§3.275).
+    """Which of `must_fix` restate a finding of `previous` in other words --
+    the previous cycle's MUST_FIX for `RecurrenceTracker.record_cycle(
+    restated=...)` (§3.275).
 
     `model` is the unit's dev model, dispatched without a session store key
     or session id, so every judgment starts a fresh conversation that
@@ -1324,8 +1325,7 @@ def restated_keys(
     An unavailable model is not raised here; the next dev dispatch meets
     the same model and stops the unit on its own.
     """
-    previous = recurrence.previous_findings
-    current = recurrence_judge.candidates(recurrence.previous_keys, must_fix)
+    current = recurrence_judge.candidates({f.key() for f in previous}, must_fix)
     if not previous or not current:
         return {}
 
@@ -3746,7 +3746,7 @@ def run_pr_cycle(
             # The dev model first pairs findings restated in other words
             # with the previous cycle's (§3.275).
             restated = restated_keys(
-                recurrence, result.review_result.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+                recurrence.previous_findings, result.review_result.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
                 phase="main", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
             )
             recurrence.record_cycle(result.review_result.must_fix, restated=restated)
@@ -4126,7 +4126,7 @@ def run_pr_cycle(
                 else convergent_keys(bugbot_result.review_result, compliance_result.review_result)
             )
             restated = restated_keys(
-                recurrence, merged.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+                recurrence.previous_findings, merged.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
                 phase="compliance", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
             )
             recurrence.record_cycle(merged.must_fix, restated=restated)

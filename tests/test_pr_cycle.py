@@ -5251,13 +5251,6 @@ def _judge_finding(path="a.rs", contract="the rule"):
     )
 
 
-def _judge_tracker(*previous):
-    from reasona.cycle_gate import RecurrenceTracker
-    tracker = RecurrenceTracker()
-    tracker.record_cycle(list(previous))
-    return tracker
-
-
 def _judge_fn(tmp_path, answer, calls):
     """A run_role stand-in that answers the recurrence judge with `answer`."""
     def _fn(**kwargs):
@@ -5281,7 +5274,7 @@ def test_restated_keys_asks_the_dev_model_in_a_fresh_session(tmp_path):
     calls = []
 
     restated = pr_cycle.restated_keys(
-        _judge_tracker(prior), [reworded],
+        [prior], [reworded],
         workdir=tmp_path, rundir=tmp_path / "run", cycle=2, phase="main", stage_name="pr-1",
         model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, '[{"id": "C1", "same_as": ["P1"]}]', calls),
     )
@@ -5297,16 +5290,15 @@ def test_restated_keys_asks_the_dev_model_in_a_fresh_session(tmp_path):
 
 
 def test_restated_keys_skips_the_dispatch_with_nothing_to_judge(tmp_path):
-    from reasona.cycle_gate import RecurrenceTracker
     prior = _judge_finding()
     calls = []
     fn = _judge_fn(tmp_path, "[]", calls)
     common = dict(workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
                   model=_RESOLVED["dev"], run_role_fn=fn)
 
-    assert pr_cycle.restated_keys(RecurrenceTracker(), [prior], **common) == {}
-    assert pr_cycle.restated_keys(_judge_tracker(prior), [prior], **common) == {}
-    assert pr_cycle.restated_keys(_judge_tracker(prior), [], **common) == {}
+    assert pr_cycle.restated_keys([], [prior], **common) == {}
+    assert pr_cycle.restated_keys([prior], [prior], **common) == {}
+    assert pr_cycle.restated_keys([prior], [], **common) == {}
     assert calls == []
 
 
@@ -5317,7 +5309,7 @@ def test_restated_keys_falls_back_to_exact_keys_on_an_unusable_answer(tmp_path, 
     monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: reports.append(msg))
 
     restated = pr_cycle.restated_keys(
-        _judge_tracker(prior), [reworded],
+        [prior], [reworded],
         workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
         model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, answer, calls),
     )
@@ -5340,7 +5332,7 @@ def test_restated_keys_falls_back_when_the_model_is_unavailable(tmp_path, monkey
         raise pr_cycle.ModelUnavailableAbort(result, reason="quota exhausted", model=kwargs["model"])
 
     restated = pr_cycle.restated_keys(
-        _judge_tracker(prior), [reworded],
+        [prior], [reworded],
         workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
         model=_RESOLVED["dev"], run_role_fn=_fn,
     )
@@ -5454,7 +5446,7 @@ def test_restated_keys_reverts_a_judge_that_writes_and_drops_its_answer(tmp_path
                              raw_output_path=answer)
 
     restated = pr_cycle.restated_keys(
-        _judge_tracker(prior), [reworded],
+        [prior], [reworded],
         workdir=repo, rundir=tmp_path / "run", cycle=2, phase="main", stage_name="pr-1",
         model=_RESOLVED["dev"], run_role_fn=_fn,
     )

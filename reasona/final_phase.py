@@ -2776,7 +2776,7 @@ def run_final_audit(
         # with the previous cycle's (§3.275) -- never the round's audit or
         # fix session.
         restated = restated_keys(
-            recurrence, recorded_must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+            recurrence.previous_findings, recorded_must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
             phase="final", name_scope=f"r{round_num}", stage_name=stage_name,
             model=models["dev"], run_role_fn=run_role_fn,
         )

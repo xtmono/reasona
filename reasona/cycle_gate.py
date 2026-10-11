@@ -13,7 +13,7 @@ alongside). Ports dev-ralf's `cycle_gate.py` + the renewal contract
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from reasona import ci_gate
@@ -370,8 +370,19 @@ class RecurrenceTracker:
     # present from cycle 2 on, counting a brand-new finding as one that had
     # "survived" a fix it was never subject to.
     previous_keys: set[str] = field(default_factory=set)
+    # Last cycle's MUST_FIX findings themselves, which
+    # `pr_cycle.restated_keys()` compares this cycle's against: a
+    # reviewer rarely repeats its own wording, so `key()` alone missed every
+    # restated finding in project-e plan 66 (0 of 28, §3.275).
+    previous_findings: list[Finding] = field(default_factory=list)
+    # The judge's mapping that `record_cycle()` applied THIS cycle, current
+    # key -> the previous-cycle keys it restates. Evidence only: rebuilt
+    # every cycle, so it is not persisted.
+    restated: dict[str, list[str]] = field(default_factory=dict)
 
-    def record_cycle(self, must_fix: list[Finding]) -> None:
+    def record_cycle(
+        self, must_fix: list[Finding], restated: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
         """Call once per cycle, BEFORE `evaluate()`, on EVERY cycle.
 
         A key only counts as having survived a fix when it was present in
@@ -380,11 +391,30 @@ class RecurrenceTracker:
         a stage boundary: review exits with an empty MUST_FIX list, so the
         scan stage's first cycle intersects against an empty set and cannot
         inherit a review finding as a spurious recurrence.
+
+        `restated` maps a current key to the previous-cycle keys the
+        recurrence judge read as the same defect in other words. Such a
+        finding survived the last fix like an identical key, and continues
+        the highest count among the keys it restates. A mapped key the
+        previous cycle did not raise is ignored: it says nothing about the
+        last fix.
         """
+        restated = restated or {}
         current = {f.key() for f in must_fix}
-        for key in current & self.previous_keys:
-            self.survived[key] = self.survived.get(key, 0) + 1
+        self.restated = {}
+        for key in current:
+            if key in self.previous_keys:
+                self.survived[key] = self.survived.get(key, 0) + 1
+                continue
+
+            priors = [p for p in restated.get(key, ()) if p in self.previous_keys]
+            if not priors:
+                continue
+            carried = max(self.survived.get(p, 0) for p in priors)
+            self.survived[key] = max(self.survived.get(key, 0), carried) + 1
+            self.restated[key] = sorted(priors)
         self.previous_keys = current
+        self.previous_findings = list(must_fix)
 
     def clear(self, key: str) -> None:
         self.survived.pop(key, None)
@@ -433,18 +463,24 @@ class RecurrenceTracker:
            other trigger's escalation already earns.
 
         Once the PR's `MAX_ESCALATIONS` escalations are all spent, a key
-        that survives the last escalated fix, or a `diverging` window with
-        no other exhausted trigger to explain it, is stop-the-world
-        (`"fail"`), never a further escalation; anything else simply
-        proceeds with an ordinary fix. `recurring` is checked first in that
-        exhausted-budget fail, matching `evaluate()`'s own stated priority:
-        its reason is the more specific of the two when both apply.
+        that survives the last escalated fix verbatim, or a `diverging`
+        window with no other exhausted trigger to explain it, is
+        stop-the-world (`"fail"`), never a further escalation; anything
+        else -- a restatement the recurrence judge paired included --
+        simply proceeds with an ordinary fix. `recurring` is checked first
+        in that exhausted-budget fail, matching `evaluate()`'s own stated
+        priority: its reason is the more specific of the two when both
+        apply.
         """
         current = {f.key() for f in must_fix}
         recurring = {k for k in current if self.survived.get(k, 0) >= 1}
 
         if self.escalation_count >= max_escalations:
-            if recurring:
+            # Only a key repeated verbatim stops the unit. A restatement the
+            # judge paired (§3.275) proceeds with an ordinary fix: in project-e
+            # plan 66 that fail would have stopped two units the next
+            # ordinary fix carried to a pass.
+            if recurring - self.restated.keys():
                 return "fail", "observed_recurrence"
             if diverging:
                 return "fail", "diverging"
@@ -474,6 +510,7 @@ class RecurrenceTracker:
             "survived": dict(self.survived),
             "escalated": self.escalation_count,
             "previous_keys": sorted(self.previous_keys),
+            "previous_findings": [f.to_dict() for f in self.previous_findings],
         }
 
     @classmethod
@@ -497,6 +534,7 @@ class RecurrenceTracker:
             survived=dict(d.get("survived", {})),
             escalation_count=min(escalation_count, MAX_ESCALATIONS),
             previous_keys=set(d.get("previous_keys", [])),
+            previous_findings=[Finding.from_dict(f) for f in d.get("previous_findings", [])],
         )
 
 
@@ -1147,6 +1185,7 @@ def evaluate(
     evidence = {
         "must_fix_keys": len(current_keys),
         "recurring_keys": sorted(k for k in current_keys if recurrence.survived.get(k, 0) >= 1),
+        "restated_keys": {k: v for k, v in sorted(recurrence.restated.items()) if k in current_keys},
         "convergent_keys": sorted((convergent_keys or set()) & current_keys),
         "route_full": route_full,
         "diverging": diverging,

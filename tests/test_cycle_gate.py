@@ -379,6 +379,104 @@ def test_a_brand_new_finding_on_a_later_cycle_is_not_a_recurrence():
     assert d.escalation_trigger is None
 
 
+def _restating(prior: Finding, contract: str) -> Finding:
+    """The same defect reported again in other words: a new `key()`."""
+    return replace(prior, contract=contract, line=(prior.line or 0) + 7)
+
+
+def test_a_restated_finding_survives_like_an_exact_repeat():
+    """A reviewer rarely repeats its own wording, so `key()` (which hashes
+    the description) changes while the defect stays. When the recurrence
+    judge maps this cycle's finding to the previous cycle's, it has
+    survived that cycle's fix exactly as an identical key would have."""
+    tracker = RecurrenceTracker()
+    first = _mf()
+    reworded = _restating(first, "the same rule, said differently")
+    assert reworded.key() != first.key()
+    budget = FixBudget()
+
+    tracker.record_cycle([first])
+    evaluate(_result_with([first]), budget, "review", tracker, 0)
+    tracker.record_cycle([reworded], restated={reworded.key(): (first.key(),)})
+    d = evaluate(_result_with([reworded]), budget, "review", tracker, 0)
+
+    assert d.action == "spawn_fix_escalated"
+    assert d.escalation_trigger == "observed_recurrence"
+    assert d.evidence["recurring_keys"] == [reworded.key()]
+    assert d.evidence["restated_keys"] == {reworded.key(): [first.key()]}
+
+
+def test_a_restated_finding_escalates_but_never_fails_the_unit():
+    """Each restatement escalates while escalations remain. Once they are
+    spent it proceeds with an ordinary fix rather than failing: in project-e plan
+    66 a fail on a judged restatement would have stopped two units that the
+    next ordinary fix carried to a pass (§3.275)."""
+    from reasona.cycle_gate import MAX_ESCALATIONS
+    tracker = RecurrenceTracker()
+    budget = FixBudget()
+    f = _mf()
+    tracker.record_cycle([f])
+    evaluate(_result_with([f]), budget, "review", tracker, 0)
+
+    actions = []
+    for i in range(MAX_ESCALATIONS + 1):
+        g = _restating(f, f"wording {i}")
+        tracker.record_cycle([g], restated={g.key(): (f.key(),)})
+        actions.append(evaluate(_result_with([g]), budget, "review", tracker, 0).action)
+        f = g
+
+    assert tracker.survived[f.key()] == MAX_ESCALATIONS + 1
+    assert actions == ["spawn_fix_escalated"] * MAX_ESCALATIONS + ["spawn_fix"]
+
+
+def test_an_identical_key_still_fails_after_a_restated_streak():
+    """The fail on an exhausted budget stays for a key repeated verbatim,
+    whatever led up to it."""
+    from reasona.cycle_gate import MAX_ESCALATIONS
+    tracker = RecurrenceTracker()
+    budget = FixBudget()
+    f = _mf()
+    tracker.record_cycle([f])
+    evaluate(_result_with([f]), budget, "review", tracker, 0)
+    for i in range(MAX_ESCALATIONS):
+        g = _restating(f, f"wording {i}")
+        tracker.record_cycle([g], restated={g.key(): (f.key(),)})
+        evaluate(_result_with([g]), budget, "review", tracker, 0)
+        f = g
+
+    tracker.record_cycle([f])
+    d = evaluate(_result_with([f]), budget, "review", tracker, 0)
+
+    assert d.action == "fail"
+
+def test_a_restatement_of_an_older_cycle_is_not_a_recurrence():
+    """Recurrence means surviving the LAST fix. A mapping that names a key
+    the previous cycle did not raise (two cycles back, or never) proves
+    nothing about that fix, so it is ignored."""
+    tracker = RecurrenceTracker()
+    budget = FixBudget()
+    old, other = _mf(path="a.rs"), _mf(path="b.rs")
+    reworded = _restating(old, "old defect again")
+
+    tracker.record_cycle([old])
+    tracker.record_cycle([other])
+    tracker.record_cycle([reworded], restated={reworded.key(): (old.key(),)})
+    d = evaluate(_result_with([reworded]), budget, "review", tracker, 0)
+
+    assert d.escalation_trigger is None
+    assert d.evidence["recurring_keys"] == []
+    assert d.evidence["restated_keys"] == {}
+
+
+def test_record_cycle_keeps_the_findings_the_judge_compares_against():
+    tracker = RecurrenceTracker()
+    first, second = _mf(path="a.rs"), _mf(path="b.rs")
+
+    tracker.record_cycle([first, second])
+
+    assert tracker.previous_findings == [first, second]
+
+
 def test_cross_reviewer_convergence_escalates_on_the_very_first_sighting():
     """worker.md's `cross_reviewer_convergence`: >=2 independently
     dispatched reviewers flagging the SAME key in the SAME cycle earns the
@@ -515,6 +613,7 @@ def test_a_quiet_trigger_records_the_keys_it_compared():
     assert d.evidence == {
         "must_fix_keys": 1,
         "recurring_keys": [],
+        "restated_keys": {},
         "convergent_keys": [],
         "route_full": False,
         "diverging": False,
@@ -600,6 +699,16 @@ def test_recurrence_tracker_round_trips_through_json():
     assert back.survived == tracker.survived
     assert back.escalation_count == 2
     assert back.previous_keys == {f.key()}
+    assert back.previous_findings == [f]
+
+
+def test_recurrence_tracker_reads_a_ledger_without_previous_findings():
+    """A ledger written before the recurrence judge existed carries keys
+    only: it resumes with nothing to judge against, so its first cycle
+    falls back to exact keys."""
+    back = RecurrenceTracker.from_dict({"previous_keys": ["k1"]})
+    assert back.previous_keys == {"k1"}
+    assert back.previous_findings == []
 
 
 def test_recurrence_tracker_accepts_every_older_escalated_shape():

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from reasona import ci_gate  # noqa: F401
-from reasona import final_phase, gh_pr, gh_review
+from reasona import final_phase, gh_pr, gh_review, recurrence_judge
 from reasona.cycle_gate import (
     FINAL_CONVERGENCE_WINDOW,
     MAX_ESCALATIONS,
@@ -2799,6 +2799,10 @@ def _audit_round(tmp_path, round_num: int, verdicts: list[str]) -> list[tuple[st
     audits = {"n": 0}
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, session_id="", new_session=False, **_):
+        if role == recurrence_judge.ROLE:
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
         if role != "compliance":
             fixes.append((session_id, new_session))
             (Path(workdir) / "a.txt").write_text(f"fix {len(fixes)} of round {round_num}\n")
@@ -9116,3 +9120,70 @@ def test_the_audit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, mon
     )
 
     assert seen[0]["exhausted_retry_wait_s"] == 30
+
+
+def _audit_finding_text(contract: str) -> str:
+    return (
+        "MUST_FIX:\n"
+        "- [HIGH] src/a.rs:4 parse\n"
+        f"  || contract: {contract}\n"
+        "  || scenario: s\n"
+        "  || fix: f\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+
+
+def _restating_audit_fn(tmp_path, judge_answer, dev_models, judge_calls):
+    """The audit raises one defect, then the same defect in other words,
+    then passes; the recurrence judge answers `judge_answer`."""
+    contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kwargs):
+        out = Path("/dev/null")
+        if role == "compliance":
+            text = _audit_finding_text(contracts[cycle]) if cycle in contracts else PASS_TEXT
+            result = parse_text_contract(text)
+        elif role == recurrence_judge.ROLE:
+            judge_calls.append({"model": model, "cycle": cycle, **kwargs})
+            out = tmp_path / f"judge-c{cycle}.txt"
+            out.write_text(judge_answer)
+            result = ReviewResult(role_status=RoleStatus.COMPLETE)
+        else:
+            dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=out)
+
+    return _fn
+
+
+def test_a_restated_audit_finding_escalates_the_next_fix(tmp_path, rust_dev_prompts):
+    """§3.275 in the final audit's own fix loop: the dev model judges in a
+    fresh session, and its pairing escalates the next fix."""
+    dev_models, judge_calls = [], []
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(),
+        run_role_fn=_restating_audit_fn(tmp_path, '[{"id": "C1", "same_as": ["P1"]}]', dev_models, judge_calls),
+    )
+
+    assert [m.model for m in dev_models[:2]] == ["sonnet", "opus"]
+    assert [c["model"] for c in judge_calls] == [_RESOLVED["dev"]]
+    assert judge_calls[0]["phase"] == "final" and judge_calls[0]["name_scope"] == "r1"
+    assert "session_id" not in judge_calls[0]
+
+
+def test_an_audit_finding_the_judge_calls_new_is_fixed_by_dev(tmp_path, rust_dev_prompts):
+    dev_models, judge_calls = [], []
+
+    final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(),
+        run_role_fn=_restating_audit_fn(tmp_path, '[{"id": "C1", "same_as": []}]', dev_models, judge_calls),
+    )
+
+    assert [m.model for m in dev_models[:2]] == ["sonnet", "sonnet"]
+    assert len(judge_calls) == 1

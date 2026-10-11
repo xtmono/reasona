@@ -169,7 +169,7 @@ which is joined by `_`, and the extension, which carries its own dot.
 | `cycle` | `c<N>`, this dispatch's own cycle number — `c0` is real and is kept — or the literal `warmup` |
 | `kind` | `dev` · `review` |
 | `index` | the reviewer's index within the cycle, from 1; present on `review`, absent on `dev` |
-| `suffix` | zero or more of, and concatenated in, this order: `consolidate` · `escalate` · `sync` · `conflict` · `ci` · `ship_fix` · `recheck` · `evidence_correction<n>` |
+| `suffix` | zero or more of, and concatenated in, this order: `consolidate` · `escalate` · `sync` · `conflict` · `ci` · `ship_fix` · `recheck` · `recurrence` · `evidence_correction<n>` |
 | `artifact` | `prompt` · `out` · `log` |
 | `model` | the resolved `agent:model:effort`, sanitized |
 | `ext` | `.log` for `log`; `.txt` for `prompt` and `out` |

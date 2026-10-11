@@ -411,3 +411,19 @@ def test_dispatch_group_itself_rejects_two_fields_sharing_one_path():
             out=Path("run/main-c1-dev-log_claude_sonnet_high.log"),
             log=Path("run/main-c1-dev-log_claude_sonnet_high.log"),
         )
+
+
+def test_the_recurrence_judge_names_its_own_group_beside_the_reviewer():
+    """The judge dispatches as review kind, index 1, in the reviewer's own
+    phase and cycle; its suffix keeps it off the reviewer's files (§3.275)."""
+    from reasona import recurrence_judge
+
+    def group(suffix):
+        return run_artifacts.build_group(run_artifacts.DispatchDescriptor(
+            rundir=Path("/r"), phase="main", cycle="c2", kind="review", index=1,
+            suffix=suffix, model="claude:opus:high",
+        ))
+
+    judge = group((recurrence_judge.ROLE,))
+    assert judge.out == Path("/r/main-c2-review1-recurrence-out_claude_opus_high.txt")
+    assert set(judge.paths()).isdisjoint(group(()).paths())

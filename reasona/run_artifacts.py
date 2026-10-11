@@ -71,7 +71,7 @@ KINDS = ("dev", "review")
 #: order; `DispatchDescriptor` sorts them into this order, so no call site
 #: spells a compound suffix by hand even though a dispatch really can carry
 #: two (a sync's CI fix carries `sync` and `ci`).
-SUFFIX_ORDER = ("consolidate", "escalate", "sync", "conflict", "ci", "ship_fix", "recheck")
+SUFFIX_ORDER = ("consolidate", "escalate", "sync", "conflict", "ci", "ship_fix", "recheck", "recurrence")
 
 #: The `scope` shape each phase that carries one admits -- `r<round>` in
 #: `final`, `w<pass>` in `ship`, absent everywhere else. Permissive, not

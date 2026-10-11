@@ -49,7 +49,7 @@ from pathlib import Path
 
 from reasona import (
     _shell, ci_fix, ci_gate, config_file, console, cycles_log, fix_account, ledger, memory,
-    plan_compile, role_preamble, run_artifacts,
+    plan_compile, recurrence_judge, role_preamble, run_artifacts,
 )
 from reasona.plan import doc_move_check
 from reasona.agent import dispatch as agent_dispatch
@@ -1295,6 +1295,66 @@ def run_role(
         returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
         started_at=dispatch.started_at, timed_out=dispatch.timed_out,
     )
+
+
+def restated_keys(
+    recurrence: RecurrenceTracker,
+    must_fix: list[Finding],
+    *,
+    workdir: Path,
+    rundir: Path,
+    cycle: int,
+    phase: str,
+    stage_name: str,
+    model: ResolvedModel,
+    run_role_fn=run_role,
+    name_scope: str | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Which of `must_fix` restate the previous cycle's MUST_FIX in other
+    words, for `RecurrenceTracker.record_cycle(restated=...)` (§3.275).
+
+    `model` is the unit's dev model, dispatched without a session store key
+    or session id, so every judgment starts a fresh conversation that
+    carries nothing from the fixes the dev made. No dispatch when there is
+    no previous cycle or every finding repeats an earlier key exactly.
+
+    Any answer this cannot use -- no output, no readable JSON, an
+    unavailable model, a write to the worktree -- returns `{}`: the cycle falls back to exact keys,
+    which is how recurrence was judged before, and the run log says so.
+    An unavailable model is not raised here; the next dev dispatch meets
+    the same model and stops the unit on its own.
+    """
+    previous = recurrence.previous_findings
+    current = recurrence_judge.candidates(recurrence.previous_keys, must_fix)
+    if not previous or not current:
+        return {}
+
+    # Read-only like every reviewer: a write is reverted, and an answer from
+    # a session that broke that rule is not used.
+    guard_before = worktree_guard.capture(workdir)
+    try:
+        result = run_role_fn(
+            workdir=workdir, role=recurrence_judge.ROLE, title="recurrence judge",
+            prompt=recurrence_judge.judge_prompt(previous, current), model=model,
+            rundir=rundir, cycle=cycle, phase=phase, name_scope=name_scope,
+            index=1, suffix=(recurrence_judge.ROLE,),
+        )
+    except ModelUnavailableAbort as exc:
+        console.report(stage_name, f"cycle {cycle}: recurrence judge unavailable ({exc.reason}) -- exact keys only")
+        return {}
+    finally:
+        guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+    if guard_result.violated:
+        console.report(stage_name, f"cycle {cycle}: recurrence judge {guard_result.detail} -- exact keys only")
+        return {}
+
+    path = result.raw_output_path
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    restated = recurrence_judge.parse_restated(text, previous, current)
+    if restated is None:
+        console.report(stage_name, f"cycle {cycle}: recurrence judge answer unreadable ({path}) -- exact keys only")
+        return {}
+    return restated
 
 
 def _with_guard_detail(reason: str, guard_result: worktree_guard.GuardResult) -> str:
@@ -3683,7 +3743,13 @@ def run_pr_cycle(
             # survived a fix when the PREVIOUS cycle raised it too, so the
             # tracker needs this cycle's key set regardless of whether an
             # intersection can exist yet (see `RecurrenceTracker.record_cycle`).
-            recurrence.record_cycle(result.review_result.must_fix)
+            # The dev model first pairs findings restated in other words
+            # with the previous cycle's (§3.275).
+            restated = restated_keys(
+                recurrence, result.review_result.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+                phase="main", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
+            )
+            recurrence.record_cycle(result.review_result.must_fix, restated=restated)
             # `merge()` collapses `dispatched` into `result.review_result`
             # before `evaluate()` ever sees it, so the individual roles that
             # actually lost their own conversation THIS cycle have to be
@@ -4059,7 +4125,11 @@ def run_pr_cycle(
                 set() if docs_only
                 else convergent_keys(bugbot_result.review_result, compliance_result.review_result)
             )
-            recurrence.record_cycle(merged.must_fix)
+            restated = restated_keys(
+                recurrence, merged.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+                phase="compliance", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
+            )
+            recurrence.record_cycle(merged.must_fix, restated=restated)
             # Same reasoning as the review loop's: `merge()` above already
             # collapsed the two scanners into `merged`, so which of them
             # actually lost its own conversation THIS cycle has to be read

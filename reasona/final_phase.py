@@ -117,6 +117,7 @@ from reasona.pr_cycle import (
     _run_dev_fix,
     _current_unit_manifest,
     _uncommitted_notice,
+    restated_keys,
     run_role,
 )
 from reasona.prompt_profile import resolve_prompt
@@ -2771,7 +2772,15 @@ def run_final_audit(
                 f for f in recorded_must_fix
                 if not _pr_meta_fix_authorized([f], pr_url=last_pr_url)
             ]
-        recurrence.record_cycle(recorded_must_fix)
+        # A fresh dev-model session pairs findings restated in other words
+        # with the previous cycle's (§3.275) -- never the round's audit or
+        # fix session.
+        restated = restated_keys(
+            recurrence, recorded_must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
+            phase="final", name_scope=f"r{round_num}", stage_name=stage_name,
+            model=models["dev"], run_role_fn=run_role_fn,
+        )
+        recurrence.record_cycle(recorded_must_fix, restated=restated)
         if unconfirmed:
             prev_must = _union_findings(result.review_result.must_fix, prev_must)
         elif not result.guard_tripped:

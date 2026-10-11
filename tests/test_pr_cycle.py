@@ -86,6 +86,12 @@ def _stub_role_fn(*, script):
     calls = {"n": 0}
 
     def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        # The recurrence judge is not a scripted role: it reads no answer
+        # here and falls back to exact keys, leaving every script entry to
+        # the role it was written for.
+        if role == pr_cycle.recurrence_judge.ROLE:
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
         idx = calls["n"]
         calls["n"] += 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)
@@ -3784,8 +3790,12 @@ def test_a_second_review_cycle_carries_the_first_cycles_contract_into_the_fix_pr
             return RoleRunResult(role=role, cycle=cycle,
                                  review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
                                  raw_output_path=Path("/dev/null"))
-        # Reviewer dispatches only -- the backend branch above returns
-        # without consuming an index.
+        if role == pr_cycle.recurrence_judge.ROLE:
+            return RoleRunResult(role=role, cycle=cycle,
+                                 review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        # Reviewer dispatches only -- the branches above return without
+        # consuming an index.
         script = [MUST_FIX_TEXT, reworded]
         idx = fn.calls
         fn.calls += 1
@@ -5231,3 +5241,224 @@ def test_a_record_claim_a_reviewer_disputes_stays_a_must_fix(tmp_path, rust_dev_
 
     assert result.verdict == "FAIL"
     assert ledger.read_agent_kept_references(tmp_path, "p", "pr-1") == {}
+
+
+def _judge_finding(path="a.rs", contract="the rule"):
+    from reasona.finding_adapter import Disposition, Finding, Severity
+    return Finding(
+        disposition=Disposition.MUST_FIX, severity=Severity.HIGH, path=path, line=3, symbol="parse",
+        contract=contract, scenario="s", fix="f",
+    )
+
+
+def _judge_tracker(*previous):
+    from reasona.cycle_gate import RecurrenceTracker
+    tracker = RecurrenceTracker()
+    tracker.record_cycle(list(previous))
+    return tracker
+
+
+def _judge_fn(tmp_path, answer, calls):
+    """A run_role stand-in that answers the recurrence judge with `answer`."""
+    def _fn(**kwargs):
+        calls.append(kwargs)
+        out = tmp_path / f"judge-{len(calls)}.txt"
+        if answer is not None:
+            out.write_text(answer)
+        return RoleRunResult(
+            role=kwargs["role"], cycle=kwargs["cycle"],
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=out,
+        )
+    return _fn
+
+
+def test_restated_keys_asks_the_dev_model_in_a_fresh_session(tmp_path):
+    """§3.275: the dev model judges, and in a session of its own -- no
+    store key and no session id, so it carries nothing from the fixes it
+    made."""
+    from reasona import recurrence_judge
+    prior, reworded = _judge_finding(), _judge_finding(contract="the rule, again")
+    calls = []
+
+    restated = pr_cycle.restated_keys(
+        _judge_tracker(prior), [reworded],
+        workdir=tmp_path, rundir=tmp_path / "run", cycle=2, phase="main", stage_name="pr-1",
+        model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, '[{"id": "C1", "same_as": ["P1"]}]', calls),
+    )
+
+    assert restated == {reworded.key(): (prior.key(),)}
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["role"] == recurrence_judge.ROLE
+    assert call["model"] == _RESOLVED["dev"]
+    assert call["cycle"] == 2 and call["phase"] == "main"
+    assert not {"plan_name", "stage_name", "session_id", "new_session"} & set(call)
+    assert recurrence_judge.judge_prompt([prior], [reworded]) == call["prompt"]
+
+
+def test_restated_keys_skips_the_dispatch_with_nothing_to_judge(tmp_path):
+    from reasona.cycle_gate import RecurrenceTracker
+    prior = _judge_finding()
+    calls = []
+    fn = _judge_fn(tmp_path, "[]", calls)
+    common = dict(workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
+                  model=_RESOLVED["dev"], run_role_fn=fn)
+
+    assert pr_cycle.restated_keys(RecurrenceTracker(), [prior], **common) == {}
+    assert pr_cycle.restated_keys(_judge_tracker(prior), [prior], **common) == {}
+    assert pr_cycle.restated_keys(_judge_tracker(prior), [], **common) == {}
+    assert calls == []
+
+
+@pytest.mark.parametrize("answer", [None, "", "the same defect, I think"])
+def test_restated_keys_falls_back_to_exact_keys_on_an_unusable_answer(tmp_path, answer, monkeypatch):
+    prior, reworded = _judge_finding(), _judge_finding(contract="again")
+    calls, reports = [], []
+    monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: reports.append(msg))
+
+    restated = pr_cycle.restated_keys(
+        _judge_tracker(prior), [reworded],
+        workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
+        model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, answer, calls),
+    )
+
+    assert restated == {}
+    assert len(calls) == 1
+    assert any("recurrence judge" in m for m in reports)
+
+
+def test_restated_keys_falls_back_when_the_model_is_unavailable(tmp_path, monkeypatch):
+    """The judge is a second opinion on recurrence, not a step the unit
+    needs: an unavailable model leaves this cycle on exact keys, and the
+    next dev dispatch meets the same model and stops the unit itself."""
+    prior, reworded = _judge_finding(), _judge_finding(contract="again")
+    reports = []
+    monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: reports.append(msg))
+
+    def _fn(**kwargs):
+        result = RoleRunResult(role=kwargs["role"], cycle=2, review_result=ReviewResult(role_status=RoleStatus.ERROR), raw_output_path=tmp_path / "x")
+        raise pr_cycle.ModelUnavailableAbort(result, reason="quota exhausted", model=kwargs["model"])
+
+    restated = pr_cycle.restated_keys(
+        _judge_tracker(prior), [reworded],
+        workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
+        model=_RESOLVED["dev"], run_role_fn=_fn,
+    )
+
+    assert restated == {}
+    assert any("quota exhausted" in m for m in reports)
+
+
+def _review_finding_text(contract: str) -> str:
+    return (
+        "MUST_FIX:\n"
+        "- [HIGH] src/a.rs:4 parse\n"
+        f"  || contract: {contract}\n"
+        "  || scenario: s\n"
+        "  || fix: f\n"
+        "\n"
+        "VERDICT: FAIL\n"
+    )
+
+
+def _restating_cycle_fn(tmp_path, judge_answer, dev_models):
+    """Review raises one defect, then the same defect in other words, then
+    passes; the recurrence judge answers `judge_answer`."""
+    contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        out = Path("/dev/null")
+        if role == "reviewer" and cycle in contracts:
+            result = parse_text_contract(_review_finding_text(contracts[cycle]))
+        elif role == pr_cycle.recurrence_judge.ROLE:
+            out = tmp_path / f"judge-c{cycle}.txt"
+            out.write_text(judge_answer)
+            result = ReviewResult(role_status=RoleStatus.COMPLETE)
+        else:
+            if role == "backend":
+                dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=out)
+
+    return _fn
+
+
+def test_a_restated_review_finding_escalates_the_next_fix(tmp_path, rust_dev_prompts, monkeypatch):
+    """§3.275: the judge's pairing reaches `observed_recurrence`, so the
+    fix after a restated finding goes to the escalation model. The route is
+    a full review that does not escalate on its own (§3.270), leaving
+    recurrence the only trigger that can."""
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "FULL_TESTS_DOCS")
+    dev_models = []
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_restating_cycle_fn(tmp_path, '[{"id": "C1", "same_as": ["P1"]}]', dev_models),
+    )
+
+    assert [m.model for m in dev_models[:2]] == ["sonnet", "opus"]
+
+
+def test_a_review_finding_the_judge_calls_new_is_fixed_by_dev(tmp_path, rust_dev_prompts, monkeypatch):
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "FULL_TESTS_DOCS")
+    dev_models = []
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_restating_cycle_fn(tmp_path, '[{"id": "C1", "same_as": []}]', dev_models),
+    )
+
+    assert [m.model for m in dev_models[:2]] == ["sonnet", "sonnet"]
+
+
+def test_a_restated_scan_finding_escalates_the_next_fix(tmp_path, rust_dev_prompts, monkeypatch):
+    """The scan stage pairs restated findings the same way the review
+    stage does."""
+    monkeypatch.setattr(pr_cycle, "_safe_recheck_route", lambda *a, **k: "FULL_TESTS_DOCS")
+    contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
+    dev_models = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        out = Path("/dev/null")
+        if role == "compliance" and cycle in contracts:
+            result = parse_text_contract(_review_finding_text(contracts[cycle]))
+        elif role == pr_cycle.recurrence_judge.ROLE:
+            out = tmp_path / f"judge-c{cycle}.txt"
+            out.write_text('[{"id": "C1", "same_as": ["P1"]}]')
+            result = ReviewResult(role_status=RoleStatus.COMPLETE)
+        else:
+            if role == "backend":
+                dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=out)
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn,
+    )
+
+    assert [m.model for m in dev_models[:2]] == ["sonnet", "opus"]
+
+
+def test_restated_keys_reverts_a_judge_that_writes_and_drops_its_answer(tmp_path, monkeypatch):
+    """The judge is read-only like any reviewer: a write is reverted, and an
+    answer from a session that broke that rule is not used."""
+    repo = _repo_at(tmp_path)
+    prior, reworded = _judge_finding(), _judge_finding(contract="again")
+    reports = []
+    monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: reports.append(msg))
+    answer = tmp_path / "answer.txt"
+    answer.write_text('[{"id": "C1", "same_as": ["P1"]}]')
+
+    def _fn(**kwargs):
+        (repo / "stray.txt").write_text("written by the judge\n")
+        return RoleRunResult(role=kwargs["role"], cycle=2, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=answer)
+
+    restated = pr_cycle.restated_keys(
+        _judge_tracker(prior), [reworded],
+        workdir=repo, rundir=tmp_path / "run", cycle=2, phase="main", stage_name="pr-1",
+        model=_RESOLVED["dev"], run_role_fn=_fn,
+    )
+
+    assert restated == {}
+    assert not (repo / "stray.txt").exists()
+    assert any("recurrence judge" in m and "reverted" in m for m in reports)

@@ -207,6 +207,10 @@ def test_the_bounded_recheck_route_also_corrects_incomplete_findings(tmp_path, r
     calls = []
 
     def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == pr_cycle.recurrence_judge.ROLE:
+            # Not scripted: no readable answer, so exact keys only.
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
         calls.append((cycle, role, label))
         idx = len(calls) - 1
         result = script[idx] if idx < len(script) else parse_text_contract(PASS_TEXT)

@@ -620,7 +620,7 @@ def test_rename_branch_for_pr_builds_the_issue_slug(tmp_path, monkeypatch):
     monkeypatch.setattr(gh_pr._shell, "run", _fake_run)
     branch, reason = gh_pr.rename_branch_for_pr(tmp_path, issue_num=42, subject="Add Subtract()!")
     assert branch == "issue/42-add-subtract"
-    assert calls == [["git", "branch", "-m", branch]]
+    assert [c for c in calls if c[:2] == ["git", "branch"]] == [["git", "branch", "-m", branch]]
 
 
 def test_rename_branch_for_pr_skips_a_branch_already_named(tmp_path, monkeypatch):
@@ -639,7 +639,7 @@ def test_rename_branch_for_pr_renames_a_differently_named_branch(tmp_path, monke
     monkeypatch.setattr(gh_pr._shell, "run", lambda cmd, workdir, **kw: calls.append(cmd) or (0, "", ""))
     monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "reasona/65/pr-1")
     branch, _reason = gh_pr.rename_branch_for_pr(tmp_path, issue_num=42, subject="Add Subtract()!")
-    assert calls == [["git", "branch", "-m", branch]]
+    assert [c for c in calls if c[:2] == ["git", "branch"]] == [["git", "branch", "-m", branch]]
 
 
 def test_concurrent_branch_renames_never_overlap(tmp_path, monkeypatch):
@@ -671,6 +671,69 @@ def test_concurrent_branch_renames_never_overlap(tmp_path, monkeypatch):
     for t in threads:
         t.join()
     assert peak[0] == 1
+
+
+def _git_init(path):
+    import subprocess
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+    return path
+
+
+def test_a_rename_waits_for_another_process_holding_the_repository_lock(tmp_path, monkeypatch):
+    """Two run-plan processes on one repository (two plans at once) share
+    the same `.git` and the same reflog temp file; a lock held inside one
+    process cannot see the other. The rename takes a file lock in the git
+    common dir, so it waits for a holder outside this process's own lock."""
+    import fcntl
+    import threading
+    import time
+
+    repo = _git_init(tmp_path)
+    real_run = gh_pr._shell.run
+    renamed_at = []
+
+    def _run(cmd, workdir, **kw):
+        if cmd[:3] == ["git", "branch", "-m"]:
+            renamed_at.append(time.monotonic())
+            return 0, "", ""
+        return real_run(cmd, workdir, **kw)
+
+    monkeypatch.setattr(gh_pr._shell, "run", _run)
+    monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "reasona/66/pr-1")
+    held, released_at = threading.Event(), []
+
+    def _other_process():
+        # A separate open file description, as another process would hold.
+        with open(repo / ".git" / gh_pr._BRANCH_RENAME_LOCK_FILE, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            held.set()
+            time.sleep(0.3)
+            released_at.append(time.monotonic())
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+    holder = threading.Thread(target=_other_process)
+    holder.start()
+    assert held.wait(timeout=5), "the stand-in process never took the lock"
+    branch, _ = gh_pr.rename_branch_for_pr(repo, issue_num=7, subject="s")
+    holder.join()
+
+    assert branch == "issue/7-s"
+    assert renamed_at and renamed_at[0] >= released_at[0]
+
+
+def test_a_rename_outside_a_git_repository_still_runs(tmp_path, monkeypatch):
+    """No common dir to lock in: the rename runs under this process's own
+    lock alone and reports git's own answer, never a lock error."""
+    calls = []
+    real_run = gh_pr._shell.run
+    monkeypatch.setattr(
+        gh_pr._shell, "run",
+        lambda cmd, workdir, **kw: calls.append(cmd) or (0, "", "") if cmd[:2] == ["git", "branch"] else real_run(cmd, workdir, **kw),
+    )
+    monkeypatch.setattr(gh_pr.final_phase, "_current_branch", lambda workdir: "reasona/66/pr-1")
+    branch, reason = gh_pr.rename_branch_for_pr(tmp_path, issue_num=7, subject="s")
+    assert branch == "issue/7-s" and reason == "branch renamed"
+    assert calls == [["git", "branch", "-m", "issue/7-s"]]
 
 
 def test_issue_num_from_branch_reverses_branch_name():
@@ -1335,6 +1398,8 @@ def test_run_gh_pr_passes_through_a_transient_view_failure_during_repair(tmp_pat
             return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] == ["gh", "issue", "view"]:
@@ -1511,6 +1576,8 @@ def test_repair_issue_and_repair_pr_have_independent_attempt_budgets_in_one_run(
             return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] == ["gh", "issue", "edit"]:
@@ -1959,6 +2026,8 @@ def test_run_gh_pr_does_not_accept_a_referenceless_match_when_the_title_is_trunc
             return 0, "[]", ""   # no open issue matches -- create one, as before
         if cmd[:3] == ["gh", "issue", "create"]:
             return 0, "https://github.com/o/r/issues/42\n", ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] in (["gh", "issue", "view"], ["gh", "pr", "view"]):
@@ -1996,6 +2065,8 @@ def _stub_shell(monkeypatch, *, issue_out="https://github.com/o/r/issues/42\n"):
         if cmd[:3] == ["gh", "pr", "view"]:
             # Same for P1-P10 against the PR's actual `gh pr view` state.
             return 0, _view_json("feat: x", _clean_pr_body(issue_num)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2563,6 +2634,8 @@ def test_run_gh_pr_reuses_a_known_issue_on_resume(tmp_path, monkeypatch):
             pytest.fail("must not create a second issue -- one is already known")
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: x", _clean_pr_body(99)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2600,6 +2673,8 @@ def test_run_gh_pr_reuses_a_known_issue_from_repo_workdir_not_the_worktree(tmp_p
             pytest.fail("must not create a second issue -- one is already known")
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: x", _clean_pr_body(99)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2672,6 +2747,8 @@ def test_run_gh_pr_repairs_a_violation_and_still_passes(tmp_path, monkeypatch):
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
             return 0, _view_json("feat: x", _valid_issue_body()), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] == ["gh", "pr", "edit"]:
@@ -2707,6 +2784,8 @@ def test_run_gh_pr_detects_pr_violations_from_the_actual_gh_state_and_repairs_th
             return 0, "https://github.com/o/r/issues/42\n", ""
         if cmd[:3] == ["gh", "issue", "view"]:
             return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         if cmd[:3] == ["gh", "pr", "edit"]:
@@ -2758,6 +2837,8 @@ def test_run_gh_pr_never_calls_gh_issue_edit_when_the_issue_is_clean(tmp_path, m
             return 0, "", ""
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2809,6 +2890,8 @@ def test_run_gh_pr_detects_issue_violations_from_the_actual_gh_state_and_repairs
             return 0, "", ""
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2853,6 +2936,8 @@ def test_run_gh_pr_repairs_an_issue_violation_and_still_creates_the_pr(tmp_path,
             return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")
@@ -2900,6 +2985,8 @@ def test_run_gh_pr_records_a_persisting_issue_violation_without_blocking(tmp_pat
             return 0, _view_json("feat: add subtract()", _valid_issue_body()), ""
         if cmd[:3] == ["gh", "pr", "view"]:
             return 0, _view_json("feat: add subtract()", _clean_pr_body(42)), ""
+        if cmd[:2] == ["git", "rev-parse"]:
+            return 1, "", "not a git repository"
         if cmd[:3] == ["git", "branch", "-m"]:
             return 0, "", ""
         raise AssertionError(f"unexpected shell call: {cmd}")

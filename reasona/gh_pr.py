@@ -61,6 +61,8 @@ back to the local strings, the best information still available.
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import re
 import threading
@@ -1344,6 +1346,38 @@ def issue_num_from_branch(branch: str) -> int | None:
 #: shape as `worktree._WORKTREE_ADD_LOCK`.
 _BRANCH_RENAME_LOCK = threading.Lock()
 
+#: The file lock in the git common dir that serializes `git branch -m`
+#: across processes: two runs on one repository (two plans at once) share
+#: that reflog temp file too, and `_BRANCH_RENAME_LOCK` cannot see the other
+#: process.
+_BRANCH_RENAME_LOCK_FILE = "reasona-branch-rename.lock"
+
+
+def _git_common_dir(workdir: Path) -> Path | None:
+    """The `.git` every worktree of this repository shares, or None outside
+    a repository."""
+    code, out, _err = _shell.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], workdir, timeout=30)
+    if code != 0 or not out.strip():
+        return None
+    return Path(out.strip())
+
+
+@contextlib.contextmanager
+def _branch_rename_lock(workdir: Path):
+    """Hold the rename lock for this process's threads and, in a repository,
+    for every other process using the same `.git`."""
+    with _BRANCH_RENAME_LOCK:
+        common_dir = _git_common_dir(workdir)
+        if common_dir is None:
+            yield
+            return
+        with open(common_dir / _BRANCH_RENAME_LOCK_FILE, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
 
 def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tuple[str | None, str]:
     """`git branch -m issue/<N>-<slug>` -- always the rename path (see
@@ -1353,7 +1387,7 @@ def rename_branch_for_pr(workdir: Path, *, issue_num: int, subject: str) -> tupl
     if final_phase._current_branch(workdir) == branch:
         return branch, "branch already named"
 
-    with _BRANCH_RENAME_LOCK:
+    with _branch_rename_lock(workdir):
         code, out, err = _shell.run(["git", "branch", "-m", branch], workdir, timeout=30)
     if code != 0:
         return None, f"git branch -m failed: {(err or out).strip()[:200]}"

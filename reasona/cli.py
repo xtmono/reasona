@@ -885,7 +885,7 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     -> squash-merge. See `reasona.ship_plan.run_ship_plan()`'s own
     docstring for why this is a new driver rather than `gh_pr.run_gh_pr()`
     called with a different unit."""
-    from reasona import config_file, run_lock, ship_plan
+    from reasona import config_file, console, ledger, run_lock, ship_plan
     from reasona.model_config import resolve_all
 
     _pin_limit_flags(args, config_file.SHIP_PLAN)
@@ -905,17 +905,27 @@ def _cmd_ship_plan(args: argparse.Namespace) -> int:
     if not Path(plan_file).is_absolute():
         plan_file = str((workdir / plan_file).resolve())
     resolved = resolve_all(workdir=workdir, flags={"dev": args.dev} if args.dev else {})
+    plan_name = Path(plan_file).stem
     try:
-        with run_lock.acquire(workdir, Path(plan_file).stem, "ship-plan"):
+        with run_lock.acquire(workdir, plan_name, "ship-plan"):
+            # In ship-plan's own stage directory, beside its ledger, so a
+            # run-plan of the same plan never writes the same `run.log`.
+            console.set_log_file(ledger.unit_dir(workdir, plan_name, ship_plan.STAGE_NAME) / console.RUN_LOG)
             result = ship_plan.run_ship_plan(
                 plan_file=plan_file, workdir=workdir, base=opts["base"],
                 merge=not opts["no_merge"], gh_review_max_wait_seconds=args.gh_review_max_wait,
                 resolved=resolved, restart=args.restart,
             )
+            console.summary(result.render())
+            console.summary_record({
+                "command": "ship-plan", "plan": plan_name, "passed": result.passed, "reason": result.reason,
+                "pr_url": result.pr_url, "merged": result.merged, "merge_sha": result.merge_sha,
+            })
     except run_lock.LockHeld as exc:
         print(f"reasona: {exc}", file=sys.stderr)
         return 1
-    print(result.render(), file=sys.stderr)
+    finally:
+        console.set_log_file(None)
     return 0 if result.passed else 1
 
 

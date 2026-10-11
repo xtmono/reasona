@@ -1225,6 +1225,43 @@ def test_ship_plan_normalizes_workdir_to_an_absolute_path(tmp_path, monkeypatch)
     assert seen["workdir"].is_absolute()
 
 
+def test_ship_plan_keeps_its_summary_and_progress_in_its_own_log(tmp_path, monkeypatch, capsys):
+    """ship-plan printed its result to stderr alone, so a reboot that took
+    the console copy took the only record. It now keeps a `run.log` and a
+    `summary.jsonl` like run-plan and make-plan, in its own stage directory
+    so a run-plan of the same plan never shares the file."""
+    import json
+
+    from reasona import console, ledger, ship_plan
+    from reasona.ship_plan import ShipPlanResult
+
+    plan = tmp_path / "09-sample.md"
+    plan.write_text("# irrelevant\n")
+    result = ShipPlanResult(
+        plan_path=str(plan), passed=True, reason="merged", pr_url="https://gh/pr/5", merged=True,
+        merge_reason="squash-merged", merge_sha="abc123",
+    )
+
+    def _fake_run_ship_plan(**kw):
+        console.report("ship-plan", "preflight passed")
+        return result
+
+    monkeypatch.setattr(ship_plan, "run_ship_plan", _fake_run_ship_plan)
+
+    assert main(["ship-plan", str(plan), "--workdir", str(tmp_path)]) == 0
+
+    logdir = ledger.unit_dir(tmp_path, "09-sample", ship_plan.STAGE_NAME)
+    text = (logdir / console.RUN_LOG).read_text(encoding="utf-8")
+    assert " [ship-plan] preflight passed" in text
+    assert text.endswith(" [summary]\n" + result.render() + "\n")
+    [row] = [json.loads(r) for r in (logdir / console.SUMMARY_LOG).read_text(encoding="utf-8").splitlines()]
+    assert (row["command"], row["plan"], row["passed"], row["pr_url"], row["merged"], row["merge_sha"]) == (
+        "ship-plan", "09-sample", True, "https://gh/pr/5", True, "abc123",
+    )
+    assert not (ledger.run_dir(tmp_path, "09-sample") / console.SUMMARY_LOG).exists()
+    assert result.render() in capsys.readouterr().err
+
+
 def test_ship_plan_normalizes_a_relative_plan_file_against_workdir(tmp_path, monkeypatch):
     """`ship_plan.run_ship_plan()` requires its `plan_file` to name the same
     file `preflight()`/`_ship_set_path()` read/normalize (see both of their

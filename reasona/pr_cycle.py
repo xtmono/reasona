@@ -1309,7 +1309,7 @@ def restated_keys(
     model: ResolvedModel,
     run_role_fn=run_role,
     name_scope: str | None = None,
-) -> dict[str, tuple[str, ...]]:
+) -> dict[str, tuple[str, ...]] | None:
     """Which of `must_fix` restate a finding of `previous` in other words --
     the previous cycle's MUST_FIX for `RecurrenceTracker.record_cycle(
     restated=...)` (§3.275).
@@ -1320,8 +1320,10 @@ def restated_keys(
     no previous cycle or every finding repeats an earlier key exactly.
 
     Any answer this cannot use -- no output, no readable JSON, an
-    unavailable model, a write to the worktree -- returns `{}`: the cycle falls back to exact keys,
-    which is how recurrence was judged before, and the run log says so.
+    unavailable model, a write to the worktree -- returns None, apart
+    from `{}` (judged, nothing paired), and the run log says so. A cycle
+    then falls back to exact keys, which is how recurrence was judged
+    before.
     An unavailable model is not raised here; the next dev dispatch meets
     the same model and stops the unit on its own.
     """
@@ -1341,19 +1343,19 @@ def restated_keys(
         )
     except ModelUnavailableAbort as exc:
         console.report(stage_name, f"cycle {cycle}: recurrence judge unavailable ({exc.reason}) -- exact keys only")
-        return {}
+        return None
     finally:
         guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
     if guard_result.violated:
         console.report(stage_name, f"cycle {cycle}: recurrence judge {guard_result.detail} -- exact keys only")
-        return {}
+        return None
 
     path = result.raw_output_path
     text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
     restated = recurrence_judge.parse_restated(text, previous, current)
     if restated is None:
         console.report(stage_name, f"cycle {cycle}: recurrence judge answer unreadable ({path}) -- exact keys only")
-        return {}
+        return None
     return restated
 
 

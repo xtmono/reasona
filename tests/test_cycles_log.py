@@ -253,3 +253,31 @@ def test_the_failure_a_ci_fix_round_answered_is_queryable(tmp_path):
     )
     rows = [json.loads(l) for l in cycles_log.cycles_path(tmp_path).read_text().strip().splitlines()]
     assert rows[-1]["ci_fail_log"] == "/runs/pr-1/ci-fail-0123456789ab.log"
+
+
+def test_round_recurrence_row_records_the_judges_pairing(tmp_path):
+    """§3.275: a final round's findings judged against earlier rounds'.
+    The row carries no `stage`/`cycle`, so per-stage cycle counts
+    (`cycles_query.budget_report()`) never read a round number as one."""
+    cycles_log.record_round_recurrence(
+        workdir=tmp_path, plan_name="p", stage_name="pr-1", round_num=2,
+        compared=3, judged=2, restated={"k2": ("k1",)},
+    )
+    row = cycles_log.read_records(tmp_path)[0]
+    assert row["kind"] == "round_recurrence"
+    assert (row["plan_name"], row["stage_name"], row["round"]) == ("p", "pr-1", 2)
+    assert (row["compared"], row["judged"]) == (3, 2)
+    assert row["restated_keys"] == {"k2": ["k1"]}
+    assert "stage" not in row and "cycle" not in row
+
+
+def test_round_recurrence_row_keeps_an_unusable_judgment_apart_from_none_found(tmp_path):
+    cycles_log.record_round_recurrence(
+        workdir=tmp_path, stage_name="pr-1", round_num=2, compared=1, judged=1, restated=None,
+    )
+    cycles_log.record_round_recurrence(
+        workdir=tmp_path, stage_name="pr-1", round_num=3, compared=1, judged=1, restated={},
+    )
+    unusable, none_found = cycles_log.read_records(tmp_path)
+    assert unusable["restated_keys"] is None
+    assert none_found["restated_keys"] == {}

@@ -5303,7 +5303,7 @@ def test_restated_keys_skips_the_dispatch_with_nothing_to_judge(tmp_path):
 
 
 @pytest.mark.parametrize("answer", [None, "", "the same defect, I think"])
-def test_restated_keys_falls_back_to_exact_keys_on_an_unusable_answer(tmp_path, answer, monkeypatch):
+def test_restated_keys_returns_none_on_an_unusable_answer(tmp_path, answer, monkeypatch):
     prior, reworded = _judge_finding(), _judge_finding(contract="again")
     calls, reports = [], []
     monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: reports.append(msg))
@@ -5314,7 +5314,7 @@ def test_restated_keys_falls_back_to_exact_keys_on_an_unusable_answer(tmp_path, 
         model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, answer, calls),
     )
 
-    assert restated == {}
+    assert restated is None
     assert len(calls) == 1
     assert any("recurrence judge" in m for m in reports)
 
@@ -5337,7 +5337,7 @@ def test_restated_keys_falls_back_when_the_model_is_unavailable(tmp_path, monkey
         model=_RESOLVED["dev"], run_role_fn=_fn,
     )
 
-    assert restated == {}
+    assert restated is None
     assert any("quota exhausted" in m for m in reports)
 
 
@@ -5451,6 +5451,6 @@ def test_restated_keys_reverts_a_judge_that_writes_and_drops_its_answer(tmp_path
         model=_RESOLVED["dev"], run_role_fn=_fn,
     )
 
-    assert restated == {}
+    assert restated is None
     assert not (repo / "stray.txt").exists()
     assert any("recurrence judge" in m and "reverted" in m for m in reports)

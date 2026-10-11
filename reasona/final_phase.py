@@ -3367,23 +3367,61 @@ def run_ship_cycle(
 
 # --- final phase: sync -> final_audit -> ship_gate, re-verified as a whole -
 
-def _round_final_audit_keys(audit_dispatches: list[RoleRunResult]) -> set[str]:
-    """Every MUST_FIX key `final_audit` itself reported anywhere in ONE
-    round -- not the dev-fix dispatches the SAME round also carries.
-    `run_final_audit()` marks its own compliance dispatch (and only that
-    one, never the `_run_dev_fix()` fix dispatch it may also append to the
-    same list) with `RoleRunResult.is_final_audit = True` -- see that
+def _round_final_audit_findings(audit_dispatches: list[RoleRunResult]) -> list[Finding]:
+    """Every MUST_FIX finding `final_audit` itself reported anywhere in ONE
+    round, once per key -- not the dev-fix dispatches the SAME round also
+    carries. `run_final_audit()` marks its own compliance dispatch (and only
+    that one, never the `_run_dev_fix()` fix dispatch it may also append to
+    the same list) with `RoleRunResult.is_final_audit = True` -- see that
     field's own docstring for why this no longer matches on `.role ==
     "compliance"` directly. A round can call `final_audit` more than once
     (its own bounded cycle loop keeps dispatching it, and fixing, until it
     PASSes), so this unions every one of those cycles' findings, not just
     the last."""
-    return {
-        finding.key()
-        for dispatch in audit_dispatches
-        if dispatch.is_final_audit
-        for finding in dispatch.review_result.must_fix
-    }
+    by_key: dict[str, Finding] = {}
+    for dispatch in audit_dispatches:
+        if not dispatch.is_final_audit:
+            continue
+        for finding in dispatch.review_result.must_fix:
+            by_key.setdefault(finding.key(), finding)
+    return list(by_key.values())
+
+
+def _record_round_restatements(
+    earlier: list[Finding],
+    round_findings: list[Finding],
+    *,
+    workdir: Path,
+    log_workdir: Path,
+    rundir: Path,
+    round_num: int,
+    plan_name: str | None,
+    stage_name: str,
+    model: ResolvedModel,
+    run_role_fn,
+) -> None:
+    """Record which of this round's final-audit findings restate an earlier
+    round's in other words (§3.275). Recorded only: `run_final_phase()`'s
+    round check blocks on verbatim keys, and a judged restatement never
+    stops a unit.
+
+    Cycle 0 names the dispatch's files, apart from the round's own cycles.
+    Nothing is recorded with no earlier round to compare against.
+    """
+    if not earlier or not round_findings:
+        return
+
+    earlier_keys = {f.key() for f in earlier}
+    judged = sum(1 for f in round_findings if f.key() not in earlier_keys)
+    restated = restated_keys(
+        earlier, round_findings, workdir=workdir, rundir=rundir, cycle=0,
+        phase="final", name_scope=f"r{round_num}", stage_name=stage_name,
+        model=model, run_role_fn=run_role_fn,
+    )
+    cycles_log.record_round_recurrence(
+        workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+        round_num=round_num, compared=len(earlier), judged=judged, restated=restated,
+    )
 
 
 def run_final_phase(
@@ -3448,6 +3486,9 @@ def run_final_phase(
     # round already marked it fixed) is not HOW MANY rounds it took, it is
     # whether any of them repeats -- see the round loop's own check below.
     seen_final_audit_keys: set[str] = set()
+    # The same findings themselves, for the recurrence judge's record of a
+    # restatement across rounds (§3.275).
+    seen_final_audit_findings: list[Finding] = []
     passes = _load_final_audit_passes(log_workdir, plan_name, stage_name)
     round_ = 0
     final_phase_rounds = MAX_FINAL_PHASE_ROUNDS
@@ -3585,7 +3626,8 @@ def run_final_phase(
             # it fixed -- checked by identity (`Finding.key()`, the same
             # notion `observed_recurrence` already trusts everywhere else in
             # this pipeline), not by count.
-            round_keys = _round_final_audit_keys(audit_dispatches)
+            round_findings = _round_final_audit_findings(audit_dispatches)
+            round_keys = {f.key() for f in round_findings}
             recurring_keys = round_keys & seen_final_audit_keys
             if recurring_keys:
                 return None, "blocked", dispatches, (
@@ -3593,7 +3635,13 @@ def run_final_phase(
                     f"{round_} after an earlier round's final_audit already marked them fixed "
                     "-- not converging"
                 )
+            _record_round_restatements(
+                seen_final_audit_findings, round_findings, workdir=workdir, log_workdir=log_workdir,
+                rundir=rundir, round_num=round_, plan_name=plan_name, stage_name=stage_name,
+                model=models["dev"], run_role_fn=run_role_fn,
+            )
             seen_final_audit_keys |= round_keys
+            seen_final_audit_findings.extend(round_findings)
             if passes < required_passes:
                 console.report(
                     stage_name,

@@ -9187,3 +9187,75 @@ def test_an_audit_finding_the_judge_calls_new_is_fixed_by_dev(tmp_path, rust_dev
 
     assert [m.model for m in dev_models[:2]] == ["sonnet", "sonnet"]
     assert len(judge_calls) == 1
+
+
+def _round_restating_fn(tmp_path, judge_answer, judge_calls):
+    """Round 1's audit raises a defect and round 2's raises it again in
+    other words; each round's next cycle and round 3 read clean."""
+    state = {"round": 0}
+    contracts = {1: "parse must reject an empty header", 2: "an empty header must not be accepted by parse"}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **kwargs):
+        out = Path("/dev/null")
+        if role == recurrence_judge.ROLE:
+            judge_calls.append({"model": model, "cycle": cycle, **kwargs})
+            out = tmp_path / f"judge-{len(judge_calls)}.txt"
+            out.write_text(judge_answer)
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=out)
+        if role != "compliance":
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=out)
+        if cycle == 1:
+            state["round"] += 1
+        raised = cycle == 1 and state["round"] in contracts
+        text = _audit_finding_text(contracts[state["round"]]) if raised else PASS_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text), raw_output_path=out)
+
+    return _fn
+
+
+def _run_two_restating_rounds(tmp_path, monkeypatch, judge_answer):
+    from reasona import cycles_log
+    monkeypatch.setattr(final_phase, "run_sync_cycle", lambda **kw: ("ok", "ok", [], False, False))
+    judge_calls = []
+    _, status, _, reason = final_phase.run_final_phase(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev",
+        resolved=_RESOLVED, rundir=tmp_path / "r", budget=FixBudget(),
+        recurrence=RecurrenceTracker(), cycle_verdict="PASS", ship_gate_fn=_ship_fn(),
+        run_role_fn=_round_restating_fn(tmp_path, judge_answer, judge_calls), plan_name="plan",
+    )
+    rows = [r for r in cycles_log.read_records(tmp_path) if r.get("kind") == "round_recurrence"]
+    return status, reason, judge_calls, rows
+
+
+def test_a_round_restating_an_earlier_round_is_recorded_not_blocked(tmp_path, rust_dev_prompts, monkeypatch):
+    """§3.275: across final rounds the judge only records. Blocking stays
+    on verbatim keys."""
+    status, reason, judge_calls, rows = _run_two_restating_rounds(
+        tmp_path, monkeypatch, '[{"id": "C1", "same_as": ["P1"]}]',
+    )
+
+    assert status == "passed", reason
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["round"], row["compared"], row["judged"]) == (2, 1, 1)
+    assert len(row["restated_keys"]) == 1
+    [call] = judge_calls
+    assert call["model"] == _RESOLVED["dev"]
+    assert (call["phase"], call["name_scope"], call["cycle"]) == ("final", "r2", 0)
+    assert "session_id" not in call
+
+
+def test_a_round_the_judge_calls_new_is_recorded_with_no_pairing(tmp_path, rust_dev_prompts, monkeypatch):
+    status, reason, _, rows = _run_two_restating_rounds(tmp_path, monkeypatch, '[{"id": "C1", "same_as": []}]')
+
+    assert status == "passed", reason
+    assert [r["restated_keys"] for r in rows] == [{}]
+
+
+def test_an_unusable_round_judgment_is_recorded_as_such(tmp_path, rust_dev_prompts, monkeypatch):
+    status, reason, _, rows = _run_two_restating_rounds(tmp_path, monkeypatch, "no answer")
+
+    assert status == "passed", reason
+    assert [r["restated_keys"] for r in rows] == [None]

@@ -44,6 +44,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from reasona.finding_adapter import ReviewResult
@@ -428,6 +429,47 @@ def record_ci_event(
             "event": event,
             "check": check,
             "attempts": attempts,
+        }
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def record_round_recurrence(
+    *,
+    workdir: str | Path,
+    log_workdir: str | Path | None = None,
+    plan_name: str | None = None,
+    stage_name: str,
+    round_num: int,
+    compared: int,
+    judged: int,
+    restated: Mapping[str, Sequence[str]] | None,
+) -> None:
+    """Append the recurrence judge's pairing of one final round's audit
+    findings with every earlier round's (§3.275) -- recorded, never acted
+    on: blocking across rounds stays on verbatim keys.
+
+    `compared` counts the earlier rounds' findings, `judged` this round's
+    findings the judge was asked about. `restated` is None when the
+    judge's answer was unusable, apart from `{}` (judged, nothing paired).
+    No `stage`/`cycle` field: `cycles_query.budget_report()` reads those
+    as per-stage cycle counts, and a round number is not one.
+    """
+    try:
+        path = cycles_path(log_workdir if log_workdir is not None else workdir)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        row = {
+            "schema_version": SCHEMA_VERSION,
+            "ts": time.time(),
+            "plan_name": plan_name,
+            "stage_name": stage_name,
+            "kind": "round_recurrence",
+            "round": round_num,
+            "compared": compared,
+            "judged": judged,
+            "restated_keys": None if restated is None else {k: list(v) for k, v in sorted(restated.items())},
         }
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

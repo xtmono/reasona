@@ -14225,8 +14225,16 @@ paired restatement proceeds with an ordinary fix. Replayed on plan 66's recorded
 would have stopped PR 6 at review cycle 6 and PR 7 at final cycle 2, each one ordinary fix short of
 the pass it reached.
 
-Not changed: the cross-round check in `run_final_phase()` (`round_keys & seen_final_audit_keys`) still
-compares keys.
+**Across final rounds, recorded only.** `run_final_phase()` blocks a unit when a key an earlier round's
+final audit raised comes back verbatim; that stays as it is, since blocking there is an immediate stop
+with no escalation step, and restatements across rounds -- a sync merge and a fresh whole-PR audit in
+between -- were not measured. After a round passes that check, `_record_round_restatements()` asks the
+same judge (cycle 0 in the round's file names) which of the round's final-audit findings restate any
+earlier round's, and `cycles_log.record_round_recurrence()` appends a `round_recurrence` row: `round`,
+`compared` (earlier findings), `judged` (this round's changed keys) and `restated_keys`, None when the
+answer was unusable and `{}` when nothing paired -- which is why `restated_keys()` returns None, not
+`{}`, on an unusable answer. The row has no `stage`/`cycle`, so `cycles_query.budget_report()` never
+reads a round number as a cycle count.
 
 Replay through `restated_keys()` and the real `run_role()` (`opus:high`, the gate comparison, 2 runs):
 15/17 found, 3-4/55 paired otherwise, 69/72 identical, a median 12 s per cycle, nothing written to the
@@ -14239,5 +14247,7 @@ does, an older-cycle pairing is ignored, the tracker round-trips `previous_findi
 `tests/test_pr_cycle.py` -- the dev model in a fresh session, no dispatch with nothing to judge, the
 fallbacks, a judge's write reverted with its answer dropped, and the review and scan stages escalating on a pairing and not without one;
 `tests/test_final_phase.py` -- the same in the final audit, with the judge outside the audit and fix
-sessions; `tests/test_run_artifacts.py` -- the judge's files sit beside the reviewer's without
-colliding. Full suite green (4452).
+sessions, and a later round's restatement recorded (paired, none paired, unusable) without blocking;
+`tests/test_cycles_log.py` -- the `round_recurrence` row and its None/`{}` distinction;
+`tests/test_run_artifacts.py` -- the judge's files sit beside the reviewer's without colliding. Full
+suite green (4457).

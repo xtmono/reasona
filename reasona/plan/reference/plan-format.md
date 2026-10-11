@@ -332,6 +332,21 @@ are spelled out in the source. Do it **exhaustively**, in this order:
    - **Explicit, acyclic DAG** — capture real deps; independent PRs run in **parallel** under `run-plan`, so maximize disjoint ones.
    - **Conservative `files`** — repo-relative; list a **superset** of what the PR will likely touch (the dev may edit more than the obvious files, and `files` is the parallelism DAG's basis). Prefer disjoint file sets across PRs, list files rather than directories, and list each one once per unit. A shared file needs no `depends_on`: `run-plan` serializes a shared source file itself, and a shared doc or config is reconciled when the later PR merges `main`.
    - Fold the relevant **acceptance tests (positive + negative)** and a **rollback** note into EACH PR.
+   - **A large move goes first, on its own.** A mechanical move or rename that a behaviour change builds on
+     changes no contract, so it is not a deliverable of its own, and a small one stays in the PR it serves:
+     each unit carries a fixed cost of about 45-50 minutes (plan 66), more than splitting a small move saves.
+     When the move makes up most of the PR's diff, give it a preceding PR that builds on its own. Otherwise every review
+     cycle of the behaviour change re-reads the move, and the PR holds every moved file against other PRs
+     until it merges. No file count decides this; judge how much of the diff the move is.
+   - **A decision along several axes gets a table.** When a PR's behaviour depends on more than one axis
+     at once — a verdict kind and a route, an error kind and the layer that reports it — write the outcome
+     for every combination as one table row in Items. Fix cycles then check a change against the rows
+     instead of re-deriving the rule from prose. Keep it to multi-axis decisions: a longer plan costs
+     `make-plan` more review cycles.
+   - **List the documents that state what a PR changes.** When a PR changes behaviour a document
+     describes, find every document that states the changed fact — by concept, not by one phrasing — and
+     name each in Items and in `files`. A stale document is the most common late finding in some projects
+     (a third of project-e's `final_audit` MUST_FIX findings), and a document entry adds no serialization.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
      only code path that opens one, and it runs after that loop converges. A criterion phrased as "기록

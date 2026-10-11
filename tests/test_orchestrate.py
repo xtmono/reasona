@@ -688,6 +688,44 @@ def test_a_pr_opened_under_the_same_contract_still_resumes_at_merge(tmp_path):
     assert "pr-1" not in _resume_open_pr(tmp_path, lambda repo: _checkpoint_under(repo, "pr-1"))
 
 
+def _resume_after_a_contract_re_review(tmp_path, first_cycle) -> list[str]:
+    """An open PR opened under an older contract is reviewed again; the
+    re-review ends with `first_cycle` after checkpointing under the current
+    contract, as `run_pr_cycle()` does. Returns the units the resume reviews."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    ledger.mark_pr_created(repo, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    ledger.save_progress(repo, "testplan", "pr-1", _checkpoint_under(repo, "pr-1", section="## PR 1: an older contract"))
+
+    def re_review(**kw):
+        if kw["stage_name"] == "pr-1":
+            ledger.save_progress(repo, "testplan", "pr-1", _checkpoint_under(repo, "pr-1"))
+            return first_cycle
+        return _pass_cycle()
+
+    _run(tmp_path, re_review, lambda workdir, stage_name, **kw: _pass_ship(), workdir_override=repo, ship=True,
+         final_stage_fn=lambda **kw: _tail_blocked(kw["stage_name"]))
+
+    resumed, _ = _recorder()
+    _run(tmp_path, resumed, lambda workdir, stage_name, **kw: _pass_ship(), workdir_override=repo, ship=True,
+         final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]))
+    return [c["stage_name"] for c in resumed.calls if c["stage_name"] == "pr-1"]
+
+
+def test_an_open_pr_whose_contract_re_review_blocked_is_reviewed_again_on_resume(tmp_path):
+    """project-e plan 66 PR 11: the plan rewrote the unit after its PR opened, the
+    re-review passed and the scan blocked, and the resume took the
+    resume-merge path into the ship stage with the scan's MUST_FIX unfixed.
+    The re-review's checkpoint matched the current contract, so only the
+    open PR's own flag can say no review has passed since."""
+    assert _resume_after_a_contract_re_review(tmp_path, _abort_cycle()) == ["pr-1"]
+
+
+def test_an_open_pr_whose_contract_re_review_passed_resumes_straight_into_ship(tmp_path):
+    assert _resume_after_a_contract_re_review(tmp_path, _pass_cycle()) == []
+
+
 WIDENED_MIXED_PLAN = MIXED_PLAN.replace(
     "    files: [crates/core/src/lib.rs]\n  - index: 2",
     "    files: [crates/core/src/lib.rs, crates/core/src/extra.rs]\n  - index: 2",
@@ -4601,6 +4639,33 @@ def test_accept_plan_change_forces_a_resumed_unit_back_through_review(tmp_path):
     # The stale scan-phase checkpoint must be gone BEFORE dispatch --
     # otherwise `run_pr_cycle()` would resume straight into scan for real.
     assert progress_snapshots == [None]
+
+
+def test_an_accepted_change_whose_re_review_blocked_is_reviewed_again_on_resume(tmp_path):
+    """The re-review an accepted change forces checkpoints under the accepted
+    contract; if it blocks, the next plain resume must not read that match
+    as a passed review of the open PR."""
+    workdir = _repo(tmp_path)
+    blob = _accept_worktree(workdir, "testplan", "pr-1", MIXED_PLAN)
+    _ledger_mod.save_contract_hold(workdir, "testplan", "pr-1", _hold_record(head_blob=blob))
+    _ledger_mod.mark_pr_created(workdir, "testplan", "pr-1", "https://github.com/x/y/pull/1")
+    _ledger_mod.save_progress(workdir, "testplan", "pr-1", {"phase": "scan", "scan_cycle": 2})
+
+    def blocked_re_review(**kw):
+        _ledger_mod.save_progress(workdir, "testplan", "pr-1", _checkpoint_under(workdir, kw["stage_name"]))
+        return _abort_cycle()
+
+    _run(
+        tmp_path, blocked_re_review, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]), accept_plan_change=["1"],
+    )
+    resumed, _ = _recorder()
+    _run(
+        tmp_path, resumed, lambda *a, **kw: _pass_ship(), workdir_override=workdir, ship=True,
+        final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+    )
+
+    assert "pr-1" in [c["stage_name"] for c in resumed.calls]
 
 
 def test_accept_plan_change_clears_the_scan_checkpoint_without_ship(tmp_path):

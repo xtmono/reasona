@@ -1382,6 +1382,11 @@ def _process_unit(
             up.stage_name,
             f"plan-contract resolution ({plan_change_resolution.value}) for this run -- reviewing again",
         )
+        if known_pr_url:
+            # Same reason as the contract-change branch below: the re-review
+            # checkpoints under the resolved contract, so only this flag
+            # keeps a blocked re-review from reading as a passed one.
+            ledger.mark_pr_needs_review(workdir, plan_name, up.stage_name)
         known_pr_url = None
         # Clearing `known_pr_url` alone is not enough: a unit held past scan
         # still carries a `phase="scan"` checkpoint, and `run_pr_cycle()`
@@ -1425,6 +1430,11 @@ def _process_unit(
         if _manifest_changed(unit_progress, files=live_files, section=live_section):
             console.report(up.stage_name, f"plan contract changed since {known_pr_url} was opened -- reviewing again")
             known_pr_url = None
+            # The re-review checkpoints under the new contract, so a later
+            # resume would read a match here and trust the open PR even if
+            # that re-review or its scan blocked (project-e plan 66 PR 11). The
+            # flag holds until review and scan pass on this contract.
+            ledger.mark_pr_needs_review(workdir, plan_name, up.stage_name)
 
     # RESUME SYNC. A fresh unit meets the current `base` for free, at the
     # moment its worktree is cut; a resumed one never does, and every hour

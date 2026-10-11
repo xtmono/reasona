@@ -14083,3 +14083,25 @@ findings, and an item mentioning **MUST_FIX** mid-sentence stays advisory; `test
 -- `**` and `__` headings keep an advisory decline off a MUST_FIX at the same path;
 `tests/test_cycle_gate.py` -- the exhausted abort on an unsubstantiated FAIL names the output, the plain
 INCONCLUSIVE abort still names the environment. Full suite green (4418).
+
+## 3.272 A re-review forced on an open PR holds the PR until it passes
+
+project-e plan 66 PR 11 opened its PR, then the plan rewrote the unit. The next run saw the contract change,
+reviewed again (FULL, c4-c6) and checkpointed under the new contract; the scan then blocked as
+INCONCLUSIVE (§3.271). The run after that read the recorded `pr_url`, found the checkpoint's fingerprint
+equal to the current contract, and took the resume-merge path: a synthetic PASS ("pre-ship gates already
+passed") straight into the ship stage, with the scan's MUST_FIX never sent to dev. The operator stopped it
+before the merge.
+
+The contract-change branch only cleared its local `known_pr_url`. The re-review's own checkpoint then made
+the fingerprint check agree, so nothing left on disk said no review had passed on the open PR since.
+
+- `_process_unit()` now calls `ledger.mark_pr_needs_review()` when it re-reviews an open PR for a changed
+  contract, and when a `--accept-plan-change` resolution forces the re-review of a unit with an open PR. The
+  flag is the one a substantive ship-stage resync already sets (project-e plan 64 PR 16): the resume reviews the unit instead of shipping
+  it until review and scan pass, and `clear_pr_needs_review()` runs on entering the ship stage.
+- `--reject-plan-change` needed nothing: it already drops `pr_url` itself.
+
+Tests: `tests/test_orchestrate.py` -- an open PR whose contract re-review blocked is reviewed again on
+resume, and one whose re-review passed still resumes straight into ship; an accepted change whose re-review
+blocked is reviewed again on the next plain resume. Full suite green (4421).

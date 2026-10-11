@@ -448,11 +448,6 @@ _ALLOWANCE_KEYS = (
     "scan_inconclusive",
 )
 
-#: Set by `reset_allowances()` on a unit whose returned budget had spent a
-#: fix -- read back by `needed_fix()`.
-_NEEDED_FIX_KEY = "needed_fix"
-
-
 def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
     """Give every unit of this plan its allowances back, once, at the top of
     a run.
@@ -483,11 +478,10 @@ def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]
 
     Keeps the phase, the cycle counts, the route, the findings awaiting
     confirmation, and the facts later checks compare against
-    (`manifest_fingerprint`, `final_audit_clean_sha`, `final_audit_fixes`) -- a resumed unit
+    (`manifest_fingerprint`, `final_audit_clean_sha`, `final_audit_passes`,
+    `final_audit_fixes`) -- a resumed unit
     should not re-review from cycle 1, which is the gap
-    `mark_unit_terminal()` preserves `progress` to close. A budget that had
-    spent a fix leaves `needed_fix()` behind: the budget was the only record
-    that the unit needed one, and the final audit is owed on it.
+    `mark_unit_terminal()` preserves `progress` to close.
 
     A unit with no `progress` (shipped, so it was cleared; or never run) is
     skipped, and the terminal `status`/`reason` are never touched -- they
@@ -510,20 +504,8 @@ def reset_allowances(workdir: str | Path, plan_name: str, stage_names: list[str]
             continue
         if not any(key in progress for key in _ALLOWANCE_KEYS):
             continue
-        kept = {k: v for k, v in progress.items() if k not in _ALLOWANCE_KEYS}
-        # The budget goes back; that the unit needed a fix does not. The fix
-        # it paid for is still in the PR, and the final audit keys on it.
-        if (progress.get("budget") or {}).get("total_used", 0) > 0:
-            kept[_NEEDED_FIX_KEY] = True
-        data["progress"] = kept
+        data["progress"] = {k: v for k, v in progress.items() if k not in _ALLOWANCE_KEYS}
         _write(path, data)
-
-
-def needed_fix(workdir: str | Path, plan_name: str, stage_name: str) -> bool:
-    """Whether an earlier run of this unit spent a fix -- the fact
-    `reset_allowances()` keeps when it returns the budget that paid for it."""
-    progress = _read(_unit_ledger_path(workdir, plan_name, stage_name)).get("progress") or {}
-    return bool(progress.get(_NEEDED_FIX_KEY))
 
 
 def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:

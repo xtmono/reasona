@@ -1939,12 +1939,8 @@ def test_review_and_scan_fix_cycles_share_one_budget_pool(tmp_path, rust_dev_pro
     """A-2 regression: `review_budget`/`scan_budget` used to be two
     separate `FixBudget()` instances, so a review-stage fix never counted
     toward the PR's total. Here review needs one fix and scan is clean --
-    the returned budget's `total_used` must reflect the review fix, and
-    `should_run_final_audit()` (which reads this run's `total_used` first)
-    must see it, exactly the case that used to look identical to zero
-    fixes anywhere."""
-    from reasona.final_phase import should_run_final_audit
-
+    the returned budget's `total_used` must reflect the review fix, the
+    case that used to look identical to zero fixes anywhere."""
     script = [
         parse_text_contract(MUST_FIX_TEXT),  # review c1: FIX_REQUIRED
         ReviewResult(role_status=RoleStatus.COMPLETE),  # dev fix
@@ -1960,7 +1956,6 @@ def test_review_and_scan_fix_cycles_share_one_budget_pool(tmp_path, rust_dev_pro
     assert result.budget is not None
     assert result.budget.review_cycles == 1
     assert result.budget.total_used == 1  # the review fix counted against the SHARED pool
-    assert should_run_final_audit(result.budget, tmp_path, None, "pr-1") is True
 
 
 def test_pr_section_is_appended_to_the_review_prompt(tmp_path, rust_dev_prompts):

@@ -1505,7 +1505,7 @@ happened) and only accepts a pass's `ship_gate` verdict once a pass changes noth
 ```
 for round in 1..MAX_FINAL_PHASE_ROUNDS:
     sync_status, sync_changed    = run_sync_cycle(...)        # may block, may resolve a conflict
-    audit_changed                = run_final_audit(...) if should_run_final_audit(budget) else False
+    audit_changed                = run_final_audit(...)        # whole-PR passes owed, or moved code (§3.273)
     decision, ship_changed       = run_ship_cycle(...)         # may block, may fix a failing criterion (§3.9.5)
     if not decision.passed: return blocked
     if not sync_changed and not audit_changed and not ship_changed: return decision  # settled
@@ -4044,7 +4044,7 @@ reasona/
 │   ├── acceptance.py         executable acceptance criteria — runs the manifest's acceptance: deterministically right before merge (§3.7.3)
 │   ├── structure_gate.py     structural judgment — file size, duplication, dependency direction, public-API growth (§3.7.2)
 │   ├── ship_gate.py          the single pre-merge verdict — review AND acceptance, logical AND; called FROM final_phase, with its own bounded dev-fix loop (§3.7.8, §3.9.4, §3.9.5)
-│   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → conditional final_audit → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
+│   ├── final_phase.py        gh check → final phase (sync ↔ conflict-fix → final_audit passes → ship_gate ↔ acceptance-fix, re-verified as a round) → gh-pr → gh-review → squash-merge (§3.9, §3.12, §3.13)
 │   ├── gh_pr.py               `/gh-pr` port — issue → branch rename → push+create PR → structural validate/repair (§3.12)
 │   ├── gh_review_watch.py     `/gh-review`'s watcher ported near-verbatim — CI/compliance/bugbot GraphQL snapshot + classify (§3.13)
 │   ├── gh_review.py           `/gh-review`'s auto-fix loop — dispatch dev against actionable signals, one push per cycle, budget-bounded (§3.13)
@@ -14105,3 +14105,43 @@ the fingerprint check agree, so nothing left on disk said no review had passed o
 Tests: `tests/test_orchestrate.py` -- an open PR whose contract re-review blocked is reviewed again on
 resume, and one whose re-review passed still resumes straight into ship; an accepted change whose re-review
 blocked is reviewed again on the next plain resume. Full suite green (4421).
+
+## 3.273 Every unit gets two whole-PR audits, each in a fresh session
+
+`final_audit` looked at a PR as a whole once per round. Its cycle 2+ is told to verify only the
+previous cycle's MUST_FIX and their regressions ("Do not hunt the rest of the PR again"), because a
+fresh whole-PR audit every cycle once kept the phase from converging: each finds something new
+(`_audit_cycle_prompt()`). So a round's PASS meant "what was found is fixed", and 64% of first rounds
+(161/253, project-e plans 60-66) ended c1 find, fix, c2 PASS: one whole look per unit. A unit that needed no
+fix in review or scan got none at all (44 of 296 merged units).
+
+What a second look finds was measured where one already happened by chance: a clean sync merged main
+after the PASS, and the next round audited the whole PR again in a new session. Of 168 such re-audits,
+101 of 106 MUST_FIX were in code the merge never touched (MEDIUM 62, LOW 41, HIGH 3); the HIGH ones were
+real defects the first round missed through three or four cycles -- a shared temp directory racing two
+backups and two restores (65-3 PR 15), and a retirement registered after a log write that can stall
+(65-1 PR 13). By order of the re-audit on one unit, 45%, 42% and 35% of them raised MUST_FIX: a whole-PR
+audit reports part of what is there, and does not run dry.
+
+- `final_audit_passes` (`run_plan`, default 2) is how many whole-PR passes every unit gets, fix or no
+  fix. Each pass is one `run_final_audit()` call in its own round, so a fresh session, followed by its
+  own scoped fix loop exactly as before; after a pass that leaves the count short, the round skips
+  the ship gate and the next round starts the next pass. The count is fixed, never "until a fresh audit
+  is clean", which is the non-convergence the scoped follow-up exists to prevent; a recurring key
+  across rounds still blocks the unit as before.
+- `final_audit_passes` in the unit's `progress` counts the completed passes beside
+  `final_audit_clean_sha`, so a resumed unit owes only what it has not had. A later review or scan
+  checkpoint replaces `progress`, so a substantive resync starts the count over.
+- Past the count, a round audits only code that moved since the last clean pass, as before; a merge
+  from main still earns a whole-PR audit. Parallel units can still get more than two; serial ones now
+  get two.
+- Deleted: `final_phase.should_run_final_audit()` (the fix-only trigger), `ledger.needed_fix()` and the
+  `needed_fix` key `reset_allowances()` wrote for it, and their tests. Nothing else read them.
+
+Cost, estimated from the same plans: about 8 minutes per pass, so roughly 34 hours of role time
+across plans 60-66 for the second pass, less where a merge re-audit already gave it.
+
+Tests: `tests/test_final_phase.py` -- a unit with no fix gets two audits in rounds 1 and 2 and one ship
+gate; a fix in the second pass is verified and not hunted a third time; `final_audit_passes: 3` gives
+three; a resumed unit with one pass owes one; code that moved after both passes is audited whole again;
+`tests/test_ledger.py` -- `reset_allowances()` keeps the pass count.

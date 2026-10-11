@@ -2985,9 +2985,7 @@ def run_pr_cycle(
     # whole PR the way it is documented to (previously: a `review_budget`
     # that was never merged into `scan_budget` meant the real ceiling was
     # review's 8 cycles PLUS whatever scan/final/sync/ship's own 16-cycle
-    # pool spent, up to 24 -- and `final_phase.should_run_final_audit()`
-    # read `scan_budget` alone, so a PR with review-only fixes and a clean
-    # scan looked exactly like a PR with zero fixes anywhere).
+    # pool spent, up to 24).
     # Every allowance below is read by KEY PRESENCE, never by `if progress`
     # alone. A checkpoint can legitimately carry the position keys and none
     # of these: `ledger.reset_allowances()` deletes exactly this set at the

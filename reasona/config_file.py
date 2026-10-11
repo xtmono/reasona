@@ -457,6 +457,14 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     # one fix cycle from that SAME shared pool, so this can never bind
     # before `total_fix_cycles` does anyway.
     "final_phase_rounds": 20,
+    # Whole-PR `final_audit` passes every unit gets, each in its own round
+    # and fresh session (`final_phase.run_final_phase()`). A pass's own
+    # follow-up cycles only confirm its findings were fixed, so one pass was
+    # one look at the PR. On project-e plans 60-66 a second fresh look raised
+    # MUST_FIX on 45% of units whose first had passed (3 HIGH), and a third
+    # on 42% -- the count is a cost choice, never "until clean", which is
+    # what once kept the phase from converging.
+    "final_audit_passes": 2,
     "inconclusive_attempts": 3,
     "gh_review_max_cycle": 3,
     "pr_repair_attempts": 3,

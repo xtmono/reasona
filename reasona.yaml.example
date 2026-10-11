@@ -71,6 +71,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   ci_repair_rounds: 4            # dev repairs of ONE fix whose CI failed; paid from the total only
   total_fix_cycles: 20           # shared ceiling over all of the above
   final_phase_rounds: 20         # backstop against a non-terminating final loop
+  final_audit_passes: 2          # whole-PR final audits every unit gets, each in a fresh session
 
   # --- when a stage decides it is not converging --------------------------
   convergence_window: 5          # cycles of no shrinking finding count = diverging

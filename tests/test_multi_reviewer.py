@@ -579,3 +579,63 @@ def test_two_reviewers_get_distinct_sessions_and_resume_them_on_the_next_cycle(
     _c2b, sid2_second, new2_second = r2[1]
     assert sid1_second == sid1_first and new1_second is False
     assert sid2_second == sid2_first and new2_second is False
+
+
+# --- the scan batch: bugbot and compliance in one concurrent dispatch -----------
+
+
+def test_scan_dispatches_bugbot_and_compliance_concurrently(tmp_path, rust_dev_prompts):
+    """Both scanners are in flight at once: each blocks on a shared
+    `Barrier(2)`, which a bugbot-then-compliance loop can never release."""
+    barrier = threading.Barrier(2, timeout=2)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role in ("bugbot", "compliance"):
+            barrier.wait()
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED_BASE, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert result.verdict == "PASS"
+
+
+def test_scan_records_bugbot_before_compliance_whichever_answers_first(tmp_path, rust_dev_prompts):
+    """Declaration order, never completion order: compliance returns while
+    bugbot is still held, and bugbot's result is still recorded first."""
+    compliance_done = threading.Event()
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role == "bugbot":
+            compliance_done.wait(timeout=2)
+        if role == "compliance":
+            compliance_done.set()
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED_BASE, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn,
+    )
+
+    assert compliance_done.is_set()
+    assert [r.role for r in result.role_results if r.role in ("bugbot", "compliance")] == ["bugbot", "compliance"]
+
+
+def test_a_docs_only_scan_dispatches_compliance_alone(tmp_path, rust_dev_prompts):
+    fn, calls = _recording_role_fn({})
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED_BASE, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["docs/a.md"],
+    )
+
+    assert result.verdict == "PASS"
+    assert [c[0] for c in calls if c[0] in ("bugbot", "compliance")] == ["compliance"]

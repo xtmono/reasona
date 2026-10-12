@@ -140,9 +140,9 @@ def ci_events_line(workdir: str | Path) -> str:
 def attribution(workdir: str | Path) -> list[RoleAttribution]:
     """Per-role first-catch / duplicate / unique counts over distinct findings.
 
-    "First" is resolved by append order, which is the dispatch order the
-    driver actually used -- within a scan cycle bugbot is dispatched before
-    compliance, so a finding both report is credited to bugbot. That is a
+    "First" is resolved by append order, which is the order the driver
+    recorded the dispatches in -- within a scan cycle bugbot is recorded
+    before compliance, so a finding both report is credited to bugbot. That is a
     real ordering bias and it is why `unique` matters more than
     `first_catch` when comparing two roles that run in the same cycle.
     """

@@ -1570,8 +1570,9 @@ def test_run_pr_cycle_scan_session_retry_allowance_is_per_store_role(tmp_path, r
 
 def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, rust_dev_prompts):
     """The same hard blocker mid-scan-stage: review passes clean, then
-    bugbot's dispatch is classified model-unavailable -- compliance (the
-    scan stage's other role) must never dispatch afterward."""
+    bugbot's dispatch is classified model-unavailable. compliance is in
+    the same concurrent batch, so it still dispatches and stays on
+    record -- but nothing dispatches after that batch."""
     from reasona.pr_cycle import ModelUnavailableAbort
 
     calls = []
@@ -1597,7 +1598,8 @@ def test_model_unavailable_abort_stops_the_unit_at_once_during_scan(tmp_path, ru
     assert result.stage == "scan"
     assert "quota" in result.reason
     assert "bugbot" in result.reason
-    assert "compliance" not in calls
+    assert sorted(calls) == ["bugbot", "compliance", "reviewer"]
+    assert [r.role for r in result.role_results if r.role in ("bugbot", "compliance")] == ["compliance", "bugbot"]
 
 
 def test_scan_stage_runs_bugbot_and_compliance_in_kv_shape(tmp_path, rust_dev_prompts):

@@ -4128,101 +4128,82 @@ def run_pr_cycle(
                 None if docs_only else bugbot_profile_base + memory_block + pr_context_block
             )
             compliance_prompt = compliance_profile_base + memory_block + pr_context_block
+            # bugbot and compliance dispatch CONCURRENTLY in one batch
+            # (`_dispatch_batch()`), each with its own prompt and phase. A
+            # docs-only cycle leaves bugbot out of it: SKIPPED, not
+            # dispatched.
+            scan_entries = [] if docs_only else [
+                _BatchEntry(
+                    role="bugbot", label="bugbot", model=models["bugbot"],
+                    prompt=bugbot_prompt + scope_suffix, title=f"{pr_title} -- bugbot c{cycle}",
+                    phase="bugbot", index=1, corrected_as="bugbot",
+                ),
+            ]
+            # worker.md scopes the *Incomplete evidence* re-query to
+            # review only -- its own bugbot/compliance are external
+            # skills with a KV wire shape that never carries
+            # contract/scenario/fix at all ("not a bug to work around
+            # here"). This project's own `rust-dev` profile asks
+            # bugbot/compliance for the SAME `||` text contract as
+            # review (parse_role_output()'s own docstring: "the wire
+            # shape is a property of the PROMPT, not the role"), so
+            # unlike dev-ralf's scan stage, this one CAN produce an
+            # incomplete MUST_FIX -- applying the same correction round
+            # here (`corrected_as`) is the faithful adaptation, not an
+            # extension beyond worker.md's intent.
+            scan_entries.append(_BatchEntry(
+                role="compliance", label="compliance", model=models["compliance"],
+                prompt=compliance_prompt + scope_suffix, title=f"{pr_title} -- compliance c{cycle}",
+                phase="compliance", index=1, corrected_as="compliance",
+            ))
             # One snapshot/check pair for the WHOLE bugbot+compliance batch
             # -- both scanners plus their own evidence-correction
             # re-queries -- not one per dispatch inside it
-            # (`worktree_guard`/PR 10). Captured even on a `docs_only`
-            # cycle (bugbot is SKIPPED, not dispatched, but compliance
-            # always runs) -- a no-op capture/enforce pair around a
-            # dispatch-free bugbot is harmless. `enforce()` runs in
-            # `finally` -- see the review branches above: a
-            # `ModelUnavailableAbort` from compliance's dispatch must not
-            # skip reverting whatever bugbot's already-completed dispatch
+            # (`worktree_guard`/PR 10). `enforce()` runs in `finally` --
+            # see the review branches above: a `ModelUnavailableAbort`
+            # from one scanner must not skip reverting whatever the other
             # left behind.
             console.report(
                 stage_name or pr_title,
                 f"scan: dispatching cycle {cycle} ({'compliance only, docs-only' if docs_only else 'bugbot+compliance'})",
             )
             guard_before = worktree_guard.capture(workdir)
-            bugbot_result: RoleRunResult | None = None
-            compliance_result: RoleRunResult | None = None
-            bugbot_corrections: list[RoleRunResult] = []
-            compliance_corrections: list[RoleRunResult] = []
+            scanned: list[tuple[RoleRunResult, ResolvedModel]] = []
+            scan_corrections: list[RoleRunResult] = []
             try:
-                if docs_only:
-                    # SKIPPED, not dispatched -- a clean pass with zero
-                    # findings is the correct input to `merge()` below
-                    # (never blocks, never counts as INCONCLUSIVE).
-                    bugbot_result = RoleRunResult(
-                        role="bugbot", cycle=cycle,
-                        review_result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=[]),
-                        raw_output_path=Path("/dev/null"),
-                    )
-                else:
-                    bugbot_result = run_role_fn(
-                        workdir=workdir, role="bugbot", title=f"{pr_title} -- bugbot c{cycle}",
-                        phase="bugbot", index=1,
-                        prompt=bugbot_prompt + scope_suffix, model=models["bugbot"], rundir=rundir, cycle=cycle,
-                        )
-                compliance_result = run_role_fn(
-                    workdir=workdir, role="compliance", title=f"{pr_title} -- compliance c{cycle}",
-                    phase="compliance", index=1,
-                    prompt=compliance_prompt + scope_suffix, model=models["compliance"], rundir=rundir, cycle=cycle,
-                    )
-                # worker.md scopes the *Incomplete evidence* re-query to
-                # review only -- its own bugbot/compliance are external
-                # skills with a KV wire shape that never carries
-                # contract/scenario/fix at all ("not a bug to work around
-                # here"). This project's own `rust-dev` profile asks
-                # bugbot/compliance for the SAME `||` text contract as
-                # review (parse_role_output()'s own docstring: "the wire
-                # shape is a property of the PROMPT, not the role"), so
-                # unlike dev-ralf's scan stage, this one CAN produce an
-                # incomplete MUST_FIX -- applying the same correction round
-                # here is the faithful adaptation, not an extension beyond
-                # worker.md's intent.
-                bugbot_corrections = [] if docs_only else _correct_incomplete_evidence(
-                    workdir=workdir, pr_title=pr_title, role="bugbot",
-                    findings=bugbot_result.review_result.must_fix, model=models["bugbot"],
+                scanned, scan_corrections = _dispatch_batch(
+                    entries=scan_entries, workdir=workdir, pr_title=pr_title,
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                     log_fn=lambda r, m: _log("scan", cycle, r, m),
-                    phase="bugbot", index=1,
-                )
-                compliance_corrections = _correct_incomplete_evidence(
-                    workdir=workdir, pr_title=pr_title, role="compliance",
-                    findings=compliance_result.review_result.must_fix, model=models["compliance"],
-                    rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                    log_fn=lambda r, m: _log("scan", cycle, r, m),
-                    phase="compliance", index=1,
                 )
             finally:
                 guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
                 if guard_result.violated:
-                    _mark_guard_tripped(
-                        [r for r in (bugbot_result, compliance_result) if r is not None]
-                        + bugbot_corrections + compliance_corrections,
-                        guard_result.detail,
-                    )
-            role_results.extend((bugbot_result, compliance_result))
-            if not docs_only:
-                _log("scan", cycle, bugbot_result, models["bugbot"])
-            _log("scan", cycle, compliance_result, models["compliance"])
-            role_results.extend(bugbot_corrections)
-            role_results.extend(compliance_corrections)
-            merged = _demote_pr_meta("scan", cycle, merge(bugbot_result.review_result, compliance_result.review_result))
+                    _mark_guard_tripped([r for r, _ in scanned] + scan_corrections, guard_result.detail)
+            if docs_only:
+                # A clean pass with zero findings is the correct input to
+                # `merge()` below (never blocks, never counts as
+                # INCONCLUSIVE), and it is never logged: nothing dispatched.
+                role_results.append(RoleRunResult(
+                    role="bugbot", cycle=cycle,
+                    review_result=ReviewResult(role_status=RoleStatus.COMPLETE, findings=[]),
+                    raw_output_path=Path("/dev/null"),
+                ))
+            for r, m in scanned:
+                role_results.append(r)
+                _log("scan", cycle, r, m)
+            role_results.extend(scan_corrections)
+            merged = _demote_pr_meta("scan", cycle, merge(*(r.review_result for r, _ in scanned)))
             # worker.md's *Merge scans & fix loop*: "the SAME
             # `finding_merge.py merge` call as reviewers, with
             # `bugbot`/`compliance` as the reviewer ids ... recompute
             # recheck route + escalation decision (same tools, same rules
             # as review)" -- so the two scanners agreeing on one key IS
             # `cross_reviewer_convergence` here, exactly as two reviewers
-            # agreeing is in the review stage. Skipped when bugbot did not
+            # agreeing is in the review stage. Empty when bugbot did not
             # run (docs-only, `_is_docs_only`): a single scanner cannot
             # converge with anything.
-            scan_convergent = (
-                set() if docs_only
-                else convergent_keys(bugbot_result.review_result, compliance_result.review_result)
-            )
+            scan_convergent = convergent_keys(*(r.review_result for r, _ in scanned))
             restated = restated_keys(
                 recurrence.previous_findings, merged.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
                 phase="compliance", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
@@ -4230,20 +4211,18 @@ def run_pr_cycle(
             )
             recurrence.record_cycle(merged.must_fix, restated=restated)
             # Same reasoning as the review loop's: `merge()` above already
-            # collapsed the two scanners into `merged`, so which of them
+            # collapsed the scanners into `merged`, so which of them
             # actually lost its own conversation THIS cycle has to be read
             # off the individual results while they are still in hand.
             # Keyed by `(model.role, r.role)`, matching the review loop's
-            # own key shape -- `models["bugbot"]`/`models["compliance"]` are
-            # this cycle's own resolved models (re-derived every cycle via
+            # own key shape -- each result is paired with this cycle's own
+            # resolved model (re-derived every cycle via
             # `resolve_models_fn`, same as the review loop's `models`), so a
             # config-driven session-store role swap between cycles is
             # captured here exactly as it is there.
             this_cycle_session_lost = {
-                (m.role, r.role) for r, m in (
-                    (bugbot_result, models["bugbot"]), (compliance_result, models["compliance"]),
-                )
-                if r is not None and r.review_result.role_status is RoleStatus.SESSION_LOST
+                (m.role, r.role) for r, m in scanned
+                if r.review_result.role_status is RoleStatus.SESSION_LOST
             }
             decision = evaluate(
                 merged, budget, "scan", recurrence,

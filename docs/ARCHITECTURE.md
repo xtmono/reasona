@@ -14557,3 +14557,28 @@ Tests: `tests/test_shell.py` (Latin-1 output reads as U+FFFD with Korean kept; U
 `tests/plan/test_doc_move_check.py` (a moved Latin-1 file removes content from the old path and not the
 new; an addition removes nothing; a removed Latin-1 heading is broken), `tests/test_ship_plan.py`
 (`_revised_lines()` reads a Latin-1 edit).
+
+## 3.290 A scan cycle dispatches bugbot and compliance concurrently
+
+The scan loop called `run_role_fn` for bugbot, waited, then called it for compliance (§3.14.1's
+"sequentially"). A scan cycle's wall time was the sum of the two, and the review stage's concurrent
+batch (`_dispatch_reviewer_set()`, PR 9) had no counterpart here.
+
+- `_dispatch_batch()` holds what that function did after naming its elements: one thread-pool batch,
+  a barrier before any result is read, results in declaration order, the earliest element's
+  `ModelUnavailableAbort` re-raised with its finished siblings on `.completed`, then each element's
+  evidence correction. `_dispatch_reviewer_set()` builds `_BatchEntry` values and calls it.
+- The scan loop builds one entry per scanner, each with its own prompt and phase, and calls
+  `_dispatch_batch()`. A docs-only cycle's batch is compliance alone, which dispatches without a pool.
+- Results are recorded bugbot first, compliance second, whichever answers first, so
+  `cycles_query.attribution()` credits a finding both report the way it did.
+- One thing changes besides the wall time: a bugbot `ModelUnavailableAbort` no longer keeps
+  compliance from dispatching. Both are in flight by then; compliance's result is logged from
+  `.completed` and nothing dispatches after the batch -- the review stage's rule.
+
+Whether compliance should instead run after bugbot has passed is left to a measurement of how many
+scan cycles a run spends.
+
+Tests: `tests/test_multi_reviewer.py` (both scanners in flight at once; bugbot recorded before a
+compliance that answered first; a docs-only scan dispatches compliance alone), `tests/test_pr_cycle.py`
+(`test_model_unavailable_abort_stops_the_unit_at_once_during_scan`, restated for the batch).

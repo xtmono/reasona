@@ -3374,6 +3374,37 @@ def test_run_role_provider_switch_does_not_misread_the_old_tools_entry(tmp_path,
     assert entry["tool"] == "muse"
 
 
+@pytest.mark.parametrize(("role", "resolves"), [("backend", True), (pr_cycle.recurrence_judge.ROLE, False)])
+def test_run_role_starts_the_recurrence_judge_in_a_fresh_session(tmp_path, monkeypatch, role, resolves):
+    """project-e plan 66 pr-34: a unit's own `run_role_fn` binds `plan_name`, so
+    the judge, dispatched with the dev model, resumed the dev's fix session
+    (store key dev/main/1) on every review cycle. Every other role keeps
+    resolving its session from the store."""
+    resolved, dispatched = [], []
+
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None):
+        resolved.append(role)
+        return agent_dispatch.SessionResolution(session_id="dev-session", new_session=False)
+
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        dispatched.append(session_id)
+        write_result_log(log_path, "[]")
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    run_role(
+        workdir=tmp_path / "unit", role=role, title="t", prompt="p", model=_RESOLVED["dev"],
+        rundir=tmp_path / "run", cycle=2, index=None if resolves else 1, suffix=() if resolves else (role,),
+        plan_name="plan", stage_name="pr-1", repo_workdir=tmp_path / "repo",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+
+    assert resolved == (["dev"] if resolves else [])
+    assert dispatched == (["dev-session"] if resolves else [""])
+    assert session_store.load_session(tmp_path / "repo", "plan", "pr-1", "main", "dev", 1) is None
+
+
 def test_run_role_never_probes_a_caller_supplied_session_id(tmp_path, monkeypatch):
     """`final_phase.run_final_audit()`'s shape: the caller owns the
     conversation, so a failed dispatch on it must classify exactly as it
@@ -5341,6 +5372,41 @@ def test_restated_keys_falls_back_when_the_model_is_unavailable(tmp_path, monkey
     assert any("quota exhausted" in m for m in reports)
 
 
+def test_restated_keys_logs_the_judge_dispatch(tmp_path):
+    """A row per judgment, so its time and failures show in `cycles.jsonl`
+    the way every other dispatch's do. Nothing is logged with nothing to
+    judge."""
+    prior, reworded = _judge_finding(), _judge_finding(contract="again")
+    calls, logged = [], []
+    common = dict(workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
+                  model=_RESOLVED["dev"], run_role_fn=_judge_fn(tmp_path, "[]", calls),
+                  log_fn=lambda r, m: logged.append((r.role, m)))
+
+    pr_cycle.restated_keys([prior], [prior], **common)
+    assert logged == []
+
+    pr_cycle.restated_keys([prior], [reworded], **common)
+    assert logged == [(pr_cycle.recurrence_judge.ROLE, _RESOLVED["dev"])]
+
+
+def test_restated_keys_logs_an_unavailable_judge(tmp_path, monkeypatch):
+    prior, reworded = _judge_finding(), _judge_finding(contract="again")
+    logged = []
+    monkeypatch.setattr(pr_cycle.console, "report", lambda stage, msg: None)
+
+    def _fn(**kwargs):
+        result = RoleRunResult(role=kwargs["role"], cycle=2, review_result=ReviewResult(role_status=RoleStatus.ERROR), raw_output_path=tmp_path / "x")
+        raise pr_cycle.ModelUnavailableAbort(result, reason="quota exhausted", model=kwargs["model"])
+
+    pr_cycle.restated_keys(
+        [prior], [reworded],
+        workdir=tmp_path, rundir=tmp_path, cycle=2, phase="main", stage_name="pr-1",
+        model=_RESOLVED["dev"], run_role_fn=_fn, log_fn=lambda r, m: logged.append(r.review_result.role_status),
+    )
+
+    assert logged == [RoleStatus.ERROR]
+
+
 def _review_finding_text(contract: str) -> str:
     return (
         "MUST_FIX:\n"
@@ -5388,6 +5454,9 @@ def test_a_restated_review_finding_escalates_the_next_fix(tmp_path, rust_dev_pro
     )
 
     assert [m.model for m in dev_models[:2]] == ["sonnet", "opus"]
+    from reasona import cycles_log
+    judged = [r for r in cycles_log.read_records(tmp_path) if r.get("role") == pr_cycle.recurrence_judge.ROLE]
+    assert [(r["stage"], r["cycle"]) for r in judged] == [("review", 2)]
 
 
 def test_a_review_finding_the_judge_calls_new_is_fixed_by_dev(tmp_path, rust_dev_prompts, monkeypatch):
@@ -5428,6 +5497,9 @@ def test_a_restated_scan_finding_escalates_the_next_fix(tmp_path, rust_dev_promp
     )
 
     assert [m.model for m in dev_models[:2]] == ["sonnet", "opus"]
+    from reasona import cycles_log
+    judged = [r for r in cycles_log.read_records(tmp_path) if r.get("role") == pr_cycle.recurrence_judge.ROLE]
+    assert [(r["stage"], r["cycle"]) for r in judged] == [("scan", 2)]
 
 
 def test_restated_keys_reverts_a_judge_that_writes_and_drops_its_answer(tmp_path, monkeypatch):

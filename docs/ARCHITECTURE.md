@@ -14204,7 +14204,7 @@ contract again.
 this cycle's changed keys `C<n>`, each field capped at `FIELD_CAP` characters, text only -- no file is
 to be opened) and reads back the JSON array, dropping any id that names no finding.
 `pr_cycle.restated_keys()` dispatches it on the unit's **dev model** as role `recurrence` (review kind,
-read-only preamble, suffix `recurrence`), with no session store key and no session id, so every
+read-only preamble, suffix `recurrence`), in a session of its own on every call (§3.277), so every
 judgment is a fresh conversation that carries nothing from the fixes it judges. It runs once per cycle,
 before the gate, in the review, scan and final-audit loops, whether the coming fix is ordinary or
 escalated, and not at all when there is no previous cycle or every key repeats verbatim. No output, an
@@ -14273,3 +14273,27 @@ Tests: `tests/test_plan_compile.py` -- a fenced `## PR 1:` neither adds a unit n
 section, on both paths; `tests/test_plan_contract.py` -- a ticked Item below a fenced heading is no change,
 an own-body edit there is reported, an edit below a fenced `## PR 1:` holds as unit 2's. Full suite
 green (4462).
+
+## 3.277 The recurrence judge never resumes a stored session
+
+§3.275 meant the judge to start a fresh conversation, and `restated_keys()` passed no session id. But a
+unit's own `run_role_fn` (`run_pr_cycle()`'s wrapper) binds `plan_name` and `stage_name`, and with those
+`run_role()` resolves the session from the store under `model.role`. The judge runs on the dev model, so
+in the review stage its key was the dev's own fix session (`dev`, `main`, 1): in project-e plan 66 pr-34 all
+six review-cycle judgments resumed that session. Each one read the dev's whole fix history (1.6M cached
+tokens at cycle 2), and the next fix resumed a conversation carrying the judge's read-only instructions.
+The scan stage's judge (phase `compliance`) got a session of its own, but kept it across cycles. The
+final stage's dispatches carry no `plan_name`, so they were fresh; the unit tests used stubs and the
+replay called `run_role()` without the wrapper, so neither reached the store.
+
+- `run_role()` resolves no stored session for a role in `_FRESH_SESSION_ROLES` (the judge's), whatever
+  the caller binds. Every other role resolves as before.
+- `restated_keys()` takes a `log_fn(result, model)`, so each judgment, an unavailable one included, is a
+  `cycles.jsonl` dispatch row (role `recurrence`) under the stage it judged: `review` or `scan` at the
+  cycle, `final` at the audit cycle or cycle 0 across rounds (`final_phase._judge_logger()`). Its time and
+  failures were before only in the run log files.
+
+Tests: `tests/test_pr_cycle.py` -- `run_role()` with `plan_name` bound resolves a session for a dev
+role and none for the judge; the judge's dispatch is logged, an unavailable one too, and nothing is
+logged with nothing to judge; the review and scan stages write the judge's row; `tests/test_final_phase.py`
+-- the audit cycle's and the cross-round judgment's rows. Full suite green (4466).

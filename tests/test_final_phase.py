@@ -9173,6 +9173,9 @@ def test_a_restated_audit_finding_escalates_the_next_fix(tmp_path, rust_dev_prom
     assert [c["model"] for c in judge_calls] == [_RESOLVED["dev"]]
     assert judge_calls[0]["phase"] == "final" and judge_calls[0]["name_scope"] == "r1"
     assert "session_id" not in judge_calls[0]
+    from reasona import cycles_log
+    judged = [r for r in cycles_log.read_records(tmp_path) if r.get("role") == recurrence_judge.ROLE]
+    assert [(r["stage"], r["cycle"]) for r in judged] == [("final", 2)]
 
 
 def test_an_audit_finding_the_judge_calls_new_is_fixed_by_dev(tmp_path, rust_dev_prompts):
@@ -9245,6 +9248,9 @@ def test_a_round_restating_an_earlier_round_is_recorded_not_blocked(tmp_path, ru
     assert call["model"] == _RESOLVED["dev"]
     assert (call["phase"], call["name_scope"], call["cycle"]) == ("final", "r2", 0)
     assert "session_id" not in call
+    from reasona import cycles_log
+    judged = [r for r in cycles_log.read_records(tmp_path) if r.get("role") == recurrence_judge.ROLE]
+    assert [(r["stage"], r["cycle"]) for r in judged] == [("final", 0)]
 
 
 def test_a_round_the_judge_calls_new_is_recorded_with_no_pairing(tmp_path, rust_dev_prompts, monkeypatch):

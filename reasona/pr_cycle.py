@@ -186,6 +186,12 @@ class RoleRunResult:
     timed_out: bool = False
 
 
+#: Roles that start a conversation of their own on every dispatch, never one
+#: resolved from the unit's session store: the recurrence judge runs on the
+#: dev model, so the store would hand it the dev's own fix session.
+_FRESH_SESSION_ROLES = frozenset({recurrence_judge.ROLE})
+
+
 class ModelUnavailableAbort(Exception):
     """Raised by `run_role()` when a dispatch's `DispatchClassification`
     (`reasona.agent.dispatch`) comes back `MODEL_UNAVAILABLE` -- a
@@ -1015,7 +1021,7 @@ def run_role(
     session_resolved_from_store = False
     if session_id:
         pass
-    elif plan_name and stage_name:
+    elif plan_name and stage_name and role not in _FRESH_SESSION_ROLES:
         session_resolved_from_store = True
         resolution = resolve_unit_session(
             model=model, phase=phase, index=session_index,
@@ -1309,15 +1315,19 @@ def restated_keys(
     model: ResolvedModel,
     run_role_fn=run_role,
     name_scope: str | None = None,
+    log_fn: Callable[[RoleRunResult, ResolvedModel], None] | None = None,
 ) -> dict[str, tuple[str, ...]] | None:
     """Which of `must_fix` restate a finding of `previous` in other words --
     the previous cycle's MUST_FIX for `RecurrenceTracker.record_cycle(
     restated=...)` (§3.275).
 
-    `model` is the unit's dev model, dispatched without a session store key
-    or session id, so every judgment starts a fresh conversation that
+    `model` is the unit's dev model. `run_role()` never resolves a stored
+    session for the judge's role (`_FRESH_SESSION_ROLES`), and no session
+    id is passed, so every judgment starts a fresh conversation that
     carries nothing from the fixes the dev made. No dispatch when there is
     no previous cycle or every finding repeats an earlier key exactly.
+    `log_fn(result, model)`, when given, records the dispatch, an
+    unavailable one included.
 
     Any answer this cannot use -- no output, no readable JSON, an
     unavailable model, a write to the worktree -- returns None, apart
@@ -1342,10 +1352,14 @@ def restated_keys(
             index=1, suffix=(recurrence_judge.ROLE,),
         )
     except ModelUnavailableAbort as exc:
+        if log_fn is not None:
+            log_fn(exc.result, model)
         console.report(stage_name, f"cycle {cycle}: recurrence judge unavailable ({exc.reason}) -- exact keys only")
         return None
     finally:
         guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
+    if log_fn is not None:
+        log_fn(result, model)
     if guard_result.violated:
         console.report(stage_name, f"cycle {cycle}: recurrence judge {guard_result.detail} -- exact keys only")
         return None
@@ -3750,6 +3764,7 @@ def run_pr_cycle(
             restated = restated_keys(
                 recurrence.previous_findings, result.review_result.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
                 phase="main", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
+                log_fn=lambda r, m: _log("review", cycle, r, m),
             )
             recurrence.record_cycle(result.review_result.must_fix, restated=restated)
             # `merge()` collapses `dispatched` into `result.review_result`
@@ -4130,6 +4145,7 @@ def run_pr_cycle(
             restated = restated_keys(
                 recurrence.previous_findings, merged.must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
                 phase="compliance", stage_name=stage_name, model=models["dev"], run_role_fn=run_role_fn,
+                log_fn=lambda r, m: _log("scan", cycle, r, m),
             )
             recurrence.record_cycle(merged.must_fix, restated=restated)
             # Same reasoning as the review loop's: `merge()` above already

@@ -2779,6 +2779,9 @@ def run_final_audit(
             recurrence.previous_findings, recorded_must_fix, workdir=workdir, rundir=rundir, cycle=cycle,
             phase="final", name_scope=f"r{round_num}", stage_name=stage_name,
             model=models["dev"], run_role_fn=run_role_fn,
+            log_fn=_judge_logger(
+                workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name, cycle=cycle,
+            ),
         )
         recurrence.record_cycle(recorded_must_fix, restated=restated)
         if unconfirmed:
@@ -3387,6 +3390,22 @@ def _round_final_audit_findings(audit_dispatches: list[RoleRunResult]) -> list[F
     return list(by_key.values())
 
 
+def _judge_logger(
+    *, workdir: Path, log_workdir: Path | None, plan_name: str | None, stage_name: str, cycle: int,
+) -> Callable[[RoleRunResult, ResolvedModel], None]:
+    """`restated_keys()`'s `log_fn` in the final stage: one `final` row per
+    judgment, beside the audit's own rows."""
+    def _log(result: RoleRunResult, model: ResolvedModel) -> None:
+        cycles_log.record_dispatch(
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,
+            stage="final", cycle=cycle, role=result.role, model=model, result=result.review_result,
+            error_detail=result.error_detail,
+            returncode=result.returncode, duration_seconds=result.duration_seconds,
+            started_at=result.started_at, timed_out=result.timed_out,
+        )
+    return _log
+
+
 def _record_round_restatements(
     earlier: list[Finding],
     round_findings: list[Finding],
@@ -3417,6 +3436,9 @@ def _record_round_restatements(
         earlier, round_findings, workdir=workdir, rundir=rundir, cycle=0,
         phase="final", name_scope=f"r{round_num}", stage_name=stage_name,
         model=model, run_role_fn=run_role_fn,
+        log_fn=_judge_logger(
+            workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name, cycle=0,
+        ),
     )
     cycles_log.record_round_recurrence(
         workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name,

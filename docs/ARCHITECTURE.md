@@ -14472,3 +14472,21 @@ operator set 1800 and restarted; editing the file did not hold, because each uni
 
 Tests: `tests/test_ship_gate.py` -- a compiled criterion without its own timeout times out at the
 configured 1 s; one declaring 30 s passes under the same configuration.
+
+## 3.286 A `REGRESSION:` tag after the ref still counts
+
+From cycle 1 on, make-plan demotes a new repo-scope (`file:symbol`) finding out of the verdict unless it
+is tagged `REGRESSION:` -- the dev's own last change introduced it. `confirm_regression.md` said to
+"prefix" the finding with the tag but not where, and the RESULT line opens with the ref, so a reviewer
+on project-d plan 07 wrote `- tools/.../ip_v4.py:find — REGRESSION: ...`. `_parse_finding()` read
+the tag only at the start of the line, so the finding was demoted and review cycle 2 passed with a real
+plan defect in it. The log showed `PASS (BLOCKING 1, ...)` because that count includes demoted findings.
+
+- `_parse_finding()` takes the tag at the start of the line or at the start of the text after the ref,
+  case-insensitively, and strips it from the description either way, so both spellings yield one key.
+  A `REGRESSION:` later in the description is prose, not a tag.
+- `confirm_regression.md` names the position: `- <repo file:symbol> — REGRESSION: <finding>`.
+
+Tests: `tests/plan/test_orchestrate.py` -- a cycle-2 repo finding tagged before the ref, after it, or in
+lower case stays blocking and fails the cycle; a `REGRESSION:` inside the description is no tag. The
+untagged case stays demoted (`test_review_all_logs_demoted_repo_scope_findings_...`).

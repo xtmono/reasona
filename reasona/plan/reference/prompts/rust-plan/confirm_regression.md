@@ -15,8 +15,8 @@ Dev's CHANGES: $dev_changes
 A finding you already raised that the dev addressed but you still disagree with: restate it ONCE more —
 it then becomes a candidate for human escalation, not an infinite re-raise.
 **Code findings are now capped: a NEW code-level (repo `file:symbol`) finding may be BLOCKING on this
-cycle ONLY if the dev's own last change introduced the claim it invalidates — prefix such a finding
-`REGRESSION:` so it is kept, and identify it by the symbol you read (cite the exact line inside the
+cycle ONLY if the dev's own last change introduced the claim it invalidates — open such a finding's
+text with `REGRESSION:` (`- <repo file:symbol> — REGRESSION: <finding>`) so it is kept, and identify it by the symbol you read (cite the exact line inside the
 finding's own text) so a re-raise of the same regression recurs instead of minting a fresh key every
 time the line moves.** Any other new code observation goes in NON_BLOCKING (it is deferred to
 reasona's per-PR code review) — do NOT go drilling into adjacent code because the last fix took you

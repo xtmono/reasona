@@ -1100,6 +1100,40 @@ def test_review_all_logs_demoted_repo_scope_findings_so_codedepth_can_reach_the_
     assert r2.codedepth["boundary_reached"] is True
 
 
+#: `confirm_regression.md` says to prefix a finding `REGRESSION:` without
+#: saying where, and the RESULT line already opens with the ref. A reviewer
+#: on project-d plan 07 wrote the tag after the ref; the finding was
+#: demoted and the cycle passed with a real plan defect in it.
+@pytest.mark.parametrize("line", [
+    "REGRESSION: src/labels.py:find — the fix left masked input unmatched",
+    "src/labels.py:find — REGRESSION: the fix left masked input unmatched",
+    "src/labels.py:find — regression: the fix left masked input unmatched",
+])
+def test_a_regression_tag_keeps_a_repo_finding_blocking_wherever_it_is_written(tmp_path, monkeypatch, line):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+    reviewer = ResolvedModel(role="review", model="opus", adapter="claude", effort="high", source="default")
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        return _review_fail_lines(line)
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    r = orchestrate.review_all(paths=paths, reviewers=[reviewer], cycle=2, prior=None, escalated_keys=set(), dev_changes=None)
+    assert r.verdict == "FAIL"
+    assert [(f.ref, f.desc, f.tag) for f in r.blocking] == [
+        ("src/labels.py:find", "the fix left masked input unmatched", "REGRESSION"),
+    ]
+    assert r.demoted == []
+
+
+def test_regression_named_inside_a_description_is_not_a_tag():
+    f = orchestrate._parse_finding("src/labels.py:find — a REGRESSION: test would catch this", 0)
+    assert f.tag is None
+    assert f.desc == "a REGRESSION: test would catch this"
+
+
 def _review_fail_lines(*lines: str) -> str:
     body = "\n".join(f"- {ln}" for ln in lines)
     return f"""=== reasona-plan-review RESULT ===

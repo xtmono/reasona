@@ -1256,15 +1256,24 @@ def dev_fix(
 _LINE_REF = re.compile(r"^(?P<ref>\S+(?::\d+)?)\s+(?:—|--?)\s+(?P<rest>.+)$")
 
 
+#: `confirm_regression.md`'s tag. A reviewer writes it before the ref or,
+#: since the RESULT line opens with the ref, right after it -- both count.
+_REGRESSION_TAG = re.compile(r"^REGRESSION:\s*", re.IGNORECASE)
+
+
+def _strip_regression(text: str) -> tuple[str, bool]:
+    stripped = _REGRESSION_TAG.sub("", text, count=1)
+    return stripped, stripped != text
+
+
 def _parse_finding(line: str, reviewer_idx: int | None) -> Finding:
-    tag = None
-    if line.upper().startswith("REGRESSION:"):
-        tag = "REGRESSION"
-        line = line.split(":", 1)[1].strip()
+    line, tagged = _strip_regression(line)
     m = _LINE_REF.match(line)
     if m and any(c in m.group("ref") for c in ("/", ".", ":")):
-        return Finding(ref=m.group("ref"), desc=m.group("rest"), reviewer=reviewer_idx, tag=tag)
-    return Finding(ref=None, desc=line, reviewer=reviewer_idx, tag=tag)
+        desc, tagged_desc = _strip_regression(m.group("rest"))
+        tag = "REGRESSION" if tagged or tagged_desc else None
+        return Finding(ref=m.group("ref"), desc=desc, reviewer=reviewer_idx, tag=tag)
+    return Finding(ref=None, desc=line, reviewer=reviewer_idx, tag="REGRESSION" if tagged else None)
 
 
 def _advisory_findings(paths: RunPaths) -> list[Finding]:

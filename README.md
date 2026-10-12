@@ -237,7 +237,8 @@ agent[:model[:effort]]
 `claude:sonnet`, `claude:sonnet:medium`). An empty middle segment
 (`claude::medium`) is not an error -- it means "the tool's own default
 model, with this effort". A comma separates a list of specs, but only
-`review` and `recheck` interpret a raw string that way; every other role
+`review`, `recheck` and `bugbot` interpret a raw string that way -- each
+dispatches one agent per spec; every other role, `compliance` included,
 rejects a comma as a malformed spec.
 
 ### Environment variables

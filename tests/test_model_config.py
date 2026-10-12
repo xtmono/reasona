@@ -136,7 +136,7 @@ def test_unknown_agent_rejected():
         resolve("dev", flag="frobnicate")
 
 
-@pytest.mark.parametrize("role", ["dev", "bugbot", "compliance", "dev_escalation", "final_audit"])
+@pytest.mark.parametrize("role", ["dev", "compliance", "dev_escalation", "final_audit"])
 def test_comma_in_single_value_role_rejected_with_role_named(role):
     with pytest.raises(ModelSpecError, match=role):
         resolve(role, flag="claude:opus:high,codex:o1:max")
@@ -296,3 +296,66 @@ def test_config_file_review_list_returns_every_entry_not_just_one():
     )
     assert len(resolved) == 3
     assert [r.adapter for r in resolved] == ["claude", "codex", "ocr"]
+
+
+# -- bugbot list resolution; compliance stays a single value ---------------
+
+_TWO_BUGBOTS = "codex:gpt-6.1-sol:xhigh,claude:opus:high"
+
+
+@pytest.mark.parametrize("layer", [
+    {"flags": {"bugbot": _TWO_BUGBOTS}},
+    {"env": {"REASONA_DEV_BUGBOT_MODEL": _TWO_BUGBOTS}},
+])
+def test_a_bugbot_list_resolves_from_its_flag_and_its_env_var(layer):
+    resolved = resolve_all(load_config_files=False, **{"env": {}, **layer})
+
+    assert [(b.adapter, b.model, b.effort) for b in resolved["bugbot_all"]] == [
+        ("codex", "gpt-6.1-sol", "xhigh"), ("claude", "opus", "high"),
+    ]
+    assert resolved["bugbot"] is resolved["bugbot_all"][0]
+
+
+@pytest.mark.parametrize("value", [_TWO_BUGBOTS, ["codex:gpt-6.1-sol:xhigh", "claude:opus:high"]])
+def test_a_bugbot_list_resolves_from_the_config_file(tmp_path, monkeypatch, value):
+    import yaml
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(yaml.safe_dump({"dev-models": {"bugbot": value}}))
+
+    resolved = resolve_all(workdir=tmp_path, env={})
+
+    assert [b.adapter for b in resolved["bugbot_all"]] == ["codex", "claude"]
+    assert {b.source for b in resolved["bugbot_all"]} == {"config:project:bugbot"}
+
+
+def test_no_bugbot_setting_is_one_bugbot_on_its_own_default():
+    resolved = resolve_all(load_config_files=False, env={})
+
+    assert resolved["bugbot_all"] == [resolved["bugbot"]]
+    assert (resolved["bugbot"].adapter, resolved["bugbot"].model, resolved["bugbot"].source) == (
+        "claude", "opus", "default",
+    )
+
+
+def test_a_bugbot_list_leaves_compliance_on_its_own_single_value():
+    resolved = resolve_all(
+        load_config_files=False, flags={"bugbot": _TWO_BUGBOTS},
+        env={"REASONA_DEV_COMPLIANCE_MODEL": "claude:haiku:low"},
+    )
+
+    assert len(resolved["bugbot_all"]) == 2
+    assert (resolved["compliance"].model, resolved["compliance"].source) == (
+        "haiku", "env:REASONA_DEV_COMPLIANCE_MODEL",
+    )
+    assert "compliance_all" not in resolved
+
+
+@pytest.mark.parametrize("layer", [
+    {"flags": {"compliance": _TWO_BUGBOTS}},
+    {"env": {"REASONA_DEV_COMPLIANCE_MODEL": _TWO_BUGBOTS}},
+])
+def test_a_compliance_list_is_rejected_naming_the_roles_that_take_one(layer):
+    with pytest.raises(ModelSpecError, match=r"compliance.*'review'/'recheck'/'bugbot'"):
+        resolve_all(load_config_files=False, **{"env": {}, **layer})

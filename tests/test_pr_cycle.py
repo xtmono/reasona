@@ -2880,6 +2880,19 @@ def test_warmup_targets_names_by_fan_out_position_not_by_session_index():
     ]
 
 
+def test_warmup_targets_numbers_each_bugbot_all_element():
+    resolved = _resolved_for_warmup(
+        bugbot_all=[
+            ResolvedModel("bugbot", "m1", "codex", "high", "default"),
+            ResolvedModel("bugbot", "m2", "codex", "high", "default"),
+        ],
+    )
+
+    bugbots = [(n, i, m.model) for n, i, m in _warmup_targets(resolved, files=["src/a.rs"]) if m.role == "bugbot"]
+
+    assert bugbots == [(1, 1, "m1"), (2, 2, "m2")]
+
+
 def test_warmup_targets_skips_bugbot_for_a_docs_only_unit():
     resolved = _resolved_for_warmup()
     targets = _warmup_targets(resolved, files=["README.md"])

@@ -30,10 +30,11 @@ in `cli._ROLE_FLAGS`, so this row starts at its env var.
 Every layer accepts `reasona.model_spec`'s shared `agent[:model[:effort]]`
 grammar (`parse_spec`) -- not a local copy of it (see that module's own
 docstring for the incident two divergent copies of this parser caused).
-`review` and `recheck` are the only roles a layer may resolve to MORE than
-one spec for (`resolve_spec_list`/`resolve_review_list`, `"review_all"`/
-`"recheck_all"` below) -- every other role's raw string is rejected outright
-if it contains a comma, named by role (see `resolve()`).
+`review`, `recheck` and `bugbot` (`LIST_ROLES`) are the only roles a layer
+may resolve to MORE than one spec for (`resolve_spec_list`/
+`resolve_review_list`, `"review_all"`/`"recheck_all"`/`"bugbot_all"` below)
+-- every other role's raw string is rejected outright if it contains a
+comma, named by role (see `resolve()`).
 
 This module never applies LEGACY_ROUTING (bandit) logic -- it is the
 single source of truth for the `model:`/adapter/`effort:` values written
@@ -88,6 +89,12 @@ _ENV_VARS: dict[str, str] = {
     "final_audit": "REASONA_DEV_FINAL_AUDIT_MODEL",
     "dev_escalation": "REASONA_DEV_DEV_ESCALATION_MODEL",
 }
+
+#: The roles one layer may give more than one spec. Each fans out to one
+#: dispatch per spec; every other role, `compliance` included, takes one.
+LIST_ROLES = ("review", "recheck", "bugbot")
+_LIST_ROLES_TEXT = "/".join(repr(role) for role in LIST_ROLES)
+
 
 @dataclass(frozen=True)
 class ResolvedModel:
@@ -165,9 +172,9 @@ def resolve(
     `config_file.load_project(workdir)` to actually load them.
 
     A raw string carrying a comma is rejected here regardless of which
-    layer it came from -- only `review`/`recheck` interpret a comma as a
-    list (`resolve_spec_list`); every other role's comma is an operator
-    writing a list where none is read.
+    layer it came from -- only `LIST_ROLES` interpret a comma as a list
+    (`resolve_spec_list`); every other role's comma is an operator writing
+    a list where none is read.
     """
     env = env if env is not None else dict(os.environ)
     project_cfg = project_cfg if project_cfg is not None else {}
@@ -178,7 +185,7 @@ def resolve(
         if "," in raw:
             raise model_spec.ModelSpecError(
                 f"{role}: model spec {raw!r} (from {source}) contains a comma -- "
-                f"{role!r} takes a single value; only 'review'/'recheck' accept a list"
+                f"{role!r} takes a single value; only {_LIST_ROLES_TEXT} accept a list"
             )
         return _to_resolved(role, raw, source)
 
@@ -204,7 +211,7 @@ def resolve_spec_list(
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
 ) -> list[ResolvedModel]:
-    """Resolve a list-capable role (`review`/`recheck`, `multi-roles`,
+    """Resolve a list-capable role (`LIST_ROLES`, `multi-roles`,
     decided (ii)) to one `ResolvedModel` per spec, from whichever layer
     wins -- flag(s) -> env var -> project config -> global config -> the
     role's own single-element default. A comma anywhere in this chain
@@ -273,8 +280,8 @@ def resolve_all(
 ) -> dict:
     """Resolve every role. No role depends on another's resolved value
     (see `resolve()`'s own docstring), so there is no ordering constraint
-    here beyond needing `reviewers`/`rechecks` computed before they are
-    read into the returned dict below.
+    here beyond needing `reviewers`/`rechecks`/`bugbots` computed before
+    they are read into the returned dict below.
 
     When `load_config_files` is True (default), actually reads
     `~/.reasona/reasona.yaml` and `<workdir>/.reasona/reasona.yaml` from disk
@@ -289,12 +296,12 @@ def resolve_all(
     single-value fallback when `review_flags` is empty, so a caller that
     only has the single-value `flags` dict (e.g. `compile-plan`, which never
     dispatches multiple reviewers) keeps working unchanged. `flags["recheck"]`
-    gets the same treatment for `recheck`'s own list. The result's
-    `"review"`/`"recheck"` keys are always the FIRST resolved spec -- the one
-    every other call site in this project already reads (`pr_cycle.py`'s
-    non-review roles, `legacy_config.py`'s role_model_policy sync) -- and
-    `"review_all"`/`"recheck_all"` are the full ordered lists (always >= 1
-    element each).
+    and `flags["bugbot"]` get the same treatment for their own lists. The
+    result's `"review"`/`"recheck"`/`"bugbot"` keys are always the FIRST
+    resolved spec -- the one every other call site in this project already
+    reads (`pr_cycle.py`'s non-review roles, `legacy_config.py`'s
+    role_model_policy sync) -- and `"review_all"`/`"recheck_all"`/
+    `"bugbot_all"` are the full ordered lists (always >= 1 element each).
     """
     flags = flags or {}
     env = env if env is not None else dict(os.environ)
@@ -313,6 +320,9 @@ def resolve_all(
     rechecks = resolve_spec_list("recheck", recheck_flag_list, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
     recheck = rechecks[0]
 
+    bugbot_flag_list = [flags["bugbot"]] if flags.get("bugbot") else None
+    bugbots = resolve_spec_list("bugbot", bugbot_flag_list, env=env, project_cfg=project_cfg, global_cfg=global_cfg)
+
     return {
         "dev": resolve("dev", flag=flags.get("dev"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
         "review": review,
@@ -320,7 +330,8 @@ def resolve_all(
         "recheck": recheck,
         "recheck_all": rechecks,
         "compliance": resolve("compliance", flag=flags.get("compliance"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
-        "bugbot": resolve("bugbot", flag=flags.get("bugbot"), env=env, project_cfg=project_cfg, global_cfg=global_cfg),
+        "bugbot": bugbots[0],
+        "bugbot_all": bugbots,
         "final_audit": resolve(
             "final_audit", flag=flags.get("final_audit"), env=env,
             project_cfg=project_cfg, global_cfg=global_cfg,

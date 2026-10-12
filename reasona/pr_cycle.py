@@ -508,21 +508,22 @@ def _collect_extracted_text_result(
     )
 
 
-#: Derives a review/recheck fan-out element's session INDEX from its
-#: dispatch label -- `"reviewer"`/`"reviewer_2"`/... and
-#: `"ocr_reviewer"`/`"ocr_reviewer_2"`/... (`_dispatch_reviewer_set()`'s own
-#: numbering), matched at the START of the label so an evidence-correction
-#: dispatch's compound label (`"reviewer_2-evidence-correction-1"`,
-#: `_correct_incomplete_evidence()`'s own naming) still resolves to the
-#: PARENT reviewer's index rather than falling through to the default.
-#: `bugbot`/`compliance`/`backend`/`backend-escalated` labels never match
-#: this pattern at all, which is correct -- none of those roles fan out, so
-#: every dispatch of them is legitimately index 1.
-_REVIEWER_SESSION_INDEX_RE = re.compile(r"^(?:ocr_)?reviewer(?:_(\d+))?(?:-|$)")
+#: Derives a fan-out element's session INDEX from its dispatch label --
+#: `"reviewer"`/`"reviewer_2"`/... and `"ocr_reviewer"`/`"ocr_reviewer_2"`/...
+#: (`_number_reviewer_elements()`), `"bugbot"`/`"bugbot_2"`/...
+#: (`_number_bugbot_elements()`) -- matched at the START of the label so an
+#: evidence-correction dispatch's compound label
+#: (`"reviewer_2-evidence-correction-1"`, `_correct_incomplete_evidence()`'s
+#: own naming) still resolves to the PARENT element's index rather than
+#: falling through to the default. `compliance`/`backend`/
+#: `backend-escalated` labels never match this pattern at all, which is
+#: correct -- none of those roles fan out, so every dispatch of them is
+#: legitimately index 1.
+_FAN_OUT_SESSION_INDEX_RE = re.compile(r"^(?:(?:ocr_)?reviewer|bugbot)(?:_(\d+))?(?:-|$)")
 
 
 def _session_index_for(label: str | None, role: str) -> int:
-    match = _REVIEWER_SESSION_INDEX_RE.match(label or role)
+    match = _FAN_OUT_SESSION_INDEX_RE.match(label or role)
     if not match or not match.group(1):
         return 1
     return int(match.group(1))
@@ -631,7 +632,7 @@ def resolve_unit_session(
     under the same `review1` in one run directory; feeding the naming
     number to the store instead is the older incident
     `_number_reviewer_elements()`'s own docstring records. Roles that never
-    fan out (`dev`, `bugbot`, `compliance`) pass 1 for both.
+    fan out (`dev`, `compliance`) pass 1 for both.
 
     `phase` -- the session-store key's other half
     (docs/plans/03-run-log-naming.md PR 5) -- is the CALLER's own, never
@@ -671,9 +672,10 @@ def _warmup_targets(
     resolved: dict[str, ResolvedModel], files: list[str] | None,
 ) -> list[tuple[int, int, ResolvedModel]]:
     """Every external role/index this unit should warm before cycle 0 --
-    `dev`, each `review_all`/`recheck_all` element by its own index,
-    `bugbot` (unless the unit is docs-only, matching `_is_docs_only()`'s own
-    skip in the scan stage), and `compliance`. `final_audit` is never in
+    `dev`, each `review_all`/`recheck_all` element by its own index, each
+    `bugbot_all` element likewise (unless the unit is docs-only, matching
+    `_is_docs_only()`'s own skip in the scan stage), and `compliance`.
+    `final_audit` is never in
     this list at all (the plan's own rule: never warmed, always a fresh
     session -- `resolve_unit_session()` is never called for it anywhere in
     this project).
@@ -729,7 +731,10 @@ def _warmup_targets(
     ), start=1):
         targets.append((position, _session_index_for(label, role), m))
     if not _is_docs_only(files):
-        targets.append((1, 1, resolved["bugbot"]))
+        for position, (label, m) in enumerate(_number_bugbot_elements(
+            resolved.get("bugbot_all") or [resolved["bugbot"]],
+        ), start=1):
+            targets.append((position, _session_index_for(label, "bugbot"), m))
     targets.append((1, 1, resolved["compliance"]))
     return [t for t in targets if registry.get(t[2].adapter).warmup_required]
 
@@ -1765,6 +1770,28 @@ def _number_reviewer_elements(
     return entries
 
 
+def _scan_batch_text(bugbot_count: int) -> str:
+    """What a scan cycle's dispatch line calls its batch."""
+    if bugbot_count == 0:
+        return "compliance only, docs-only"
+    if bugbot_count == 1:
+        return "bugbot+compliance"
+    return f"{bugbot_count} bugbots+compliance"
+
+
+def _number_bugbot_elements(models: list[ResolvedModel]) -> list[tuple[str, ResolvedModel]]:
+    """(label, model) for every `bugbot_all` element: `bugbot`, `bugbot_2`,
+    ... in the order given. The one numbering both the scan stage's
+    dispatch and `_warmup_targets()` read, for the reason
+    `_number_reviewer_elements()` gives. An `ocr` element is numbered like
+    any other: a bugbot dispatches under the `bugbot` role whatever its
+    adapter, as the single bugbot always did."""
+    return [
+        ("bugbot" if position == 1 else f"bugbot_{position}", model)
+        for position, model in enumerate(models, start=1)
+    ]
+
+
 @dataclass(frozen=True)
 class _BatchEntry:
     """One read-only dispatch of a `_dispatch_batch()` call: what
@@ -2082,9 +2109,10 @@ def _correct_incomplete_evidence(
     files) instead of accidentally sharing one `"reviewer-evidence-
     correction-1"` key, which let an empty dispatch from one model and an
     empty dispatch from a completely different one add up to the same
-    `MODEL_UNAVAILABLE` streak. Defaults to `role` for every other caller
-    (bugbot/compliance), which dispatch at most once per cycle and have no
-    such collision to avoid.
+    `MODEL_UNAVAILABLE` streak. A `bugbot_all` element passes its own
+    (`"bugbot"`/`"bugbot_2"`/...) for the same reason. Defaults to `role`
+    for a caller that dispatches at most once per cycle and has no such
+    collision to avoid.
 
     `log_fn`, when given, is called as `log_fn(result, model)` right after
     each correction dispatch -- this function has no `stage`/`stage_name`/
@@ -2096,8 +2124,9 @@ def _correct_incomplete_evidence(
     results` (the in-memory list feeding the final report) ever saw them.
 
     `index` is the parent reviewer's own NAMING index (its 1-based
-    position in the fan-out, `_dispatch_reviewer_set()`'s own numbering) --
-    always 1 for `bugbot`/`compliance`, which never fan out. `idx`, this
+    position in the fan-out, `_dispatch_reviewer_set()`'s own numbering, or
+    the scan stage's over `bugbot_all`) -- always 1 for `compliance`, which
+    never fans out. `idx`, this
     loop's own per-finding counter below, is a DIFFERENT number: it feeds
     the `evidence_correction<n>` suffix, so two corrections for the SAME
     reviewer in the SAME cycle land on two distinct prompt/out/log groups
@@ -4128,16 +4157,18 @@ def run_pr_cycle(
                 None if docs_only else bugbot_profile_base + memory_block + pr_context_block
             )
             compliance_prompt = compliance_profile_base + memory_block + pr_context_block
-            # bugbot and compliance dispatch CONCURRENTLY in one batch
-            # (`_dispatch_batch()`), each with its own prompt and phase. A
-            # docs-only cycle leaves bugbot out of it: SKIPPED, not
-            # dispatched.
+            # Every `bugbot_all` element and compliance dispatch
+            # CONCURRENTLY in one batch (`_dispatch_batch()`), each with its
+            # own prompt and phase. A docs-only cycle leaves every bugbot out
+            # of it: SKIPPED, not dispatched.
+            bugbots = models.get("bugbot_all") or [models["bugbot"]]
             scan_entries = [] if docs_only else [
                 _BatchEntry(
-                    role="bugbot", label="bugbot", model=models["bugbot"],
-                    prompt=bugbot_prompt + scope_suffix, title=f"{pr_title} -- bugbot c{cycle}",
-                    phase="bugbot", index=1, corrected_as="bugbot",
-                ),
+                    role="bugbot", label=label, model=model, prompt=bugbot_prompt + scope_suffix,
+                    title=f"{pr_title} -- bugbot c{cycle}" + (f" [{label}]" if label != "bugbot" else ""),
+                    phase="bugbot", index=position, corrected_as="bugbot",
+                )
+                for position, (label, model) in enumerate(_number_bugbot_elements(bugbots), start=1)
             ]
             # worker.md scopes the *Incomplete evidence* re-query to
             # review only -- its own bugbot/compliance are external
@@ -4165,7 +4196,7 @@ def run_pr_cycle(
             # left behind.
             console.report(
                 stage_name or pr_title,
-                f"scan: dispatching cycle {cycle} ({'compliance only, docs-only' if docs_only else 'bugbot+compliance'})",
+                f"scan: dispatching cycle {cycle} ({_scan_batch_text(len(scan_entries) - 1)})",
             )
             guard_before = worktree_guard.capture(workdir)
             scanned: list[tuple[RoleRunResult, ResolvedModel]] = []

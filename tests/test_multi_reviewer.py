@@ -639,3 +639,152 @@ def test_a_docs_only_scan_dispatches_compliance_alone(tmp_path, rust_dev_prompts
 
     assert result.verdict == "PASS"
     assert [c[0] for c in calls if c[0] in ("bugbot", "compliance")] == ["compliance"]
+
+
+# --- the bugbot list: several bugbots beside the one compliance ------------------
+
+_TWO_BUGBOTS = [
+    ResolvedModel("bugbot", "gpt", "codex", "xhigh", "config:project:bugbot"),
+    ResolvedModel("bugbot", "opus", "claude", "high", "config:project:bugbot"),
+]
+
+
+def _with_two_bugbots() -> dict:
+    resolved = dict(_RESOLVED_BASE)
+    resolved["bugbot"] = _TWO_BUGBOTS[0]
+    resolved["bugbot_all"] = list(_TWO_BUGBOTS)
+    return resolved
+
+
+def test_every_bugbot_all_element_dispatches_under_its_own_label(tmp_path, rust_dev_prompts):
+    fn, calls = _recording_role_fn({})
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    scan_calls = sorted(c for c in calls if c[0] in ("bugbot", "compliance"))
+    assert scan_calls == [
+        ("bugbot", "bugbot", "codex"), ("bugbot", "bugbot_2", "claude"), ("compliance", "compliance", "claude"),
+    ]
+
+
+def test_bugbot_all_and_compliance_are_in_flight_together(tmp_path, rust_dev_prompts):
+    barrier = threading.Barrier(3, timeout=2)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        if role in ("bugbot", "compliance"):
+            barrier.wait()
+        return RoleRunResult(
+            role=label or role, cycle=cycle,
+            review_result=parse_text_contract(PASS_TEXT), raw_output_path=Path("/dev/null"),
+        )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+
+
+def test_a_must_fix_from_the_second_bugbot_alone_earns_a_fix(tmp_path, rust_dev_prompts):
+    """The first bugbot and compliance pass; the merged scan still carries
+    the second bugbot's MUST_FIX."""
+    fn, calls = _recording_role_fn({"bugbot_2": parse_text_contract(MUST_FIX_TEXT)})
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    assert [c for c in calls if c[0] == "backend"]
+
+
+def test_two_clean_bugbots_earn_no_fix(tmp_path, rust_dev_prompts):
+    fn, calls = _recording_role_fn({})
+
+    result = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    assert result.scan_cycles == 1
+    assert not [c for c in calls if c[0] == "backend"]
+
+
+def test_a_docs_only_unit_dispatches_no_bugbot_of_a_list(tmp_path, rust_dev_prompts):
+    fn, calls = _recording_role_fn({})
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["docs/a.md"],
+    )
+
+    assert not [c for c in calls if c[0] == "bugbot"]
+
+
+def test_each_bugbots_evidence_correction_carries_its_own_label(tmp_path, rust_dev_prompts):
+    incomplete_must_fix = (
+        "MUST_FIX:\n"
+        "- [HIGH] src/a.rs:10 foo\n"
+        "  || note: incomplete, no contract/scenario/fix\n"
+        "\nVERDICT: FAIL\n"
+    )
+    fn, calls = _recording_role_fn({
+        "bugbot": parse_text_contract(incomplete_must_fix),
+        "bugbot_2": parse_text_contract(incomplete_must_fix),
+    })
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_with_two_bugbots(), rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=fn, files=["src/a.rs"],
+    )
+
+    corrections = {(label, adapter) for _role, label, adapter in calls if label and "evidence-correction" in label}
+    assert ("bugbot-evidence-correction-1", "codex") in corrections
+    assert ("bugbot_2-evidence-correction-1", "claude") in corrections
+
+
+def test_two_bugbots_get_distinct_sessions_logs_and_resume_them_next_cycle(
+    tmp_path, rust_dev_prompts, monkeypatch,
+):
+    """The real `run_role` path: each bugbot resolves its own session by
+    index and writes its own log, and the scan cycle after a fix resumes
+    the id the first one created."""
+    calls = []
+
+    def fake_dispatch_run_role(
+        *, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None,
+        session_id="", new_session=False, prompt_path=None,
+    ):
+        label = (tracker_key or role).split(":", 1)[0]
+        cyc = sum(1 for l, *_ in calls if l == label) + 1
+        calls.append((label, cyc, session_id, new_session, Path(log_path).name))
+        write_result_log(log_path, MUST_FIX_TEXT if (label, cyc) == ("bugbot_2", 1) else PASS_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+    opus = ResolvedModel("bugbot", "opus", "claude", "high", "default")
+    sonnet = ResolvedModel("bugbot", "sonnet", "claude", "high", "default")
+    resolved = dict(_RESOLVED_BASE, bugbot=opus, bugbot_all=[opus, sonnet])
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=resolved,
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    first = sorted(c for c in calls if c[0] == "bugbot")
+    second = sorted(c for c in calls if c[0] == "bugbot_2")
+    assert len(first) == 2 and len(second) == 2
+    assert first[0][2] and second[0][2] and first[0][2] != second[0][2]
+    assert (first[0][3], second[0][3]) == (True, True)
+    assert (first[1][2], first[1][3]) == (first[0][2], False)
+    assert (second[1][2], second[1][3]) == (second[0][2], False)
+    assert first[0][4].startswith("bugbot-c1-review1-")
+    assert second[0][4].startswith("bugbot-c1-review2-")

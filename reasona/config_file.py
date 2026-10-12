@@ -139,7 +139,7 @@ def model_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> str | 
 
 def model_specs_for(role: str, cfg: dict, *, models_key: str = "dev-models") -> list[str]:
     """Extract `<models_key>.<role>` as a list of raw spec strings, for a
-    role that accepts more than one reviewer (`review`/`recheck` --
+    role that accepts more than one reviewer (`model_config.LIST_ROLES` --
     `multi-roles`, decided (ii)).
 
     A `str` value is comma-split (`model_spec.split_specs`) -- the same

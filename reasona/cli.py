@@ -262,6 +262,8 @@ def _pin_limit_flags(args: argparse.Namespace, scope) -> None:
 
 
 def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> None:
+    from reasona.model_config import LIST_ROLES
+
     for role in roles:
         flag_name = "--final-audit" if role == "final_audit" else f"--{role}"
         env_var = f"REASONA_DEV_{role.upper()}_MODEL"
@@ -280,12 +282,13 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
                      f"reviewers; highest priority -- overrides {env_var} and config file).",
             )
             continue
+        several = "comma-separate for several; " if role in LIST_ROLES else ""
         parser.add_argument(
             flag_name,
             dest=role,
             default=None,
             metavar="MODEL",
-            help=f"Force the {role} role's model (highest priority -- overrides {env_var} and config file).",
+            help=f"Force the {role} role's model ({several}highest priority -- overrides {env_var} and config file).",
         )
 
 

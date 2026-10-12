@@ -1765,6 +1765,96 @@ def _number_reviewer_elements(
     return entries
 
 
+@dataclass(frozen=True)
+class _BatchEntry:
+    """One read-only dispatch of a `_dispatch_batch()` call: what
+    `run_role_fn` is handed for it, and how its incomplete MUST_FIX
+    findings are re-queried.
+
+    `label` is the dispatch's identity (`RoleRunResult.role`, the
+    `cycles.jsonl` row, the session index through `_session_index_for()`);
+    `index` is its file name's index field. `corrected_as` is the role its
+    evidence correction dispatches under, `None` for an element that gets
+    none (`ocr` answers in JSON, not the `||` text contract).
+    """
+
+    role: str
+    label: str
+    model: ResolvedModel
+    prompt: str
+    title: str
+    phase: str
+    index: int
+    suffix: tuple[str, ...] = ()
+    corrected_as: str | None = None
+
+
+def _dispatch_batch(
+    *,
+    entries: list[_BatchEntry],
+    workdir: Path,
+    pr_title: str,
+    rundir: Path,
+    cycle: int,
+    run_role_fn,
+    log_fn=None,
+) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
+    """Dispatch every entry CONCURRENTLY, wait for all of them, then run
+    each one's evidence correction in declaration order. The barrier, the
+    `ModelUnavailableAbort` rule and the return shape are
+    `_dispatch_reviewer_set()`'s own -- see its docstring."""
+
+    def _dispatch_one(entry: _BatchEntry) -> RoleRunResult:
+        return run_role_fn(
+            workdir=workdir, role=entry.role, label=entry.label, title=entry.title,
+            phase=entry.phase, index=entry.index, suffix=entry.suffix,
+            prompt=entry.prompt, model=entry.model, rundir=rundir, cycle=cycle,
+        )
+
+    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+    if len(entries) <= 1:
+        # No fan-out to overlap -- a thread pool of one buys nothing and
+        # only adds thread-creation overhead on the common single-reviewer
+        # path.
+        if entries:
+            dispatched.append((_dispatch_one(entries[0]), entries[0].model))
+    else:
+        with ThreadPoolExecutor(max_workers=len(entries)) as executor:
+            futures = [executor.submit(_dispatch_one, entry) for entry in entries]
+            wait_futures(futures)  # the barrier -- nobody reads a result yet
+        first_exc: BaseException | None = None
+        for entry, future in zip(entries, futures):
+            exc = future.exception()
+            if exc is not None:
+                if first_exc is None:
+                    first_exc = exc
+                continue
+            dispatched.append((future.result(), entry.model))
+        if first_exc is not None:
+            if isinstance(first_exc, ModelUnavailableAbort):
+                # These siblings already ran and wrote to `rundir` -- attach
+                # them so the caller's abort handler can still `_log()` them
+                # instead of losing the dispatch record.
+                first_exc.completed = list(dispatched)
+            raise first_exc
+
+    # Reaching here means every entry dispatched without raising, so
+    # `dispatched` has exactly one result per `entries`, in the same
+    # declaration order -- safe to zip.
+    correction_results: list[RoleRunResult] = []
+    for entry, (r, model) in zip(entries, dispatched):
+        if entry.corrected_as is None:
+            continue
+        correction_results.extend(_correct_incomplete_evidence(
+            workdir=workdir, pr_title=pr_title, role=entry.corrected_as,
+            findings=r.review_result.must_fix, model=model,
+            rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
+            label=entry.label, log_fn=log_fn, phase=entry.phase, index=entry.index,
+            parent_suffix=entry.suffix,
+        ))
+    return dispatched, correction_results
+
+
 def _dispatch_reviewer_set(
     *,
     workdir: Path,
@@ -1852,73 +1942,31 @@ def _dispatch_reviewer_set(
     module-level function, not a closure inside `run_pr_cycle()`), so the
     caller supplies one bound to its own `stage`/`cycle`.
     """
-    entries = _number_reviewer_elements(models)
-    # The NAMING index -- this element's 1-based position in the whole
-    # fan-out, replacing `reviewer`/`reviewer_2`/`ocr_reviewer` as a naming
-    # input (docs/plans/03-run-log-naming.md's own PR 2 item). A DIFFERENT
-    # number from the per-role-type `label` above: `ocr_reviewer` counts
-    # against its own counter for IDENTITY (`_number_reviewer_elements()`'s
-    # own docstring), but for naming every element of one fan-out is just
-    # numbered in order.
-    positions = list(enumerate(entries, start=1))
     # `recheck` is otherwise indistinguishable from a full review by name
     # alone -- both dispatch under the same bare `role="reviewer"` at
     # whatever cycle number they land on. See the plan's own cross-cutting
     # note on why this suffix exists.
     name_suffix = ("recheck",) if title_suffix == "recheck" else ()
-
-    def _dispatch_one(position: int, entry: tuple[str, str, ResolvedModel, bool]) -> RoleRunResult:
-        role, label, model, _is_ocr = entry
-        return run_role_fn(
-            workdir=workdir, role=role, label=label,
+    # `index` is the NAMING index -- this element's 1-based position in the
+    # whole fan-out, replacing `reviewer`/`reviewer_2`/`ocr_reviewer` as a
+    # naming input (docs/plans/03-run-log-naming.md's own PR 2 item). A
+    # DIFFERENT number from the per-role-type `label`: `ocr_reviewer` counts
+    # against its own counter for IDENTITY (`_number_reviewer_elements()`'s
+    # own docstring), but for naming every element of one fan-out is just
+    # numbered in order.
+    entries = [
+        _BatchEntry(
+            role=role, label=label, model=model, prompt=prompt,
             title=f"{pr_title} -- {title_suffix} c{cycle}" + (f" [{label}]" if label != "reviewer" else ""),
             phase="main", index=position, suffix=name_suffix,
-            prompt=prompt, model=model, rundir=rundir, cycle=cycle,
+            corrected_as=None if is_ocr else "reviewer",
         )
-
-    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
-    if len(entries) <= 1:
-        # No fan-out to overlap -- a thread pool of one buys nothing and
-        # only adds thread-creation overhead on the common single-reviewer
-        # path.
-        if entries:
-            dispatched.append((_dispatch_one(1, entries[0]), entries[0][2]))
-    else:
-        with ThreadPoolExecutor(max_workers=len(entries)) as executor:
-            futures = [executor.submit(_dispatch_one, position, entry) for position, entry in positions]
-            wait_futures(futures)  # the barrier -- nobody reads a result yet
-        first_exc: BaseException | None = None
-        for (_role, _label, model, _is_ocr), future in zip(entries, futures):
-            exc = future.exception()
-            if exc is not None:
-                if first_exc is None:
-                    first_exc = exc
-                continue
-            dispatched.append((future.result(), model))
-        if first_exc is not None:
-            if isinstance(first_exc, ModelUnavailableAbort):
-                # These siblings already ran and wrote to `rundir` -- attach
-                # them so the caller's abort handler can still `_log()` them
-                # instead of losing the dispatch record.
-                first_exc.completed = list(dispatched)
-            raise first_exc
-
-    # Reaching here means every entry dispatched without raising, so
-    # `dispatched` has exactly one result per `entries`, in the same
-    # declaration order -- safe to zip.
-    correction_results: list[RoleRunResult] = []
-    for position, ((_role, label, _entry_model, _is_ocr), (r, model)) in enumerate(
-        zip(entries, dispatched), start=1,
-    ):
-        if model.adapter != "ocr":
-            correction_results.extend(_correct_incomplete_evidence(
-                workdir=workdir, pr_title=pr_title, role="reviewer",
-                findings=r.review_result.must_fix, model=model,
-                rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
-                label=label, log_fn=log_fn, phase="main", index=position,
-                parent_suffix=name_suffix,
-            ))
-    return dispatched, correction_results
+        for position, (role, label, model, is_ocr) in enumerate(_number_reviewer_elements(models), start=1)
+    ]
+    return _dispatch_batch(
+        entries=entries, workdir=workdir, pr_title=pr_title, rundir=rundir, cycle=cycle,
+        run_role_fn=run_role_fn, log_fn=log_fn,
+    )
 
 
 def _record_reviewer_set(

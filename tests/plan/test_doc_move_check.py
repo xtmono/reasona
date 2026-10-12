@@ -277,6 +277,62 @@ def test_diff_removes_content_fails_open_on_an_unresolvable_base(tmp_path):
     assert doc_move_check.diff_removes_content(repo, "no-such-branch", "docs/deployment.md") is True
 
 
+#: Latin-1 text, as an external source copied verbatim holds it: `0xa0` is
+#: not UTF-8 (project-d plan 08 PR 1, `iban-registry-v101.txt`). The
+#: Korean line is valid UTF-8 and must survive the same decode.
+_NON_UTF8 = "caf\xa0e\n".encode("latin-1") + "한글 줄\n".encode("utf-8")
+
+
+def test_diff_removes_content_reads_a_moved_non_utf8_file(tmp_path):
+    """A text file git diffs (not `Binary files differ`) whose bytes are
+    not UTF-8: the move removes every line from the old path and adds them
+    at the new one."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "registry.txt").write_bytes(_NON_UTF8)
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    _git(repo, "mv", "tests", "conformance")
+    _git(repo, "commit", "-qm", "move tests/ to conformance/")
+
+    assert doc_move_check.diff_removes_content(repo, "base", "tests/registry.txt") is True
+    assert doc_move_check.diff_removes_content(repo, "base", "conformance/registry.txt") is False
+
+
+def test_diff_removes_content_false_for_an_addition_to_a_non_utf8_file(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "registry.txt").write_bytes(_NON_UTF8)
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "registry.txt").write_bytes(_NON_UTF8 + b"more\xa0\n")
+    _git(repo, "commit", "-aqm", "append, nothing removed")
+
+    assert doc_move_check.diff_removes_content(repo, "base", "registry.txt") is False
+
+
+def test_a_removed_heading_of_a_non_utf8_doc_is_broken(tmp_path):
+    """The merge-base text is decoded the way the HEAD text is, so a
+    heading holding a non-UTF-8 byte is the same name on both sides."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs").mkdir()
+    (repo / "docs" / "deployment.md").write_bytes(
+        b"# Deployment\n\n## 1.1 Build\nkeep\n\n## 2.1 Caf\xa0 Ports\nport table\n"
+    )
+    (repo / "a.md").write_text("see docs/deployment.md 「Caf Ports」\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "docs" / "deployment.md").write_bytes(b"# Deployment\n\n## 1.1 Build\nkeep\n")
+    _commit_all(repo)
+
+    refs = _check(repo)
+
+    assert refs.broken == ["a.md:1: see docs/deployment.md 「Caf Ports」  [gone: 「Caf Ports」]"]
+    assert refs.stale == []
+
+
 def _edited_doc_repo(tmp_path, referencing: str, *, base_doc=None, head_doc=None):
     """A repo whose `base` branch has the full doc and whose HEAD removed its
     `## 2.1 Ports` section; `a.md` holds `referencing`."""

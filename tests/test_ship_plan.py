@@ -3912,6 +3912,20 @@ def test_a_new_document_gets_no_revised_line(repo, monkeypatch):
     assert bodies and "Revised:" not in bodies[0]
 
 
+def test_revised_lines_reads_a_document_that_is_not_utf8(repo):
+    """`_revised_lines()` never raises: a Latin-1 byte in the diff
+    (`0xa0`) is no reason to lose the lines it changed."""
+    doc = repo / "doc.md"
+    doc.write_bytes(b"# Title\nold\n")
+    _git(repo, "add", "doc.md")
+    _git(repo, "commit", "-m", "add doc")
+    _git(repo, "branch", "base")
+    doc.write_bytes(b"# Title\ncaf\xa0e\n")
+    _git(repo, "commit", "-am", "edit doc")
+
+    assert ship_plan._revised_lines(repo, "base", "doc.md") == {2}
+
+
 # --- what the base did to this document while the operator was editing -------
 
 def _plan_on_origin(repo: Path, body: str) -> str:

@@ -242,7 +242,7 @@ def _diff_text(workdir: str | Path, base_branch: str, doc_path: str) -> str | No
     try:
         result = subprocess.run(
             ["git", "-C", str(workdir), "diff", "--unified=0", f"{base_branch}...HEAD", "--", doc_path],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, errors="ignore", timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -303,7 +303,9 @@ def _message(pr_label: str, doc: str, by_target: dict[str, list[str]], path_only
 
 def _merge_base_text(workdir: Path, base_branch: str, doc_path: str) -> str:
     """`doc_path` at the merge base of `base_branch` and HEAD -- the tree the
-    diff (`base...HEAD`) is taken against -- or `""` when git cannot say."""
+    diff (`base...HEAD`) is taken against -- or `""` when git cannot say.
+    Decoded as `check_diff()` reads the HEAD text (`errors="ignore"`), so a
+    heading holding a byte that is not UTF-8 is one name on both sides."""
     try:
         base = subprocess.run(
             ["git", "-C", str(workdir), "merge-base", base_branch, "HEAD"],
@@ -313,7 +315,7 @@ def _merge_base_text(workdir: Path, base_branch: str, doc_path: str) -> str:
             return ""
         shown = subprocess.run(
             ["git", "-C", str(workdir), "show", f"{base}:{doc_path}"],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, errors="ignore", timeout=30,
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""

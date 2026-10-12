@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from reasona import _shell
@@ -160,3 +162,24 @@ def test_brief_leaves_a_plain_error_as_it_was():
 
 def test_brief_still_caps_at_the_limit():
     assert _shell.brief("x" * 500, 160) == "x" * 160
+
+
+# --- run(): output that is not UTF-8 ---------------------------------------------
+
+
+def test_output_that_is_not_utf8_is_read_without_raising(tmp_path):
+    """`git diff` of a Latin-1 file (project-d plan 08 PR 1): the byte
+    that is not UTF-8 becomes U+FFFD, and the valid UTF-8 around it --
+    Korean included -- is kept as it was."""
+    emit = "import sys; sys.stdout.buffer.write(b'-caf\\xa0e\\n' + '+한글\\n'.encode())"
+
+    code, out, _ = _shell.run([sys.executable, "-c", emit], tmp_path)
+
+    assert code == 0
+    assert out == "-caf\ufffde\n+한글\n"
+
+
+def test_utf8_output_is_read_unchanged(tmp_path):
+    code, out, _ = _shell.run([sys.executable, "-c", "print('한글 줄')"], tmp_path)
+
+    assert (code, out) == (0, "한글 줄\n")

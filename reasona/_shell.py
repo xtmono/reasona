@@ -117,8 +117,14 @@ def brief(err: str, limit: int) -> str:
 
 
 def _once(cmd: list[str], workdir: Path, timeout: int) -> tuple[int, str, str]:
+    # `errors="replace"`: a file that is not UTF-8 (a Latin-1 source copied
+    # verbatim, project-d plan 08 PR 1) reaches git's output as text --
+    # a strict decode raises past every caller's failure handling. A caller
+    # that needs the exact bytes reads them as bytes (`plan_doc.blob_bytes`).
     try:
-        p = subprocess.run(cmd, cwd=str(workdir), capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(
+            cmd, cwd=str(workdir), capture_output=True, text=True, errors="replace", timeout=timeout,
+        )
     except FileNotFoundError:
         return 127, "", f"{cmd[0]}: not found on PATH"
     except subprocess.TimeoutExpired:

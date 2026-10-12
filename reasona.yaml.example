@@ -31,9 +31,9 @@
 dev-models:                        # run-plan (all 7) + ship-plan (`dev` only)
   dev: claude:sonnet:high          # writes the code, and every fix after review
   review: claude:opus:high         # reads the diff against the plan; comma-separate to fan out
-  recheck: claude:sonnet:high      # the bounded re-review of a narrowed scope
-  bugbot: claude:opus:high         # local scan cycle -- defect hunt
-  compliance: claude:sonnet:high   # local scan cycle -- repo rule conformance
+  recheck: claude:sonnet:high      # the bounded re-review of a narrowed scope; comma-separate to fan out
+  bugbot: claude:opus:high         # local scan cycle -- defect hunt; comma-separate to fan out
+  compliance: claude:sonnet:high   # local scan cycle -- repo rule conformance; one model, a list is an error
   final_audit: claude:opus:high    # reads the whole PR fresh, with no prior context
   dev_escalation: claude:opus:high # replaces `dev` when a finding survives a fix
 
@@ -42,10 +42,23 @@ plan-models:                       # make-plan
   review: claude:opus:high         # reads it against the codebase
   final_audit: claude:opus:high    # the closing pass over the converged document
 
-dev-profile: python-dev            # which prompt profile the roles get (default: python-dev)
+# Which prompt profile the roles get. One name: a shipped one (`python-dev`,
+# `rust-dev`) or a directory of your own under `.reasona/prompts/<name>/`.
+dev-profile: python-dev
+
+# A repository with more than one language picks the profile per PR unit: each
+# of its `files:` takes the first glob it matches, and a unit whose files land
+# on two profiles is refused. Empty by default -- every unit then gets
+# `dev-profile` above.
+dev-profile-map: {}
+#   "crates/**": rust-dev
+#   "services/**/*.py": python-dev
 
 # ---------------------------------------------------------------------------
 # LOCAL -- commands this repository runs on its own machine
+#
+# These four have NO default: a command left out means its gate does not run.
+# The ones below are reasona's own, as an example of what goes here.
 # ---------------------------------------------------------------------------
 
 ci:

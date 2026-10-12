@@ -312,3 +312,19 @@ def test_kept_references_that_name_no_target_are_a_plan_error():
             'docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]', bad,
         ))
         assert any("kept_references" in e for e in errors), bad
+
+
+@pytest.mark.parametrize("head", [_MANIFEST, ""], ids=["manifest", "prose"])
+def test_a_fenced_pr_heading_is_not_a_unit(head):
+    """A section quoting another unit's heading as an example, inside a
+    code fence, must neither add a unit nor replace that unit's own text."""
+    fenced = "- [ ] wire config into src/server.rs\n\n```markdown\n## PR 1: example\nexample text\n```\n"
+    text = head + PLAN.replace("bootstrap config", "one").replace("use config in server", "two").replace(
+        "- [ ] wire config into src/server.rs\n", fenced,
+    )
+
+    units = parse_plan_units(text)
+
+    assert [u.index for u in units] == ["1", "2"]
+    assert "add config.rs" in units[0].section and "example text" not in units[0].section
+    assert "example text" in units[1].section

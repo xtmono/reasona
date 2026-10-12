@@ -232,10 +232,18 @@ def _section_end(headings: list[int], start: int, length: int) -> int:
     return headings[i] if i < len(headings) else length
 
 
+def _pr_headings(text: str, top: list[int]) -> list[re.Match]:
+    """Every `## PR <n>:` heading in `text` among `top`, the top-level
+    headings -- a fenced `## PR 1: example` quoted by another unit would
+    otherwise add a unit, or replace unit 1's own section."""
+    starts = set(top)
+    return [m for m in _PR_HEADING_RE.finditer(text) if m.start() in starts]
+
+
 def _sections_by_index(body: str) -> dict[str, str]:
     headings = _top_headings(body)
     out: dict[str, str] = {}
-    for m in _PR_HEADING_RE.finditer(body):
+    for m in _pr_headings(body, headings):
         out[m.group("index")] = body[m.end():_section_end(headings, m.end(), len(body))].strip()
     return out
 
@@ -311,7 +319,7 @@ def parse_plan_units(plan_text: str) -> list[PRUnit]:
 
     top = _top_headings(plan_text)
     units: list[PRUnit] = []
-    for m in _PR_HEADING_RE.finditer(plan_text):
+    for m in _pr_headings(plan_text, top):
         section = plan_text[m.end():_section_end(top, m.end(), len(plan_text))]
 
         depends_match = _DEPENDS_RE.search(section)

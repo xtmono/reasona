@@ -13934,9 +13934,7 @@ way.
 - `plan_report._own_text()` no longer bounds the section itself; it only drops another plan's names.
 - A unit loses text that was never its own: for the last unit, the Open decisions entries. No unit
   received them by design.
-- Not changed: a `## PR <n>:` line inside a fence still starts a section, as before, and
-  `plan_contract._split_body()` still splits at fenced `## ` lines; moving it would change the identity of
-  held contract entries.
+- A fenced `## PR <n>:` line and `plan_contract._split_body()`'s split followed in §3.276.
 
 Tests: `tests/test_plan_compile.py` -- the last unit stops at Open decisions on both the manifest and the
 prose path, a heading between two units belongs to neither, a fenced heading stays in its section;
@@ -14251,3 +14249,27 @@ sessions, and a later round's restatement recorded (paired, none paired, unusabl
 `tests/test_cycles_log.py` -- the `round_recurrence` row and its None/`{}` distinction;
 `tests/test_run_artifacts.py` -- the judge's files sit beside the reviewer's without colliding. Full
 suite green (4457).
+
+## 3.276 A fenced heading is example text everywhere
+
+§3.265 stopped a fenced `## ` line from ending a PR section in `plan_compile`, but left two readers on the
+bare match. A fenced `## PR <n>:` line still started a section, and `plan_contract._split_body()` still
+split at any fenced `## ` line.
+
+- `plan_compile._pr_headings()` keeps only the `## PR <n>:` matches among `_top_headings()`.
+  `_sections_by_index()` and the prose fallback use it. Before, a unit quoting `## PR 1: example` in a
+  fence replaced unit 1's whole section with the example on the manifest path, and added a third unit on
+  the prose path.
+- `_split_body()` splits only at `_top_headings()`. A unit's own text below a fenced `## Changes` was the
+  `other-heading` row's, so an edit there held the merge where the tier table reports it (`unit-body`),
+  and a ticked Item there held it too, since only a PR section drops checkbox state. A fenced
+  `## PR 1:` inside PR 2 handed the rest of PR 2 to unit 1: an edit there was reported as unit 1's
+  body instead of holding as another unit's change.
+- §3.265 left `_split_body()` alone because a held entry's identity -- location and digests -- moves with
+  the split. It moves only on a plan with a fenced `## ` line. Of the plans on this machine, only project-e 09-12
+  (merged long before) and product-p plans quoting PR bodies have one; no held unit's acceptance is affected.
+
+Tests: `tests/test_plan_compile.py` -- a fenced `## PR 1:` neither adds a unit nor replaces unit 1's
+section, on both paths; `tests/test_plan_contract.py` -- a ticked Item below a fenced heading is no change,
+an own-body edit there is reported, an edit below a fenced `## PR 1:` holds as unit 2's. Full suite
+green (4462).

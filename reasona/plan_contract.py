@@ -250,18 +250,22 @@ def _remove_in_order(text: str, parts: list[str]) -> str:
 def _split_body(
     text: str, body: str,
 ) -> tuple[str, list[tuple[str, str]], dict[str, str], list[tuple[str, str]], str]:
-    """Partition `body` at every top-level `## ` heading.
+    """Partition `body` at every top-level `## ` heading -- one inside a code
+    fence is example text (project-e plans 09-11 quote a PR body template), so it
+    stays in the section that quotes it.
 
-    A `## PR <index>:` block ends at the next `## ` heading of any kind --
-    not at the next PR heading, as `plan_compile._sections_by_index()`
-    does, which would hand the last unit the whole `## Open decisions
-    (human)` section too. A repeated index keeps every block, joined, so
+    A `## PR <index>:` block ends at the next `## ` heading of any kind,
+    as `plan_compile._sections_by_index()` does -- the next PR heading
+    would hand the last unit the whole `## Open decisions (human)` section
+    too. Both read the top-level headings from
+    `plan_compile._top_headings()`. A repeated index keeps every block, joined, so
     no block goes uncompared (row 8 blocks on the repeat itself). The
     first Open decisions block contributes only what
     `open_decisions._entries()` does NOT collect -- the entries are row 10's.
     The last value is `body` with only Item checkbox state dropped.
     """
-    matches = list(_H2_RE.finditer(body))
+    top = set(plan_compile._top_headings(body))
+    matches = [m for m in _H2_RE.finditer(body) if m.start() in top]
     preamble = body[: matches[0].start()] if matches else body
     heading_pairs: list[tuple[str, str]] = []
     blocks: dict[str, list[str]] = {}

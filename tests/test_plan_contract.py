@@ -153,6 +153,43 @@ def test_ticking_an_item_is_no_change():
     assert reported == []
 
 
+#: project-e plans 09-11 quote a PR body template, `## Changes` included, inside
+#: a code fence of the unit's own section.
+FENCED_BASE = BASE.replace(
+    "## PR 1: First unit\n\n", "## PR 1: First unit\n\n```markdown\n## Changes\nbody template\n```\n\n",
+)
+
+
+def test_ticking_an_item_below_a_fenced_heading_is_no_change():
+    head = FENCED_BASE.replace("- [ ] Do the first thing.", "- [x] Do the first thing.")
+
+    assert diff_contract(FENCED_BASE, head, "1") == ([], [])
+
+
+def test_an_own_body_edit_below_a_fenced_heading_is_reported():
+    head = FENCED_BASE.replace("some design text.", "other design text.")
+
+    blocking, reported = diff_contract(FENCED_BASE, head, "1")
+
+    assert blocking == []
+    assert {c.category for c in reported} == {"unit-body"}
+
+
+def test_an_edit_below_a_fenced_pr_heading_belongs_to_the_owning_unit():
+    """PR 2 quotes `## PR 1:` as an example; editing that example is PR 2's
+    change, never PR 1's own body."""
+    base = BASE.replace(
+        "- [ ] Do the other unit's thing.\n",
+        "- [ ] Do the other unit's thing.\n\n```markdown\n## PR 1: example\nexample text\n```\n",
+    )
+    head = base.replace("example text", "edited example")
+
+    blocking, reported = diff_contract(base, head, "1")
+
+    assert {c.location for c in blocking} == {"unit:2"}
+    assert reported == []
+
+
 # --- blocking ------------------------------------------------------------
 
 def test_an_items_text_changed_is_blocking():

@@ -3432,7 +3432,7 @@ def run_pr_cycle(
     stage_at_abort = "review"
     review_cycles_used = 0
 
-    def _snapshot(*, phase: str, review_cycle: int, route: str, pending_confirm: list[Finding],
+    def _snapshot(*, phase: str, review_cycle: int, route: str | None, pending_confirm: list[Finding],
                   scan_cycle: int, scope_suffix: str) -> None:
         _checkpoint(
             phase=phase, review_cycle=review_cycle, route=route,
@@ -3521,7 +3521,14 @@ def run_pr_cycle(
         review_session_lost_retried: set[tuple[str, str]] = set()
         cycle = progress["review_cycle"] if (progress and not resuming_into_scan) else 0
         restore_route = bool(progress) and not resuming_into_scan and not contract_changed
-        route = progress["route"] if restore_route else "FULL"
+        # Whether `route` was read from a fix's diff. Its "FULL" default is
+        # not: before cycle 1's fix, and on a resume that dropped the stored
+        # route because the plan contract changed (project-e plan 66 PR 11), the
+        # review is full with no fix behind it. A checkpoint written before
+        # any fix stores no route (None), so a resume tells the two apart.
+        stored_route = progress["route"] if restore_route else None
+        route = stored_route or "FULL"
+        route_from_fix = stored_route is not None
         pending_confirm: list[Finding] = (
             [Finding.from_dict(f) for f in progress["pending_confirm"]] if restore_route else []
         )
@@ -3750,11 +3757,11 @@ def run_pr_cycle(
                 # `FULL_TESTS_DOCS` is a full review that is not
                 # `scope_exceeded`: the fix only added tests or swept
                 # documents, as its prompt asks (§3.270).
-                # `cycle > 1` because `route` starts at its "FULL" default
-                # before any fix has happened; worker.md likewise computes
-                # the route only "before EVERY review cycle after cycle 1".
+                # Only a route read from a fix's diff (`route_from_fix`);
+                # worker.md likewise computes the route only "before EVERY
+                # review cycle after cycle 1".
                 convergent = convergent_keys(*(r.review_result for r, _ in dispatched))
-                scope_exceeded = cycle > 1 and route == "FULL"
+                scope_exceeded = route_from_fix and route == "FULL"
             # EVERY cycle, before evaluate(): a key only counts as having
             # survived a fix when the PREVIOUS cycle raised it too, so the
             # tracker needs this cycle's key set regardless of whether an
@@ -3848,7 +3855,8 @@ def run_pr_cycle(
                     "reconfirming with the reviewer against the current tree once before failing",
                 )
                 _log_decision("review", cycle, decision)
-                _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
+                _snapshot(phase="review", review_cycle=cycle, route=route if route_from_fix else None,
+                          pending_confirm=pending_confirm,
                           scan_cycle=0, scope_suffix="")
                 continue  # re-run the SAME reviewer with dev's reasons in view, no dev dispatch
             if decision.action == "session_retry":
@@ -3880,7 +3888,8 @@ def run_pr_cycle(
                 )
             if decision.action == "inconclusive_retry":
                 review_inconclusive += 1
-                _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
+                _snapshot(phase="review", review_cycle=cycle, route=route if route_from_fix else None,
+                          pending_confirm=pending_confirm,
                           scan_cycle=0, scope_suffix="")
                 continue  # re-run the SAME reviewer, no dev dispatch, no budget spend
             if decision.action == "session_retry":
@@ -3889,7 +3898,8 @@ def run_pr_cycle(
                 # never the one just confirmed gone. Unrelated to the
                 # INCONCLUSIVE streak, so `review_inconclusive` is left
                 # exactly where it was.
-                _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
+                _snapshot(phase="review", review_cycle=cycle, route=route if route_from_fix else None,
+                          pending_confirm=pending_confirm,
                           scan_cycle=0, scope_suffix="")
                 continue  # re-run the SAME reviewer(s), no dev dispatch, no budget spend
             review_inconclusive = 0  # conclusive result -- the streak is over
@@ -3942,6 +3952,7 @@ def run_pr_cycle(
                 role_results.append(dispatch)
                 _log("review", cycle, dispatch, dispatch.model)
             route = _safe_recheck_route(workdir, pre_fix_head, finding_files)
+            route_from_fix = True
             _snapshot(phase="review", review_cycle=cycle, route=route, pending_confirm=pending_confirm,
                       scan_cycle=0, scope_suffix="")
 

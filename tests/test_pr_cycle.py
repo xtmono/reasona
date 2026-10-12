@@ -5526,3 +5526,85 @@ def test_restated_keys_reverts_a_judge_that_writes_and_drops_its_answer(tmp_path
     assert restated is None
     assert not (repo / "stray.txt").exists()
     assert any("recurrence judge" in m and "reverted" in m for m in reports)
+
+
+@pytest.mark.parametrize(("contract_changed", "first_fix"), [(True, "sonnet"), (False, "opus")])
+def test_a_contract_restart_is_no_scope_exceeded(tmp_path, rust_dev_prompts, contract_changed, first_fix):
+    """project-e plan 66 PR 11: a resume that drops the stored route because the
+    plan contract changed re-reviews in full with no fix behind it, so the
+    fix after that review is ordinary. A stored FULL route, read on a plain
+    resume, still escalates it."""
+    from reasona import ledger
+
+    ledger.save_progress(tmp_path, "plan", "pr-1", {
+        "phase": "review", "review_cycle": 3, "route": "FULL",
+        "pending_confirm": [], "scan_cycle": 0, "scope_suffix": "",
+        "manifest_fingerprint": "stale" if contract_changed else _manifest_fingerprint(None, None),
+    })
+    dev_models = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        if role == "reviewer" and cycle == 4:
+            result = parse_text_contract(_review_finding_text("parse must reject an empty header"))
+        else:
+            if role == "backend":
+                dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, plan_name="plan", stage_name="pr-1",
+    )
+
+    assert dev_models[0].model == first_fix
+
+
+def _first_fix_after_a_cycle_one_retry(tmp_path, **kwargs):
+    """Cycle 1's review is inconclusive and retried, the retry raises a
+    finding; returns the model of the fix that follows it."""
+    dev_models = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        if role == "reviewer" and cycle == 1:
+            result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
+        elif role == "reviewer" and cycle == 2:
+            result = parse_text_contract(_review_finding_text("parse must reject an empty header"))
+        else:
+            if role == "backend":
+                dev_models.append(model)
+            result = parse_text_contract(PASS_TEXT)
+        return RoleRunResult(role=role, cycle=cycle, review_result=result, raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, **kwargs,
+    )
+    return dev_models[0].model
+
+
+def test_a_retried_first_review_is_no_scope_exceeded(tmp_path, rust_dev_prompts):
+    """The route still holds its default after an inconclusive cycle 1, with
+    no fix behind it."""
+    assert _first_fix_after_a_cycle_one_retry(tmp_path) == "sonnet"
+
+
+def test_a_resumed_default_route_is_no_scope_exceeded(tmp_path, rust_dev_prompts):
+    """A checkpoint written before any fix -- here the inconclusive cycle 1's,
+    with a stop honored before the retry -- stores no route, so the resume
+    does not read the default as a fix's."""
+    from reasona import ledger
+
+    def _stop_in_cycle_one(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        ledger.request_stop(tmp_path, "plan")
+        return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.INCONCLUSIVE),
+                             raw_output_path=Path("/dev/null"))
+
+    stopped = run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_stop_in_cycle_one, plan_name="plan", stage_name="pr-1",
+    )
+    assert stopped.verdict == "STOPPED"
+    ledger.clear_stop(tmp_path, "plan")
+
+    assert _first_fix_after_a_cycle_one_retry(tmp_path, plan_name="plan", stage_name="pr-1") == "sonnet"

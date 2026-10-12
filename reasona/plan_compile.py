@@ -53,6 +53,9 @@ class PRUnit:
     #: A file outside `files` -> the removed doc targets its lines keep
     #: citing as a record (`doc_move_check.check_diff()`'s `kept`).
     kept_references: dict[str, list[str]] = field(default_factory=dict)
+    #: The `[shared: <key>]` sections the manifest's `shared:` names, key ->
+    #: text from the heading to the next top-level heading, in declared order.
+    shared: dict[str, str] = field(default_factory=dict)
 
 
 #: How a doc reference's target starts: `§N`, `#anchor`, `「heading」`.
@@ -208,8 +211,11 @@ def fenced_lines(lines: Sequence[str]) -> list[bool]:
 #: Every key a `pr_units` entry may carry, as `parse_manifest_units()` reads
 #: them. A plan names them in prose as manifest vocabulary, not as code.
 MANIFEST_ENTRY_KEYS = frozenset(
-    {"index", "title", "type", "profile", "depends_on", "files", "acceptance", "kept_references"}
+    {"index", "title", "type", "profile", "depends_on", "files", "acceptance", "kept_references", "shared"}
 )
+
+#: A top-level heading that rules several units: `## Doc move rules [shared: docs-move]`.
+_SHARED_HEADING_RE = re.compile(r"\[shared:\s*(?P<key>[A-Za-z0-9][\w.-]*)\s*\]\s*$")
 
 
 def _top_headings(text: str) -> list[int]:
@@ -240,6 +246,61 @@ def _pr_headings(text: str, top: list[int]) -> list[re.Match]:
     return [m for m in _PR_HEADING_RE.finditer(text) if m.start() in starts]
 
 
+def _shared_sections(body: str) -> tuple[dict[str, str], list[str]]:
+    """Every top-level `[shared: <key>]` section by key, and each key that
+    heads more than one. A PR heading is never a shared section."""
+    headings = _top_headings(body)
+    sections: dict[str, str] = {}
+    repeated: list[str] = []
+    for start in headings:
+        text = body[start:_section_end(headings, start + 1, len(body))].strip()
+        heading = text.split("\n", 1)[0]
+        m = _SHARED_HEADING_RE.search(heading)
+        if m is None or _PR_HEADING_RE.match(heading):
+            continue
+        key = m.group("key")
+        if key in sections:
+            repeated.append(key)
+            continue
+        sections[key] = text
+    return sections, repeated
+
+
+def _shared_of(index: str, raw, sections: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """A manifest entry's `shared:` resolved against `sections`, and what is
+    wrong with it."""
+    if raw is None:
+        return {}, []
+    if not isinstance(raw, list):
+        return {}, [f"PR {index}: shared must be a list of section keys"]
+    shared, errors = {}, []
+    for key in (str(k).strip() for k in raw):
+        if key not in sections:
+            errors.append(f"PR {index}: shared `{key}` names no `## ... [shared: {key}]` section")
+            continue
+        shared[key] = sections[key]
+    return shared, errors
+
+
+def shared_problems(plan_text: str) -> tuple[list[str], list[str]]:
+    """`(errors, unused)` for the plan's shared sections: the
+    `parse_manifest_units()` errors about them, and the keys of the sections
+    no unit declares -- legal, but their rules reach no prompt."""
+    manifest, body = _parse_manifest(plan_text)
+    if manifest is None:
+        return [], []
+    sections, repeated = _shared_sections(body)
+    errors = [f"shared key `{k}` heads more than one section" for k in repeated]
+    declared: set[str] = set()
+    for raw in manifest["pr_units"]:
+        if not isinstance(raw, dict):
+            continue
+        shared, shared_errors = _shared_of(str(raw.get("index", "")).strip(), raw.get("shared"), sections)
+        errors += shared_errors
+        declared |= set(shared)
+    return errors, [k for k in sections if k not in declared]
+
+
 def _sections_by_index(body: str) -> dict[str, str]:
     headings = _top_headings(body)
     out: dict[str, str] = {}
@@ -266,8 +327,9 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
         return [], []
 
     sections = _sections_by_index(body)
+    shared_sections, repeated = _shared_sections(body)
     units: list[PRUnit] = []
-    errors: list[str] = []
+    errors: list[str] = [f"shared key `{k}` heads more than one section" for k in repeated]
     for raw in manifest["pr_units"]:
         if not isinstance(raw, dict):
             errors.append("pr_units entry is not a mapping")
@@ -280,6 +342,8 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
         errors.extend(f"PR {index}: {e}" for e in ac_errors)
         kept, kept_errors = _kept_references(raw.get("kept_references"))
         errors.extend(f"PR {index}: {e}" for e in kept_errors)
+        shared, shared_errors = _shared_of(index, raw.get("shared"), shared_sections)
+        errors.extend(shared_errors)
         depends_on = [str(d).strip() for d in (raw.get("depends_on") or []) if str(d).strip()]
         files = [str(f).strip() for f in (raw.get("files") or []) if str(f).strip()]
         if index not in sections:
@@ -298,6 +362,7 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
                 profile=str(raw["profile"]).strip() if raw.get("profile") else None,
                 acceptance=criteria,
                 kept_references=kept,
+                shared=shared,
             )
         )
     return units, errors

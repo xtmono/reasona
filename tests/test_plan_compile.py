@@ -328,3 +328,78 @@ def test_a_fenced_pr_heading_is_not_a_unit(head):
     assert [u.index for u in units] == ["1", "2"]
     assert "add config.rs" in units[0].section and "example text" not in units[0].section
     assert "example text" in units[1].section
+
+
+_SHARED_PLAN = """---
+plan: p
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "Move the docs"
+    files: [docs/a.md]
+    shared: [docs-move, cross]
+  - index: 2
+    title: "Split the module"
+    files: [src/b.py]
+---
+
+# Plan
+
+## Cross-cutting rules [shared: cross]
+
+Every PR runs `make lint`.
+
+## PR 1: Move the docs
+
+- [ ] move docs/a.md
+
+## Doc move rules (§PR 1) [shared: docs-move]
+
+Leave an index at the old path.
+
+## PR 2: Split the module
+
+- [ ] split src/b.py
+"""
+
+
+def test_a_unit_carries_the_shared_sections_it_declares():
+    """The text a unit follows besides its own section, in its declared
+    order, each from its heading to the next top-level heading -- before the
+    first PR as well as between two."""
+    units, errors = plan_compile.parse_manifest_units(_SHARED_PLAN)
+
+    assert errors == []
+    assert list(units[0].shared) == ["docs-move", "cross"]
+    assert units[0].shared["docs-move"] == "## Doc move rules (§PR 1) [shared: docs-move]\n\nLeave an index at the old path."
+    assert units[0].shared["cross"].endswith("Every PR runs `make lint`.")
+    assert "Leave an index" not in units[0].section
+    assert units[1].shared == {}
+
+
+def test_a_shared_key_with_no_section_is_a_plan_error():
+    _, errors = plan_compile.parse_manifest_units(_SHARED_PLAN.replace("[shared: cross]", ""))
+
+    assert errors == ["PR 1: shared `cross` names no `## ... [shared: cross]` section"]
+
+
+def test_a_fenced_shared_heading_is_no_section():
+    fenced = _SHARED_PLAN.replace(
+        "## Cross-cutting rules [shared: cross]", "```markdown\n## Cross-cutting rules [shared: cross]\n```",
+    )
+
+    _, errors = plan_compile.parse_manifest_units(fenced)
+
+    assert errors == ["PR 1: shared `cross` names no `## ... [shared: cross]` section"]
+
+
+def test_shared_must_list_section_keys():
+    _, errors = plan_compile.parse_manifest_units(_SHARED_PLAN.replace("shared: [docs-move, cross]", "shared: cross"))
+
+    assert errors == ["PR 1: shared must be a list of section keys"]
+
+
+def test_two_sections_under_one_shared_key_are_a_plan_error():
+    _, errors = plan_compile.parse_manifest_units(_SHARED_PLAN.replace("[shared: docs-move]", "[shared: cross]"))
+
+    assert "shared key `cross` heads more than one section" in errors

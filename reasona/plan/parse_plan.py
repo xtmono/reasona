@@ -72,6 +72,8 @@ def parse(path: str) -> dict:
         files = files if isinstance(files, list) else [files]
         acceptance = u.get("acceptance") or []
         acceptance = acceptance if isinstance(acceptance, list) else []
+        shared = u.get("shared") or []
+        shared = shared if isinstance(shared, list) else []
         units.append(
             {
                 "pr_index": idx,
@@ -80,6 +82,7 @@ def parse(path: str) -> dict:
                 "pr_depends_on": [str(d).strip() for d in deps if str(d).strip()],
                 "pr_files": [str(x).strip() for x in files if str(x).strip()],
                 "pr_acceptance": acceptance,
+                "pr_shared": [str(k).strip() for k in shared if str(k).strip()],
                 "section_lines": sections.get(idx),
             }
         )

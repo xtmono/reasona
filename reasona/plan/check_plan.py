@@ -12,9 +12,12 @@ Zero-LLM structural checks against `reference/plan-format.md`:
      and none of the four is an empty header.
   7. `files` entries are repo-relative (no absolute path / `..` parent
      escape).
-  8. no unit lists the same `files` or `depends_on` entry twice: a second
-     copy changes nothing downstream, but a later edit fixes one copy and
-     leaves the other stale.
+  8. no unit lists the same `files`, `depends_on` or `shared` entry twice: a
+     second copy changes nothing downstream, but a later edit fixes one copy
+     and leaves the other stale.
+  9. every `shared` key names one `## ... [shared: <key>]` section
+     (`plan_compile.shared_problems()`); a shared section no unit declares
+     is an advisory.
 
 Alongside `violations` (which set the verdict) the report carries
 `advisories` and a `dag` block. Advisories NEVER fail a plan — they name
@@ -40,7 +43,7 @@ import re
 from pathlib import Path
 
 from reasona.plan import finding_key
-from reasona.plan_compile import is_source, overlap
+from reasona.plan_compile import is_source, overlap, shared_problems
 from reasona.plan.parse_plan import parse
 
 _SECTION_MARKERS = {
@@ -481,7 +484,7 @@ def check(path: str, root: Path | None = None) -> dict:
                 v.append(f"PR {u['pr_index']}: files entry not repo-relative: {p!r}")
 
     for u in units:
-        for field in ("files", "depends_on"):
+        for field in ("files", "depends_on", "shared"):
             dup = _repeated(u.get(f"pr_{field}") or [])
             if dup:
                 v.append(f"PR {u['pr_index']}: duplicate {field} entries: {dup}")
@@ -501,9 +504,12 @@ def check(path: str, root: Path | None = None) -> dict:
         v.append("depends_on graph has a cycle")
 
     try:
-        lines = open(path, encoding="utf-8").read().splitlines()
+        text = open(path, encoding="utf-8").read()
     except OSError as e:
         return {"verdict": "FAIL", "violations": [f"cannot read file: {e}"]}
+    lines = text.splitlines()
+    shared_errors, unused_shared = shared_problems(text)
+    v.extend(shared_errors)
     for u in units:
         sl = u.get("section_lines")
         if not sl:
@@ -523,6 +529,11 @@ def check(path: str, root: Path | None = None) -> dict:
     v.extend(od.pop("violations"))
 
     adv: list[str] = list(od.pop("advisories", []))
+    adv += [
+        f"shared section `{key}` is declared by no unit -- its rules reach no prompt; "
+        "list the key in the `shared:` of every unit it rules"
+        for key in unused_shared
+    ]
     files_of = {u["pr_index"]: list(u.get("pr_files") or []) for u in units}
     reach = _reachable(graph)
     for a, b in itertools.combinations(sorted(idx_set), 2):

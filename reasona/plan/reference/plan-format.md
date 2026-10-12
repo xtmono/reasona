@@ -44,6 +44,7 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
            expect: exit0            # exit0 | exit_nonzero | stdout_matches (+ pattern:)
        kept_references:            # OPTIONAL -- lines outside `files` that cite a heading this PR removes as a record
          docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]   # quote each target; `#` starts a YAML comment
+       shared: [docs-move]         # OPTIONAL -- keys of `## <title> [shared: <key>]` sections this PR follows
    ---
    ```
 
@@ -104,8 +105,13 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   `pr_units:` list of { index, title (imperative, ≤60 chars, no trailing period), type (feat|fix|docs|
   refactor|chore|test|ci|deps|perf|build|style|revert), depends_on: [intra-plan indices], files: [repo-relative],
   acceptance: [OPTIONAL — {id, cmd, expect: exit0|exit_nonzero|stdout_matches, pattern?}],
-  kept_references: {OPTIONAL — repo-relative file: [quoted `§N` | `#anchor` | `「heading」`]} }.
+  kept_references: {OPTIONAL — repo-relative file: [quoted `§N` | `#anchor` | `「heading」`]},
+  shared: [OPTIONAL — keys of shared sections] }.
   Indices are UNIQUE and use ONE index_family.
+- SHARED SECTION — a rule several PRs follow is written once, in its own top-level section headed
+  `## <title> [shared: <key>]` (key: letters, digits, `-`, `_`, `.`), anywhere outside a PR section, and every
+  PR it rules lists the key in its `shared:`. Copying it into each PR section leaves copies to drift. Each key
+  names one section; a key with no section is a plan error.
 - Body: one prose section per PR headed EXACTLY `## PR <index>: <title>` — 1:1 with the manifest in BOTH
   directions; index+title match exactly. Each section has: **Items** (`- [ ]` checklist) / **Design / cross-PR
   notes** / **Tests** (positive + negative) / a **Rollback** note.
@@ -347,6 +353,9 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      describes, find every document that states the changed fact — by concept, not by one phrasing — and
      name each in Items and in `files`. A stale document is the most common late finding in some projects
      (a third of project-e's `final_audit` MUST_FIX findings), and a document entry adds no serialization.
+   - **Declare a rule several PRs follow as a shared section.** A rule that applies to a run of PRs (how
+     every doc split leaves an index, how every module split names its files) goes in one section headed
+     `## <title> [shared: <key>]`, and each PR it rules lists the key in `shared:`.
    - **Avoid an acceptance item that depends on the PR body.** The dev↔review convergence loop
      (`make-plan`) runs entirely in a worktree, before any PR exists — `final_phase.create_pr()` is the
      only code path that opens one, and it runs after that loop converges. A criterion phrased as "기록

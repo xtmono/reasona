@@ -221,6 +221,40 @@ def test_a_dependency_listed_twice_is_a_violation(tmp_path):
     assert "PR 2: duplicate depends_on entries: ['1']" in r["violations"]
 
 
+def _shared_plan(tmp_path, shared: str, heading_keys: list[str]) -> dict:
+    units = _pr(1, "First") + f"    shared: {shared}\n"
+    shared_sections = "".join(f"## Rules {k} [shared: {k}]\n\nA rule.\n\n" for k in heading_keys)
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(units, shared_sections + _section(1, "First")), encoding="utf-8")
+    return check(str(p))
+
+
+def test_a_declared_shared_section_passes(tmp_path):
+    r = _shared_plan(tmp_path, "[docs]", ["docs"])
+
+    assert r["verdict"] == "PASS", r["violations"]
+    assert not any("shared" in a for a in r["advisories"])
+
+
+def test_a_shared_key_with_no_section_is_a_violation(tmp_path):
+    r = _shared_plan(tmp_path, "[docs]", [])
+
+    assert "PR 1: shared `docs` names no `## ... [shared: docs]` section" in r["violations"]
+
+
+def test_a_shared_key_listed_twice_is_a_violation(tmp_path):
+    r = _shared_plan(tmp_path, "[docs, docs]", ["docs"])
+
+    assert "PR 1: duplicate shared entries: ['docs']" in r["violations"]
+
+
+def test_a_shared_section_no_unit_declares_is_an_advisory(tmp_path):
+    r = _shared_plan(tmp_path, "[docs]", ["docs", "orphan"])
+
+    assert r["verdict"] == "PASS"
+    assert any("`orphan`" in a and "no unit" in a for a in r["advisories"])
+
+
 def test_one_path_in_two_units_is_no_duplicate(tmp_path):
     units = _pr(1, "First", files=["src/x.py"]) + _pr(2, "Second", deps=[1], files=["src/x.py"])
     sections = _section(1, "First") + _section(2, "Second")

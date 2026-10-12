@@ -549,6 +549,17 @@ def test_files_removed_is_reported():
     assert "unit-files" in _reported_categories(head)
 
 
+def test_an_own_shared_list_changed_is_blocking():
+    base = BASE.replace("      - a.py\n", "      - a.py\n    shared: [docs]\n", 1).replace(
+        "## PR 1: First unit", "## Docs [shared: docs]\n\nA rule.\n\n## Cross [shared: cross]\n\nAnother.\n\n## PR 1: First unit",
+    )
+    head = base.replace("shared: [docs]", "shared: [docs, cross]")
+
+    blocking, _ = diff_contract(base, head, "1")
+
+    assert [(c.category, c.location) for c in blocking] == [("unit-manifest", "unit:1:manifest:shared")]
+
+
 def test_an_item_added_is_reported():
     head = BASE.replace(
         "- [ ] Do the second thing.\n",

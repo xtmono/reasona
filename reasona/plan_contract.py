@@ -188,7 +188,7 @@ _OD_TITLE_RE = re.compile(r"^Open decisions\s*\(human\)\s*$", re.I)
 _OD_KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 
 #: This unit's manifest keys a row above names; any other key is unattributed.
-_MANIFEST_FIELDS = ("index", "title", "type", "depends_on", "profile")
+_MANIFEST_FIELDS = ("index", "title", "type", "depends_on", "profile", "shared")
 _KNOWN_UNIT_KEYS = frozenset(_MANIFEST_FIELDS) | {"files", "acceptance"}
 
 
@@ -472,8 +472,8 @@ def _field_value(entry: dict | None, field: str):
     """A row-7 field as `plan_compile.parse_manifest_units()` reads it."""
     if entry is None:
         return None
-    if field == "depends_on":
-        return _strs(entry.get("depends_on"))
+    if field in ("depends_on", "shared"):
+        return _strs(entry.get(field))
     raw = entry.get(field)
     return str(raw).strip() if raw else None
 
@@ -622,8 +622,8 @@ def _acceptance_changes(unit_index: str, bu: dict | None, hu: dict | None) -> li
 
 
 def _manifest_field_changes(unit_index: str, bu: dict | None, hu: dict | None) -> list[ContractChange]:
-    """Row 7: this unit's manifest `index`, `title`, `type`, `depends_on`
-    or `profile`."""
+    """Row 7: this unit's manifest `index`, `title`, `type`, `depends_on`,
+    `profile` or `shared`."""
     changes = []
     for field in _MANIFEST_FIELDS:
         bv, hv = _field_value(bu, field), _field_value(hu, field)

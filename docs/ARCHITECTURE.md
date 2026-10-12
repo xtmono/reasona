@@ -14319,3 +14319,34 @@ full review and raises no `scope_exceeded`.
 Tests: `tests/test_pr_cycle.py` -- a contract restart's first fix is ordinary while a stored FULL route on
 a plain resume still escalates; the fix after a retried cycle 1 is ordinary, in process and across a
 stop and resume. Full suite green (4470).
+
+## 3.279 A shared section is declared, not cited
+
+project-e plan 64 wrote rules that a run of PRs follows as sections between PR sections
+(`## 문서 정리 공통 사항 (§PR 16~24, §PR 41~43)`). Since §3.265 such a section belongs to no unit, and
+before it the unit above it took the whole section as its own; the units it ruled never got it. The
+range in the heading is prose -- `~`, `·`, lists -- and some PR sections cite the section by name while
+others do not, so neither can say reliably which units it rules.
+
+- A shared section is a top-level heading ending in `[shared: <key>]`, anywhere outside a PR section,
+  before the first PR included. `pr_units[].shared:` lists the keys a unit follows.
+- `plan_compile._shared_sections()` reads them through `_top_headings()`, so a fenced example is not
+  one and a PR heading never is. `PRUnit.shared` maps each declared key to its section text, apart
+  from `PRUnit.section`: the issue and PR body, the completeness check and the manifest fingerprint keep
+  reading the unit's own section only.
+- A key with no section, a non-list `shared:` and a key heading two sections are plan errors
+  (`parse_manifest_units()`, so `run-plan` refuses the plan); `check_plan` reports them as violations
+  with a key listed twice, and a shared section no unit declares as an advisory.
+  `plan_compile.shared_problems()` is the one reading both use.
+- `plan_contract` compares a unit's `shared` as a row-7 manifest field (`unit-manifest`, blocking);
+  before, it fell to the unmodelled-key row. An edit to a shared section's text is the `other-heading`
+  row's, blocking as before.
+- `plan-format.md` gives the grammar inside the ROLE-INVARIANTS fence and the authoring rule in the
+  Decompose checklist. The reasona skill reads the format through its `~/.claude/rules/plan-format.md`
+  link, so it needs no edit.
+
+Tests: `tests/test_plan_compile.py` -- a unit carries its declared sections in order, before the first PR
+and between two, outside its own section; an unknown key, a fenced heading, a non-list and a key on two
+headings are errors; `tests/plan/test_check_plan.py` -- the same as violations, a repeated key, and an
+undeclared section as an advisory; `tests/test_plan_contract.py` -- a unit's changed `shared:` holds as
+`unit-manifest`. Full suite green (4480).

@@ -340,7 +340,7 @@ def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
         if not index:
             errors.append("pr_units entry has no index")
             continue
-        criteria, ac_errors = parse_criteria(raw.get("acceptance"))
+        criteria, ac_errors = parse_criteria(raw.get("acceptance"), default_timeout_s=None)
         errors.extend(f"PR {index}: {e}" for e in ac_errors)
         kept, kept_errors = _kept_references(raw.get("kept_references"))
         errors.extend(f"PR {index}: {e}" for e in kept_errors)
@@ -430,6 +430,16 @@ def acceptance_path(workdir: str | Path, stage_name: str, *, plan_name: str) -> 
     return ledger.unit_dir(workdir, plan_name, stage_name) / "acceptance.json"
 
 
+def _criterion_entry(c: AcceptanceCriterion) -> dict:
+    """One criterion as the gate file stores it. `timeout_s` only when the
+    plan declared one: the gate fills an absent key from the operator's
+    `acceptance_timeout_s`, and a written fallback would outrank it."""
+    entry = {"id": c.id, "cmd": c.cmd, "expect": c.expect, "pattern": c.pattern}
+    if c.timeout_s is not None:
+        entry["timeout_s"] = c.timeout_s
+    return entry
+
+
 def _write_acceptance_file(
     workdir: Path, stage_name: str, criteria: list[AcceptanceCriterion], plan_name: str,
 ) -> None:
@@ -453,11 +463,7 @@ def _write_acceptance_file(
         json.dumps(
             {
                 "stage_name": stage_name,
-                "criteria": [
-                    {"id": c.id, "cmd": c.cmd, "expect": c.expect, "pattern": c.pattern,
-                     "timeout_s": c.timeout_s}
-                    for c in criteria
-                ],
+                "criteria": [_criterion_entry(c) for c in criteria],
             },
             ensure_ascii=False,
             indent=2,

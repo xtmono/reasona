@@ -110,7 +110,9 @@ class AcceptanceCriterion:
     cmd: str
     expect: str = EXPECT_EXIT0
     pattern: str | None = None
-    timeout_s: int = DEFAULT_TIMEOUT_S
+    #: `None` means the plan named no `timeout_s:` -- `plan_compile` writes
+    #: the key only when it did, so the gate's configured bound applies.
+    timeout_s: int | None = None
 
     def validation_error(self) -> str | None:
         """Structural problems, checked at parse time rather than run time.
@@ -162,8 +164,14 @@ class AcceptanceReport:
         return [r for r in self.results if not r.passed]
 
 
-def parse_criteria(raw, *, default_timeout_s: int = DEFAULT_TIMEOUT_S) -> tuple[list[AcceptanceCriterion], list[str]]:
+def parse_criteria(
+    raw, *, default_timeout_s: int | None = DEFAULT_TIMEOUT_S,
+) -> tuple[list[AcceptanceCriterion], list[str]]:
     """Build criteria from a manifest's `acceptance:` list.
+
+    `default_timeout_s=None` keeps an undeclared `timeout_s:` undeclared --
+    what `plan_compile` needs, so the file it writes never pins the
+    fallback over the operator's later `acceptance_timeout_s`.
 
     Returns `(criteria, errors)`. Errors are collected rather than raised so
     a plan with several malformed criteria reports all of them at once --
@@ -217,6 +225,10 @@ def _judge(criterion: AcceptanceCriterion, exit_code: int, stdout: str) -> bool:
     return bool(re.search(criterion.pattern or "", stdout))
 
 
+def _timeout_of(criterion: AcceptanceCriterion) -> int:
+    return criterion.timeout_s or DEFAULT_TIMEOUT_S
+
+
 def run_criterion(criterion: AcceptanceCriterion, workdir: Path) -> ACResult:
     """Execute one criterion. A timeout is a FAILURE, never an unknown.
 
@@ -227,7 +239,7 @@ def run_criterion(criterion: AcceptanceCriterion, workdir: Path) -> ACResult:
     started = time.monotonic()
     try:
         proc = runner.capture(
-            criterion.cmd, cwd=str(workdir), timeout=criterion.timeout_s, stderr=runner.Stderr.DISCARDED,
+            criterion.cmd, cwd=str(workdir), timeout=_timeout_of(criterion), stderr=runner.Stderr.DISCARDED,
         )
     except OSError as exc:
         return ACResult(
@@ -241,7 +253,7 @@ def run_criterion(criterion: AcceptanceCriterion, workdir: Path) -> ACResult:
         return ACResult(
             id=criterion.id, cmd=criterion.cmd, expect=criterion.expect, passed=False,
             exit_code=None, stdout_tail=stdout[-2000:], duration_s=time.monotonic() - started,
-            error=f"timed out after {criterion.timeout_s}s",
+            error=f"timed out after {_timeout_of(criterion)}s",
         )
 
     return ACResult(

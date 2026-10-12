@@ -14456,3 +14456,19 @@ captured, so one plan's key could read as `"x "` in one module and `"x"` in anot
 No new tests: no behavior meant to change. The existing suite pins each reader, and across the 265 plans
 on this machine the check result, the report entries, the undecided and decided keys and the contract
 check's keyed entries came out the same before and after. Full suite green (4494).
+
+## 3.285 An undeclared acceptance timeout follows the configuration
+
+§3.84 wired `run_plan.acceptance_timeout_s` into `load_criteria_file()`, which applies it only to a
+criterion whose file entry has no `timeout_s`. But `plan_compile` wrote every criterion's `timeout_s`,
+and a criterion the plan gave none carried the 600 s fallback, so the key was never absent and the
+setting never applied. project-d plan 07 PR 21 timed out at 600 s three times, the last after the
+operator set 1800 and restarted; editing the file did not hold, because each unit start rewrote it.
+
+- `AcceptanceCriterion.timeout_s` is `None` when the plan declared none. `plan_compile` parses with
+  `default_timeout_s=None` and `_criterion_entry()` writes `timeout_s` only when it is set.
+- The gate fills the absent key from the configured value at ship-gate time, as §3.84 intended. A
+  declared `timeout_s` still outranks it. A criterion built with no timeout runs with the fallback.
+
+Tests: `tests/test_ship_gate.py` -- a compiled criterion without its own timeout times out at the
+configured 1 s; one declaring 30 s passes under the same configuration.

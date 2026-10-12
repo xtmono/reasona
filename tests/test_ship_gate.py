@@ -130,3 +130,53 @@ def test_the_module_cli_without_a_plan_name_reads_no_criteria(tmp_path):
     _write_criteria(repo, "pr-1", [{"id": "AC-1", "cmd": "false", "expect": "exit0"}])
     assert ship_gate.main(["pr-1", str(repo)]) == 0
     assert ship_gate.main(["pr-1", str(repo), PLAN_NAME]) == 1
+
+
+_TIMEOUT_PLAN = """\
+---
+plan: sample
+index_family: arabic
+pr_units:
+  - index: 1
+    title: "slow check"
+    type: feat
+    depends_on: []
+    files: [a.rs]
+    acceptance:
+      - id: AC-1
+        cmd: "sleep 3"
+        expect: exit0{declared}
+---
+
+## PR 1: slow check
+
+- [ ] add a.rs
+"""
+
+
+def _compile_timeout_plan(repo, declared=""):
+    from reasona.plan_compile import compile_plan_units
+
+    compile_plan_units(
+        _TIMEOUT_PLAN.format(declared=declared), plan_name=PLAN_NAME, description="d",
+        workdir=repo, write_legacy_yaml=False,
+    )
+
+
+def test_a_criterion_without_its_own_timeout_follows_the_configured_one(tmp_path):
+    """A compiled plan that names no `timeout_s:` must leave the bound to
+    `run_plan.acceptance_timeout_s` at gate time. Writing the 600 s
+    fallback into the file pinned every such criterion to it, whatever the
+    operator configured."""
+    repo = _repo(tmp_path, cfg="run_plan:\n  acceptance_timeout_s: 1\n")
+    _compile_timeout_plan(repo)
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    # `sleep 3` exits 0, so only the configured 1 s bound can fail it.
+    assert [o.name for o in d.failures] == ["acceptance"]
+
+
+def test_a_criterions_own_timeout_outranks_the_configured_one(tmp_path):
+    repo = _repo(tmp_path, cfg="run_plan:\n  acceptance_timeout_s: 1\n")
+    _compile_timeout_plan(repo, declared="\n        timeout_s: 30")
+    d = ship_gate.evaluate(repo, "pr-1", plan_name=PLAN_NAME, cycle_verdict="PASS")
+    assert d.passed

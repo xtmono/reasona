@@ -4884,3 +4884,44 @@ def test_startup_reports_nothing_for_a_shipped_unit(tmp_path, capsys):
     _report_unaccounted_doc_references(repo, "p", str(plan), units)
 
     assert "moved doc(s)" not in capsys.readouterr().err
+
+
+_SHARED_RULE = "## Doc move rules [shared: docs-move]\n\nLeave an index at the old path.\n\n"
+
+
+def test_cycle0_dev_prompt_carries_the_units_shared_sections(tmp_path, monkeypatch):
+    from reasona.agent import dispatch as agent_dispatch
+
+    repo = _repo(tmp_path)
+    plan = _cycle0_plan().replace("files: [crates/a.rs]\n", "files: [crates/a.rs]\n    shared: [docs-move]\n").replace(
+        "## PR 1: x", _SHARED_RULE + "## PR 1: x",
+    )
+    prompts = []
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        prompts.append(prompt)
+        write_result_log(log_path, _CYCLE0_ANSWER_TEXT)
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+
+    ok, reason = orchestrate.dispatch_unit_cycle0(
+        workdir=repo, worktree_path=repo, plan_name="testplan", stage_name="pr-1",
+        plan_text=plan, only_index="1",
+    )
+
+    assert ok, reason
+    assert "Leave an index at the old path." in prompts[0]
+
+
+def test_each_unit_s_cycle_gets_only_its_own_shared_sections(tmp_path):
+    plan = MIXED_PLAN.replace(
+        "    files: [crates/flow/src/x.rs]\n", "    files: [crates/flow/src/x.rs]\n    shared: [docs-move]\n",
+    ).replace("## PR 1: shared contract", _SHARED_RULE + "## PR 1: shared contract")
+    cycle_fn, ship_fn = _recorder()
+
+    _run(tmp_path, cycle_fn, ship_fn, plan=plan)
+
+    shared = {c["stage_name"]: c["pr_shared"] for c in cycle_fn.calls}
+    assert list(shared["pr-2"]) == ["docs-move"]
+    assert shared["pr-1"] == {} and shared["pr-3"] == {}

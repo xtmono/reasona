@@ -22,6 +22,7 @@ COMMIT SHAPE keeps that summary accurate.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 
 from reasona import role_preamble
@@ -91,6 +92,19 @@ def _with_addendum(task: str, addendum: str) -> str:
     return f"{task}\n\n{addendum}"
 
 
+def shared_block(shared: Mapping[str, str] | None) -> str:
+    """The plan's shared sections a unit's manifest `shared:` declares, as
+    one block to follow its own section -- `""` with none
+    (docs/ARCHITECTURE.md §3.279)."""
+    if not shared:
+        return ""
+    return "\n\n".join([
+        "Shared plan sections this PR follows (its manifest `shared:`) -- they rule this PR "
+        "as much as its own section:",
+        *(text.strip() for text in shared.values()),
+    ])
+
+
 def dev_task(
     *,
     pr_index: str,
@@ -101,6 +115,7 @@ def dev_task(
     checklist: str,
     ci_command: str | None = None,
     addendum: str = "",
+    shared: Mapping[str, str] | None = None,
 ) -> str:
     """The cycle-0 (initial implementation) task body, WITHOUT the invariant
     preamble -- for a caller that already applies `role_preamble.prefix()`
@@ -126,6 +141,7 @@ def dev_task(
             "PR items:",
             checklist.rstrip("\n"),
             "",
+            *([shared_block(shared), ""] if shared else []),
             _ci_line(ci_command),
             "",
             "Your commit bodies are the material `_pr_summary_prompt` reads via "

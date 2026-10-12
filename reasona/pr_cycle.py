@@ -1591,7 +1591,7 @@ def _current_unit_manifest(
 
 def _pr_unit_context_block(
     *, pr_index: str | None, pr_title: str, workdir: Path, section: str | None,
-    files: list[str] | None = None,
+    files: list[str] | None = None, shared: dict[str, str] | None = None,
 ) -> str:
     """The plan's own `## PR <N>:` section, plus the unit/worktree identity
     every packaged prompt's closing `[Current PR unit]:`/`[Worktree]:` line
@@ -1659,6 +1659,9 @@ def _pr_unit_context_block(
             "against THIS worktree's actual diff):\n"
         )
         lines.append(section.strip())
+    if shared:
+        # The rules this unit follows besides its own section (§3.279).
+        lines.append("\n" + role_prompt.shared_block(shared))
     return "\n".join(lines)
 
 
@@ -2838,6 +2841,7 @@ def run_pr_cycle(
     plan_name: str | None = None,
     pr_index: str | None = None,
     pr_section: str | None = None,
+    pr_shared: dict[str, str] | None = None,
     plan_path: str | None = None,
     carried_budget: FixBudget | None = None,
     run_role_fn=run_role,
@@ -2923,6 +2927,11 @@ def run_pr_cycle(
     own failure catalog, rationale.md) exists to prevent structurally
     unenforceable: the review prompt asks a question no dispatched agent
     can answer.
+
+    **`pr_shared`** -- the shared sections the unit's manifest `shared:`
+    declares (`PRUnit.shared`, §3.279), appended after the section. Read
+    once, unlike `pr_section`: a unit's own edit to a shared section holds
+    its merge (`plan_contract`'s other-heading row), so no fix widens it.
 
     **`plan_path`, when given, keeps `files`/`pr_section` LIVE across the
     whole cycle loop instead of frozen at the value this function was
@@ -3587,6 +3596,7 @@ def run_pr_cycle(
             )
             pr_context_block = _pr_unit_context_block(
                 pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
+                shared=pr_shared,
             )
             # Priors derived from THIS repo's own recorded review history,
             # scoped to the files this unit CURRENTLY declares. Re-derived
@@ -4043,6 +4053,7 @@ def run_pr_cycle(
             )
             pr_context_block = _pr_unit_context_block(
                 pr_index=pr_index, pr_title=pr_title, workdir=workdir, section=pr_section, files=files,
+                shared=pr_shared,
             )
             # Same reasoning as the review loop above -- re-derived
             # alongside `files`, not once before the loop.

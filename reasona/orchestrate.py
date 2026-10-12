@@ -1170,6 +1170,7 @@ def dispatch_unit_cycle0(
         plan_path_relative=plan_path_relative,
         worktree_path=str(worktree_path),
         checklist=unit.section,
+        shared=unit.shared,
         # The gate `_process_unit()` runs right after this dispatch. Left
         # out, the prompt said "none configured" while `make ci-fast` ran
         # (project-e plan 63 PR 2).
@@ -1681,6 +1682,7 @@ def _process_unit(
             files=up.unit.files,
             pr_index=up.index,
             pr_section=up.unit.section,
+            pr_shared=up.unit.shared,
             plan_path=plan_path,
             carried_budget=carried_budget,
             base_branch=base,

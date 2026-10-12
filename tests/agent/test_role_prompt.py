@@ -570,3 +570,17 @@ def test_the_printed_prior_verdict_shapes_parse_as_the_verdicts_they_claim():
     parsed = fix_account.parse("\n".join(shapes))
 
     assert [ln.prior_verdict for ln in parsed.lines] == ["related", "unrelated"]
+
+
+def test_dev_prompt_carries_the_shared_sections_after_the_items():
+    shared = {"docs-move": "## Doc move rules [shared: docs-move]\n\nLeave an index at the old path."}
+    common = dict(
+        pr_index="3", pr_title="t", plan_file="/p.md", plan_path_relative="p.md",
+        worktree_path="/w", checklist="- [ ] move the doc",
+    )
+
+    prompt = role_prompt.dev_task(**common, shared=shared)
+
+    assert prompt.index("move the doc") < prompt.index("Leave an index at the old path.")
+    assert "Shared plan sections" in prompt
+    assert "Shared plan sections" not in role_prompt.dev_task(**common)

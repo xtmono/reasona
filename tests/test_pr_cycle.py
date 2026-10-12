@@ -5608,3 +5608,33 @@ def test_a_resumed_default_route_is_no_scope_exceeded(tmp_path, rust_dev_prompts
     ledger.clear_stop(tmp_path, "plan")
 
     assert _first_fix_after_a_cycle_one_retry(tmp_path, plan_name="plan", stage_name="pr-1") == "sonnet"
+
+
+def test_reviewers_receive_the_units_shared_sections(tmp_path, rust_dev_prompts):
+    """A shared section travels wherever the unit's own section does: the
+    review fan-out and the scan stage."""
+    shared = {"docs-move": "## Doc move rules [shared: docs-move]\n\nLeave an index at the old path."}
+    prompts = {}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        prompts.setdefault(role, prompt)
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    run_pr_cycle(
+        workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED, rundir=tmp_path / "run",
+        profile="rust-dev", run_role_fn=_fn, pr_index="1", pr_section="- [ ] move the doc",
+        pr_shared=shared, files=["src/a.rs"],
+    )
+
+    for role in ("reviewer", "compliance"):
+        assert "Leave an index at the old path." in prompts[role], role
+        assert prompts[role].index("move the doc") < prompts[role].index("Leave an index")
+
+
+def test_a_unit_without_shared_sections_gets_no_shared_block():
+    block = pr_cycle._pr_unit_context_block(
+        pr_index="1", pr_title="t", workdir=Path("/w"), section="- [ ] x", files=None, shared={},
+    )
+
+    assert "Shared plan sections" not in block

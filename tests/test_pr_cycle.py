@@ -17,6 +17,7 @@ from reasona.pr_cycle import (
     _build_role_description,
     _current_unit_manifest,
     _is_docs_only,
+    _manifest_changed,
     _manifest_fingerprint,
     _number_reviewer_elements,
     _recurrence_from_progress,
@@ -5135,6 +5136,113 @@ def test_a_prior_cycles_own_manifest_widening_does_not_reopen_review(tmp_path, r
     assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
     # Resumed straight into scan -- no review dispatch at all this run.
     assert not any(r.role == "reviewer" for r in result.role_results)
+
+
+def _widening_unit(tmp_path) -> Path:
+    """A unit whose plan entry declares only src/a.rs, committed on `base`."""
+    _git_repo(tmp_path, mark_base=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    plan_file = tmp_path / "docs" / "plans" / "sample.md"
+    plan_file.parent.mkdir(parents=True)
+    plan_file.write_text(
+        "---\n"
+        "plan: sample\n"
+        "pr_units:\n"
+        '  - index: "1"\n'
+        '    title: "x"\n'
+        "    files: [src/a.rs]\n"
+        "---\n\n"
+        "## PR 1: x\n\n"
+        "- [ ] x\n"
+    )
+    _run("git", "add", "-A", cwd=tmp_path)
+    _run("git", "commit", "-q", "-m", "add src/a.rs and the plan", cwd=tmp_path)
+    return plan_file
+
+
+def _widen_and_stop(workdir: Path) -> None:
+    """The fix this unit's own cycle makes -- declare and create src/b.rs --
+    followed by an operator stop, so the run ends on the checkpoint that
+    fix produced."""
+    from reasona import ledger
+
+    (workdir / "src" / "b.rs").write_text("new\n")
+    plan = workdir / "docs" / "plans" / "sample.md"
+    plan.write_text(plan.read_text().replace("files: [src/a.rs]", "files: [src/a.rs, src/b.rs]"))
+    _run("git", "add", "-A", cwd=workdir)
+    _run("git", "commit", "-q", "-m", "fix: declare src/b.rs", cwd=workdir)
+    ledger.request_stop(workdir, "plan")
+
+
+def _run_widening_unit(tmp_path, plan_file, fn):
+    return run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_RESOLVED,
+        rundir=tmp_path / "run", profile="rust-dev", run_role_fn=fn,
+        plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"], pr_index="1", pr_section="- [ ] x", plan_path=str(plan_file),
+        base_branch="base",
+    )
+
+
+#: project-e plan 66 PR 22 and PR 14: a fix widened its own unit's `files:` and
+#: the run stopped on the checkpoint that fix wrote. The checkpoint carried
+#: the fingerprint of the manifest read at the top of that cycle, before
+#: the fix, so the resumed run saw a contract change nobody made and sent
+#: review back to FULL (PR 14 from scan cycle 1 back to review cycle 4).
+def test_a_review_fix_that_widens_its_own_files_checkpoints_the_widened_contract(tmp_path, rust_dev_prompts):
+    from reasona import ledger
+
+    plan_file = _widening_unit(tmp_path)
+
+    def fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "backend":
+            _widen_and_stop(Path(workdir))
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(MUST_FIX_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    assert _run_widening_unit(tmp_path, plan_file, fn).verdict == "STOPPED"
+
+    progress = ledger.load_progress(tmp_path, "plan", "pr-1")
+    assert progress["phase"] == "review"
+    live_files, live_section = _current_unit_manifest(
+        workdir=tmp_path, log_workdir=tmp_path, plan_path=str(plan_file), pr_index="1",
+        stage_name="pr-1", base_branch="base", fallback_files=["src/a.rs"], fallback_section="- [ ] x",
+    )
+    assert live_files == ["src/a.rs", "src/b.rs"]
+    assert not _manifest_changed(progress, files=live_files, section=live_section)
+
+
+def test_a_scan_fix_that_widens_its_own_files_resumes_into_scan(tmp_path, rust_dev_prompts):
+    from reasona import ledger
+
+    plan_file = _widening_unit(tmp_path)
+
+    def first(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        if role == "backend":
+            _widen_and_stop(Path(workdir))
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        text = MUST_FIX_TEXT if role == "compliance" else PASS_TEXT
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    stopped = _run_widening_unit(tmp_path, plan_file, first)
+    assert (stopped.verdict, stopped.stage) == ("STOPPED", "scan")
+
+    ledger.clear_stop(tmp_path, "plan")
+    roles: list[str] = []
+
+    def resumed(*, workdir, role, title, prompt, model, rundir, cycle, label=None, files=None, **_):
+        roles.append(role)
+        return RoleRunResult(role=label or role, cycle=cycle, review_result=parse_text_contract(PASS_TEXT),
+                             raw_output_path=Path("/dev/null"))
+
+    result = _run_widening_unit(tmp_path, plan_file, resumed)
+    assert result.verdict in ("PASS", "PASS_WITH_NOTES"), result.reason
+    assert "reviewer" not in roles  # resumed into scan, review not reopened
 
 
 def test_reasonas_own_state_is_not_work_left_uncommitted(tmp_path, no_global_gitignore):

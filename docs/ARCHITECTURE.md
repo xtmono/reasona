@@ -14513,3 +14513,25 @@ Tests: `tests/test_ledger.py` (which requests halt an in-flight unit), `tests/te
 `--drain` writes; `--drain` with `--after-pr` refused), `tests/test_orchestrate.py` (a drain lets pr-1
 ship and stops pr-2 and pr-3), `tests/test_pr_cycle.py` and `tests/test_final_phase.py` (a drain stops
 neither the review loop nor the final audit).
+
+## 3.288 A checkpoint fingerprints the contract as it stands after the fix
+
+A resumed unit compares its checkpoint's `manifest_fingerprint` against a live read of its plan entry
+(`run_pr_cycle()`, since `27707cc`) and, on a mismatch, restarts review FULL: route and recurrence are
+dropped and a scan checkpoint goes back to review. `orchestrate` makes the same comparison before
+trusting an open PR (§3.119).
+`_snapshot()` fingerprinted the `files`/section read at the top of the cycle, so a fix in that cycle
+that widened the unit's own `files:` left a checkpoint under the pre-fix contract. A run that went on
+never compared it; a run that stopped on that checkpoint resumed into a contract change nobody made.
+project-e plan 66 PR 22 restarted review FULL at cycle 2, PR 14 went from scan cycle 1 back to review cycle 4,
+and pr-11 reported a change "since the PR was opened" -- the resume that, before §3.278, also raised a
+spurious `scope_exceeded`.
+
+- `_snapshot()` re-reads the unit's entry with `_current_unit_manifest()` when it writes the checkpoint,
+  so the stored fingerprint is the one a resume will read, with the same touched-file guard on
+  widened entries.
+- A real plan edit after the checkpoint still restarts review FULL.
+
+Tests: `tests/test_pr_cycle.py` -- a review fix that widens its own `files:` and stops leaves a
+checkpoint matching the live entry; a scan fix that does the same resumes into scan with no review
+dispatch. `test_a_checkpoint_under_a_changed_contract_reviews_again_in_full` keeps the real change.

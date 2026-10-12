@@ -3407,8 +3407,8 @@ def run_pr_cycle(
     #
     # Re-read live BEFORE that comparison, not just inside the loop below:
     # the stored `manifest_fingerprint` was itself written from a live
-    # `_current_unit_manifest()` read (a PRIOR cycle's own checkpoint, see
-    # `_snapshot()` below), so comparing it against the caller's one-time
+    # `_current_unit_manifest()` read taken when the checkpoint was written
+    # (`_snapshot()` below), so comparing it against the caller's one-time
     # `files`/`pr_section` snapshot instead reports a contract change that
     # never happened from the worktree's own point of view whenever a fix
     # commit widened this unit's manifest entry before this run started.
@@ -3443,6 +3443,17 @@ def run_pr_cycle(
 
     def _snapshot(*, phase: str, review_cycle: int, route: str | None, pending_confirm: list[Finding],
                   scan_cycle: int, scope_suffix: str) -> None:
+        # Fingerprinted from a read taken NOW, not the one at the top of
+        # this cycle: a fix in this cycle may have widened this unit's own
+        # `files:`, and a resume compares against a live read. project-e plan 66
+        # PR 22 and PR 14 stopped right after such a fix and resumed into a
+        # contract change nobody made -- review restarted FULL, PR 14 from
+        # scan back to review.
+        live_files, live_section = _current_unit_manifest(
+            workdir=workdir, log_workdir=log_workdir, plan_path=plan_path, pr_index=pr_index,
+            stage_name=stage_name, base_branch=base_branch,
+            fallback_files=files, fallback_section=pr_section,
+        )
         _checkpoint(
             phase=phase, review_cycle=review_cycle, route=route,
             pending_confirm=[f.to_dict() for f in pending_confirm],
@@ -3451,7 +3462,7 @@ def run_pr_cycle(
             review_convergence=review_convergence.to_dict(), scan_convergence=scan_convergence.to_dict(),
             review_inconclusive=review_inconclusive, scan_inconclusive=scan_inconclusive,
             recurrence=recurrence.to_dict(),
-            manifest_fingerprint=_manifest_fingerprint(files, pr_section),
+            manifest_fingerprint=_manifest_fingerprint(live_files, live_section),
         )
 
     try:

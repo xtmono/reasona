@@ -184,7 +184,6 @@ _H2_RE = re.compile(r"^## (?P<title>.+)$", re.MULTILINE)
 _LABEL_RE = re.compile(r"^\*\*[^*\n]+\*\*:", re.MULTILINE)
 _ITEM_BULLET_RE = re.compile(r"^-\s+\[[ xX]\]\s+\S")
 _CHECKBOX_RE = re.compile(r"^(\s*)-\s+\[[ xX]\]", re.MULTILINE)
-_OD_TITLE_RE = re.compile(r"^Open decisions\s*\(human\)\s*$", re.I)
 _OD_KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 
 #: This unit's manifest keys a row above names; any other key is unattributed.
@@ -281,7 +280,7 @@ def _split_body(
             blocks.setdefault(pr.group("index"), []).append(content)
             continue
         title = m.group("title").strip()
-        if _OD_TITLE_RE.match(title) and not entries_taken:
+        if open_decisions._OD_TITLE.match(title) and not entries_taken:
             content = _remove_in_order(content, open_decisions._entries(text))
             entries_taken = True
         others.append((title, content))

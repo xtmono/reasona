@@ -14411,3 +14411,25 @@ a fence is reported stale. Full suite green (4488).
 Tests: `tests/test_plan_doc.py` -- the background runs past a line `run-plan` does not read as a PR
 heading; `tests/test_open_decisions.py` -- a fenced heading does not name the citing item's section.
 Full suite green (4490).
+
+## 3.283 One reading of the Open decisions section
+
+`open_decisions`, `check_plan._open_decisions()` and `plan/report._open_decision_entries()` each found
+the section with their own copy of one heading pattern, ended it at the next `## ` line, and split its
+entries with the same loop; `plan_contract` spelled the title a fourth time. None skipped a code fence,
+so a PR section quoting the Open decisions format as an example was read as the section, and a fenced
+`## ` line inside the section ended it.
+
+- `open_decisions._section_span()` finds the section among the top-level headings
+  `plan_compile._top_headings()` reads, and `_entry_blocks()` splits its body into entries; `check_plan`
+  and the report call both. `plan_contract` matches the title with `open_decisions._OD_TITLE`.
+- Deleted: the three `_OD_HEADING` patterns, the `_OD_ENTRY` copies in `check_plan` and the report, the
+  two duplicated loops, and `plan_contract._OD_TITLE_RE`.
+- The heading now has to start a line with `## `, as every top-level heading `run-plan` reads; an
+  indented heading or a tab after `##` no longer opens the section.
+- Entry splitting is unchanged: a column-0 line inside a fenced block still ends the entry above it.
+
+Tests: `tests/test_open_decisions.py` -- a fenced example is not the section, and a fenced heading inside
+it does not end it; `tests/plan/test_check_plan.py` and `tests/plan/test_report.py` -- a fenced example
+leaves no section and no entries. Across the 265 plans on this machine (project-e, project-d, reasona, product-p,
+brain-repo) no section or entry count changed. Full suite green (4494).

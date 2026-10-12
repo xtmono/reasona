@@ -23,8 +23,6 @@ from reasona import open_decisions
 from reasona.plan.check_plan import check
 from reasona.plan.orchestrate import RunPaths, RunResult
 
-_OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
-_OD_ENTRY = re.compile(r"^-\s+\S")
 _KEY_TAG = re.compile(r"\[key:\s*([^\]]+)\]")
 # Anchored to a line of its own (indentation required, an optional `-`
 # bullet marker, then the tag) -- the same shape `check_plan._ESCALATED` and
@@ -55,32 +53,11 @@ def _escalation_rank(text: str) -> int:
 
 def _open_decision_entries(plan_text: str) -> list[dict]:
     lines = plan_text.splitlines()
-    start = None
-    for i, ln in enumerate(lines):
-        if _OD_HEADING.match(ln.strip()):
-            start = i + 1
-            break
-    if start is None:
+    span = open_decisions._section_span(lines)
+    if span is None:
         return []
-    end = len(lines)
-    for j in range(start, len(lines)):
-        if lines[j].startswith("## "):
-            end = j
-            break
-    blocks: list[list[str]] = []
-    cur: list[str] | None = None
-    for ln in lines[start:end]:
-        if _OD_ENTRY.match(ln):
-            if cur is not None:
-                blocks.append(cur)
-            cur = [ln]
-        elif cur is not None and (not ln.strip() or ln.startswith(("  ", "\t"))):
-            cur.append(ln)
-        elif cur is not None:
-            blocks.append(cur)
-            cur = None
-    if cur is not None:
-        blocks.append(cur)
+    start, end = span
+    blocks = open_decisions._entry_blocks(lines[start:end])
 
     entries = []
     for blk in blocks:

@@ -526,6 +526,14 @@ def test_open_decisions_written_as_a_markdown_table_is_a_violation(tmp_path):
     assert any("table row(s) at column 0" in v for v in r["violations"])
 
 
+def test_a_fenced_open_decisions_example_is_no_section(tmp_path):
+    fenced = "```markdown\n## Open decisions (human)\n\n- an example entry\n```\n"
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(_pr(1, "Add a feature"), _section(1, "Add a feature", extra_items=fenced)), encoding="utf-8")
+
+    assert check(str(p))["open_decisions"]["present"] is False
+
+
 def test_an_indented_table_under_an_entry_is_a_continuation_not_a_violation(tmp_path):
     od = (
         "\n## Open decisions (human)\n\n"

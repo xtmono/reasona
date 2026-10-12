@@ -527,3 +527,9 @@ def test_no_revisit_section_without_a_revisits_entry(tmp_path):
     text = report.render(orchestrate.RunResult(outcome="CONVERGED", cycles=1, final_verdict="PASS", paths=paths))
 
     assert "reopens" not in text
+
+
+def test_a_fenced_open_decisions_example_has_no_entries():
+    plan_text = "## PR 1: x\n\n```markdown\n## Open decisions (human)\n\n- [key: example] A question.\n```\n"
+
+    assert report._open_decision_entries(plan_text) == []

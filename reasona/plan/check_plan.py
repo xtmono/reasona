@@ -42,6 +42,7 @@ import itertools
 import re
 from pathlib import Path
 
+from reasona import open_decisions
 from reasona.plan import finding_key
 from reasona.plan_compile import is_source, overlap, pr_sections, shared_problems
 from reasona.plan.parse_plan import parse
@@ -82,8 +83,6 @@ _SERIAL_SPAN_THRESHOLD = 3
 # entry that merely QUOTES either word in its prose is not classified as an
 # escalation -- the same shape `open_decisions._DECIDED_LINE` already uses
 # for `decided:`.
-_OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
-_OD_ENTRY = re.compile(r"^-\s+\S")
 _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
 _KEY_VALUE = re.compile(r"\[key:\s*([^\]]+)\]")
 _SIG_TAG = re.compile(r"^\s+(?:-\s+)?\[sig:\s*([^\]]+)\]", re.M)
@@ -134,35 +133,12 @@ def _open_decisions(lines: list[str]) -> dict:
     signature is not a plan-format defect, only something dev cannot fix by
     editing prose -- it clears itself the next time the finding re-escalates.
     """
-    start = None
-    for i, ln in enumerate(lines):
-        if _OD_HEADING.match(ln.strip()):
-            start = i + 1
-            break
-    if start is None:
+    span = open_decisions._section_span(lines)
+    if span is None:
         return {"present": False, "entries": 0, "keys": [], "escalated_keys": [],
                  "decided": 0, "undecided": [], "violations": [], "advisories": []}
-
-    end = len(lines)
-    for j in range(start, len(lines)):
-        if lines[j].startswith("## "):
-            end = j
-            break
-
-    blocks: list[list[str]] = []
-    cur: list[str] | None = None
-    for ln in lines[start:end]:
-        if _OD_ENTRY.match(ln):
-            if cur is not None:
-                blocks.append(cur)
-            cur = [ln]
-        elif cur is not None and (not ln.strip() or ln.startswith(("  ", "\t"))):
-            cur.append(ln)
-        elif cur is not None:
-            blocks.append(cur)
-            cur = None
-    if cur is not None:
-        blocks.append(cur)
+    start, end = span
+    blocks = open_decisions._entry_blocks(lines[start:end])
 
     # Column-0 table rows are not entries and never attach to one. A table
     # INDENTED under an entry is fine -- it is that entry's continuation.

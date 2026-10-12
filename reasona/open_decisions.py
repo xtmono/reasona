@@ -32,11 +32,12 @@ from __future__ import annotations
 
 import difflib
 import re
-
-from reasona import plan_compile
 from dataclasses import dataclass
 
-_OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
+from reasona import plan_compile
+
+#: The section's title, as its `## ` heading carries it.
+_OD_TITLE = re.compile(r"^Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
 _DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
 _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
@@ -44,33 +45,26 @@ _KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
 
 def _section_span(lines: list[str]) -> tuple[int, int] | None:
     """The section's body as `lines[start:end]` -- the heading is
-    `lines[start - 1]`; `None` without one."""
-    start = None
-    for i, ln in enumerate(lines):
-        if _OD_HEADING.match(ln.strip()):
-            start = i + 1
-            break
+    `lines[start - 1]`; `None` without one. The one reading of the section's
+    bounds, for this module, `check_plan` and the plan report alike. Its
+    heading and the one ending it are top-level headings as `run-plan`
+    reads them (`plan_compile._top_headings()`): a fenced one is example
+    text and neither opens nor ends the section."""
+    text = "\n".join(lines)
+    top = [text.count("\n", 0, at) for at in plan_compile._top_headings(text)]
+    start = next((i + 1 for i in top if _OD_TITLE.match(lines[i][3:].strip())), None)
     if start is None:
         return None
-
-    end = len(lines)
-    for j in range(start, len(lines)):
-        if lines[j].startswith("## "):
-            end = j
-            break
-    return start, end
+    return start, next((i for i in top if i >= start), len(lines))
 
 
-def _entries(plan_text: str) -> list[str]:
-    lines = plan_text.splitlines()
-    span = _section_span(lines)
-    if span is None:
-        return []
-    start, end = span
-
+def _entry_blocks(body: list[str]) -> list[list[str]]:
+    """The section body's entries: a column-0 `- ` bullet owns the blank or
+    indented lines after it, and any other column-0 line ends it and
+    belongs to no entry."""
     blocks: list[list[str]] = []
     cur: list[str] | None = None
-    for ln in lines[start:end]:
+    for ln in body:
         if _OD_ENTRY.match(ln):
             if cur is not None:
                 blocks.append(cur)
@@ -82,6 +76,16 @@ def _entries(plan_text: str) -> list[str]:
             cur = None
     if cur is not None:
         blocks.append(cur)
+    return blocks
+
+
+def _entries(plan_text: str) -> list[str]:
+    lines = plan_text.splitlines()
+    span = _section_span(lines)
+    if span is None:
+        return []
+    start, end = span
+    blocks = _entry_blocks(lines[start:end])
 
     # A blank line separates entries rather than belonging to one: kept, the
     # blank before an entry appended at the end would change the entry above.

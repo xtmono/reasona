@@ -697,3 +697,26 @@ def test_moved_citing_body_text_is_not_drift():
     )
 
     assert drift(_BODY_DECIDED, moved).clean
+
+
+#: A PR section quoting the Open decisions format as an example, in a fence.
+_FENCED_EXAMPLE = PLAN_NO_SECTION + """
+```markdown
+## Open decisions (human)
+
+- [key: example] An example question.
+```
+"""
+
+
+def test_a_fenced_open_decisions_example_is_not_the_section():
+    assert undecided_entries(_FENCED_EXAMPLE) == []
+
+
+def test_a_fenced_heading_inside_the_section_does_not_end_it():
+    plan = PLAN_MIXED.replace(
+        "- [key: b] Second question, still open.\n",
+        "- [key: b] Second question, still open.\n  ```markdown\n## Changes\n  ```\n",
+    ) + "- [key: c] Third question, still open.\n"
+
+    assert [e.split("]")[0] for e in undecided_entries(plan)] == ["- [key: b", "- [key: c"]

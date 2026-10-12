@@ -181,6 +181,28 @@ def _cited(tmp_path, cite: str) -> list[str]:
     return [a for a in check(str(p))["advisories"] if "cited" in a]
 
 
+def test_a_fenced_heading_in_a_section_is_example_text(tmp_path):
+    """A fenced `## PR 3:` names no unit, and a fenced `## Changes` does not
+    cut the section above its Rollback."""
+    fenced = "- [ ] quote\n\n```markdown\n## Changes\n## PR 3: example\n```\n"
+    p = tmp_path / "plan.md"
+    p.write_text(_plan(_pr(1, "First"), _section(1, "First", extra_items=fenced)), encoding="utf-8")
+
+    r = check(str(p))
+
+    assert r["verdict"] == "PASS", r["violations"]
+
+
+def test_a_cited_pr_only_quoted_in_a_fence_is_an_advisory(tmp_path):
+    (tmp_path / "29-sse-restore-plan.md").write_text(
+        _section(1, "a") + "```markdown\n## PR 4: example\n```\n", encoding="utf-8",
+    )
+    p = tmp_path / "35-this-plan.md"
+    p.write_text(_plan(_pr(1, "First"), _section(1, "First", extra_items="- [ ] follow plan 29 §PR 4")), encoding="utf-8")
+
+    assert any("plan 29 §PR 4" in a for a in check(str(p))["advisories"])
+
+
 def test_a_cited_pr_another_plan_lacks_is_an_advisory(tmp_path):
     """project-e plans 28 and 35 cited plan 29 §PR 4 and §PR 5; plan 29 has PR 1
     and 2. 7 of 333 such citations were stale (2026-10-10)."""

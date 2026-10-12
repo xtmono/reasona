@@ -13,10 +13,7 @@ discernible intent"), not a parser bug.
 
 from __future__ import annotations
 
-import re
-
-PR_HEADING = re.compile(r"^##\s+PR\s+(?P<idx>\S+):")  # strict: `## PR <index>:`
-NEXT_H2 = re.compile(r"^##\s+")  # section bounded by the next `## ` heading
+from reasona.plan_compile import pr_sections
 
 
 def _fallback(path: str, reason: str) -> dict:
@@ -46,20 +43,15 @@ def parse(path: str) -> dict:
     if not isinstance(units_raw, list) or not units_raw:
         return _fallback(path, "no pr_units in frontmatter")
 
-    # Map each PR index -> its `## PR <index>:` section range (1-based, file-absolute).
+    # Map each PR index -> its `## PR <index>:` section range (1-based, file-absolute),
+    # bounded the way `run-plan` bounds it (`plan_compile.pr_sections()`).
     body = lines[end + 1 :]
     off = end + 1
+    text = "".join(body)
     sections: dict[str, list[int]] = {}
-    heads = [(j, m.group("idx")) for j, ln in enumerate(body) for m in (PR_HEADING.match(ln),) if m]
-    for j, idx in heads:
-        if idx in sections:
-            continue
-        sec_end = len(body)
-        for jj in range(j + 1, len(body)):
-            if NEXT_H2.match(body[jj]):
-                sec_end = jj
-                break
-        sections[idx] = [off + j + 1, off + sec_end]
+    for m, sec_end in pr_sections(text):
+        last = len(body) if sec_end == len(text) else text.count("\n", 0, sec_end)
+        sections.setdefault(m.group("index"), [off + text.count("\n", 0, m.start()) + 1, off + last])
 
     units = []
     for u in units_raw:

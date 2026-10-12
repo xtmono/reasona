@@ -83,3 +83,18 @@ def test_a_unit_with_no_matching_section_gets_none_section_lines(tmp_path):
     d = parse(str(p))
     assert d["has_manifest"] is True
     assert d["pr_units"][0]["section_lines"] is None
+
+
+def test_a_fenced_heading_stays_in_its_section(tmp_path):
+    """project-e plans 09-11 quote a PR body template, `## Changes` included, in a
+    fence; a quoted `## PR 2:` is example text too."""
+    fenced = "- [ ] load config\n\n```markdown\n## Changes\n## PR 2: example\n```\n\nafter the fence\n"
+    p = tmp_path / "plan.md"
+    p.write_text(VALID.replace("- [ ] load config\n", fenced), encoding="utf-8")
+
+    d = parse(str(p))
+
+    lines = p.read_text(encoding="utf-8").splitlines()
+    start, end = d["pr_units"][0]["section_lines"]
+    assert "after the fence" in "\n".join(lines[start - 1:end])
+    assert lines[d["pr_units"][1]["section_lines"][0] - 1] == "## PR 2: Add config consumer"

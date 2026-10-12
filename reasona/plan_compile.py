@@ -238,12 +238,18 @@ def _section_end(headings: list[int], start: int, length: int) -> int:
     return headings[i] if i < len(headings) else length
 
 
-def _pr_headings(text: str, top: list[int]) -> list[re.Match]:
-    """Every `## PR <n>:` heading in `text` among `top`, the top-level
-    headings -- a fenced `## PR 1: example` quoted by another unit would
-    otherwise add a unit, or replace unit 1's own section."""
-    starts = set(top)
-    return [m for m in _PR_HEADING_RE.finditer(text) if m.start() in starts]
+def pr_sections(text: str) -> list[tuple[re.Match, int]]:
+    """Every top-level `## PR <n>:` heading in `text`, with the offset its
+    section ends at (`_section_end()`). The one reading of a PR section's
+    bounds, for `run-plan` and `make-plan` alike: a fenced `## PR 1:
+    example` quoted by another unit would otherwise add a unit, or replace
+    unit 1's own section."""
+    headings = _top_headings(text)
+    starts = set(headings)
+    return [
+        (m, _section_end(headings, m.end(), len(text)))
+        for m in _PR_HEADING_RE.finditer(text) if m.start() in starts
+    ]
 
 
 def _shared_sections(body: str) -> tuple[dict[str, str], list[str]]:
@@ -302,11 +308,7 @@ def shared_problems(plan_text: str) -> tuple[list[str], list[str]]:
 
 
 def _sections_by_index(body: str) -> dict[str, str]:
-    headings = _top_headings(body)
-    out: dict[str, str] = {}
-    for m in _pr_headings(body, headings):
-        out[m.group("index")] = body[m.end():_section_end(headings, m.end(), len(body))].strip()
-    return out
+    return {m.group("index"): body[m.end():end].strip() for m, end in pr_sections(body)}
 
 
 def parse_manifest_units(plan_text: str) -> tuple[list[PRUnit], list[str]]:
@@ -382,10 +384,9 @@ def parse_plan_units(plan_text: str) -> list[PRUnit]:
     if units:
         return units
 
-    top = _top_headings(plan_text)
     units: list[PRUnit] = []
-    for m in _pr_headings(plan_text, top):
-        section = plan_text[m.end():_section_end(top, m.end(), len(plan_text))]
+    for m, end in pr_sections(plan_text):
+        section = plan_text[m.end():end]
 
         depends_match = _DEPENDS_RE.search(section)
         depends_on = []

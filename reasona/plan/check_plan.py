@@ -43,7 +43,7 @@ import re
 from pathlib import Path
 
 from reasona.plan import finding_key
-from reasona.plan_compile import is_source, overlap, shared_problems
+from reasona.plan_compile import is_source, overlap, pr_sections, shared_problems
 from reasona.plan.parse_plan import parse
 
 _SECTION_MARKERS = {
@@ -228,14 +228,11 @@ def _open_decisions(lines: list[str]) -> dict:
 
 
 def _headings(path: str) -> list[tuple[str, str]]:
-    """Every `## PR <index>: <title>` heading in file order -> (index, title)."""
-    out = []
+    """Every `## PR <index>: <title>` heading in file order -> (index, title),
+    read the way `run-plan` reads them (`plan_compile.pr_sections()`)."""
     with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            m = re.match(r"^##\s+PR\s+(?P<idx>\S+):\s*(?P<title>.+?)\s*$", line)
-            if m:
-                out.append((m.group("idx"), m.group("title")))
-    return out
+        text = fh.read()
+    return [(m.group("index"), m.group("title").strip()) for m, _ in pr_sections(text)]
 
 
 def _subsection_bodies(body: str) -> dict[str, str]:
@@ -397,7 +394,6 @@ def _repeated(entries: list[str]) -> list[str]:
 #: `plan 29 §PR 4`: another plan's unit, cited by number. Only the first
 #: index of a list (`§PR 6·17`) is read.
 _PLAN_CITATION = re.compile(r"\bplan\s+(\d+(?:-\d+)*)\s*§\s*PR\s*(\d+)", re.I)
-_PR_SECTION = re.compile(r"^## PR \S+:", re.M)
 
 
 def stale_plan_citations(path: str) -> list[str]:
@@ -418,10 +414,12 @@ def stale_plan_citations(path: str) -> list[str]:
         if not cited:
             out.append(f"plan {plan} §PR {pr} is cited, but no plan {plan} is in this directory")
             continue
-        bodies = [f.read_text(encoding="utf-8", errors="ignore") for f in cited]
-        if not any(_PR_SECTION.search(b) for b in bodies):
+        indices = {
+            m.group("index") for f in cited for m, _ in pr_sections(f.read_text(encoding="utf-8", errors="ignore"))
+        }
+        if not indices:
             continue
-        if not any(re.search(rf"^## PR {pr}:", b, re.M) for b in bodies):
+        if pr not in indices:
             out.append(f"plan {plan} §PR {pr} is cited, but {cited[0].name} has no `## PR {pr}:` section")
     return out
 

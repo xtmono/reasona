@@ -39,7 +39,7 @@ dev-models:                        # run-plan (all 7) + ship-plan (`dev` only)
 
 plan-models:                       # make-plan
   dev: claude:opus:high            # authors and revises the plan document
-  review: codex:gpt-5.6-sol:high   # reads it against the codebase
+  review: claude:opus:high         # reads it against the codebase
   final_audit: claude:opus:high    # the closing pass over the converged document
 
 dev-profile: python-dev            # which prompt profile the roles get (default: python-dev)

@@ -714,6 +714,32 @@ def test_the_example_states_each_shipped_default_value():
             )
 
 
+def test_the_example_states_each_shipped_default_model():
+    """The same claim for the two model sections: a role's line reads as
+    its default, so it is compared against the default the resolver falls
+    back to with nothing set."""
+    import yaml
+
+    from reasona import model_config
+    from reasona.plan import model_config as plan_model_config
+
+    example = yaml.safe_load(
+        (Path(__file__).resolve().parents[1] / "reasona.yaml.example").read_text(encoding="utf-8")
+    )
+    dev = model_config.resolve_all(load_config_files=False, env={})
+    plan = plan_model_config.resolve_all(load_config_files=False, env={})
+    shipped = {
+        "dev-models": {role: dev[role] for role in example["dev-models"]},
+        "plan-models": {"dev": plan["dev"], "review": plan["review_all"][0], "final_audit": plan["final_audit"]},
+    }
+    for section, roles in shipped.items():
+        assert set(example[section]) == set(roles)
+        for role, model in roles.items():
+            assert example[section][role] == f"{model.adapter}:{model.model}:{model.effort}", (
+                f"{section}.{role}: example says {example[section][role]!r}"
+            )
+
+
 def test_a_cap_under_the_wrong_section_does_not_satisfy_the_example():
     """Negative: the check above is per scope, not a union over the whole
     file. `run_plan` and `ship_plan` carry their own copy of a shared cap

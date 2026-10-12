@@ -453,7 +453,7 @@ def run_sync_cycle(
         # this loop -- only `run_plan()`'s own unit-boundary check knows
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
-        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+        if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
             console.report(
                 pr_title,
                 f"stop honored -- stopping before sync conflict-fix cycle {cycle + 1} (after {cycle} completed)",
@@ -2638,7 +2638,7 @@ def run_final_audit(
         # this loop -- only `run_plan()`'s own unit-boundary check knows
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
-        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+        if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
             console.report(
                 stage_name,
                 f"stop honored -- stopping before final_audit cycle {cycle} (after {cycle - 1} completed)",
@@ -3305,7 +3305,7 @@ def run_ship_cycle(
         # this loop -- only `run_plan()`'s own unit-boundary check knows
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
-        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+        if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
             console.report(
                 stage_name,
                 f"stop honored -- stopping before ship-gate fix cycle {cycle + 1} (after {cycle} completed)",
@@ -3526,7 +3526,7 @@ def run_final_phase(
         # this loop -- only `run_plan()`'s own unit-boundary check knows
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
-        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+        if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
             console.report(
                 stage_name,
                 f"stop honored -- stopping before final phase round {round_} "
@@ -4671,7 +4671,7 @@ def run_final_stage(
         # this loop -- only `run_plan()`'s own unit-boundary check knows
         # whether THIS unit is inside that closure, so a scoped request is
         # left untouched here for that check to consume.
-        if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+        if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
             console.report(stage_name, "stop honored -- stopping before the squash merge")
             return _stopped(
                 "stop requested -- resume with a plain re-run",

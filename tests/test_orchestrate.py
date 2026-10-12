@@ -1622,6 +1622,36 @@ def test_a_stop_that_lands_during_review_holds_the_unit_before_its_ship_stage(tm
     assert statuses == {"pr-1": "stopped", "pr-2": "stopped", "pr-3": "stopped"}
 
 
+def test_a_drain_lets_the_in_flight_unit_ship_and_starts_no_other(tmp_path):
+    """`stop --drain`: the unit already running finishes all the way --
+    through its ship stage, which a plain stop holds it before -- and no
+    unit not yet started is submitted."""
+    from reasona import ledger
+
+    repo = _repo(tmp_path)
+    calls = []
+
+    def cycle_fn(**kw):
+        calls.append(kw["stage_name"])
+        ledger.request_stop(repo, "testplan", mode=ledger.StopMode.DRAIN)
+        return _pass_cycle()
+
+    _, ship_fn = _recorder()
+    result = run_plan(
+        workdir=repo, plan_name="testplan", plan_text=MIXED_PLAN, resolved=_RESOLVED,
+        rundir=tmp_path / "run", run_pr_cycle_fn=cycle_fn, ship_gate_fn=ship_fn,
+        ship=True, final_stage_fn=lambda **kw: _tail_ok(kw["stage_name"]),
+        ensure_worktree_fn=_fake_ensure_worktree, remove_worktree_fn=_fake_remove_worktree,
+        dispatch_cycle0_fn=_fake_dispatch_cycle0, warm_sessions_fn=_fake_warm_sessions,
+    )
+
+    assert calls == ["pr-1"]
+    statuses = {o.stage_name: o.status for o in result.outcomes}
+    assert statuses["pr-1"] == "shipped"
+    assert statuses["pr-2"] == "stopped" and statuses["pr-3"] == "stopped"
+    assert ledger.stop_requested(repo, "testplan") is None
+
+
 def test_stop_under_job_greater_than_one_only_suppresses_unsubmitted_units(tmp_path):
     """Same behavior under the concurrent scheduler: a stop requested while
     pr-1 (the only ready unit at start) is in flight still lets it finish;

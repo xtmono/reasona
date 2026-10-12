@@ -106,6 +106,9 @@ dispatches (so it can safely bound a run from before it starts), `stop
 --after-pr` is a live signal for a run already going (or not yet told) --
 keep `--until-pr` for pre-declaring a run's scope up front, and use `stop
 --after-pr` to bound one already in flight.
+`stop --drain` names no unit: every unit already started runs to the end,
+ship stage included, and no other unit starts -- the way to wind down a run
+whose in-flight units sit on several branches of a fork.
 
 Details, global vs. per-repo config, and everything else: `docs/INSTALL.md`.
 Design rationale for every decision below: `docs/ARCHITECTURE.md`.

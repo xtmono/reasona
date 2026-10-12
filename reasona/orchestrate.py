@@ -1747,12 +1747,10 @@ def _process_unit(
             # reaches here -- and a stop honored one step later has already
             # opened an issue and a PR. See `ledger.request_stop()`'s own
             # module comment for the mechanism.
-            # A `--after-pr`-scoped request (non-empty `targets`) is not for
-            # this seam -- only `run_plan()`'s own unit-boundary check knows
-            # whether THIS unit is inside that closure, so a scoped request
-            # is left untouched here for that check to consume.
-            _stop = ledger.stop_requested(workdir, plan_name) if plan_name else None
-            if _stop and not _stop.get("targets"):
+            # A `--after-pr` or `--drain` request is not for this seam
+            # (`ledger.halts_in_flight()`) -- only `run_plan()`'s own
+            # unit-boundary check acts on it, and a drain lets this unit ship.
+            if plan_name and ledger.halts_in_flight(ledger.stop_requested(workdir, plan_name)):
                 console.report(up.stage_name, "stop honored -- stopping before the ship stage")
                 outcome = UnitOutcome(
                     unit=up.unit, stage_name=up.stage_name, profile=up.profile, status="stopped",
@@ -2142,6 +2140,7 @@ def _run_units_concurrently(
             if stop is not None:
                 extra = f": {stop['reason']}" if stop.get("reason") else ""
                 targets = stop.get("targets") or []
+                drain = stop.get("mode") == ledger.StopMode.DRAIN.value
                 if targets:
                     # `--after-pr` -- only units OUTSIDE this closure are
                     # suppressed; already validated (unknown index,
@@ -2153,6 +2152,13 @@ def _run_units_concurrently(
                         f"stop --after-pr {sorted(targets)} honored -- units outside "
                         f"that closure will not be submitted{extra}",
                     )
+                elif drain:
+                    stop_state["reason"] = f"stop --drain requested{extra} -- resume with a plain re-run"
+                    console.report(
+                        up.stage_name,
+                        f"stop --drain honored -- units already started finish; not submitting this "
+                        f"(or any later) unsubmitted unit{extra}",
+                    )
                 else:
                     stop_state["reason"] = f"stop requested{extra} -- resume with a plain re-run"
                     console.report(
@@ -2162,7 +2168,8 @@ def _run_units_concurrently(
         if stop_state["reason"] is not None:
             # Only suppresses units not yet SUBMITTED -- an already in-flight
             # unit's own review/scan/final loop checks this same marker at
-            # its own next cycle boundary and stops itself there (§2단계);
+            # its own next cycle boundary and stops itself there (§2단계),
+            # unless it is a drain, which lets that unit finish;
             # this function never touches a Future already handed to the
             # executor.
             _settle(up, UnitOutcome(

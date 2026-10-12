@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import json
 import time
+from enum import Enum
 from pathlib import Path
 
 from reasona import console
@@ -549,13 +550,21 @@ def clear(workdir: str | Path, plan_name: str, stage_names: list[str]) -> None:
 # that knows the whole run has actually finished is what makes the marker
 # visible to every consumer for the run's entire lifetime.
 
+class StopMode(str, Enum):
+    """`NOW`: every loop stops at its next cycle. `DRAIN` (`reasona stop
+    --drain`): units already started run to the end and none starts."""
+
+    NOW = "now"
+    DRAIN = "drain"
+
+
 def _stop_path(workdir: str | Path, plan_name: str) -> Path:
     return run_dir(workdir, plan_name) / "stop.json"
 
 
 def request_stop(
     workdir: str | Path, plan_name: str, *, reason: str | None = None,
-    targets: list[str] | None = None,
+    targets: list[str] | None = None, mode: StopMode = StopMode.NOW,
 ) -> None:
     """`reasona stop <plan>`'s own primitive. `orchestrate.run_plan()`
     clears it once, after every unit in that run has settled, so a later
@@ -570,10 +579,23 @@ def request_stop(
     marker it cannot make sense of. Omitted (a plain `reasona stop`),
     the request is unconditional -- every loop this project's cycle-level
     checks reach stops at its own very next cycle, not just the unit
-    boundary `targets` alone would let `run_plan()` filter on."""
+    boundary `targets` alone would let `run_plan()` filter on.
+    `mode=StopMode.DRAIN` keeps every unit not yet started from starting
+    and leaves the ones already running to finish, ship stage included."""
     _write(_stop_path(workdir, plan_name), {
         "requested_at": time.time(), "reason": reason or "", "targets": targets or [],
+        "mode": mode.value,
     })
+
+
+def halts_in_flight(stop: dict | None) -> bool:
+    """Whether a pending request (`stop_requested()`'s value) stops a unit
+    already running at its next cycle. Only a plain stop does: `--after-pr`
+    and `--drain` act at the unit boundary alone, which only `run_plan()`
+    decides."""
+    if stop is None or stop.get("targets"):
+        return False
+    return stop.get("mode", StopMode.NOW.value) == StopMode.NOW.value
 
 
 def stop_requested(workdir: str | Path, plan_name: str) -> dict | None:

@@ -3310,6 +3310,28 @@ def test_run_ship_cycle_logs_its_fix_dispatch_to_cycles_log(tmp_path):
     assert any(r["stage"] == "ship" and r.get("role", "").startswith("backend") for r in rows)
 
 
+def test_run_final_audit_still_dispatches_under_a_drain_request(tmp_path, rust_dev_prompts):
+    """`stop --drain` lets the in-flight unit finish, so its final audit
+    still dispatches where a plain stop would raise before it."""
+    from reasona import ledger
+
+    class _Dispatched(Exception):
+        pass
+
+    def _fn(**kw):
+        raise _Dispatched
+
+    ledger.request_stop(tmp_path, "plan", mode=ledger.StopMode.DRAIN)
+
+    with pytest.raises(_Dispatched):
+        final_phase.run_final_audit(
+            workdir=tmp_path, stage_name="pr-1", pr_title="t",
+            profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+            budget=FixBudget(), recurrence=RecurrenceTracker(),
+            run_role_fn=_fn, plan_name="plan",
+        )
+
+
 def test_run_ship_cycle_stops_before_its_own_fix_dispatch_when_a_stop_is_pending(tmp_path):
     """A failing criterion was just confirmed (`ship_gate_fn` returned
     `passed=False`) -- `FinalPhaseStopped` is raised right before the fix

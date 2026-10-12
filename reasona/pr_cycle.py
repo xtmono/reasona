@@ -3557,7 +3557,7 @@ def run_pr_cycle(
             # for this loop -- only `run_plan()`'s own unit-boundary check
             # knows whether THIS unit is inside that closure, so a scoped
             # request is left untouched here for that check to consume.
-            if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+            if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
                 console.report(
                     stage_name or pr_title,
                     f"stop honored -- stopping before review cycle {cycle} (after {cycle - 1} completed)",
@@ -4025,7 +4025,7 @@ def run_pr_cycle(
             # for this loop -- only `run_plan()`'s own unit-boundary check
             # knows whether THIS unit is inside that closure, so a scoped
             # request is left untouched here for that check to consume.
-            if plan_name and (_stop := ledger.stop_requested(log_workdir, plan_name)) and not _stop.get("targets"):
+            if plan_name and ledger.halts_in_flight(ledger.stop_requested(log_workdir, plan_name)):
                 console.report(
                     stage_name or pr_title,
                     f"stop honored -- stopping before scan cycle {cycle} (after {cycle - 1} completed)",

@@ -249,6 +249,22 @@ def test_request_stop_roundtrips_targets(tmp_path):
     assert ledger.stop_requested(tmp_path, PLAN)["targets"] == ["3", "5"]
 
 
+def test_only_an_unconditional_stop_halts_an_in_flight_unit(tmp_path):
+    """A plain stop ends every loop at its next cycle. `--after-pr` and
+    `--drain` only keep units from starting -- an in-flight unit's own
+    loops must read them as no stop at all."""
+    assert not ledger.halts_in_flight(ledger.stop_requested(tmp_path, PLAN))
+
+    ledger.request_stop(tmp_path, PLAN)
+    assert ledger.halts_in_flight(ledger.stop_requested(tmp_path, PLAN))
+
+    ledger.request_stop(tmp_path, PLAN, targets=["3"])
+    assert not ledger.halts_in_flight(ledger.stop_requested(tmp_path, PLAN))
+
+    ledger.request_stop(tmp_path, PLAN, mode=ledger.StopMode.DRAIN)
+    assert not ledger.halts_in_flight(ledger.stop_requested(tmp_path, PLAN))
+
+
 def test_clear_stop_cancels_a_pending_request(tmp_path):
     ledger.request_stop(tmp_path, PLAN, reason="x")
     ledger.clear_stop(tmp_path, PLAN)

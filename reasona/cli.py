@@ -748,8 +748,15 @@ def _cmd_stop(args: argparse.Namespace) -> int:
             print(f"reasona: {exc}", file=sys.stderr)
             return 1
 
-    ledger.request_stop(workdir, plan_name, reason=args.reason, targets=targets)
-    if targets:
+    mode = ledger.StopMode.DRAIN if args.drain else ledger.StopMode.NOW
+    ledger.request_stop(workdir, plan_name, reason=args.reason, targets=targets, mode=mode)
+    if args.drain:
+        print(
+            f"reasona: stop --drain requested for {plan_name!r} -- units already started "
+            "finish, no other unit starts; honored at the next unit boundary a running "
+            "(or future) run-plan checks"
+        )
+    elif targets:
         print(
             f"reasona: stop --after-pr {targets} requested for {plan_name!r} -- units "
             "outside that closure will not start; honored at the next unit boundary a "
@@ -1122,7 +1129,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--reason", default=None,
         help="Recorded alongside the request (visible in the run's own logs); purely informational",
     )
-    p_stop.add_argument(
+    stop_scope = p_stop.add_mutually_exclusive_group()
+    stop_scope.add_argument(
         "--after-pr", default=None, metavar="INDEX[,INDEX...]",
         help=(
             "Let these PR unit(s) (and everything they depend on) finish normally; only "
@@ -1131,6 +1139,14 @@ def build_parser() -> argparse.ArgumentParser:
             "branch left half-named is rejected here, before anything is written. Omit "
             "for an unconditional stop: every loop's own next cycle, not just the unit "
             "boundary this scopes to."
+        ),
+    )
+    stop_scope.add_argument(
+        "--drain", action="store_true",
+        help=(
+            "Let every unit already started run to the end, ship stage included, and "
+            "start no other. Unlike --after-pr it names no unit, so no branch of a fork "
+            "has to be listed."
         ),
     )
     p_stop.add_argument(

@@ -1190,6 +1190,36 @@ def test_stop_without_after_pr_is_unconditional(tmp_path):
 
     assert rc == 0
     assert ledger.stop_requested(workdir, "plan")["targets"] == []
+    assert ledger.stop_requested(workdir, "plan")["mode"] == "now"
+
+
+def test_stop_drain_writes_a_drain_request(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    rc = main(["stop", str(plan), "--workdir", str(workdir), "--drain"])
+
+    assert rc == 0
+    stop = ledger.stop_requested(workdir, "plan")
+    assert stop["mode"] == "drain"
+    assert stop["targets"] == []
+
+
+def test_stop_drain_and_after_pr_cannot_be_combined(tmp_path):
+    from reasona import ledger
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(_STOP_FORK_PLAN)
+    workdir = tmp_path / "target-repo"
+    workdir.mkdir()
+
+    with pytest.raises(SystemExit):
+        main(["stop", str(plan), "--workdir", str(workdir), "--drain", "--after-pr", "1"])
+    assert ledger.stop_requested(workdir, "plan") is None
 
 
 # --- ship-plan ----------------------------------------------------------------

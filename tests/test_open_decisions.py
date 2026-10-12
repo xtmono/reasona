@@ -579,6 +579,19 @@ def test_a_changed_citing_item_names_its_section_and_the_changed_lines():
     assert "+- Item one cites [key: retry-cap] for its budget, five retries." in change.diff
 
 
+def test_a_fenced_heading_does_not_name_the_citing_section():
+    """A PR body template quoted in a fence (`## Changes`, project-e plans 09-11)
+    is example text, not the section the citing item sits under."""
+    fenced = _BODY_DECIDED.replace(
+        "- Item one cites", "```markdown\n## Changes\n```\n\n- Item one cites",
+    )
+    changed = fenced.replace("for its budget.", "for its budget, five retries.")
+
+    (change,) = cited_text_diffs(fenced, changed)
+
+    assert change.sections == ["## PR 1: x"]
+
+
 def test_unchanged_citing_text_has_no_diff():
     moved = _BODY_DECIDED.replace("An unrelated paragraph.", "A rewritten paragraph.")
 

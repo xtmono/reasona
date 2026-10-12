@@ -31,7 +31,7 @@ from enum import Enum
 from pathlib import Path
 
 from reasona.plan import format_gate
-from reasona.plan_compile import fenced_lines
+from reasona.plan_compile import fenced_lines, pr_sections
 from reasona.plan import parse_plan as plan_parser
 from reasona.squash import SquashMessage, display_width
 from reasona.squash import guard as squash_guard
@@ -47,7 +47,6 @@ _PLAN_PREFIX_RE = re.compile(r"^Plan\s+\S+:\s*")
 _PLAN_PATH_RE = re.compile(r"docs/plans/\S+\.md")
 _KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
-_PR_HEADING_RE = re.compile(r"^##\s+PR\s+\S+:")
 
 
 class DocState(str, Enum):
@@ -347,13 +346,10 @@ def _extract_h1_and_background(lines: list[str]) -> tuple[str, str]:
     if h1_idx is None:
         return "", ""
 
-    pr_idx = len(lines)
-    for i in range(h1_idx + 1, len(lines)):
-        if fenced[i]:
-            continue
-        if _PR_HEADING_RE.match(lines[i]):
-            pr_idx = i
-            break
+    # The first PR heading `run-plan` reads (`plan_compile.pr_sections()`).
+    text = "\n".join(lines)
+    starts = (text.count("\n", 0, m.start()) for m, _ in pr_sections(text))
+    pr_idx = next((i for i in starts if i > h1_idx), len(lines))
 
     background = "\n".join(lines[h1_idx + 1 : pr_idx]).strip()
     return h1_text, background

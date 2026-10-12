@@ -594,6 +594,16 @@ def test_background_scan_still_finds_the_first_pr_heading_past_an_unclosed_fence
     assert background == "Background prose.\n```\ndangling fence, never closed"
 
 
+def test_background_ends_at_the_pr_heading_run_plan_reads():
+    """A line `run-plan` does not read as a PR heading (two spaces after
+    `##`) is background like any other."""
+    lines = ["# Real H1", "", "Background prose.", "##  PR 0: a draft note", "", "## PR 1: Real section"]
+
+    h1, background = plan_doc._extract_h1_and_background(lines)
+
+    assert background == "Background prose.\n##  PR 0: a draft note"
+
+
 def test_delta_excludes_the_ship_set_itself():
     baseline: dict[str, str | None] = {}
     current: dict[str, str | None] = {}

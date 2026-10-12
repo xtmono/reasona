@@ -14395,3 +14395,19 @@ while `run-plan` (`plan_compile`, §3.265, §3.276) read the same plan correctly
 Tests: `tests/plan/test_parse_plan.py` -- a fenced `## Changes` and `## PR 2:` stay inside the section;
 `tests/plan/test_check_plan.py` -- the same plan passes the check, and a cited PR that exists only inside
 a fence is reported stale. Full suite green (4488).
+
+## 3.282 The last two heading readers join `plan_compile`
+
+§3.281 left two modules reading plan headings on their own.
+
+- `plan_doc._extract_h1_and_background()` ends the background at the first PR heading `pr_sections()`
+  reads after the H1, in place of its own looser pattern (deleted, `_PR_HEADING_RE`). The fence was
+  already skipped; the grammar now matches `run-plan`'s, so a line `run-plan` does not read as a PR
+  heading (`##  PR 0:`) stays background.
+- `open_decisions._citing()` names the section a citing item sits under from `_top_headings()`, in place
+  of `_TOP_HEADING` (deleted). A fenced `## Changes` above the item was named as its section; now the
+  section is the real heading above the fence.
+
+Tests: `tests/test_plan_doc.py` -- the background runs past a line `run-plan` does not read as a PR
+heading; `tests/test_open_decisions.py` -- a fenced heading does not name the citing item's section.
+Full suite green (4490).

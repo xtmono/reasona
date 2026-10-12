@@ -32,6 +32,8 @@ from __future__ import annotations
 
 import difflib
 import re
+
+from reasona import plan_compile
 from dataclasses import dataclass
 
 _OD_HEADING = re.compile(r"^##\s+Open decisions\s*\(human\)\s*$", re.I)
@@ -454,10 +456,6 @@ class CitedChange:
     diff: list[str]
 
 
-#: A top-level heading: what a changed citing unit is said to sit under.
-_TOP_HEADING = re.compile(r"^##\s.*$", re.M)
-
-
 def cited_text_diffs(before: str, after: str) -> list[CitedChange]:
     """`cited_text_changed()`'s keys, each with where its citing text
     changed and how -- what an operator checks against the decision.
@@ -488,13 +486,19 @@ def _citing(plan_text: str, key: str) -> list[tuple[str, str]]:
     the table right after it, as written, each with the `## ` heading it
     sits under."""
     tag = re.compile(rf"\[key:\s*{re.escape(key)}\s*\]")
-    blocks = [b for b in re.split(r"\n\s*\n", _outside_section(plan_text)) if b.strip()]
+    text = _outside_section(plan_text)
+    blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
+    # Top-level headings as `run-plan` reads them: a fenced one is example text.
+    top = plan_compile._top_headings(text)
     out: list[tuple[str, str]] = []
     heading = ""
+    at = 0
     for i, block in enumerate(blocks):
-        headings = _TOP_HEADING.findall(block)
-        if headings:
-            heading = headings[-1].strip()
+        at = text.find(block, at)
+        inside = [o for o in top if at <= o < at + len(block)]
+        if inside:
+            heading = text[inside[-1]:].split("\n", 1)[0].strip()
+        at += len(block)
         units = _list_items(block)
         for j, unit in enumerate(units):
             if not tag.search(unit):

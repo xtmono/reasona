@@ -14433,3 +14433,26 @@ Tests: `tests/test_open_decisions.py` -- a fenced example is not the section, an
 it does not end it; `tests/plan/test_check_plan.py` and `tests/plan/test_report.py` -- a fenced example
 leaves no section and no entries. Across the 265 plans on this machine (project-e, project-d, reasona, product-p,
 brain-repo) no section or entry count changed. Full suite green (4494).
+
+## 3.284 One spelling of an Open decisions entry's tags
+
+After §3.283 the section was read in one place, but its entries' tags were still spelled in several:
+`[key: ...]` six times (`open_decisions` twice, `check_plan` twice, the report, `plan_contract`,
+`plan_doc`), `decided:` three times, and `escalated:` twice -- with small differences in what each
+captured, so one plan's key could read as `"x "` in one module and `"x"` in another.
+
+- `open_decisions._KEY_TAG` captures the value trimmed (empty for a bare `[key:]`), `_DECIDED` captures
+  the choice, `_ESCALATED` the reason. Every reader uses them; an empty key reads as no key everywhere,
+  as each reader already treated it.
+- Deleted: `open_decisions._KEY_VALUE` and `_DECIDED_VALUE`, `check_plan._KEY_TAG`, `_KEY_VALUE`,
+  `_ESCALATED` and `_DECIDED`, the report's `_KEY_TAG`, `_ESCALATED` and `_DECIDED`,
+  `plan_contract._OD_KEY_RE` and `plan_doc._KEY_RE`.
+- One visible change: the report gives an empty `decided:` as undecided (None), as `open_decisions`
+  and `check_plan` already did, instead of an empty string.
+- Not merged: `check_plan._SIG_TAG` and `plan/orchestrate._SIG_TAG`. The check reads `[sig: ...]` on a
+  line of its own in a whole entry; the orchestrator reads it inside an `escalated:` value it already
+  isolated, so the anchor would not hold there.
+
+No new tests: no behavior meant to change. The existing suite pins each reader, and across the 265 plans
+on this machine the check result, the report entries, the undecided and decided keys and the contract
+check's keyed entries came out the same before and after. Full suite green (4494).

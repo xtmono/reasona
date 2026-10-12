@@ -23,15 +23,6 @@ from reasona import open_decisions
 from reasona.plan.check_plan import check
 from reasona.plan.orchestrate import RunPaths, RunResult
 
-_KEY_TAG = re.compile(r"\[key:\s*([^\]]+)\]")
-# Anchored to a line of its own (indentation required, an optional `-`
-# bullet marker, then the tag) -- the same shape `check_plan._ESCALATED` and
-# `open_decisions._DECIDED_LINE` use, so an entry that merely QUOTES
-# `escalated:` in its prose (this plan's own `[key: legacy-signature-keys]`
-# entry does) is not classified as an escalation by this SECOND reader
-# either.
-_ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
-_DECIDED = re.compile(r"\bdecided:\s*(.*)$", re.I | re.M)
 _OPTIONS_LINE = re.compile(r"^\s*-\s*Options?:\s*(.*)$", re.I)
 _DEFAULT_LINE = re.compile(r"^\s*-\s*Default(?:\s+if\s+unresolved)?:\s*(.*)$", re.I)
 #: A digit run right after `PR` -- never a bare `\S+`, which also matches a
@@ -62,10 +53,10 @@ def _open_decision_entries(plan_text: str) -> list[dict]:
     entries = []
     for blk in blocks:
         text = "\n".join(blk)
-        decision = _KEY_TAG.sub("", blk[0].strip().lstrip("- ").strip()).strip()
-        m = _ESCALATED.search(text)
-        km = _KEY_TAG.search(text)
-        dm = _DECIDED.search(text)
+        decision = open_decisions._KEY_TAG.sub("", blk[0].strip().lstrip("- ").strip()).strip()
+        m = open_decisions._ESCALATED.search(text)
+        km = open_decisions._KEY_TAG.search(text)
+        dm = open_decisions._DECIDED.search(text)
         options = next((mm.group(1).strip() for ln in blk[1:] if (mm := _OPTIONS_LINE.match(ln))), None)
         default = next((mm.group(1).strip() for ln in blk[1:] if (mm := _DEFAULT_LINE.match(ln))), None)
         entries.append(
@@ -74,11 +65,11 @@ def _open_decision_entries(plan_text: str) -> list[dict]:
                 "body": text,
                 "escalated": bool(m),
                 "escalation_reason": m.group(1).strip() if m else "",
-                "key": km.group(1).strip() if km else None,
+                "key": km.group(1) if km and km.group(1) else None,
                 "reach": sorted({p for p in _PR_MENTION.findall(text)}, key=int),
                 "options": options,
                 "default": default,
-                "decided": dm.group(1).strip() if dm else None,
+                "decided": dm.group(1) if dm else None,
             }
         )
     return entries

@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
+from reasona import open_decisions as decisions
 from reasona.plan import format_gate
 from reasona.plan_compile import fenced_lines, pr_sections
 from reasona.plan import parse_plan as plan_parser
@@ -45,7 +46,6 @@ _SUBJECT_TOTAL_WIDTH = 100
 
 _PLAN_PREFIX_RE = re.compile(r"^Plan\s+\S+:\s*")
 _PLAN_PATH_RE = re.compile(r"docs/plans/\S+\.md")
-_KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 _H1_RE = re.compile(r"^#\s+(.+?)\s*$")
 
 
@@ -594,9 +594,9 @@ def preflight(
     undecided_texts = open_decisions.get("undecided", [])
     undecided_keys = []
     for text in undecided_texts:
-        m = _KEY_RE.search(text)
-        if m:
-            undecided_keys.append(m.group(1).strip())
+        m = decisions._KEY_TAG.search(text)
+        if m and m.group(1):
+            undecided_keys.append(m.group(1))
 
     context = PlanDocContext(
         h1=h1,

@@ -184,7 +184,6 @@ _H2_RE = re.compile(r"^## (?P<title>.+)$", re.MULTILINE)
 _LABEL_RE = re.compile(r"^\*\*[^*\n]+\*\*:", re.MULTILINE)
 _ITEM_BULLET_RE = re.compile(r"^-\s+\[[ xX]\]\s+\S")
 _CHECKBOX_RE = re.compile(r"^(\s*)-\s+\[[ xX]\]", re.MULTILINE)
-_OD_KEY_RE = re.compile(r"\[key:\s*([^\]]+)\]")
 
 #: This unit's manifest keys a row above names; any other key is unattributed.
 _MANIFEST_FIELDS = ("index", "title", "type", "depends_on", "profile", "shared")
@@ -735,8 +734,8 @@ def _keyed_entries(entries: list[str]) -> dict[str, str]:
     added entry, never a silent overwrite of the first."""
     out: dict[str, str] = {}
     for i, entry in enumerate(entries):
-        m = _OD_KEY_RE.search(entry)
-        key = m.group(1).strip() if m else f"#{i}"
+        m = open_decisions._KEY_TAG.search(entry)
+        key = m.group(1) if m and m.group(1) else f"#{i}"
         slot, n = key, 1
         while slot in out:
             n += 1

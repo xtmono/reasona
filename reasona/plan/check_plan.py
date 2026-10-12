@@ -78,16 +78,12 @@ _SERIAL_SPAN_THRESHOLD = 3
 # to carry: `[key: <slug>]` is the entry's NAME (a short kebab-case slug),
 # and -- on an `escalated: <reason>` entry only -- `[sig: <signature>]` is
 # the orchestrator's own matcher, copied verbatim onto its own continuation
-# line. `escalated:`/`[sig: ...]` are ANCHORED to a line of their own
-# (indentation required, an optional `-` bullet marker, then the tag) so an
-# entry that merely QUOTES either word in its prose is not classified as an
-# escalation -- the same shape `open_decisions._DECIDED_LINE` already uses
-# for `decided:`.
-_KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
-_KEY_VALUE = re.compile(r"\[key:\s*([^\]]+)\]")
+# line. `[sig: ...]` is ANCHORED to a line of its own (indentation required,
+# an optional `-` bullet marker, then the tag) so an entry that merely
+# QUOTES it in its prose carries none -- the shape
+# `open_decisions._ESCALATED` gives `escalated:`. The entry tags themselves
+# (`[key: ...]`, `decided:`, `escalated:`) are `open_decisions`'s.
 _SIG_TAG = re.compile(r"^\s+(?:-\s+)?\[sig:\s*([^\]]+)\]", re.M)
-_ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
-_DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
 _OD_TABLE_ROW = re.compile(r"^\|.*\|\s*$")
 _KEBAB_SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # A signature key (`finding_key.signature()`) is `scope|` plus up to 10
@@ -161,8 +157,8 @@ def _open_decisions(lines: list[str]) -> dict:
         )
     for blk in blocks:
         text = "\n".join(blk)
-        m = _KEY_TAG.search(text)
-        if not m:
+        m = open_decisions._KEY_TAG.search(text)
+        if not m or not m.group(1):
             v.append(
                 f"Open decisions: entry {blk[0].strip()[:48]!r} carries no "
                 "`[key: ...]` tag -- its name, cited from PR prose and by an "
@@ -170,7 +166,7 @@ def _open_decisions(lines: list[str]) -> dict:
             )
         else:
             keys.append(m.group(0))
-            key_value = _KEY_VALUE.search(text).group(1).strip()
+            key_value = m.group(1)
             if _bad_key_shape(key_value):
                 adv.append(
                     f"Open decisions: entry {blk[0].strip()[:48]!r}'s `[key: ...]` value "
@@ -179,7 +175,7 @@ def _open_decisions(lines: list[str]) -> dict:
                     "entry is about without re-reading its prose; the orchestrator's own "
                     "matching key belongs in `[sig: ...]`, verbatim, never here"
                 )
-        if m and _ESCALATED.search(text):
+        if m and m.group(1) and open_decisions._ESCALATED.search(text):
             sig_m = _SIG_TAG.search(text)
             if not sig_m:
                 adv.append(
@@ -194,7 +190,7 @@ def _open_decisions(lines: list[str]) -> dict:
                 )
             else:
                 escalated_keys.append(sig_m.group(1).strip())
-        if _DECIDED.search(text):
+        if open_decisions._DECIDED.search(text):
             decided += 1
         else:
             undecided.append(text)

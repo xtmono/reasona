@@ -39,8 +39,16 @@ from reasona import plan_compile
 #: The section's title, as its `## ` heading carries it.
 _OD_TITLE = re.compile(r"^Open decisions\s*\(human\)\s*$", re.I)
 _OD_ENTRY = re.compile(r"^-\s+\S")
-_DECIDED = re.compile(r"\bdecided:\s*\S", re.I)
-_KEY_TAG = re.compile(r"\[key:\s*[^\]]+\]")
+#: A decision made, `decided: (i) -- reason`; group 1 is the choice. The
+#: one spelling of it, for this module, `check_plan` and the plan report.
+_DECIDED = re.compile(r"\bdecided:\s*(.*\S)", re.I)
+#: An entry's name, `[key: rejection-delta]`; group 1 is the value, trimmed,
+#: empty for a bare `[key:]`.
+_KEY_TAG = re.compile(r"\[key:\s*([^\]]*?)\s*\]")
+#: An escalation, on a line of its own (indented, an optional `-` bullet
+#: marker, then the tag) so an entry that merely QUOTES `escalated:` in its
+#: prose is not one; group 1 is the reason.
+_ESCALATED = re.compile(r"^\s+(?:-\s+)?escalated:\s*(.*)$", re.I | re.M)
 
 
 def _section_span(lines: list[str]) -> tuple[int, int] | None:
@@ -132,8 +140,6 @@ def decision_keys_cited(plan_text: str, line: int, desc: str) -> tuple[str, ...]
     return tuple(sorted(set(_CITED_KEY.findall(desc))))
 
 
-_KEY_VALUE = re.compile(r"\[key:\s*([^\]]*?)\s*\]")
-_DECIDED_VALUE = re.compile(r"\bdecided:\s*(.*\S)", re.I)
 #: A continuation line holding only a decision: `  decided: x`, `  - decided: x`.
 _DECIDED_LINE = re.compile(r"^\s+(?:-\s+)?decided:", re.I)
 _INLINE_DECIDED = re.compile(r"\s*\bdecided:.*$", re.I)
@@ -167,7 +173,7 @@ def take_decisions(baseline: str, edited: str, revision: str) -> tuple[str, list
         owed.discard(_undecided(entry))
         if entry in untouched:
             continue
-        key, decided = _KEY_VALUE.search(entry), _decision(entry)
+        key, decided = _KEY_TAG.search(entry), _decision(entry)
         if not key or not decided:
             raise DecisionEditError(
                 f"entry {entry_summary(entry)!r} was edited but carries no `[key: ...]` and `decided:`"
@@ -177,7 +183,7 @@ def take_decisions(baseline: str, edited: str, revision: str) -> tuple[str, list
         raise DecisionEditError(f"entry {entry_summary(next(iter(owed)))!r} was reworded or removed")
 
     for key, decided in decisions.items():
-        target = next((e for e in _entries(revision) if (m := _KEY_VALUE.search(e)) and m.group(1) == key), None)
+        target = next((e for e in _entries(revision) if (m := _KEY_TAG.search(e)) and m.group(1) == key), None)
         if target is None:
             raise DecisionEditError(f"no entry in the run's revision carries `[key: {key}]`")
         revision = revision.replace(target, _decide(target, decided), 1)
@@ -230,7 +236,7 @@ def _decision(entry: str) -> list[str] | None:
     for i, ln in enumerate(lines):
         if _DECIDED_LINE.match(ln):
             return lines[i:_block_end(lines, i)]
-    value = _DECIDED_VALUE.search(entry)
+    value = _DECIDED.search(entry)
     return [f"  decided: {value.group(1)}"] if value else None
 
 
@@ -275,16 +281,16 @@ def strip_self_decided(before: str, after: str, *, operator: str = "") -> tuple[
 
     Returns `after` unchanged and an empty list when dev decided nothing."""
     already_decided = {
-        m.group(1) for e in _entries(before) if (m := _KEY_VALUE.search(e)) and _DECIDED.search(e)
+        m.group(1) for e in _entries(before) if (m := _KEY_TAG.search(e)) and _DECIDED.search(e)
     }
     operator_choices = {key: _choice(value) for key, value in _decided_values(operator).items()}
     stripped: list[str] = []
     cleaned = after
     for entry in _entries(after):
-        key, decided = _KEY_VALUE.search(entry), _DECIDED.search(entry)
+        key, decided = _KEY_TAG.search(entry), _DECIDED.search(entry)
         if not key or not decided or key.group(1) in already_decided:
             continue
-        value = _DECIDED_VALUE.search(entry)
+        value = _DECIDED.search(entry)
         if value and operator_choices.get(key.group(1)) == _choice(value.group(1)):
             continue
         stripped.append(key.group(1))
@@ -305,7 +311,7 @@ def _decided_by_key(plan_text: str) -> dict[str, tuple[str, list[str]]]:
     """`{key: (entry, decision lines)}` for every decided entry."""
     out: dict[str, tuple[str, list[str]]] = {}
     for entry in _entries(plan_text):
-        key, decision = _KEY_VALUE.search(entry), _decision(entry)
+        key, decision = _KEY_TAG.search(entry), _decision(entry)
         if key and decision:
             out[key.group(1)] = (entry, decision)
     return out
@@ -316,7 +322,7 @@ def _decided_values(plan_text: str) -> dict[str, str]:
     return {
         key: m.group(1)
         for key, (entry, _) in _decided_by_key(plan_text).items()
-        if (m := _DECIDED_VALUE.search(entry))
+        if (m := _DECIDED.search(entry))
     }
 
 
@@ -363,7 +369,7 @@ def restore_operator_decisions(operator: str, after: str) -> tuple[str, list[str
 
 
 def _entries_by_key(plan_text: str) -> dict[str, str]:
-    return {m.group(1): entry for entry in _entries(plan_text) if (m := _KEY_VALUE.search(entry))}
+    return {m.group(1): entry for entry in _entries(plan_text) if (m := _KEY_TAG.search(entry))}
 
 
 #: A line dev may add to a decided entry: `  - note: PR 3 is now PR 4`,
@@ -426,9 +432,9 @@ def revisit_entries(plan_text: str) -> list[tuple[str, tuple[str, ...]]]:
     without changing what the operator decided."""
     out = []
     for entry in _entries(plan_text):
-        key, revisits = _KEY_VALUE.search(entry), _REVISITS.search(entry)
+        key, revisits = _KEY_TAG.search(entry), _REVISITS.search(entry)
         if key and revisits:
-            out.append((key.group(1), tuple(_KEY_VALUE.findall(revisits.group(1)))))
+            out.append((key.group(1), tuple(_KEY_TAG.findall(revisits.group(1)))))
     return out
 
 
@@ -553,7 +559,7 @@ def moot_entries(plan_text: str) -> list[tuple[str, str]]:
     or keep."""
     out = []
     for entry in _entries(plan_text):
-        key, moot = _KEY_VALUE.search(entry), _MOOT_VALUE.search(entry)
+        key, moot = _KEY_TAG.search(entry), _MOOT_VALUE.search(entry)
         if key and moot:
             out.append((key.group(1), moot.group(1)))
     return out

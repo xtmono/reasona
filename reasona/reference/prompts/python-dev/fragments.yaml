@@ -1,0 +1,3 @@
+# What `python-dev` supplies to the shared role templates (../../templates/).
+example_must_fix: "reasona/squash.py:142 guard"
+example_advisory: "reasona/gh_pr.py:88 validate_pr_meta"

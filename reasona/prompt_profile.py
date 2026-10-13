@@ -21,7 +21,16 @@ prompt_profile`'s own resolution chain on the make-plan side:
 
     <workdir>/.reasona/prompts/<profile>/<role>.md      project-local (a target repo's own profile)
     ~/.reasona/prompts/<profile>/<role>.md               global (an operator's shared profile across repos)
-    packaged reference/prompts/<profile>/<role>.md       built-in default (rust-dev, python-dev)
+    packaged reference/templates/<role>.md               built-in default, filled with
+             reference/prompts/<profile>/fragments.yaml  what that profile supplies
+
+**One body per role in the packaged layer.** The packaged profiles used to
+be whole copies of each other, differing in two example lines per file, so
+every edit to review policy had to be made once per language and the copies
+drifted. A role's text now lives once, as a `string.Template`
+(`reference/templates/<role>.md`), and a packaged profile is the values it
+fills in (`fragments.yaml`). The two writable layers are unchanged: a file
+there is the operator's whole prompt for that role, returned verbatim.
 
 **Packaged fallback, reinstated.** This module used to stop at two layers,
 on the grounds that these prompts are project- and language-specific with
@@ -75,7 +84,11 @@ from __future__ import annotations
 import fnmatch
 import os
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
+from string import Template
+
+import yaml
 
 #: `python-dev` rather than `rust-dev`: both ship, and neither is more
 #: correct in the abstract, so the tie goes to the language this tool is
@@ -85,6 +98,12 @@ DEFAULT_PROFILE = "python-dev"
 
 PROFILE_KEY = "dev-profile"
 PROFILE_ENV = "REASONA_DEV_PROFILE"
+
+#: A packaged profile is this one file: the values it gives the shared role
+#: templates. A directory without it is not a profile.
+FRAGMENTS_FILE = "fragments.yaml"
+
+_TEMPLATE_SUFFIX = ".md"
 
 
 class ProfileConflict(ValueError):
@@ -282,17 +301,59 @@ def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None
     for path in candidates:
         if path.is_file():
             return path.read_text(encoding="utf-8")
+    return _packaged_prompt(role, profile)
+
+
+def _templates() -> Traversable:
+    return resources.files("reasona.reference").joinpath("templates")
+
+
+def _packaged_fragments(profile: str) -> dict[str, str] | None:
+    """What packaged `profile` gives the role templates, or None when no
+    such profile ships. An empty name would otherwise read a file beside
+    the profile directories as a profile."""
+    if not profile:
+        return None
+
     try:
-        packaged = resources.files("reasona.reference.prompts").joinpath(profile, f"{role}.md")
-        if packaged.is_file():
-            return packaged.read_text(encoding="utf-8")
+        path = resources.files("reasona.reference.prompts").joinpath(profile, FRAGMENTS_FILE)
+        if not path.is_file():
+            return None
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (ModuleNotFoundError, FileNotFoundError):
-        pass
-    return None
+        return None
+
+    if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
+        raise ValueError(f"packaged profile {profile!r}: {FRAGMENTS_FILE} must map names to text")
+    return {str(name): text.strip() for name, text in raw.items()}
+
+
+def _packaged_prompt(role: str, profile: str) -> str | None:
+    """`role`'s shared template filled with packaged `profile`'s fragments.
+
+    One body per role, so a sentence of review policy is edited once for
+    every language. The body is never a fallback: a name that ships no
+    fragments gets None, the same refusal `resolve_prompt()` documents.
+    A fragment the template names and the profile lacks raises -- a
+    packaging defect, not a state an operator can reach.
+    """
+    fragments = _packaged_fragments(profile)
+    if fragments is None:
+        return None
+
+    try:
+        template = _templates().joinpath(f"{role}{_TEMPLATE_SUFFIX}")
+        if not template.is_file():
+            return None
+        body = template.read_text(encoding="utf-8")
+    except (ModuleNotFoundError, FileNotFoundError):
+        return None
+    return Template(body).substitute(fragments)
 
 
 def _packaged_profiles() -> dict[str, set[str]]:
-    """profile name -> role names shipped in `reference/prompts/`.
+    """profile name -> role names shipped in `reference/`: every profile
+    that ships fragments has every role that ships a template.
 
     Isolated from `available_profiles()`'s filesystem-layer loop below
     because `Traversable.iterdir()` (unlike `Path.iterdir()`) is not
@@ -303,13 +364,15 @@ def _packaged_profiles() -> dict[str, set[str]]:
     """
     found: dict[str, set[str]] = {}
     try:
-        root = resources.files("reasona.reference.prompts")
-        for profile_dir in root.iterdir():
-            if not profile_dir.is_dir():
-                continue
-            roles = {p.name[: -len(".md")] for p in profile_dir.iterdir() if p.name.endswith(".md")}
-            if roles:
-                found[profile_dir.name] = roles
+        roles = {
+            p.name[: -len(_TEMPLATE_SUFFIX)] for p in _templates().iterdir() if p.name.endswith(_TEMPLATE_SUFFIX)
+        }
+        if not roles:
+            return found
+
+        for profile_dir in resources.files("reasona.reference.prompts").iterdir():
+            if profile_dir.is_dir() and profile_dir.joinpath(FRAGMENTS_FILE).is_file():
+                found[profile_dir.name] = set(roles)
     except (ModuleNotFoundError, FileNotFoundError, NotADirectoryError):
         pass
     return found

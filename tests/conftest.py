@@ -25,13 +25,6 @@ def _drop_repo_git_env() -> None:
 _drop_repo_git_env()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-# The packaged copy, not `.reasona/prompts/` -- that directory no longer
-# ships `rust-dev`/`python-dev` at all now that `prompt_profile.resolve_prompt()`
-# falls back to the packaged layer for both (see `reasona/prompt_profile.py`'s
-# own module docstring). Same content either way: this repo's own project
-# layer used to BE the packaged default's source, and now the packaged copy
-# is the one write-once source of truth.
-REPO_PROMPTS = REPO_ROOT / "reasona" / "reference" / "prompts"
 
 
 def out_for_log(log_path: Path) -> Path:
@@ -177,21 +170,23 @@ def no_global_gitignore(monkeypatch, tmp_path_factory):
 
 @pytest.fixture
 def rust_dev_prompts(tmp_path):
-    """Seed `<tmp_path>/.reasona/prompts/rust-dev/` from the packaged copy.
+    """Seed `<tmp_path>/.reasona/prompts/rust-dev/` with the packaged prompts.
 
-    `prompt_profile.resolve_prompt()` now falls back to a packaged
-    `rust-dev`/`python-dev` layer on its own, so a bare `tmp_path` repo no
-    longer strictly needs this to resolve prompts at all -- but tests keep
-    asking for it anyway, to pin against the project layer explicitly
-    (isolated from whatever the packaged layer happens to contain at test
-    time) rather than depend on an install-time fallback implicitly.
+    `prompt_profile.resolve_prompt()` falls back to the packaged layer on
+    its own, so a bare `tmp_path` repo does not strictly need this to
+    resolve prompts -- but tests keep asking for it, to pin against the
+    project layer explicitly rather than depend on an install-time fallback
+    implicitly.
 
-    Copies the REAL files rather than writing stubs so assertions about
-    prompt content (e.g. that a bounded recheck carries the confirm+
-    regression contract from `recheck.md`) test the prompts actually
-    shipped, not a fixture's paraphrase of them.
+    Writes the REAL prompts, rendered as a run would receive them, rather
+    than stubs, so assertions about prompt content (e.g. that a bounded
+    recheck carries the confirm+regression contract) test the prompts
+    actually shipped, not a fixture's paraphrase of them.
     """
-    dest = tmp_path / ".reasona" / "prompts"
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(REPO_PROMPTS, dest)
-    return dest / "rust-dev"
+    from reasona import prompt_profile
+
+    dest = tmp_path / ".reasona" / "prompts" / "rust-dev"
+    dest.mkdir(parents=True, exist_ok=True)
+    for role in prompt_profile._packaged_profiles()["rust-dev"]:
+        (dest / f"{role}.md").write_text(prompt_profile._packaged_prompt(role, "rust-dev"), encoding="utf-8")
+    return dest

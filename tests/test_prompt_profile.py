@@ -330,3 +330,47 @@ def test_a_profile_map_layer_wins_whole_block_not_entry_by_entry():
     # The project layer wins outright, and it has no entry for this path --
     # so nothing matches, rather than falling through to a global entry.
     assert got == prompt_profile.DEFAULT_PROFILE
+
+
+# --- one shared body per role, the profile supplies what differs ------------------
+
+ROLES = ("review", "recheck", "bugbot", "compliance", "final_audit")
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_packaged_prompt_shows_its_own_profiles_example_paths(role):
+    """The example finding is the part a profile owns: a reviewer shown
+    another language's paths copies their shape."""
+    rust = resolve_prompt(role, profile="rust-dev")
+    python = resolve_prompt(role, profile="python-dev")
+
+    assert "src/session.rs:142 rotate_token" in rust and "reasona/squash.py" not in rust
+    assert "reasona/squash.py:142 guard" in python and "src/session.rs" not in python
+
+
+@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("role", ROLES)
+def test_a_packaged_prompt_leaves_no_placeholder_unfilled(profile, role):
+    assert "$" not in resolve_prompt(role, profile=profile)
+
+
+def test_an_operators_own_prompt_is_returned_verbatim(tmp_path):
+    """Only the packaged body is a template. A project file is the
+    operator's text, `$` included."""
+    workdir = tmp_path / "target-repo"
+    prompt_dir = workdir / ".reasona" / "prompts" / "rust-dev"
+    prompt_dir.mkdir(parents=True)
+    (prompt_dir / "review.md").write_text("costs $5, see $example_must_fix\n")
+
+    assert resolve_prompt("review", profile="rust-dev", workdir=workdir) == "costs $5, see $example_must_fix\n"
+
+
+def test_a_name_that_is_not_a_packaged_profile_gets_no_shared_body(tmp_path, monkeypatch):
+    """The shared body is not a fallback: only a profile that ships its own
+    values is rendered from it."""
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+    workdir = tmp_path / "bare-repo"
+    workdir.mkdir()
+
+    for name in ("templates", "go", ""):
+        assert resolve_prompt("review", profile=name, workdir=workdir) is None

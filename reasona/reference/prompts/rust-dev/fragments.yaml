@@ -1,0 +1,3 @@
+# What `rust-dev` supplies to the shared role templates (../../templates/).
+example_must_fix: "src/session.rs:142 rotate_token"
+example_advisory: "src/util.rs:88 parse_ttl"

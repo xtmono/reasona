@@ -135,7 +135,8 @@ uv run --extra test pytest -n auto tests/
 docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration and its history
 docs/INSTALL.md             setup, configuration, running
 reasona.yaml.example        tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
-reasona/reference/prompts/python-dev/  packaged default prompt profile (also rust-dev)
+reasona/reference/templates/           packaged role prompts, one body per role
+reasona/reference/prompts/<profile>/   what a packaged profile fills them with (python-dev, rust-dev)
 reasona/
   agent/                     self-implemented agent dispatch
     runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
@@ -301,7 +302,8 @@ three layers:
 ```
 <workdir>/.reasona/prompts/<profile>/<role>.md          project-local
 ~/.reasona/prompts/<profile>/<role>.md                   global
-reasona/reference/prompts/<profile>/<role>.md        packaged default (rust-dev, python-dev)
+reasona/reference/templates/<role>.md                packaged default, one body per role,
+  + reference/prompts/<profile>/fragments.yaml       filled with what the profile supplies
 ```
 
 Precedence is per file, not per profile directory. Only `rust-dev` and

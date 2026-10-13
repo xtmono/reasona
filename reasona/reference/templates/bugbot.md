@@ -32,13 +32,13 @@ Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:
 
 MUST_FIX:
-- [CRITICAL] src/session.rs:142 rotate_token
+- [CRITICAL] $example_must_fix
   || contract: <the requirement or invariant this violates>
   || scenario: <a concrete input/state that reproduces the failure>
   || fix: <the minimal correct change>
 
 ADVISORY:
-- [MEDIUM] src/util.rs:88 parse_ttl -- <description>
+- [MEDIUM] $example_advisory -- <description>
 
 Follow that item shape exactly: `- [SEVERITY] <path>[:<line>] [<symbol>]`
 where the line number and symbol are optional. Write the symbol as a bare

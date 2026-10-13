@@ -14648,3 +14648,31 @@ Tests: `tests/plan/test_prompt_profile.py` (the five layers; blank and `dev-prof
 `tests/plan/test_orchestrate.py` (the named profile's prompts reach every dispatch; an unselected
 profile directory is not used; the flag wins; an incomplete profile aborts before any dispatch),
 `tests/plan/test_make_prd.py`, `tests/plan/test_cli.py`, `tests/plan/test_report.py`.
+
+## 3.293 A packaged dev prompt is one body per role, filled per profile
+
+`rust-dev` and `python-dev` were ten files, five per profile, and the two sets differed in two lines
+each: the example finding's path and symbol. Everything else -- 366 of 376 lines -- was the review
+policy, written twice. Every policy edit since had to be made in both, and one already had not kept
+up: `python-dev` told its bots that marking a test `#[ignore]` weakens a check. A third language would
+have made it three copies.
+
+- `reasona/reference/templates/<role>.md` holds a role's text once, as a `string.Template`.
+  `reasona/reference/prompts/<profile>/fragments.yaml` holds what a profile supplies -- today
+  `example_must_fix` and `example_advisory`. `prompt_profile._packaged_prompt()` substitutes one into the
+  other; a fragment the template names and the profile lacks raises, since only a packaging defect can
+  cause it.
+- A directory is a packaged profile exactly when it has `fragments.yaml`, and then it has every role
+  that has a template. The shared body is never a fallback: a name that ships no fragments still
+  resolves to `None` for every role (§3.7.10's refusal, unchanged).
+- The project and global layers are untouched. A `<profile>/<role>.md` there is the operator's whole
+  prompt for that role and is returned verbatim -- a `$` in it is text, not a placeholder -- and
+  precedence is still per file. Fragments are read from the packaged layer only.
+
+The change is structural. Each of the ten prompts renders byte-identical to the file it replaces,
+checked once against the previous commit's copies.
+
+Tests: `tests/test_prompt_profile.py` (each profile's own example paths and not the other's; no
+placeholder left unfilled; an operator's file verbatim; a name with no fragments gets no shared body).
+`tests/conftest.py::rust_dev_prompts` now writes the rendered prompts into the project layer instead of
+copying the package directory, which no longer holds whole prompts.

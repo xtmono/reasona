@@ -145,8 +145,8 @@ mkdir -p ~/.reasona
 cp    <reasona-repo>/reasona.yaml.example ~/.reasona/reasona.yaml
 ```
 No prompts copy step -- `rust-dev`/`python-dev` ship packaged with the
-install (`reasona/reference/prompts/`). Copy one profile's `.md` files
-here only to override the packaged default globally.
+install. Put a `<profile>/<role>.md` here only to override the packaged
+default globally.
 
 ### 2.1 `reasona.yaml` — per-role models
 

@@ -61,7 +61,7 @@ def test_every_kind_is_told_to_read_agents_md():
     `_DEV_EXTRA` wraps both) and every reviewing role (reviewer, bugbot,
     compliance, recheck, final_audit -- everything `_REVIEW_EXTRA` wraps)
     is told to treat AGENTS.md as a correctness criterion, not just
-    review's own profile-template prompts (`reference/prompts/*/review.md`,
+    review's own profile-template prompts (`reference/templates/review.md`,
     `compliance.md`).
 
     `doc` (make-plan's `consolidate_prompt`/`dev_fix_prompt`) carries it

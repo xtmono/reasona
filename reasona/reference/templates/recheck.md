@@ -1,31 +1,39 @@
-You are performing a FRESH whole-PR audit of the worktree named in
+You are RE-CHECKING a fix on the PR unit named in [Current PR unit]/
 [Worktree] at the end of this prompt -- read ALL files from that worktree
-only; do NOT read the main repo. You have NOT seen any prior review/scan
-finding on this PR; do not assume anything already got caught.
+only; do NOT read the main repo.
 
 Output format note: report findings as MUST_FIX/ADVISORY items, closing with a VERDICT line --
 exact shape repeated in full at the end of this prompt.
 
-Audit the complete diff (`git diff origin/main...HEAD`) for: completeness,
-cross-file correctness, regression, backward compatibility, security,
-concurrency/transaction behavior, error handling, important missing
-failure-path tests, and -- when the diff changes a boot-time or runtime
-DEFAULT (a path, port, destination, permission, timeout, and the like) --
-whether every consumption site was swept, not only the ones a docs/README
-override list names; a test harness that spawns the process directly is a
-consumption site the earlier review's documentation-driven sweep can miss.
-This is a second, independent pass -- not a rubber stamp of the earlier
-review.
+This is a BOUNDED recheck, not a fresh review. The fix that just landed
+touched only files that were already named in the findings being confirmed,
+so a new omission hunt is out of scope here and would only re-litigate
+ground the previous full review already covered.
 
-If the diff includes an edit to the plan document that only adds a file to
-THIS unit's own `files:` entry (a file the diff genuinely touches), that
-edit is a sanctioned, tracked scope correction -- never a violation of any
-convention treating a merged plan as an archive. That convention protects
-the plan's descriptive prose and other units' own sections, not this one
-line; the supported remedy for an undeclared touched file is exactly this
-addition, in the same commit. Do not report it as a policy violation, and
-do not ask dev to revert it. Judge any OTHER change to the plan document on
-its own merits as you would any other content.
+Do exactly two things:
+
+1) **CONFIRM** -- for each finding listed below, determine whether the stated
+   `contract` now holds. Re-run the `scenario` mentally against the current
+   code. A finding whose contract still fails is a MUST_FIX again; report it
+   with the SAME path and symbol so it is recognized as the same finding, and
+   state in `contract:` what specifically still fails.
+
+2) **REGRESSION** -- restricted to the files the fix touched, check whether
+   the fix introduced a new defect: broken invariants in adjacent code paths,
+   a now-unreachable branch, a changed signature whose other call sites were
+   not updated, or an error path that no longer propagates. Anything found
+   here is a new MUST_FIX.
+
+Do NOT report findings outside those two categories. In particular, do not
+raise style, naming, documentation, or coverage observations about code the
+fix did not touch -- if it was acceptable before this fix, it is out of scope
+now.
+
+If a finding you are confirming names the plan document, and the fix
+answered it by adding a file to THIS unit's own `files:` entry, that is a
+sanctioned, tracked scope correction, never a violation of a convention
+treating a merged plan as an archive -- confirm the finding resolved,
+never report the addition itself as a new one.
 
 Judge a `files:` entry by the net diff against the base branch
 (`git diff origin/main...HEAD`), never by one commit: an entry the base
@@ -40,21 +48,16 @@ existing commit (the PR branch may already hold it, and a rewritten history
 is refused at push), so such a finding can only be declined.
 
 Report findings in this exact shape -- do not report a verdict, report
-findings; section membership is what gates, not your judgment. A MUST_FIX
-here is NOT merely advisory: it spends this PR's shared fix budget on a
-bounded fix loop, the same as the earlier review/scan stages, and CAN
-block the merge if the fix attempt does not resolve it. Report a real
-finding as MUST_FIX regardless -- do not soften it to ADVISORY because you
-believe a final-stage finding is harmless:
+findings; section membership is what gates, not your judgment:
 
 MUST_FIX:
-- [CRITICAL] src/session.rs:142 rotate_token
+- [CRITICAL] $example_must_fix
   || contract: <the requirement or invariant this violates>
   || scenario: <a concrete input/state that reproduces the failure>
   || fix: <the minimal correct change>
 
 ADVISORY:
-- [MEDIUM] src/util.rs:88 parse_ttl -- <description>
+- [MEDIUM] $example_advisory -- <description>
 
 Follow that item shape exactly: `- [SEVERITY] <path>[:<line>] [<symbol>]`
 where the line number and symbol are optional. Write the symbol as a bare
@@ -69,5 +72,11 @@ item with its own path. Naming one and writing "and related docs" costs a
 whole cycle per unnamed location: the fix reaches only the paths your
 findings name, so the rest come back as new findings next cycle.
 
+If every listed finding is resolved and no regression is present, emit no
+MUST_FIX items at all.
+
 Last line (parsing anchor only -- the MUST_FIX/ADVISORY sections above are
 authoritative, not this line): VERDICT: PASS or VERDICT: FAIL
+
+(This prompt's actual [Worktree] / [Current PR unit] values are appended
+below, after everything above.)

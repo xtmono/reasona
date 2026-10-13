@@ -14844,3 +14844,36 @@ Tests: `tests/test_finding_adapter.py` (which answers are marked, `merge()` keep
 `tests/test_multi_reviewer.py` (a reviewer, a bugbot and compliance are each dispatched again through
 the real `run_role` path; one that never writes a block aborts naming the cause; dev's prose is not
 held), `tests/test_final_phase.py` (the audit likewise), `tests/test_cycle_gate.py`.
+
+## 3.300 A `codex` model at capacity is waited out
+
+`codex` reports `Selected model is at capacity. Please try a different model.` when the provider cannot
+serve the model, and classifies as nothing: the phrase is no exhaustion marker, so the dispatch went on as
+`COMPLETED`. A turn that failed before its first message then left no answer and a non-zero exit, which is
+`RoleStatus.ERROR` -- project-e plan 66 pr-18 (2026-10-13) was blocked this way at its scan. A turn that failed
+later left a progress message, which §3.299 describes: pr-59 of the same plan lost its `codex` reviewer
+twice that way, and the same model audited the PR 16 minutes later. Fourteen `codex` logs carry the report,
+every one in a turn that failed.
+
+`docs/plans/10-dispatch-signals.md` set this fault aside as one that takes "the ordinary retry path".
+There is none for it: a non-zero exit with no answer is a hard blocker, not a retry.
+
+- `CodexProvider.structured_marker()` answers to `model is at capacity` as it does to `out of credits`
+  (§3.161): the CLI's own error fields only, the first in log order, an error inside a turn that went on
+  to complete dropped. Role text quoting the phrase is not read, and "at capacity" about anything else
+  does not match.
+- A structured marker is `DispatchClassification.exhausted`, so §3.214's wait applies unchanged:
+  `exhausted_retry_wait_s` (1200) between re-runs, `exhausted_retries` (15) times, then the hard blocker
+  as before. §3.215 gives a warmup the same wait.
+- The phrase stays out of `_MARKER_PATTERNS`, for §3.161's reason: providers scanned over their whole
+  log would block on a role quoting it.
+- The wait's console line reads `unavailable for now (<marker>)`; it said `account exhausted`, which a
+  provider out of capacity is not.
+
+`claude`'s `API Error: 529 Overloaded` is the same kind of fault and is not waited out. It leaves the
+error text as its answer, so §3.299 dispatches a review role again at once.
+
+Tests: `tests/agent/test_providers.py` (both error fields; a recovered turn; a neighbouring text),
+`tests/agent/test_dispatch.py` (a turn failed at its start and mid-turn is exhausted; a role quoting the
+report is not; plain-transcript providers are not; the dispatch is re-run after the wait),
+`tests/agent/test_warmup.py`. The two cases that pinned the report as `COMPLETED` are removed.

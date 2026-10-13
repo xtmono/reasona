@@ -405,6 +405,18 @@ def test_an_exhausted_warmup_is_waited_out_and_rerun(tmp_path):
     assert outcome.ok and outcome.session_id == "thread-abc123"
 
 
+def test_a_warmup_at_capacity_is_waited_out_and_rerun(tmp_path):
+    """project-e plan 63 PR 14: the recheck's codex warmup failed with the model
+    at capacity."""
+    script = _Script(_codex_error("Selected model is at capacity. Please try a different model."), _CODEX_OK)
+
+    outcome, waits = _warm_waiting(tmp_path, script)
+
+    assert script.calls == 2
+    assert waits == [1200]
+    assert outcome.ok and outcome.session_id == "thread-abc123"
+
+
 def test_an_exhausted_warmup_fails_once_the_retries_run_out(tmp_path):
     script = _Script(_codex_error("You are out of credits"))
 

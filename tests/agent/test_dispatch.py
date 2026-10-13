@@ -1064,6 +1064,44 @@ def test_classify_a_codex_error_its_turn_recovered_from_as_completed(tmp_path):
     assert classification.marker is None
 
 
+#: project-e plan 66 pr-18 (2026-10-13): codex failed the turn before its first
+#: message, and the unit was blocked.
+_AT_CAPACITY = "Selected model is at capacity. Please try a different model."
+_CAPACITY_FAILURE = [
+    {"type": "error", "message": _AT_CAPACITY},
+    {"type": "turn.failed", "error": {"message": _AT_CAPACITY}},
+]
+_PROGRESS_MESSAGE = {"type": "item.completed", "item": {"type": "agent_message", "text": "I will compare the remaining references."}}
+
+
+@pytest.mark.parametrize("before_failure", [
+    pytest.param([], id="at-turn-start"),
+    pytest.param([_PROGRESS_MESSAGE], id="mid-turn"),
+])
+def test_classify_a_codex_turn_failed_at_capacity_as_exhausted(tmp_path, before_failure):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "thread.started", "thread_id": "t1"},
+        {"type": "turn.started"},
+        *before_failure,
+        *_CAPACITY_FAILURE,
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == f"message={_AT_CAPACITY}"
+    assert classification.exhausted
+
+
+def test_classify_a_codex_role_quoting_the_capacity_message_as_completed(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "turn.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": f"MUST_FIX:\n- the retry swallows `{_AT_CAPACITY}`"}},
+        {"type": "turn.completed"},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
 @pytest.mark.parametrize("ending", [
     pytest.param([{"type": "turn.failed", "error": {"message": "stream disconnected"}}], id="turn-failed"),
     pytest.param([], id="no-turn-end"),
@@ -1119,7 +1157,6 @@ def test_classify_a_codex_out_of_credits_report_as_model_unavailable(tmp_path, e
 @pytest.mark.parametrize("event", [
     pytest.param({"type": "item.retried", "item": {"type": "error", "message": _CREDITS_TEXT}}, id="unnamed-event"),
     pytest.param({"type": "item.completed", "item": {"type": "agent_message", "text": _CREDITS_TEXT}}, id="agent_message"),
-    pytest.param({"type": "error", "message": "Selected model is at capacity"}, id="at-capacity"),
     pytest.param({"type": "error", "message": "no credits left, see the credits page"}, id="credits-alone"),
     pytest.param({"type": "error", "message": 401}, id="not-a-string"),
 ])
@@ -1134,6 +1171,15 @@ def test_classify_a_codex_log_without_the_cli_own_credits_report_as_completed(tm
 def test_classify_a_plain_transcript_quoting_out_of_credits_as_completed(tmp_path, adapter):
     log_path = tmp_path / f"{adapter}-c0.log"
     log_path.write_text(f"{_HEALTHY_LOG}note: the user's account was out of credits last week\n")
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert classification.marker is None
+
+
+@pytest.mark.parametrize("adapter", ["agy", "cursor", "ocr", "omp", "opencode"])
+def test_classify_a_plain_transcript_quoting_the_capacity_report_as_completed(tmp_path, adapter):
+    log_path = tmp_path / f"{adapter}-c0.log"
+    log_path.write_text(f"{_HEALTHY_LOG}note: the retry swallows `{_AT_CAPACITY}`\n")
     classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter=adapter)
     assert classification.kind == dispatch.DispatchKind.COMPLETED
     assert classification.marker is None
@@ -2501,7 +2547,7 @@ class _Script:
         return RunResult(rc=0, timed_out=False)
 
 
-def _run_waiting(tmp_path, script, *, limits=None, stop_after=None):
+def _run_waiting(tmp_path, script, *, limits=None, stop_after=None, model=None):
     waits: list[int] = []
 
     def _wait(seconds):
@@ -2509,7 +2555,7 @@ def _run_waiting(tmp_path, script, *, limits=None, stop_after=None):
         return stop_after is not None and len(waits) >= stop_after
 
     result = dispatch.run_role(
-        role="reviewer", prompt="hi", model=_model(), workdir=tmp_path,
+        role="reviewer", prompt="hi", model=model or _model(), workdir=tmp_path,
         log_path=tmp_path / "r-c0.log", prompt_path=tmp_path / "r-c0.prompt.txt",
         run_process_fn=script, limits=limits, wait_fn=_wait,
     )
@@ -2523,6 +2569,17 @@ def test_an_exhausted_account_is_waited_out_and_the_dispatch_rerun(tmp_path):
 
     assert script.calls == 3
     assert waits == [exhaustion.RETRY_WAIT_SECONDS] * 2
+    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_a_model_at_capacity_is_waited_out_and_the_dispatch_rerun(tmp_path):
+    at_capacity = "\n".join(json.dumps(e) for e in [{"type": "turn.started"}, *_CAPACITY_FAILURE])
+    script = _Script(at_capacity + f"\n{DONE_MARKER_PREFIX} 1 ===\n", _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script, model=_model(adapter="codex"))
+
+    assert script.calls == 2
+    assert waits == [exhaustion.RETRY_WAIT_SECONDS]
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
 
 

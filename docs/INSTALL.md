@@ -57,7 +57,8 @@ rule with exceptions:
     that reports the account exhausted or rejected. For `claude` it is
     `rate_limit_info.status=rejected`, read from a `rate_limit_event`
     (`allowed` and `allowed_warning` are not verdicts). For `codex` it is
-    the phrase `out of credits` in the CLI's own error report: an `error`
+    the phrase `out of credits` or `model is at capacity` in the CLI's
+    own error report: an `error`
     event's `message`, a `turn.failed` event's `error.message`, or an
     `error` item's `message`, quoted as `message=...`, `error.message=...`
     or `item.message=...`. A role's own words that quote the phrase are not

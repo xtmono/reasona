@@ -1,8 +1,10 @@
 """An agent account that ran out -- credits, a usage limit, a rate limit --
-is waited out rather than failed at once.
+is waited out rather than failed at once, and so is a model its provider
+has no capacity for (`codex`'s structured marker, docs/ARCHITECTURE.md
+§3.300).
 
-Time clears an exhausted account and never a rejected credential, so this
-module names only the first: `PATTERNS` (the text markers) and `marker()`
+Time clears those and never a rejected credential, so this module names
+only what time clears: `PATTERNS` (the text markers) and `marker()`
 (the provider's own typed field first, then the text markers over the
 tool-level part of its log). `retry()` re-runs one dispatch while it keeps
 coming back exhausted, `limits["exhausted_retry_wait_s"]` apart, up to
@@ -88,7 +90,7 @@ def retry(
         attempt += 1
         console.report(
             label,
-            f"{spec}: account exhausted ({found}) -- retry {attempt}/{retries} in {wait_seconds // 60} min",
+            f"{spec}: unavailable for now ({found}) -- retry {attempt}/{retries} in {wait_seconds // 60} min",
         )
         if wait(wait_seconds):
             return result

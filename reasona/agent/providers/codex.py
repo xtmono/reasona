@@ -122,6 +122,16 @@ _TURN_FAILED_EVENT = "turn.failed"
 #: credits left. Matched case-insensitively.
 _OUT_OF_CREDITS = "out of credits"
 
+#: The same, when the provider has no capacity for the model: `Selected
+#: model is at capacity. Please try a different model.` It clears without
+#: anyone acting -- project-e plan 66 pr-59 failed on it twice and was audited by
+#: the same model 16 minutes later.
+_AT_CAPACITY = "model is at capacity"
+
+#: Every phrase `structured_marker()` answers to. Each is a state time
+#: clears, which is what a structured marker means to `dispatch`.
+_WAITED_OUT = (_OUT_OF_CREDITS, _AT_CAPACITY)
+
 
 def _pick(source: dict, paths: tuple[str, ...]) -> dict:
     """`source` reduced to `paths`, each a key or a `key.subkey` pair."""
@@ -285,7 +295,7 @@ class CodexProvider(Provider):
             if found is None:
                 continue
             field, text = found
-            if isinstance(text, str) and _OUT_OF_CREDITS in text.lower():
+            if isinstance(text, str) and any(phrase in text.lower() for phrase in _WAITED_OUT):
                 return f"{field}={text}"
         return None
 

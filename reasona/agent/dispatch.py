@@ -255,8 +255,9 @@ class DispatchClassification:
     #: COMPLETED dispatch (the streak it just reset).
     consecutive_empty: int = 0
     #: The marker says the account ran out of credits or hit a usage or
-    #: rate limit -- what time can fix -- rather than rejected the
-    #: credential. Every `Provider.structured_marker()` answer is one.
+    #: rate limit, or the model is at capacity -- what time can fix --
+    #: rather than rejected the credential. Every
+    #: `Provider.structured_marker()` answer is one.
     exhausted: bool = False
 
 
@@ -928,12 +929,12 @@ def run_role(
     re-running it while the account is exhausted.
 
     An exhausted account (`DispatchClassification.exhausted`: out of
-    credits, a usage or rate limit) is waited out: `exhausted_retry_wait_s`
-    between attempts, up to `exhausted_retries` re-runs of the same
-    dispatch, from `limits` or the module defaults. Each wait is reported.
-    The last result stands when the retries run out, so the caller still
-    sees the hard blocker it always did. An auth rejection is never waited
-    on. `wait_fn` is `exhaustion.retry()`'s.
+    credits, a usage or rate limit, a model at capacity) is waited out:
+    `exhausted_retry_wait_s` between attempts, up to `exhausted_retries`
+    re-runs of the same dispatch, from `limits` or the module defaults.
+    Each wait is reported. The last result stands when the retries run
+    out, so the caller still sees the hard blocker it always did. An auth
+    rejection is never waited on. `wait_fn` is `exhaustion.retry()`'s.
 
     `session_id` and `new_session` are threaded through unchanged to
     `provider.build_command` -- this function does not decide either one

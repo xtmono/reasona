@@ -126,7 +126,7 @@ run_plan:                        # models: `dev-models:` above, all 7 roles
   # --- how long one local step may run ------------------------------------
   dev_dispatch_timeout_s: 3600   # one dev/fix agent dispatch
   review_dispatch_timeout_s: 1800  # one review/scan/audit agent dispatch
-  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted agent account
+  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted account or a model at capacity
   exhausted_retries: 15          # re-runs before that is a hard blocker (5 h)
   ci_fast_timeout_s: 300         # the `ci: fast` command above
   ci_full_timeout_s: 1200        # the `ci: full` command above
@@ -170,7 +170,7 @@ make_plan:                       # models: `plan-models:` above
   inconclusive_attempts: 3       # retries when a role answers nothing readable
   dev_dispatch_timeout_s: 3600   # one authoring dispatch
   review_dispatch_timeout_s: 1800  # one review/audit dispatch
-  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted agent account
+  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted account or a model at capacity
   exhausted_retries: 15          # re-runs before that is a hard blocker (5 h)
 
   # --- what the run reports ------------------------------------------------
@@ -188,7 +188,7 @@ ship_plan:                       # models: `dev-models:` above, `dev` role only
   final_phase_rounds: 16         # backstop against a non-terminating final loop
   dev_dispatch_timeout_s: 3600   # one doc-fix dispatch
   review_dispatch_timeout_s: 1800  # one review dispatch
-  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted agent account
+  exhausted_retry_wait_s: 1200   # wait before re-running on an exhausted account or a model at capacity
   exhausted_retries: 15          # re-runs before that is a hard blocker (5 h)
 
   # --- remote --------------------------------------------------------------

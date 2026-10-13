@@ -804,6 +804,27 @@ def test_codex_structured_marker_reads_an_error_item_in_every_item_event(event_t
     assert registry.get("codex").structured_marker(raw) == f"item.message={_CREDITS_TEXT}"
 
 
+#: project-e plan 66 pr-18 (2026-10-13): the turn failed before its first message.
+_CAPACITY_TEXT = "Selected model is at capacity. Please try a different model."
+
+
+@pytest.mark.parametrize(("field", "event"), [
+    pytest.param("message", {"type": "error", "message": _CAPACITY_TEXT}, id="error"),
+    pytest.param("error.message", {"type": "turn.failed", "error": {"message": _CAPACITY_TEXT}}, id="turn.failed"),
+])
+def test_codex_structured_marker_reads_a_model_at_capacity(field, event):
+    assert registry.get("codex").structured_marker(json.dumps(event)) == f"{field}={_CAPACITY_TEXT}"
+
+
+def test_codex_structured_marker_skips_a_capacity_report_its_turn_recovered_from():
+    raw = "\n".join(json.dumps(e) for e in [
+        {"type": "turn.started"},
+        {"type": "error", "message": _CAPACITY_TEXT},
+        {"type": "turn.completed"},
+    ])
+    assert registry.get("codex").structured_marker(raw) is None
+
+
 def test_codex_item_events_are_rows_of_the_event_table():
     assert set(codex._ITEM_EVENTS) <= set(codex._DIAGNOSTIC_KEYS)
 
@@ -870,7 +891,7 @@ def test_codex_structured_marker_skips_a_shape_that_is_not_the_cli_own_report(ev
     assert registry.get("codex").structured_marker(json.dumps(event)) is None
 
 
-@pytest.mark.parametrize("message", ["credits", "Selected model is at capacity"])
+@pytest.mark.parametrize("message", ["credits", "capacity", "the sandbox pool is at capacity"])
 def test_codex_structured_marker_does_not_match_a_neighbouring_text(message):
     raw = json.dumps({"type": "error", "message": message})
     assert registry.get("codex").structured_marker(raw) is None

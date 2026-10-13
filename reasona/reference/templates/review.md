@@ -23,6 +23,8 @@ Evaluate PR unit completion:
    placeholder, not deleting the example's meaning. Cite `file:line` and the
    concrete value found.
 
+$review_rules
+
 Every fix you propose must itself comply with (1) -- the constraint binds
 the remedy, not just the defect. A finding whose only remedy would break
 this project's own rules is not a finding: check the change against the

@@ -322,17 +322,21 @@ go:
 
 ```yaml
 # <workdir>/.reasona/prompts/go-dev/fragments.yaml   (or the global path)
-project_defects: |
+bugbot_rules: |
   In this repository, also report a write that a second replica can make
   stale between its read and its write.
+compliance_rules: |
+  Every exported handler is listed in docs/api.md.
 ```
 
-`project_defects` is added to the packaged `bugbot` prompt, after the
-profile's own defect list, and is the one name a repository may give. The
-rest of that prompt, and every other role, still come from the package. A
-name reasona does not read, an addition to a role the repository also
-replaces with a `<role>.md`, or one under a profile that is not packaged,
-stops `run-plan` at startup instead of being ignored.
+A repository may give `review_rules`, `bugbot_rules`, `compliance_rules`
+and `final_audit_rules`. Each is added to that role's packaged prompt as a
+paragraph of its own, ahead of the output format; the rest of the prompt
+still comes from the package. `recheck` takes none: it confirms named
+findings and is told to report nothing else. A name reasona does not read,
+rules for a role the repository also replaces with a `<role>.md`, or a file
+under a profile that is not packaged, stops `run-plan` at startup instead
+of being ignored.
 
 **Mixed-language repos** resolve the profile per PR unit, from the `files:`
 it declares:

@@ -1642,7 +1642,7 @@ def test_prompts_show_includes_what_the_repository_adds(tmp_path, monkeypatch, c
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
     profile_dir = tmp_path / ".reasona" / "prompts" / "go-dev"
     profile_dir.mkdir(parents=True)
-    (profile_dir / "fragments.yaml").write_text("project_defects: also report a stale write\n", encoding="utf-8")
+    (profile_dir / "fragments.yaml").write_text("bugbot_rules: also report a stale write\n", encoding="utf-8")
 
     rc = main(["prompts", "--workdir", str(tmp_path), "--show", "bugbot", "--profile", "go-dev"])
 

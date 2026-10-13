@@ -38,9 +38,9 @@ is the operator's whole prompt for that role, returned verbatim.
 **What a repository adds, without replacing.** A whole `<role>.md` cuts a
 repository off from every later edit of the packaged prompt, which is too
 much to pay for one added sentence. A `fragments.yaml` in a writable layer
-gives the `PROJECT_FRAGMENTS` instead -- paragraphs no profile fills, each
-belonging to one role -- and the packaged body and the profile's own
-fragments stay in force around them. It may give nothing else: a profile's
+gives the `PROJECT_FRAGMENTS` instead -- `<role>_rules`, a paragraph no
+profile fills, one per role in `PROJECT_RULE_ROLES` -- and the packaged
+body and the profile's own fragments stay in force around them. It may give nothing else: a profile's
 fragment is replaced only by replacing the prompt. `project_fragments()`
 refuses whatever would not reach a prompt rather than skipping it.
 
@@ -117,10 +117,16 @@ FRAGMENTS_FILE = "fragments.yaml"
 
 _TEMPLATE_SUFFIX = ".md"
 
-#: Fragments a repository gives rather than a profile, each named with the
-#: role whose prompt it is added to. No packaged profile gives one: the
-#: paragraph is absent until a repository's own `fragments.yaml` fills it.
-PROJECT_FRAGMENTS = {"project_defects": "bugbot"}
+#: The roles a repository may add rules to: each judges the whole change.
+#: `recheck` is left out -- it confirms named findings and checks their fix
+#: for regressions, and a rule added there would be a third thing to judge by.
+PROJECT_RULE_ROLES = ("review", "bugbot", "compliance", "final_audit")
+
+#: Fragments a repository gives rather than a profile -- `<role>_rules`,
+#: each mapped to the role whose prompt it is added to. No packaged profile
+#: gives one: the paragraph is absent until a repository's own
+#: `fragments.yaml` fills it.
+PROJECT_FRAGMENTS = {f"{role}_rules": role for role in PROJECT_RULE_ROLES}
 
 #: A fragment stands as a paragraph of its own in a template. One a profile
 #: leaves empty leaves the blank lines around it behind.

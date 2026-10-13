@@ -17,6 +17,8 @@ consumption site the earlier review's documentation-driven sweep can miss.
 This is a second, independent pass -- not a rubber stamp of the earlier
 review.
 
+$final_audit_rules
+
 If the diff includes an edit to the plan document that only adds a file to
 THIS unit's own `files:` entry (a file the diff genuinely touches), that
 edit is a sanctioned, tracked scope correction -- never a violation of any

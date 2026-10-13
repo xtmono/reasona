@@ -53,10 +53,37 @@ dev-profile: python-dev
 dev-profile-map: {}
 #   "crates/**": rust-dev
 #   "services/**/*.py": python-dev
+#   "**/*.go": go-dev
 
 # The same choice for make-plan and make-prd. `default-plan` is the one that
 # ships and assumes no language; any other name is a directory of your own.
+# Per run: `make-plan --profile <name>`, or REASONA_PLAN_PROFILE.
 plan-profile: default-plan
+
+# A shipped profile's prompts are changed from files beside this one, not from
+# a key here. Under `.reasona/prompts/<profile>/` (or `~/.reasona/prompts/`):
+#
+#   fragments.yaml   rules ADDED to a role's shipped prompt. The rest of the
+#                    prompt stays the shipped one, so its later revisions
+#                    still arrive. Names: review_rules, bugbot_rules,
+#                    compliance_rules, final_audit_rules.
+#
+#                      # .reasona/prompts/go-dev/fragments.yaml
+#                      bugbot_rules: |
+#                        In this repository, also report a write that a second
+#                        replica can make stale between its read and its write.
+#                      compliance_rules: |
+#                        Every exported handler is listed in docs/api.md.
+#
+#   <role>.md        REPLACES that role's prompt whole (review, recheck,
+#                    bugbot, compliance, final_audit). Start it from the
+#                    prompt in force:
+#
+#                      reasona prompts --show bugbot --profile go-dev \
+#                        > .reasona/prompts/go-dev/bugbot.md
+#
+# A role takes one or the other: rules for a role that also has a <role>.md
+# stop the run at startup. `reasona prompts` lists what resolves here.
 
 # ---------------------------------------------------------------------------
 # LOCAL -- commands this repository runs on its own machine

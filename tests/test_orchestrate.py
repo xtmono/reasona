@@ -148,7 +148,7 @@ def test_a_fragments_file_the_run_cannot_use_stops_it_before_any_unit(tmp_path):
 
 
 def test_a_usable_fragments_file_does_not_stop_the_run(tmp_path):
-    repo = _go_repo(tmp_path, "project_defects: also report a stale write\n")
+    repo = _go_repo(tmp_path, "bugbot_rules: also report a stale write\n")
 
     assert resolve_plan_units(_GO_PLAN, repo)[0].profile == "go-dev"
 

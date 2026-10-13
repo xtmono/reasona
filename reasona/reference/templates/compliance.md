@@ -31,6 +31,8 @@ documentation-driven sweep misses, because it never reads the docs it is
 being swept against. Report a missed site as MUST_FIX, citing the specific
 consumption site and the stale default it still assumes.
 
+$compliance_rules
+
 This profile has no project-specific compliance skill configured (see
 `.reasona/prompts/<profile>/compliance.md` to add one, e.g. one that
 dispatches to a policy-aware skill this project already has). Analyze

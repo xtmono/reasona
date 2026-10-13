@@ -14752,12 +14752,12 @@ whole prompt. A Go service with several replicas wanted bugbot to hunt one more 
 another replica can make stale -- and to say so had to keep a full copy of `bugbot.md`. From then on no
 edit to the packaged bugbot prompt reached it.
 
-`reasona/reference/templates/bugbot.md` now has a paragraph no profile fills, `$project_defects`, after
+`reasona/reference/templates/bugbot.md` now has a paragraph no profile fills, `$bugbot_rules`, after
 the profile's own `$language_defects`. A repository fills it from
 `.reasona/prompts/<profile>/fragments.yaml` (project layer, then `~/.reasona/`, name by name):
 
 - `prompt_profile.PROJECT_FRAGMENTS` maps each such name to the role it belongs to. It holds
-  `project_defects` -> `bugbot` and nothing else; another role gets one when a repository needs it.
+  `bugbot_rules` -> `bugbot`; §3.298 names it so and adds the other roles.
 - A repository gives only those names. It cannot give a profile's fragment (`language_defects`,
   `weakened_checks`, the example lines): replacing packaged text is what `<role>.md` is for, and a second
   way to do it would leave a repository holding a copy of a list that then stops following the package --
@@ -14777,3 +14777,29 @@ Tests: `tests/test_prompt_profile.py` (the addition lands after the profile's li
 removing it gives the packaged prompt; project over global; each unusable file refused, with the names
 a repository may give), `tests/test_orchestrate.py` (refused at plan resolution; a usable file is not),
 `tests/test_cli.py`.
+
+## 3.298 A repository adds rules to every role that judges the whole change
+
+§3.297 gave a repository one paragraph, in bugbot, under the name `project_defects`. Two things about it
+did not hold up. The name described bugbot's content rather than what the repository was doing, and
+the next role to get a paragraph would have needed a second, unrelated name. And a repository's own
+rules are not only defects to hunt: "every exported handler is listed in docs/api.md" belongs to
+compliance, and a review criterion belongs to review.
+
+- The name is `<role>_rules`, and `prompt_profile.PROJECT_FRAGMENTS` is derived from
+  `PROJECT_RULE_ROLES`: `review`, `bugbot`, `compliance`, `final_audit`. `project_defects` is gone
+  (renamed before any repository used it; 21 references in 8 files).
+- Each of those templates has its `$<role>_rules` paragraph after the role's own criteria and before
+  the output format: after the five evaluation points in `review`, after `$language_defects` in
+  `bugbot`, after `default-value-sweep` in `compliance`, after the audit scope in `final_audit`.
+- `recheck` has none, and `recheck_rules` is refused like any unknown name. A bounded recheck confirms
+  the findings it is handed and checks their fix for regressions, and its prompt forbids anything else;
+  a repository rule there would be a third thing to judge by, on a pass whose point is that it is not a
+  fresh review.
+
+Everything else is §3.297's: the two writable layers, name by name; text that is a value, not a
+template; `FragmentError` for a file that would not reach a prompt, raised as a `PlanError` when the
+plan is resolved. With no `fragments.yaml` all 15 packaged prompts are byte-identical to before.
+
+Tests: `tests/test_prompt_profile.py` (each of the four roles under each packaged profile; one role's
+rules reach no other role; `recheck_rules` refused; rules for a replaced role refused).

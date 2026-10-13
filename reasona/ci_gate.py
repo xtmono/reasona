@@ -304,8 +304,16 @@ class CiRun:
 # make 3.81 prints `[clippy]`, make 4 `[Makefile:159: clippy]`.
 _MAKE_FAILED = re.compile(r"^make(?:\[\d+\])?: \*\*\* \[(?:.*?:\d+: )?([^\]]+)\] Error")
 # The first line of an error: rustc/clippy `error:` / `error[E0308]:`,
-# pytest's `FAILED`, a Rust panic.
-_ERROR_LINE = re.compile(r"^\s*(?:error(?:\[\w+\])?:|FAILED\b)|\bpanicked at\b")
+# pytest's `FAILED`, a Rust panic; `go test`'s `--- FAIL:` and the package
+# `FAIL` line under it, unittest's `FAIL:`, a Go `panic:`, and a Go
+# diagnostic located to the column (`go build`, `go vet`, golangci-lint).
+# A `.go:<line>:` with no column is a test's or a program's own log line.
+_ERROR_LINE = re.compile(
+    r"^\s*(?:error(?:\[\w+\])?:|FAILED\b|--- FAIL:|FAIL(?::|\s|$))"
+    r"|^panic: "
+    r"|^\S+\.go:\d+:\d+: "
+    r"|\bpanicked at\b"
+)
 # An error block ends at its first blank line; this caps one that never does.
 _ERROR_BLOCK_LINES = 40
 

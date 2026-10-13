@@ -193,9 +193,50 @@ def test_a_failure_names_its_make_target_and_first_error():
     ("thread 'x' panicked at src/x.rs:1:1:\nleft == right\n", "thread 'x' panicked at src/x.rs:1:1:"),
     # a target with nothing error-shaped printed
     ("compiling\nmake: *** [build] Error 1\n", "target=build"),
+    # go test: the failing test, not the package summary under it
+    (
+        "=== RUN   TestParse\n--- FAIL: TestParse (0.00s)\n    parse_test.go:42: got 3, want 4\nFAIL\n"
+        "FAIL\texample.com/cfg\t0.012s\n",
+        "--- FAIL: TestParse (0.00s)",
+    ),
+    # go build / go vet / golangci-lint: the first located diagnostic
+    (
+        "# example.com/cfg\n./parse.go:12:3: undefined: foo\nFAIL\texample.com/cfg [build failed]\n",
+        "./parse.go:12:3: undefined: foo",
+    ),
+    ("ok  \texample.com/a\t0.01s\npanic: runtime error: index out of range [5] with length 3\n\ngoroutine 1 [running]:\n",
+     "panic: runtime error: index out of range [5] with length 3"),
+    # a package that failed with no test named: TestMain exiting non-zero
+    ("ok  \texample.com/a\t0.01s\nFAIL\texample.com/cfg\t0.012s\n", "FAIL\texample.com/cfg\t0.012s"),
+    # unittest
+    ("test_a (m.T) ... ok\nFAIL: test_b (m.T)\n-----\nTraceback (most recent call last):\n", "FAIL: test_b (m.T)"),
 ])
 def test_a_failure_headline_reads_each_shape(output, expected):
     assert _failed(output).headline == expected
+
+
+def test_a_go_test_failure_carries_its_assertion_into_the_fix_prompt():
+    """The headline names the test; the line that says what it got is the
+    one a fix needs, and it is indented under it."""
+    run = _failed(
+        "ok  \texample.com/a\t0.01s\n--- FAIL: TestParse (0.00s)\n    parse_test.go:42: got 3, want 4\nFAIL\n"
+        "FAIL\texample.com/cfg\t0.012s\n\nok  \texample.com/z\t0.02s\n"
+    )
+
+    assert run.first_error.splitlines()[:2] == ["--- FAIL: TestParse (0.00s)", "    parse_test.go:42: got 3, want 4"]
+    assert "example.com/z" not in run.first_error
+
+
+@pytest.mark.parametrize("output", [
+    # passing go output, and words that only resemble a failure
+    "=== RUN   TestParse\n--- PASS: TestParse (0.00s)\nPASS\nok  \texample.com/cfg\t0.012s\n",
+    "    parse_test.go:42: retrying after a FAIL response\nexit status 3\n",
+    "FAILURE_MODE=open\nexit status 3\n",
+    # a path with a line and no column is a log line, not a diagnostic
+    "server.go:88: listening on :8080\nexit status 3\n",
+])
+def test_output_that_only_resembles_a_failure_has_no_headline(output):
+    assert _failed(output).headline == ""
 
 
 def test_a_failure_with_nothing_error_shaped_has_no_headline():

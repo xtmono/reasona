@@ -23,7 +23,7 @@ uv pip install -e .                                # this repo
 mkdir -p ~/.reasona
 cp    reasona.yaml.example ~/.reasona/reasona.yaml
 ```
-Prompts need no copying step -- `rust-dev`/`python-dev` ship packaged with
+Prompts need no copying step -- `python-dev`, `rust-dev` and `go-dev` ship packaged with
 the install; see *Prompt profiles* below for how to override one.
 
 **Setup, once per target repo:** nothing -- no seed file, no config, is
@@ -136,7 +136,7 @@ docs/ARCHITECTURE.md       design rationale, incl. the self-provider migration a
 docs/INSTALL.md             setup, configuration, running
 reasona.yaml.example        tracked template for `.reasona/reasona.yaml` (gitignored, per-repo)
 reasona/reference/templates/           packaged role prompts, one body per role
-reasona/reference/prompts/<profile>/   what a packaged profile fills them with (python-dev, rust-dev)
+reasona/reference/prompts/<profile>/   what a packaged profile fills them with (python-dev, rust-dev, go-dev)
 reasona/
   agent/                     self-implemented agent dispatch
     runner.py                    external CLI process runner, wall-clock timeout, boundary-safe decode
@@ -306,8 +306,8 @@ reasona/reference/templates/<role>.md                packaged default, one body 
   + reference/prompts/<profile>/fragments.yaml       filled with what the profile supplies
 ```
 
-Precedence is per file, not per profile directory. Only `rust-dev` and
-`python-dev` ship packaged; a repo naming any other profile with neither
+Precedence is per file, not per profile directory. Only `python-dev`,
+`rust-dev` and `go-dev` ship packaged; a repo naming any other profile with neither
 layer configured gets `None` for that role and the cycle aborts rather
 than silently sliding onto a packaged default it never asked for. Drop a
 file at `<workdir>/.reasona/prompts/rust-dev/<role>.md` (or the global

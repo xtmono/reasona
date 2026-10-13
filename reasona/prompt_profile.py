@@ -29,18 +29,20 @@ be whole copies of each other, differing in two example lines per file, so
 every edit to review policy had to be made once per language and the copies
 drifted. A role's text now lives once, as a `string.Template`
 (`reference/templates/<role>.md`), and a packaged profile is the values it
-fills in (`fragments.yaml`). The two writable layers are unchanged: a file
-there is the operator's whole prompt for that role, returned verbatim.
+fills in (`fragments.yaml`): its example finding, and the paragraphs only
+its language has -- the defect forms bugbot hunts, how a weakened check is
+spelled. A profile with nothing to add gives an empty value, and the
+paragraph is dropped. The two writable layers are unchanged: a file there
+is the operator's whole prompt for that role, returned verbatim.
 
 **Packaged fallback, reinstated.** This module used to stop at two layers,
 on the grounds that these prompts are project- and language-specific with
 no safe universal default, and a third, invisible layer inside
 site-packages is one an operator cannot see or edit. That trade is no
-longer the one this project makes: `rust-dev` and `python-dev` are now
-shipped as packaged defaults (the same two profiles this repo's own
-`.reasona/prompts/` already carried), so an operator gets a working prompt
-for either language out of the box, same as make-plan's own `default-plan`
-default. A profile name that is neither packaged nor defined in either
+longer the one this project makes: a profile per supported language
+(`rust-dev`, `python-dev`, `go-dev`) ships packaged, so an operator gets a
+working prompt for each out of the box, same as make-plan's own
+`default-plan` default. A profile name that is neither packaged nor defined in either
 `.reasona/prompts/` layer still resolves to `None` for every role -- an
 unknown name is not silently mapped onto a packaged one it never asked for.
 
@@ -83,6 +85,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -90,7 +93,7 @@ from string import Template
 
 import yaml
 
-#: `python-dev` rather than `rust-dev`: both ship, and neither is more
+#: `python-dev` rather than another packaged profile: none is more
 #: correct in the abstract, so the tie goes to the language this tool is
 #: written in -- a repo that runs reasona on reasona gets a working
 #: profile without stating one. A Rust repo says `dev-profile: rust-dev`.
@@ -104,6 +107,10 @@ PROFILE_ENV = "REASONA_DEV_PROFILE"
 FRAGMENTS_FILE = "fragments.yaml"
 
 _TEMPLATE_SUFFIX = ".md"
+
+#: A fragment stands as a paragraph of its own in a template. One a profile
+#: leaves empty leaves the blank lines around it behind.
+_PARAGRAPH_GAP = re.compile(r"\n{3,}")
 
 
 class ProfileConflict(ValueError):
@@ -287,8 +294,8 @@ def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None
     define e.g. `final_audit.md` anywhere means that role runs without a
     fixed prompt override (caller decides the fallback, if any). This
     function never falls back to a DIFFERENT profile's files -- an operator
-    who names a profile that is neither `rust-dev`/`python-dev` (the two
-    packaged) nor defined in either `.reasona/prompts/` layer gets None for
+    who names a profile that is neither packaged nor defined in either
+    `.reasona/prompts/` layer gets None for
     every role, not a silent slide onto a packaged default it never asked
     for (that would be exactly the kind of silent substitution
     CONDUCTOR-COLLAPSE guards against elsewhere in this project).
@@ -348,7 +355,7 @@ def _packaged_prompt(role: str, profile: str) -> str | None:
         body = template.read_text(encoding="utf-8")
     except (ModuleNotFoundError, FileNotFoundError):
         return None
-    return Template(body).substitute(fragments)
+    return _PARAGRAPH_GAP.sub("\n\n", Template(body).substitute(fragments))
 
 
 def _packaged_profiles() -> dict[str, set[str]]:

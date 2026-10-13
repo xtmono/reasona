@@ -1,3 +1,12 @@
 # What `python-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
 example_must_fix: "reasona/squash.py:142 guard"
 example_advisory: "reasona/gh_pr.py:88 validate_pr_meta"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: ""
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Python, putting `@pytest.mark.skip`, `skipif` or `xfail` on a test
+  that used to run is one of these.

@@ -492,8 +492,8 @@ def _cmd_prompts(args: argparse.Namespace) -> int:
 
     found = available_profiles(workdir)
     if not found:
-        # Unreachable in practice -- `rust-dev`/`python-dev` are always
-        # present via the packaged layer -- but not impossible: a future
+        # Unreachable in practice -- the packaged profiles are always
+        # present -- but not impossible: a future
         # packaged-layer read failure should still report something
         # actionable rather than an empty list with no explanation.
         print(

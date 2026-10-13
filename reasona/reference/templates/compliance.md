@@ -46,9 +46,11 @@ is refused at push), so such a finding can only be declined.
 
 A change that makes a failing check pass by weakening the check itself is
 not a fix, whatever it is needed for: deleting or loosening an assertion,
-marking a test `#[ignore]`/skipped, relaxing a threshold or tolerance, or
+skipping or disabling a test, relaxing a threshold or tolerance, or
 editing CI workflow/config to drop, soften, or narrow a job. Report it as a
 MUST_FIX naming the check it weakened.
+
+$weakened_checks
 
 Report findings in this exact shape -- do not report a verdict, report
 findings; section membership is what gates, not your judgment:

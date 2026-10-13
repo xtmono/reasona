@@ -3,6 +3,10 @@ import pytest
 from reasona import prompt_profile
 from reasona.prompt_profile import available_profiles, resolve_profile_name, resolve_prompt
 
+#: Spelled out, not read back from the package: a profile that stopped
+#: shipping must fail here.
+PACKAGED = ["rust-dev", "python-dev", "go-dev"]
+
 
 def test_default_profile_when_nothing_set():
     """Spelled out rather than compared against `DEFAULT_PROFILE`: the
@@ -50,7 +54,7 @@ def test_this_repos_own_committed_profile_is_readable(tmp_path, rust_dev_prompts
     assert "VERDICT: PASS or VERDICT: FAIL" in text
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["review", "compliance", "bugbot", "recheck", "final_audit"])
 def test_every_reviewer_shaped_prompt_states_the_output_shape_up_front_too(profile, role):
     """The MUST_FIX/ADVISORY/VERDICT shape used to be stated only at the very
@@ -64,7 +68,7 @@ def test_every_reviewer_shaped_prompt_states_the_output_shape_up_front_too(profi
     assert front_idx < back_idx
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["review", "recheck", "final_audit"])
 def test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation(profile, role):
     """project-d plan 01 (2026-09-22/23): `role_prompt.fix_task()` (§3.180)
@@ -84,7 +88,7 @@ def test_review_side_prompts_do_not_treat_files_widening_as_a_contract_violation
     assert "sanctioned" in text
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["review", "recheck", "final_audit"])
 def test_review_side_prompts_judge_files_entries_by_the_net_diff(profile, role):
     """62-dev (project-e plan 62 PR 8, 2026-09-23): one commit removed two
@@ -97,7 +101,7 @@ def test_review_side_prompts_judge_files_entries_by_the_net_diff(profile, role):
     assert "net diff" in text
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["compliance", "bugbot"])
 def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
     """§3.193/§3.194 let a gh-review fix widen its own scope when the fix
@@ -105,10 +109,28 @@ def test_bot_prompts_reject_a_fix_that_weakens_a_check(profile, role):
     the check itself. The bots that re-read that fix name it a defect."""
     text = resolve_prompt(role, profile=profile)
     assert text is not None
-    assert "weaken" in text and "#[ignore]" in text
+    assert "weaken" in text and "MUST_FIX naming the check it weakened" in text
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+#: How each language spells "this test no longer runs" -- what a profile adds
+#: to the rule above, and what must not leak into another profile's prompt.
+SKIP_SPELLING = {"rust-dev": "#[ignore]", "python-dev": "pytest.mark.skip", "go-dev": "t.Skip"}
+
+
+@pytest.mark.parametrize("profile", PACKAGED)
+@pytest.mark.parametrize("role", ["compliance", "bugbot"])
+def test_bot_prompts_spell_a_skipped_test_in_their_own_language_only(profile, role):
+    """`python-dev` told its bots that `#[ignore]` weakens a check: the
+    two profiles were copies, and the copy kept Rust's spelling."""
+    text = resolve_prompt(role, profile=profile)
+
+    assert SKIP_SPELLING[profile] in text
+    for other, spelling in SKIP_SPELLING.items():
+        if other != profile:
+            assert spelling not in text, f"{profile} {role} carries {other}'s {spelling}"
+
+
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["review", "recheck", "compliance", "bugbot", "final_audit"])
 def test_reviewer_prompts_do_not_judge_commit_messages(profile, role):
     """project-d pr-20 (2026-09-23): `final_audit` reported a pushed
@@ -171,13 +193,13 @@ def test_per_role_shadowing_not_whole_profile_shadowing(tmp_path, monkeypatch):
 
 def test_a_bare_repo_still_resolves_every_role_via_the_packaged_default(tmp_path, monkeypatch):
     """A repo with neither the project nor the global layer set up gets a
-    working prompt for the packaged profiles (`rust-dev`, `python-dev`) --
+    working prompt for every packaged profile --
     the reinstated packaged fallback, same shape as make-plan's own
     `default-plan` default."""
     monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
     workdir = tmp_path / "bare-repo"
     workdir.mkdir()
-    for profile in ("rust-dev", "python-dev"):
+    for profile in PACKAGED:
         for role in ("review", "recheck", "bugbot", "compliance", "final_audit"):
             assert resolve_prompt(role, profile=profile, workdir=workdir) is not None
 
@@ -228,12 +250,12 @@ def test_available_profiles_merges_all_three_layers(tmp_path, monkeypatch):
 
     found = available_profiles(workdir)
     # "rust-dev"'s global review/bugbot add nothing new -- the packaged
-    # layer already carries all five roles for it. "rust" and "python-dev"
-    # are the two other names this call surfaces: "rust" from the project
-    # layer only, "python-dev" from the packaged layer only.
+    # layer already carries all five roles for it. "rust" comes from the
+    # project layer only; "python-dev" and "go-dev" from the packaged one.
     assert found["rust-dev"] == ["bugbot", "compliance", "final_audit", "recheck", "review"]
     assert found["rust"] == ["review"]
     assert found["python-dev"] == ["bugbot", "compliance", "final_audit", "recheck", "review"]
+    assert found["go-dev"] == ["bugbot", "compliance", "final_audit", "recheck", "review"]
 
 
 def test_available_profiles_still_surfaces_the_packaged_layer_when_neither_writable_layer_exists(tmp_path, monkeypatch):
@@ -241,7 +263,7 @@ def test_available_profiles_still_surfaces_the_packaged_layer_when_neither_writa
     workdir = tmp_path / "bare"
     workdir.mkdir()
     found = available_profiles(workdir)
-    assert set(found) == {"rust-dev", "python-dev"}
+    assert set(found) == set(PACKAGED)
 
 
 def test_resolve_prompt_unknown_role_and_profile_returns_none(tmp_path):
@@ -258,7 +280,7 @@ def test_resolve_prompt_never_falls_back_to_a_different_profile(tmp_path):
     assert resolve_prompt("review", profile="nonexistent-profile", workdir=workdir) is None
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ["review", "compliance", "bugbot", "recheck", "final_audit"])
 def test_every_reviewer_shaped_prompt_demands_one_finding_per_location(profile, role):
     """A fix dispatch can only reach the paths its findings name --
@@ -343,15 +365,37 @@ def test_a_packaged_prompt_shows_its_own_profiles_example_paths(role):
     another language's paths copies their shape."""
     rust = resolve_prompt(role, profile="rust-dev")
     python = resolve_prompt(role, profile="python-dev")
+    go = resolve_prompt(role, profile="go-dev")
 
     assert "src/session.rs:142 rotate_token" in rust and "reasona/squash.py" not in rust
     assert "reasona/squash.py:142 guard" in python and "src/session.rs" not in python
+    assert "internal/session/token.go:142 rotateToken" in go
+    assert "src/session.rs" not in go and "reasona/squash.py" not in go
 
 
-@pytest.mark.parametrize("profile", ["rust-dev", "python-dev"])
+@pytest.mark.parametrize("profile", PACKAGED)
 @pytest.mark.parametrize("role", ROLES)
 def test_a_packaged_prompt_leaves_no_placeholder_unfilled(profile, role):
     assert "$" not in resolve_prompt(role, profile=profile)
+
+
+@pytest.mark.parametrize("profile", PACKAGED)
+@pytest.mark.parametrize("role", ROLES)
+def test_a_fragment_a_profile_leaves_empty_leaves_no_gap(profile, role):
+    """A profile with nothing to add to a role still gets ordinary
+    paragraph spacing, not the blank lines its empty block stood in."""
+    assert "\n\n\n" not in resolve_prompt(role, profile=profile)
+
+
+def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
+    """The defect list is Go's, and bugbot's: the hunt for them belongs to
+    one role of one profile."""
+    assert "goroutine" in resolve_prompt("bugbot", profile="go-dev")
+
+    for profile in ("rust-dev", "python-dev"):
+        assert "goroutine" not in resolve_prompt("bugbot", profile=profile)
+    for role in ("review", "recheck", "compliance", "final_audit"):
+        assert "goroutine" not in resolve_prompt(role, profile="go-dev")
 
 
 def test_an_operators_own_prompt_is_returned_verbatim(tmp_path):

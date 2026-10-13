@@ -1,3 +1,11 @@
 # What `rust-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
 example_must_fix: "src/session.rs:142 rotate_token"
 example_advisory: "src/util.rs:88 parse_ttl"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: ""
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Rust, marking a test `#[ignore]` is one of these.

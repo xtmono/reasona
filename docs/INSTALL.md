@@ -144,7 +144,7 @@ splits three ways:
 mkdir -p ~/.reasona
 cp    <reasona-repo>/reasona.yaml.example ~/.reasona/reasona.yaml
 ```
-No prompts copy step -- `rust-dev`/`python-dev` ship packaged with the
+No prompts copy step -- `python-dev`, `rust-dev` and `go-dev` ship packaged with the
 install. Put a `<profile>/<role>.md` here only to override the packaged
 default globally.
 
@@ -356,9 +356,9 @@ without a restart, the moment it can show that entry's conversation is actually 
 
 ### 2.2 `prompts/<profile>/*.md` — role prompts
 
-`python-dev` (the default) and `rust-dev` ship packaged; any other name
-missing from all three layers means `resolve_prompt` returns `None` and
-the cycle aborts. A profile needs 5 files: `review.md`, `recheck.md`,
+`python-dev` (the default), `rust-dev` and `go-dev` ship packaged; any
+other name missing from all three layers means `resolve_prompt` returns
+`None` and the cycle aborts. A profile of your own needs 5 files: `review.md`, `recheck.md`,
 `bugbot.md`, `compliance.md`, `final_audit.md`.
 
 ```bash
@@ -384,7 +384,7 @@ Overrides the global layer **per file**.
 | Path | Purpose |
 |---|---|
 | `<repo>/.reasona/reasona.yaml` | model / profile / profile mapping |
-| `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts (overrides the global layer, which overrides the packaged `rust-dev`/`python-dev` default) |
+| `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts (overrides the global layer, which overrides the packaged default) |
 
 ### 3.1 Mixed-language repos — per-unit profiles
 

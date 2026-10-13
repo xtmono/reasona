@@ -2826,9 +2826,8 @@ def _missing_prompt_reason(role: str, profile: str, workdir: Path) -> str:
     """An abort message that says what to do about it.
 
     Prompts resolve through three layers -- project, global, then packaged
-    (`rust-dev`/`python-dev` only) -- so reaching this function at all means
-    `profile` is neither one of those two packaged names nor configured in
-    either writable layer. The bare form of this message ("no review prompt
+    -- so reaching this function at all means `profile` is neither a
+    packaged name nor configured in either writable layer. The bare form of this message ("no review prompt
     for profile 'some-typo'") cannot be told apart from a typo'd profile
     name on its own; naming every searched path and what IS present
     separates those two cases at the point of failure.

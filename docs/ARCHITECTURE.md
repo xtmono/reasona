@@ -14658,10 +14658,10 @@ up: `python-dev` told its bots that marking a test `#[ignore]` weakens a check. 
 have made it three copies.
 
 - `reasona/reference/templates/<role>.md` holds a role's text once, as a `string.Template`.
-  `reasona/reference/prompts/<profile>/fragments.yaml` holds what a profile supplies -- today
-  `example_must_fix` and `example_advisory`. `prompt_profile._packaged_prompt()` substitutes one into the
-  other; a fragment the template names and the profile lacks raises, since only a packaging defect can
-  cause it.
+  `reasona/reference/prompts/<profile>/fragments.yaml` holds what a profile supplies -- its example
+  finding's path and symbol, and what §3.294 adds. `prompt_profile._packaged_prompt()` substitutes one
+  into the other; a fragment the template names and the profile lacks raises, since only a packaging
+  defect can cause it.
 - A directory is a packaged profile exactly when it has `fragments.yaml`, and then it has every role
   that has a template. The shared body is never a fallback: a name that ships no fragments still
   resolves to `None` for every role (§3.7.10's refusal, unchanged).
@@ -14676,3 +14676,35 @@ Tests: `tests/test_prompt_profile.py` (each profile's own example paths and not 
 placeholder left unfilled; an operator's file verbatim; a name with no fragments gets no shared body).
 `tests/conftest.py::rust_dev_prompts` now writes the rendered prompts into the project layer instead of
 copying the package directory, which no longer holds whole prompts.
+
+## 3.294 `go-dev` ships, and a profile says what only its language has
+
+reasona is pointed at Go repositories now. With §3.293 a third profile is a `fragments.yaml`, not a
+third copy of the review policy, so `go-dev` is that one file. A Go repository had already written the
+profile for itself as five whole prompts in its project layer; three of them matched the shared
+templates exactly once the example paths were set aside, and the other two differed only where the
+text was Go's.
+
+Those differences are the two fragments this adds, each a paragraph of its own in the template:
+
+- `language_defects` (bugbot) -- defect forms particular to the language, after the general list. Go
+  gives a discarded or shadowed `err`, an unawaited goroutine, a dropped `ctx`, a `defer` in a loop, an
+  unclosed `sql.Rows`/transaction/response body, a wrapped error compared with `==`. Rust and Python
+  give nothing; no list was written for them, and none is invented here.
+- `weakened_checks` (bugbot, compliance) -- how the language spells a check made to pass by weakening
+  it. The shared sentence now says "skipping or disabling a test" where it said "marking a test
+  `#[ignore]`/skipped", and the spelling moves to the profile: `#[ignore]` for Rust, `pytest.mark.skip`/
+  `skipif`/`xfail` for Python, `t.Skip`, a build tag or `_test.go` rename, `//nolint` and a linter
+  removed from `.golangci.yml` for Go. This is the one place `python-dev` changes in substance: it
+  carried Rust's `#[ignore]`.
+
+Every profile gives every fragment; an empty one drops its paragraph (`_PARAGRAPH_GAP` closes the blank
+lines it leaves). `review`, `recheck` and `final_audit` render exactly as before for `rust-dev` and
+`python-dev`; `bugbot` and `compliance` differ by the sentence above.
+
+Not done here: `ci_gate`'s `_ERROR_LINE` recognizes `error:`, `FAILED` and `panicked at`, so a failing
+`go test` or `go build` yields no headline (the output tail still reaches the fix prompt).
+
+Tests: `tests/test_prompt_profile.py` -- the profile-parametrized prompt tests run for all three;
+each profile's skip spelling appears in its own bots' prompts and no other's; `goroutine` appears in
+`go-dev`'s bugbot and nowhere else; no rendered prompt has a triple newline.

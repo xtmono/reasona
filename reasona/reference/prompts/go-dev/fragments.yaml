@@ -1,0 +1,18 @@
+# What `go-dev` supplies to the shared role templates (../../templates/).
+# Every profile gives every name; one with nothing to add gives "".
+example_must_fix: "internal/session/token.go:142 rotateToken"
+example_advisory: "internal/config/ttl.go:88 parseTTL"
+
+# bugbot: defect forms particular to the language, beyond the general list.
+language_defects: |
+  These Go forms count as defects too: a discarded or shadowed `err`, a
+  goroutine nobody waits for, a `ctx` that is dropped or replaced with
+  `context.Background()`, a `defer` inside a loop, a `sql.Rows`,
+  transaction, or response body left open, and a wrapped error compared
+  with `==`.
+
+# bugbot, compliance: how the language spells a weakened check.
+weakened_checks: |
+  In Go these include `t.Skip`, a build tag or a rename that takes a
+  `_test.go` file out of the run, a `//nolint` comment, and removing a
+  linter from `.golangci.yml`.

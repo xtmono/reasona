@@ -385,6 +385,7 @@ Overrides the global layer **per file**.
 |---|---|
 | `<repo>/.reasona/reasona.yaml` | model / profile / profile mapping |
 | `<repo>/.reasona/prompts/<profile>/*.md` | repo-specific prompts (overrides the global layer, which overrides the packaged default) |
+| `<repo>/.reasona/prompts/<profile>/fragments.yaml` | text ADDED to a packaged prompt, which otherwise stays the packaged one: `project_defects`, for `bugbot` |
 
 ### 3.1 Mixed-language repos — per-unit profiles
 

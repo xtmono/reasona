@@ -14744,3 +14744,36 @@ checker's configuration. `rust-dev` still names `#[ignore]` alone, as it did bef
 Tests: `tests/test_prompt_profile.py`
 (`test_bot_prompts_name_every_way_their_language_weakens_a_check` -- each profile's spellings in its own
 bots' prompts and not the other's).
+
+## 3.297 A repository adds to a packaged prompt without replacing it
+
+A repository had one way to change a prompt: a `<role>.md` in its project layer, which is that role's
+whole prompt. A Go service with several replicas wanted bugbot to hunt one more defect -- a write
+another replica can make stale -- and to say so had to keep a full copy of `bugbot.md`. From then on no
+edit to the packaged bugbot prompt reached it.
+
+`reasona/reference/templates/bugbot.md` now has a paragraph no profile fills, `$project_defects`, after
+the profile's own `$language_defects`. A repository fills it from
+`.reasona/prompts/<profile>/fragments.yaml` (project layer, then `~/.reasona/`, name by name):
+
+- `prompt_profile.PROJECT_FRAGMENTS` maps each such name to the role it belongs to. It holds
+  `project_defects` -> `bugbot` and nothing else; another role gets one when a repository needs it.
+- A repository gives only those names. It cannot give a profile's fragment (`language_defects`,
+  `weakened_checks`, the example lines): replacing packaged text is what `<role>.md` is for, and a second
+  way to do it would leave a repository holding a copy of a list that then stops following the package --
+  the cost this change removes.
+- Unfilled, the paragraph is dropped, so a repository with no `fragments.yaml` gets the prompt it got
+  before, byte for byte (all 15 compared).
+- The added text is a value, not a template: a `$` in it is text.
+
+`project_fragments()` raises `FragmentError` for what would not reach a prompt, since an addition
+skipped once is skipped on every run: a name outside `PROJECT_FRAGMENTS`, a value that is not text, an
+addition to a role whose prompt a `<role>.md` in either layer replaces whole, and an addition under a
+profile that is not packaged. `orchestrate.resolve_plan_units()` calls it for every profile the plan
+resolves to and turns the error into a `PlanError`, so `run-plan` stops before its first unit rather
+than at that unit's first dispatch; `prompts --show` prints it and exits 1.
+
+Tests: `tests/test_prompt_profile.py` (the addition lands after the profile's list and nowhere else;
+removing it gives the packaged prompt; project over global; each unusable file refused, with the names
+a repository may give), `tests/test_orchestrate.py` (refused at plan resolution; a usable file is not),
+`tests/test_cli.py`.

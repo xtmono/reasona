@@ -81,7 +81,9 @@ from reasona.pr_cycle import (
     warm_unit_sessions,
 )
 from reasona.prompt_profile import (
+    FragmentError,
     ProfileConflict,
+    project_fragments,
     resolve_profile_name,
     resolve_unit_profile,
 )
@@ -349,6 +351,18 @@ def resolve_plan_units(plan_text: str, workdir: str | Path) -> list[UnitPlan]:
 
     if conflicts:
         raise PlanError("\n\n".join(conflicts))
+
+    # A repository's prompt additions are read at each unit's first
+    # dispatch. One no prompt would use is found here instead, before any
+    # unit starts.
+    unusable: list[str] = []
+    for profile in sorted({plan.profile for plan in resolved}):
+        try:
+            project_fragments(profile, workdir)
+        except FragmentError as exc:
+            unusable.append(str(exc))
+    if unusable:
+        raise PlanError("\n\n".join(unusable))
     return resolved
 
 

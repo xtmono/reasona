@@ -315,6 +315,25 @@ path) to override one role of a packaged profile without touching the
 rest. `reasona prompts --show <role> --profile <name>` prints the prompt in
 force, to start that file from.
 
+A `<role>.md` replaces that role's prompt whole, so later changes to the
+packaged one no longer reach the repository. To only ADD to a packaged
+prompt, give the text in a `fragments.yaml` beside where that file would
+go:
+
+```yaml
+# <workdir>/.reasona/prompts/go-dev/fragments.yaml   (or the global path)
+project_defects: |
+  In this repository, also report a write that a second replica can make
+  stale between its read and its write.
+```
+
+`project_defects` is added to the packaged `bugbot` prompt, after the
+profile's own defect list, and is the one name a repository may give. The
+rest of that prompt, and every other role, still come from the package. A
+name reasona does not read, an addition to a role the repository also
+replaces with a `<role>.md`, or one under a profile that is not packaged,
+stops `run-plan` at startup instead of being ignored.
+
 **Mixed-language repos** resolve the profile per PR unit, from the `files:`
 it declares:
 

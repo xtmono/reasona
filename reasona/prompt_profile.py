@@ -35,6 +35,15 @@ spelled. A profile with nothing to add gives an empty value, and the
 paragraph is dropped. The two writable layers are unchanged: a file there
 is the operator's whole prompt for that role, returned verbatim.
 
+**What a repository adds, without replacing.** A whole `<role>.md` cuts a
+repository off from every later edit of the packaged prompt, which is too
+much to pay for one added sentence. A `fragments.yaml` in a writable layer
+gives the `PROJECT_FRAGMENTS` instead -- paragraphs no profile fills, each
+belonging to one role -- and the packaged body and the profile's own
+fragments stay in force around them. It may give nothing else: a profile's
+fragment is replaced only by replacing the prompt. `project_fragments()`
+refuses whatever would not reach a prompt rather than skipping it.
+
 **Packaged fallback, reinstated.** This module used to stop at two layers,
 on the grounds that these prompts are project- and language-specific with
 no safe universal default, and a third, invisible layer inside
@@ -108,9 +117,22 @@ FRAGMENTS_FILE = "fragments.yaml"
 
 _TEMPLATE_SUFFIX = ".md"
 
+#: Fragments a repository gives rather than a profile, each named with the
+#: role whose prompt it is added to. No packaged profile gives one: the
+#: paragraph is absent until a repository's own `fragments.yaml` fills it.
+PROJECT_FRAGMENTS = {"project_defects": "bugbot"}
+
 #: A fragment stands as a paragraph of its own in a template. One a profile
 #: leaves empty leaves the blank lines around it behind.
 _PARAGRAPH_GAP = re.compile(r"\n{3,}")
+
+
+class FragmentError(ValueError):
+    """A repository's `fragments.yaml` holds something no prompt would use.
+
+    Raised rather than skipped: an addition dropped without a word is
+    dropped again on every run after it.
+    """
 
 
 class ProfileConflict(ValueError):
@@ -301,14 +323,90 @@ def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None
     CONDUCTOR-COLLAPSE guards against elsewhere in this project).
     """
     workdir = Path(workdir) if workdir is not None else Path.cwd()
-    candidates = (
-        workdir / ".reasona" / "prompts" / profile / f"{role}.md",
-        Path.home() / ".reasona" / "prompts" / profile / f"{role}.md",
-    )
-    for path in candidates:
+    added = project_fragments(profile, workdir)
+    for layer in _writable_layers(profile, workdir):
+        path = layer / f"{role}.md"
         if path.is_file():
             return path.read_text(encoding="utf-8")
-    return _packaged_prompt(role, profile)
+    return _packaged_prompt(role, profile, added)
+
+
+def _writable_layers(profile: str, workdir: Path) -> tuple[Path, Path]:
+    """`profile`'s directory in the project layer, then the global one."""
+    return (
+        workdir / ".reasona" / "prompts" / profile,
+        Path.home() / ".reasona" / "prompts" / profile,
+    )
+
+
+def _read_project_fragments(path: Path) -> dict[str, str]:
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise FragmentError(f"{path}: not valid YAML ({exc})") from exc
+
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise FragmentError(f"{path}: must map a fragment name to its text")
+
+    allowed = ", ".join(sorted(PROJECT_FRAGMENTS))
+    for name, text in raw.items():
+        if name not in PROJECT_FRAGMENTS:
+            raise FragmentError(
+                f"{path}: {name!r} is not a fragment a repository gives (it may give: {allowed}). "
+                "To change the rest of a prompt, replace it whole with a <role>.md beside this file."
+            )
+        if not isinstance(text, str):
+            raise FragmentError(f"{path}: {name!r} must be text")
+    return {name: text.strip() for name, text in raw.items()}
+
+
+def project_fragments(profile: str, workdir: str | Path | None = None) -> dict[str, str]:
+    """What the repository adds to `profile`'s packaged prompts: the
+    `PROJECT_FRAGMENTS` its own `fragments.yaml` gives, project layer over
+    global, name by name.
+
+    Raises `FragmentError` for anything that would not reach a prompt -- a
+    name outside `PROJECT_FRAGMENTS`, an addition to a role whose prompt a
+    `<role>.md` replaces whole, an addition to a profile that is not
+    packaged and so has no prompt to add to.
+    """
+    workdir = Path(workdir) if workdir is not None else Path.cwd()
+    project, global_ = _writable_layers(profile, workdir)
+
+    added: dict[str, str] = {}
+    sources: dict[str, Path] = {}
+    # Global first: the project layer's value for a name replaces it.
+    for layer in (global_, project):
+        path = layer / FRAGMENTS_FILE
+        if not path.is_file():
+            continue
+        for name, text in _read_project_fragments(path).items():
+            added[name] = text
+            sources[name] = path
+
+    added = {name: text for name, text in added.items() if text}
+    if not added:
+        return added
+
+    if _packaged_fragments(profile) is None:
+        path = sources[next(iter(added))]
+        raise FragmentError(
+            f"{path}: profile {profile!r} is not packaged, so there is no packaged prompt to add to. "
+            "Write the text into this profile's own <role>.md."
+        )
+
+    for name in added:
+        role = PROJECT_FRAGMENTS[name]
+        for layer in (project, global_):
+            whole = layer / f"{role}.md"
+            if whole.is_file():
+                raise FragmentError(
+                    f"{sources[name]}: {name!r} adds to the packaged {role} prompt, but {whole} "
+                    "replaces that prompt whole, so the addition would never be used. Remove one."
+                )
+    return added
 
 
 def _templates() -> Traversable:
@@ -335,8 +433,9 @@ def _packaged_fragments(profile: str) -> dict[str, str] | None:
     return {str(name): text.strip() for name, text in raw.items()}
 
 
-def _packaged_prompt(role: str, profile: str) -> str | None:
-    """`role`'s shared template filled with packaged `profile`'s fragments.
+def _packaged_prompt(role: str, profile: str, added: dict[str, str] | None = None) -> str | None:
+    """`role`'s shared template filled with packaged `profile`'s fragments,
+    and with `added` -- what the repository gives (`project_fragments()`).
 
     One body per role, so a sentence of review policy is edited once for
     every language. The body is never a fallback: a name that ships no
@@ -355,7 +454,8 @@ def _packaged_prompt(role: str, profile: str) -> str | None:
         body = template.read_text(encoding="utf-8")
     except (ModuleNotFoundError, FileNotFoundError):
         return None
-    return _PARAGRAPH_GAP.sub("\n\n", Template(body).substitute(fragments))
+    values = {**dict.fromkeys(PROJECT_FRAGMENTS, ""), **fragments, **(added or {})}
+    return _PARAGRAPH_GAP.sub("\n\n", Template(body).substitute(values))
 
 
 def _packaged_profiles() -> dict[str, set[str]]:

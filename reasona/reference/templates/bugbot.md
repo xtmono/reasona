@@ -13,6 +13,8 @@ different role's job.
 
 $language_defects
 
+$project_defects
+
 This profile has no project-specific bug-finding skill configured (see
 `.reasona/prompts/<profile>/bugbot.md` to add one, e.g. one that dispatches
 to a language-aware skill this project already has). Analyze directly.

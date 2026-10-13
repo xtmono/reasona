@@ -442,3 +442,123 @@ def test_a_name_that_is_not_a_packaged_profile_gets_no_shared_body(tmp_path, mon
 
     for name in ("templates", "go", ""):
         assert resolve_prompt("review", profile=name, workdir=workdir) is None
+
+
+# --- what a repository adds to a packaged prompt ---------------------------------
+
+HOUSE_DEFECT = "In this repository, also report a write a second replica can make stale."
+
+
+def _add_fragments(root, profile: str, text: str):
+    profile_dir = root / ".reasona" / "prompts" / profile
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    (profile_dir / "fragments.yaml").write_text(text, encoding="utf-8")
+    return profile_dir
+
+
+@pytest.fixture
+def bare(tmp_path, monkeypatch):
+    """A repository with no prompt layer of its own, and an empty home."""
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "home")
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    return workdir
+
+
+def test_a_repository_adds_its_own_defects_to_the_packaged_bugbot_prompt(bare):
+    """The repository writes the sentence it wants added and nothing else:
+    the body and the profile's own list still come from the package, so a
+    later edit to either reaches it."""
+    packaged = resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+    _add_fragments(bare, "go-dev", f"project_defects: |\n  {HOUSE_DEFECT}\n")
+
+    added = resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+
+    assert added.replace(f"{HOUSE_DEFECT}\n\n", "") == packaged
+    assert added.index("goroutine") < added.index(HOUSE_DEFECT) < added.index("This profile has no project-specific")
+
+
+def test_what_a_repository_adds_reaches_no_other_role_and_no_other_profile(bare):
+    _add_fragments(bare, "go-dev", f"project_defects: |\n  {HOUSE_DEFECT}\n")
+
+    for role in ("review", "recheck", "compliance", "final_audit"):
+        assert HOUSE_DEFECT not in resolve_prompt(role, profile="go-dev", workdir=bare)
+    assert HOUSE_DEFECT not in resolve_prompt("bugbot", profile="rust-dev", workdir=bare)
+
+
+def test_a_repository_that_adds_nothing_gets_the_packaged_prompt(bare):
+    """An empty file, and an empty value, are both "nothing"."""
+    packaged = resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+
+    for content in ("", "project_defects: ''\n"):
+        _add_fragments(bare, "go-dev", content)
+        assert resolve_prompt("bugbot", profile="go-dev", workdir=bare) == packaged
+
+
+def test_the_project_layer_beats_the_global_one_for_what_is_added(bare, tmp_path):
+    _add_fragments(tmp_path / "home", "go-dev", "project_defects: from the global layer\n")
+    assert "from the global layer" in resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+
+    _add_fragments(bare, "go-dev", "project_defects: from the project layer\n")
+    text = resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+    assert "from the project layer" in text and "from the global layer" not in text
+
+
+def test_added_text_is_not_read_as_a_template(bare):
+    _add_fragments(bare, "go-dev", "project_defects: a refund over $5 or $language_defects\n")
+
+    assert "a refund over $5 or $language_defects" in resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+
+
+@pytest.mark.parametrize("content", [
+    "language_defects: replaces the Go list\n",   # a profile's fragment, not a repository's
+    "project_defect: a misspelt name\n",
+    "- a list\n",
+    "project_defects: [not, text]\n",
+    "project_defects: 'unterminated\n",
+])
+def test_a_fragments_file_that_would_be_ignored_is_refused(bare, content):
+    """Skipping what it cannot use would drop a repository's addition with
+    nothing said -- and say nothing again on every run after."""
+    _add_fragments(bare, "go-dev", content)
+
+    with pytest.raises(prompt_profile.FragmentError) as raised:
+        resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+    assert "fragments.yaml" in str(raised.value)
+
+
+def test_an_unknown_name_is_refused_with_the_names_a_repository_may_give(bare):
+    _add_fragments(bare, "go-dev", "language_defects: replaces the Go list\n")
+
+    with pytest.raises(prompt_profile.FragmentError) as raised:
+        resolve_prompt("review", profile="go-dev", workdir=bare)
+    assert "language_defects" in str(raised.value) and "project_defects" in str(raised.value)
+
+
+def test_an_addition_to_a_prompt_the_repository_replaced_is_refused(bare):
+    """A whole `bugbot.md` is the entire prompt, so the addition would
+    never be dispatched."""
+    profile_dir = _add_fragments(bare, "go-dev", f"project_defects: {HOUSE_DEFECT}\n")
+    (profile_dir / "bugbot.md").write_text("our own bugbot prompt\n", encoding="utf-8")
+
+    with pytest.raises(prompt_profile.FragmentError) as raised:
+        resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+    assert "bugbot.md" in str(raised.value)
+
+
+def test_replacing_another_roles_prompt_leaves_the_addition_in_force(bare):
+    profile_dir = _add_fragments(bare, "go-dev", f"project_defects: {HOUSE_DEFECT}\n")
+    (profile_dir / "review.md").write_text("our own review prompt\n", encoding="utf-8")
+
+    assert resolve_prompt("review", profile="go-dev", workdir=bare) == "our own review prompt\n"
+    assert HOUSE_DEFECT in resolve_prompt("bugbot", profile="go-dev", workdir=bare)
+
+
+def test_an_addition_to_a_profile_that_is_not_packaged_is_refused(bare):
+    """There is no packaged prompt for it to be added to."""
+    profile_dir = _add_fragments(bare, "house", f"project_defects: {HOUSE_DEFECT}\n")
+    (profile_dir / "review.md").write_text("our own review prompt\n", encoding="utf-8")
+
+    with pytest.raises(prompt_profile.FragmentError) as raised:
+        resolve_prompt("review", profile="house", workdir=bare)
+    assert "house" in str(raised.value)

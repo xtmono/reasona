@@ -466,12 +466,16 @@ def _show_prompt(role: str, profile_flag: str | None, workdir: Path) -> int:
     override from, now that the packaged layer holds a template and its
     fragments rather than a file to copy."""
     from reasona import config_file
-    from reasona.prompt_profile import resolve_profile_name, resolve_prompt
+    from reasona.prompt_profile import FragmentError, resolve_profile_name, resolve_prompt
 
     profile = resolve_profile_name(
         flag=profile_flag, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
     )
-    text = resolve_prompt(role, profile=profile, workdir=workdir)
+    try:
+        text = resolve_prompt(role, profile=profile, workdir=workdir)
+    except FragmentError as exc:
+        print(f"reasona: {exc}", file=sys.stderr)
+        return 1
     if text is None:
         print(
             f"no {role} prompt for profile {profile!r}. `reasona prompts` lists what resolves here.",

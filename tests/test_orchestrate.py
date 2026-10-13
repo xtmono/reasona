@@ -123,6 +123,36 @@ def test_repo_default_used_when_nothing_maps(tmp_path):
     assert resolve_plan_units(plan, repo)[0].profile == "house-style"
 
 
+_GO_PLAN = "---\npr_units:\n  - index: 1\n    title: x\n    files: [cmd/x.go]\n---\n\n## PR 1: x\n"
+
+
+def _go_repo(tmp_path, fragments: str):
+    repo = tmp_path / "repo"
+    profile_dir = repo / ".reasona" / "prompts" / "go-dev"
+    profile_dir.mkdir(parents=True)
+    (repo / ".reasona" / "reasona.yaml").write_text("dev-profile: go-dev\n")
+    (profile_dir / "fragments.yaml").write_text(fragments)
+    return repo
+
+
+def test_a_fragments_file_the_run_cannot_use_stops_it_before_any_unit(tmp_path):
+    """Found when the plan is resolved, not at the scan stage of the first
+    unit, a review cycle into the run."""
+    from reasona.plan_compile import PlanError
+
+    repo = _go_repo(tmp_path, "language_defects: replaces the Go list\n")
+
+    with pytest.raises(PlanError) as raised:
+        resolve_plan_units(_GO_PLAN, repo)
+    assert "fragments.yaml" in str(raised.value) and "language_defects" in str(raised.value)
+
+
+def test_a_usable_fragments_file_does_not_stop_the_run(tmp_path):
+    repo = _go_repo(tmp_path, "project_defects: also report a stale write\n")
+
+    assert resolve_plan_units(_GO_PLAN, repo)[0].profile == "go-dev"
+
+
 def test_every_conflicting_unit_is_reported_not_just_the_first(tmp_path):
     plan = """\
 ---

@@ -1636,3 +1636,29 @@ def test_prompts_without_show_still_lists_profiles(tmp_path, monkeypatch, capsys
     out = capsys.readouterr().out
     assert rc == 0
     assert "rust-dev: bugbot, compliance, final_audit, recheck, review" in out
+
+
+def test_prompts_show_includes_what_the_repository_adds(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+    profile_dir = tmp_path / ".reasona" / "prompts" / "go-dev"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "fragments.yaml").write_text("project_defects: also report a stale write\n", encoding="utf-8")
+
+    rc = main(["prompts", "--workdir", str(tmp_path), "--show", "bugbot", "--profile", "go-dev"])
+
+    assert rc == 0
+    assert "also report a stale write" in capsys.readouterr().out
+
+
+def test_prompts_show_reports_a_fragments_file_it_cannot_use(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+    profile_dir = tmp_path / ".reasona" / "prompts" / "go-dev"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "fragments.yaml").write_text("language_defects: replaces the Go list\n", encoding="utf-8")
+
+    rc = main(["prompts", "--workdir", str(tmp_path), "--show", "bugbot", "--profile", "go-dev"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert "language_defects" in captured.err

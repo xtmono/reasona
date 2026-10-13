@@ -6,7 +6,7 @@ packaged) exactly, save for the default profile name (below).
     ~/.reasona/prompts/<profile>/<role>.md           global
     packaged reference/prompts/<profile>/<role>.md   built-in default
 
-**The default profile is `rust-plan`, not `generic`.** Both reasona
+**The default profile is `default-plan`, not `generic`.** Both reasona
 and reasona-plan share ONE `.reasona/prompts/` tree per repo (and one
 `~/.reasona/prompts/` globally) -- `config_file.py`'s own docstring
 documents the same sharing for `reasona.yaml` itself -- and both ship a
@@ -17,13 +17,13 @@ already exists, and it is dev-ralf's *code*-review prompt, not plan-ralf's
 *plan*-review prompt. Resolving under the SAME default profile name
 (`generic`) both products commonly use would silently load the wrong
 rulebook rather than failing loudly. Naming this project's own default
-profile `rust-plan` instead keeps its path disjoint from reasona's own
+profile `default-plan` instead keeps its path disjoint from reasona's own
 profile names (`generic`, `rust`, `python`, ...) without needing a separate
 product-namespace directory segment -- the profile name IS the
 disambiguator. A caller that wants a different profile (a different
 target-repo convention, a different language) passes `profile=` explicitly;
 whatever name is chosen there is the caller's own responsibility to keep
-distinct from reasona's profile names the same way `rust-plan` does by
+distinct from reasona's profile names the same way `default-plan` does by
 default.
 
 **Why a packaged fallback is safe here.** plan-ralf's roles
@@ -48,7 +48,7 @@ differs is only the DEFAULT PROFILE NAME, for the collision reason below.
 `resources.files("reasona.plan.reference.prompts").joinpath(profile, ...)`
 navigates the packaged directory tree directly rather than importing
 `reasona.plan.reference.prompts.<profile>` as a submodule -- required
-because a profile name containing a `-` (like `rust-plan` itself) is not a
+because a profile name containing a `-` (like `default-plan` itself) is not a
 legal Python identifier, so it could never be a real dotted import path.
 """
 
@@ -57,7 +57,7 @@ from __future__ import annotations
 from importlib import resources
 from pathlib import Path
 
-DEFAULT_PROFILE = "rust-plan"
+DEFAULT_PROFILE = "default-plan"
 
 ROLES = ("review", "consolidate", "dev_fix", "final_review", "confirm_regression", "final_confirm_regression")
 

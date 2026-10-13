@@ -30,7 +30,7 @@ packages = ["reasona"]
 [tool.hatch.build.targets.wheel.hooks.custom]
 
 # reasona/plan/reference/ ships plan-format.md + the packaged
-# prompts/rust-plan/*.md templates -- importlib.resources reads these at
+# prompts/default-plan/*.md templates -- importlib.resources reads these at
 # runtime (reasona.plan.roles/prompt_profile), so they must land in the
 # wheel even though nothing imports them as Python modules. NOT a
 # force-include: `packages = ["reasona"]` already pulls in every file

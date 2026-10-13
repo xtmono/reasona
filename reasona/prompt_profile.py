@@ -30,7 +30,7 @@ site-packages is one an operator cannot see or edit. That trade is no
 longer the one this project makes: `rust-dev` and `python-dev` are now
 shipped as packaged defaults (the same two profiles this repo's own
 `.reasona/prompts/` already carried), so an operator gets a working prompt
-for either language out of the box, same as make-plan's own `rust-plan`
+for either language out of the box, same as make-plan's own `default-plan`
 default. A profile name that is neither packaged nor defined in either
 `.reasona/prompts/` layer still resolves to `None` for every role -- an
 unknown name is not silently mapped onto a packaged one it never asked for.

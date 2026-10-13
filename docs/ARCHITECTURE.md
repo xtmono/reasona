@@ -42,7 +42,7 @@ It is measured, not guessed.
 > print. Only the slash-command form named a skill.
 >
 > The text a model or an operator reads as describing the CURRENT system was renamed
-> (issue #28): `plan/reference/plan-format.md`, the `rust-plan` prompts and both halves of
+> (issue #28): `plan/reference/plan-format.md`, the `default-plan` prompts and both halves of
 > their output contract (`=== reasona-plan-dev RESULT ===` and
 > `=== reasona-plan-review RESULT ===`), `config_file.py` and `open_decisions.py`.
 > A plan authored under the old rule inherited the name into a project deliverable, which
@@ -1146,17 +1146,17 @@ happens to reach that stage.
 
 **The package layer this section removed was reinstated, per an explicit operator decision.**
 `reasona.plan.prompt_profile` (make-plan's own role-prompt resolver) kept its packaged
-`rust-plan` default the whole time, on the grounds that plan-ralf's roles are the same
+`default-plan` default the whole time, on the grounds that plan-ralf's roles are the same
 plan-document assurance policy dev-ralf itself ships, not something a target repo authors per its
 own language — a packaged default there is "the policy nobody customized," not "a policy nobody
 chose." That asymmetry between the two resolvers stood until an operator judged it not worth
 keeping run-plan's prompts two-layer-only just for internal consistency with `config_file.py`;
 `rust-dev` and `python-dev` (this repository's own two profiles, unchanged in content) are now
-packaged the same way `rust-plan` is, at `reasona/reference/prompts/<profile>/<role>.md`. The
+packaged the same way `default-plan` is, at `reasona/reference/prompts/<profile>/<role>.md`. The
 `.reasona/prompts/rust-dev/` and `.reasona/prompts/python-dev/` directories this repository used to
 commit are gone -- their content is the packaged copy now, and `.reasona/prompts/` in a target
 repository (this one included) is reserved for an operator's own override, exactly as it already
-was for `.reasona/prompts/rust-plan/` on the make-plan side. `resolve_prompt()`'s per-file, per-role
+was for `.reasona/prompts/default-plan/` on the make-plan side. `resolve_prompt()`'s per-file, per-role
 None-on-total-miss behavior is otherwise unchanged: a profile name that is neither `rust-dev` nor
 `python-dev`, and is not defined in either writable layer, still returns `None`.
 
@@ -4073,7 +4073,7 @@ reasona/
 │       ├── roles.py          prompt builders (file-based templates) + RESULT-block parsers
 │       ├── report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
 │       ├── model_config.py   plan's own 3-role resolver (dev/review/final_audit), separate defaults/env namespace from reasona/model_config.py
-│       └── reference/        packaged plan-format.md + prompts/rust-plan/*.md (force-included in the wheel)
+│       └── reference/        packaged plan-format.md + prompts/default-plan/*.md (force-included in the wheel)
 ├── pyproject.toml
 └── tests/
     └── plan/                 tests for reasona/plan/ — mirrors its module layout 1:1
@@ -4115,7 +4115,7 @@ they were functionally identical modulo one role-name mapping:
   `plan_reviewer:` (this) as separate blocks.
 - `model_config.py` (7 dev roles vs. 3 plan roles, different env-var namespaces,
   `LEGACY_ROLE_TO_PRIMARY_CONFIG_ROLE` vs. `PLAN_LEGACY_ROLE_TO_CONFIG_ROLE`) and
-  `prompt_profile.py` (different default profile, `rust-dev` vs. `rust-plan`) stayed genuinely
+  `prompt_profile.py` (different default profile, `rust-dev` vs. `default-plan`) stayed genuinely
   separate — different role vocabularies, no shared behavior to unify.
 - `adapters/omp.py` unified the same way `config_file.py` did — the two `OmpAdapter` classes were
   byte-identical except docstring project-name text.
@@ -4376,7 +4376,7 @@ out of Python string literals entirely into `reference/prompts/<profile>/*.md` (
 placeholders, filled by `roles.py`), resolved through the same project-then-global-then-packaged
 chain `prompt_profile.py` implements -- mirroring reasona's own prompt-profile pattern, so a
 target repo (or an operator) can override any role's prompt without editing this project's source.
-See `prompt_profile.py`'s own module docstring for why the DEFAULT profile is named `rust-plan`, not
+See `prompt_profile.py`'s own module docstring for why the DEFAULT profile is named `default-plan`, not
 `generic` (reasona's own default profile name): both projects share one `.reasona/prompts/` tree
 and both ship a role called `review`; had this project's default profile also been named `generic`,
 resolution would have silently found `~/.reasona/prompts/generic/review.md` on any machine that
@@ -4387,11 +4387,11 @@ there.
 
 **A first fix used a `reasona-plan/` product-namespace directory segment instead of a distinct
 default profile name** (`.reasona/prompts/reasona-plan/<profile>/<role>.md`); that was replaced with
-the current, simpler shape (`.reasona/prompts/<profile>/<role>.md`, `DEFAULT_PROFILE = "rust-plan"`)
+the current, simpler shape (`.reasona/prompts/<profile>/<role>.md`, `DEFAULT_PROFILE = "default-plan"`)
 on request, since a single well-chosen default profile name achieves the same disjointness without
 an extra directory level. One consequence worth naming: resolution now navigates the packaged tree
 via `Traversable.joinpath(profile, ...)` rather than importing `reasona_plan.reference.prompts.
-<profile>` as a dotted submodule, because `rust-plan` (like any profile name containing `-`) is not a
+<profile>` as a dotted submodule, because `default-plan` (like any profile name containing `-`) is not a
 legal Python identifier and could never be part of an import path.
 
 #### A.8.5 A second-round review found A-2's detection fix was only half the policy
@@ -6317,7 +6317,7 @@ several units at once (this module's own docstring).
 **Gap two: nothing upstream, at plan-authoring time, ever flagged that PR 6 was this wide to begin
 with.** The root cause was not an execution-stage defect -- it was blast radius, decided when the plan
 was written, not when it ran. `plan-ralf`'s consolidate pass (now ported into `make-plan`,
-`reasona/plan/reference/prompts/rust-plan/consolidate.md`) already checks ONE direction --
+`reasona/plan/reference/prompts/default-plan/consolidate.md`) already checks ONE direction --
 "MERGE OVERLAPPING PRs" -- but nothing checked the opposite: a single, legitimately-coherent PR unit
 spanning enough distinct crates that its OWN size, not any defect in it, is what will make the ship
 stage expensive. `check_plan.py`'s deterministic `advisories` (never blocking, `orchestrate.py`'s
@@ -7762,7 +7762,7 @@ project `dev-profile:`, the global one, and only then this. A Rust repository st
 
 Both tests that named the old value now name the new one, spelled out as a literal rather than
 compared against `DEFAULT_PROFILE` — reading the constant back would assert nothing, and the constant
-is exactly what is being pinned. `plan/prompt_profile.py` keeps `rust-plan`: it is the only plan
+is exactly what is being pinned. `plan/prompt_profile.py` keeps `default-plan`: it is the only plan
 profile that ships, so changing it would name a directory that does not exist.
 
 ## 3.102 A merged PR's title is not this unit's identity

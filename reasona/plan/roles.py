@@ -2,7 +2,7 @@
 `reference/roles.md`.
 
 The prompt TEXT itself lives in `reference/prompts/<profile>/*.md`
-(default profile `rust-plan` -- see `prompt_profile.py`'s own docstring for
+(default profile `default-plan` -- see `prompt_profile.py`'s own docstring for
 why), resolved per-project/global/packaged through `prompt_profile.py` (the
 same convention reasona uses for its own dev/review/bugbot prompts)
 rather than as Python string literals here -- this module's job is filling

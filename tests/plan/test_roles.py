@@ -42,7 +42,7 @@ def test_review_prompt_on_cycle_one_appends_confirm_regression_with_prior_findin
 
 
 def test_review_prompt_reads_a_project_local_override_before_the_packaged_default(tmp_path):
-    override_dir = tmp_path / ".reasona" / "prompts" / "rust-plan"
+    override_dir = tmp_path / ".reasona" / "prompts" / "default-plan"
     override_dir.mkdir(parents=True)
     (override_dir / "review.md").write_text("CUSTOM REVIEW $plan_file $repo_root $plan_format_block $cycle $result_path $confirm_regression_block", encoding="utf-8")
     p = review_prompt(plan_file="/x/plan.md", repo_root="/x", cycle=0, result_path="/x/r.txt", workdir=tmp_path)
@@ -147,7 +147,7 @@ def test_the_prompts_agree_on_the_post_split_key_and_signature_contract(tmp_path
 
     dev_fix = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", "dev_fix.md")
+        .joinpath("default-plan", "dev_fix.md")
         .read_text(encoding="utf-8")
     )
     assert "[key:" in dev_fix and "[sig:" in dev_fix  # the action names both tags
@@ -174,7 +174,7 @@ _SIGNATURE_EXAMPLE = re.compile(r"(?:PR-[\w.-]+|plan-level|decision)\|[^\s`\]]+"
 #: here rather than leave a stale example behind, since a stale example is
 #: what a dev copies.
 _STAMPED_EXAMPLE_SOURCES = [
-    ("reasona.plan.reference.prompts", ("rust-plan", "dev_fix.md")),
+    ("reasona.plan.reference.prompts", ("default-plan", "dev_fix.md")),
     ("reasona.plan.reference", ("plan-format.md",)),
 ]
 
@@ -388,7 +388,7 @@ def test_role_rules_are_defined_inside_the_injected_fence(headline, definition, 
 def test_no_role_prompt_restates_a_fenced_rule(template, headline, definition, copy_marker):
     text = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", template)
+        .joinpath("default-plan", template)
         .read_text(encoding="utf-8")
     )
     assert copy_marker not in text, f"{template} restates {headline}, which the fence already defines"
@@ -403,7 +403,7 @@ def test_no_role_prompt_restates_a_fenced_rule(template, headline, definition, c
 def test_reviewers_list_cross_pr_premises_as_in_scope(template):
     text = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", template)
+        .joinpath("default-plan", template)
         .read_text(encoding="utf-8")
     )
     assert "CROSS-PR PREMISES" in text
@@ -446,7 +446,7 @@ def test_result_template_asks_for_the_ref_shape_the_parser_reads(template):
     never logs it), so its `<file:line>` shape is untouched."""
     text = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", template)
+        .joinpath("default-plan", template)
         .read_text(encoding="utf-8")
     )
     assert "<plan file:line | repo file:symbol>" in text
@@ -461,14 +461,14 @@ def test_reconcile_rules_still_demand_a_line_plus_symbol_citation():
     citation are two different things" item)."""
     review = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", "review.md")
+        .joinpath("default-plan", "review.md")
         .read_text(encoding="utf-8")
     )
     assert review.count("file:line` + symbol") >= 2  # RECONCILE preamble and CROSS-PR PREMISES
 
     final_confirm = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", "final_confirm_regression.md")
+        .joinpath("default-plan", "final_confirm_regression.md")
         .read_text(encoding="utf-8")
     )
     assert "file:line` + symbol" in final_confirm
@@ -539,7 +539,7 @@ def test_plan_prompts_route_a_moot_decision_to_the_operator(template):
     `moot:` note, and reviewers leave that call to the operator."""
     text = (
         resources.files("reasona.plan.reference.prompts")
-        .joinpath("rust-plan", template)
+        .joinpath("default-plan", template)
         .read_text(encoding="utf-8")
     )
     assert "moot:" in text

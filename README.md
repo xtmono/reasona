@@ -174,7 +174,7 @@ reasona/
     orchestrate.py                    dev<->review(s)<->final-audit convergence loop over ONE plan document
     roles.py / report.py / state.py / parse_plan.py / check_plan.py / finding_key.py / format_gate.py
     model_config.py                   plan's own dev/review[]/final_audit resolver, separate defaults/env namespace
-    reference/                        packaged plan-format.md + prompts/rust-plan/*.md
+    reference/                        packaged plan-format.md + prompts/default-plan/*.md
 tests/                      pytest, ~4000 cases (tests/plan/ mirrors reasona/plan/)
 ```
 
@@ -811,7 +811,7 @@ prints a one-line WARNING rather than failing.
 
 Role prompts (`review`/`consolidate`/`dev_fix`/`final_review`) resolve
 through the same two-layer-then-packaged chain `run-plan`'s own prompts use,
-under a separate default profile (`rust-plan`, not `run-plan`'s own
+under a separate default profile (`default-plan`, not `run-plan`'s own
 `rust-dev`) so the two tools' same-named `review` role never collide:
 
 ```

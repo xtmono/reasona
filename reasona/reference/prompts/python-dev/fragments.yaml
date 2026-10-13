@@ -8,5 +8,8 @@ language_defects: ""
 
 # bugbot, compliance: how the language spells a weakened check.
 weakened_checks: |
-  In Python, putting `@pytest.mark.skip`, `skipif` or `xfail` on a test
-  that used to run is one of these.
+  In Python these include `@pytest.mark.skip`, `skipif` or `xfail`, or
+  `@unittest.skip`, on a test that used to run, a rename or a
+  `collect_ignore` entry that takes a test out of collection, a `# noqa`
+  or `# type: ignore` comment, and removing a rule from the linter's or
+  type checker's configuration.

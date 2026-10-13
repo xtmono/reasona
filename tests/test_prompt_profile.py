@@ -398,6 +398,30 @@ def test_go_bugbot_names_go_defect_forms_and_nothing_else_does():
         assert "goroutine" not in resolve_prompt(role, profile="go-dev")
 
 
+#: The other ways a failing check is made to pass, as each language spells
+#: them: a second test framework's skip, a test taken out of collection, a
+#: suppressed lint or type finding.
+WEAKENING_SPELLINGS = {
+    "python-dev": ("unittest.skip", "collect_ignore", "# noqa", "# type: ignore"),
+    "go-dev": ("_test.go", "//nolint", ".golangci.yml"),
+}
+
+
+@pytest.mark.parametrize("profile", sorted(WEAKENING_SPELLINGS))
+@pytest.mark.parametrize("role", ["compliance", "bugbot"])
+def test_bot_prompts_name_every_way_their_language_weakens_a_check(profile, role):
+    """`python-dev` named pytest's markers and nothing else: a failing
+    lint silenced with `# noqa`, or a test dropped from collection, passed
+    the same check with no form to recognise it by."""
+    text = resolve_prompt(role, profile=profile)
+
+    for spelling in WEAKENING_SPELLINGS[profile]:
+        assert spelling in text
+    for other, spellings in WEAKENING_SPELLINGS.items():
+        if other != profile:
+            assert not any(s in text for s in spellings), f"{profile} {role} carries {other}'s spelling"
+
+
 def test_an_operators_own_prompt_is_returned_verbatim(tmp_path):
     """Only the packaged body is a template. A project file is the
     operator's text, `$` included."""

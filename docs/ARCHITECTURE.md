@@ -14728,3 +14728,19 @@ finished last (§3.294 named this and left it). The pattern now also starts at:
 Tests: `tests/test_ci_gate.py` (each Go shape and unittest's reads as a headline; the assertion line is
 in `first_error`; passing `go test` output, a `FAIL` inside a word or a sentence, and a `.go:<line>:` with
 no column give none).
+
+## 3.296 `python-dev` names every way a check is weakened
+
+`python-dev`'s `weakened_checks` was written alongside Go's in §3.294 and came out narrower: `go-dev`
+named a skipped test, a test taken out of the run, a suppressed lint and a linter removed from
+configuration; `python-dev` named the first, and only as pytest spells it. A failing lint silenced with
+`# noqa`, or a test dropped from collection, makes the same check pass and had no form to be recognised
+by.
+
+It names all four now, as Python spells them: `pytest.mark.skip`/`skipif`/`xfail` and `unittest.skip`, a
+rename or `collect_ignore` entry, `# noqa` and `# type: ignore`, a rule removed from the linter's or type
+checker's configuration. `rust-dev` still names `#[ignore]` alone, as it did before §3.294.
+
+Tests: `tests/test_prompt_profile.py`
+(`test_bot_prompts_name_every_way_their_language_weakens_a_check` -- each profile's spellings in its own
+bots' prompts and not the other's).

@@ -369,6 +369,9 @@ Don't change a prompt's item notation without checking the parser — a
 mismatch drops findings as a silent false PASS (`docs/ARCHITECTURE.md`
 §3.8.2).
 
+`make-plan` and `make-prd` read their own profile, `default-plan` unless
+`plan-profile:` (or `--profile`, `REASONA_PLAN_PROFILE`) names another.
+
 ## 3. Per-repo config (optional) — `<repo>/.reasona/`
 
 Overrides the global layer **per file**.

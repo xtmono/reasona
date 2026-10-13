@@ -82,3 +82,25 @@ def test_every_result_producing_role_states_the_output_shape_up_front_too(tmp_pa
     front_idx = text.index("Output format note")
     back_idx = text.index(_RESULT_BACK_ANCHOR[role])
     assert front_idx < back_idx
+
+
+def test_profile_name_layers_flag_over_env_over_project_over_global():
+    """The chain every other make-plan setting resolves through."""
+    project, global_ = {"plan-profile": "from-project"}, {"plan-profile": "from-global"}
+    env = {"REASONA_PLAN_PROFILE": "from-env"}
+    r = prompt_profile.resolve_profile_name
+
+    assert r(flag="from-flag", env=env, project_cfg=project, global_cfg=global_) == "from-flag"
+    assert r(env=env, project_cfg=project, global_cfg=global_) == "from-env"
+    assert r(env={}, project_cfg=project, global_cfg=global_) == "from-project"
+    assert r(env={}, project_cfg={}, global_cfg=global_) == "from-global"
+
+
+def test_profile_name_is_default_plan_when_nothing_names_one():
+    """Blank counts as unset at every layer, and run-plan's own
+    `dev-profile` / `REASONA_DEV_PROFILE` name a different profile tree."""
+    r = prompt_profile.resolve_profile_name
+
+    assert r(env={}) == "default-plan"
+    assert r(flag=" ", env={"REASONA_PLAN_PROFILE": ""}, project_cfg={"plan-profile": "  "}) == "default-plan"
+    assert r(env={"REASONA_DEV_PROFILE": "rust-dev"}, project_cfg={"dev-profile": "go-dev"}) == "default-plan"

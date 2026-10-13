@@ -126,6 +126,8 @@ def _rerun_command(result: RunResult, paths: RunPaths) -> str:
         flags.append(f"--final-audit {result.final_audit_flag}")
     if result.max_cycles is not None:
         flags.append(f"--max-cycles {result.max_cycles}")
+    if result.profile_flag:
+        flags.append(f"--profile {result.profile_flag}")
     flag_str = (" " + " ".join(flags)) if flags else ""
     return f"reasona make-plan {paths.operator_plan_file} --workdir <workdir>{flag_str}"
 

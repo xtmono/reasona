@@ -812,13 +812,22 @@ prints a one-line WARNING rather than failing.
 Role prompts (`review`/`consolidate`/`dev_fix`/`final_review`) resolve
 through the same two-layer-then-packaged chain `run-plan`'s own prompts use,
 under a separate default profile (`default-plan`, not `run-plan`'s own
-`rust-dev`) so the two tools' same-named `review` role never collide:
+`python-dev`) so the two tools' same-named `review` role never collide:
 
 ```
 <workdir>/.reasona/prompts/<profile>/<role>.md         project-local
 ~/.reasona/prompts/<profile>/<role>.md                 global
 reasona/plan/reference/prompts/<profile>/<role>.md packaged default
 ```
+
+The profile is `--profile NAME` > `REASONA_PLAN_PROFILE` > `plan-profile:`
+in `.reasona/reasona.yaml` > the global file > `default-plan`, for
+`make-plan` and `make-prd` alike. `default-plan` is the only one packaged
+and assumes no language. A profile of your own is a directory in either
+writable layer holding all six `make-plan` prompts (the four above plus
+`confirm_regression` and `final_confirm_regression`), and `reformat` for
+`make-prd`: a role it lacks is never taken from `default-plan`, so the run
+aborts at startup naming the paths it searched.
 
 `make-plan`'s internal role labels are `dev` and `plan_reviewer` (NOT
 `reviewer` -- that name is `run-plan`'s own review role; see

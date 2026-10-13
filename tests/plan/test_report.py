@@ -219,7 +219,7 @@ def test_the_rerun_hint_names_a_subcommand_the_cli_actually_has(tmp_path):
     result = orchestrate.RunResult(
         outcome="INCOMPLETE", cycles=1, paths=paths,
         dev_flag="claude:opus:high", review_flags=["claude:opus:high", "codex:gpt-5.6-sol"],
-        final_audit_flag="claude:opus:high", max_cycles=8,
+        final_audit_flag="claude:opus:high", max_cycles=8, profile_flag="default-plan",
     )
     hint = report._rerun_command(result, paths)
 
@@ -533,3 +533,17 @@ def test_a_fenced_open_decisions_example_has_no_entries():
     plan_text = "## PR 1: x\n\n```markdown\n## Open decisions (human)\n\n- [key: example] A question.\n```\n"
 
     assert report._open_decision_entries(plan_text) == []
+
+
+def test_the_rerun_hint_repeats_the_profile_flag_only_when_one_was_given(tmp_path):
+    """A resume without it would read the next layer down, and so could
+    continue the run under a different profile's prompts."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(plan, tmp_path)
+
+    given = orchestrate.RunResult(outcome="INCOMPLETE", cycles=1, paths=paths, profile_flag="house-plan")
+    omitted = orchestrate.RunResult(outcome="INCOMPLETE", cycles=1, paths=paths)
+
+    assert "--profile house-plan" in report._rerun_command(given, paths)
+    assert "--profile" not in report._rerun_command(omitted, paths)

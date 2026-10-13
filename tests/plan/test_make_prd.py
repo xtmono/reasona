@@ -256,3 +256,27 @@ def test_reformat_prompt_carries_the_scope_and_the_violations_only_when_given(tm
     assert "doctor checks only" in scoped
     assert "- a.md: no manifest" in scoped
     assert "/x/prd.md" in plain and "/x/s" in plain
+
+
+def test_the_reformat_prompt_comes_from_the_named_profile(repo, source, tmp_path, monkeypatch):
+    profile_dir = repo / ".reasona" / "prompts" / "house-plan"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "reformat.md").write_text("HOUSE-REFORMAT $source_file\n", encoding="utf-8")
+    calls = _fake(monkeypatch, [({"09-sample.md": _plan(2)}, _result(2, ["09-sample.md"]))] * 2)
+
+    named = make_prd.run(source, workdir=repo, out_dir=tmp_path / "named", profile_flag="house-plan")
+    default = make_prd.run(source, workdir=repo, out_dir=tmp_path / "default")
+
+    assert named.passed and default.passed
+    assert "HOUSE-REFORMAT" in calls[0]["prompt"]
+    assert "HOUSE-REFORMAT" not in calls[1]["prompt"]
+
+
+def test_a_profile_with_no_reformat_prompt_fails_without_a_dispatch(repo, source, tmp_path, monkeypatch):
+    calls = _fake(monkeypatch, [])
+
+    result = make_prd.run(source, workdir=repo, out_dir=tmp_path / "out", profile_flag="no-such-plan")
+
+    assert not result.passed
+    assert "no-such-plan" in result.reason
+    assert calls == []

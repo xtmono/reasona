@@ -20,11 +20,11 @@ rulebook rather than failing loudly. Naming this project's own default
 profile `default-plan` instead keeps its path disjoint from reasona's own
 profile names (`generic`, `rust`, `python`, ...) without needing a separate
 product-namespace directory segment -- the profile name IS the
-disambiguator. A caller that wants a different profile (a different
-target-repo convention, a different language) passes `profile=` explicitly;
-whatever name is chosen there is the caller's own responsibility to keep
-distinct from reasona's profile names the same way `default-plan` does by
-default.
+disambiguator. An operator who wants a different profile (a different
+target-repo convention) names it through `resolve_profile_name()`'s chain
+-- `--profile`, `REASONA_PLAN_PROFILE`, `plan-profile:` -- and keeping that
+name distinct from reasona's profile names, the way `default-plan` is, is
+the operator's own responsibility.
 
 **Why a packaged fallback is safe here.** plan-ralf's roles
 (`review`/`consolidate`/`dev_fix`/`final_review`) are not project- or
@@ -57,9 +57,36 @@ from __future__ import annotations
 from importlib import resources
 from pathlib import Path
 
+from reasona import prompt_profile as dev_prompt_profile
+
 DEFAULT_PROFILE = "default-plan"
 
+PROFILE_KEY = "plan-profile"
+PROFILE_ENV = "REASONA_PLAN_PROFILE"
+
+#: The prompts a make-plan run dispatches.
 ROLES = ("review", "consolidate", "dev_fix", "final_review", "confirm_regression", "final_confirm_regression")
+
+#: make-prd dispatches this one and none of `ROLES`.
+REFORMAT_ROLE = "reformat"
+
+
+def resolve_profile_name(
+    *,
+    flag: str | None = None,
+    env: dict[str, str] | None = None,
+    project_cfg: dict | None = None,
+    global_cfg: dict | None = None,
+) -> str:
+    """flag > REASONA_PLAN_PROFILE env var > project `plan-profile:` > global > "default-plan".
+
+    run-plan's own chain under make-plan's names, so `dev-profile` never
+    selects a plan profile: the two name different prompt sets.
+    """
+    return dev_prompt_profile.resolve_profile_name(
+        flag=flag, env=env, project_cfg=project_cfg, global_cfg=global_cfg,
+        key=PROFILE_KEY, env_var=PROFILE_ENV, default=DEFAULT_PROFILE,
+    )
 
 
 def _read(path: Path) -> str | None:

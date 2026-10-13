@@ -60,7 +60,7 @@ from reasona.agent.providers.base import SessionExistence
 # dispatch()` needs `finding_adapter`'s own, the shape it was actually built
 # around. The two are never interchangeable.
 from reasona.finding_adapter import ReviewResult as _DispatchReviewResult, RoleStatus as _DispatchRoleStatus
-from reasona.plan import check_plan, finding_key, format_gate, model_config, parse_plan, roles, state as state_mod
+from reasona.plan import check_plan, finding_key, format_gate, model_config, parse_plan, prompt_profile, roles, state as state_mod
 from reasona.plan.model_config import ResolvedModel
 from reasona.plan.roles import DevResult, Finding, ReviewResult
 
@@ -198,6 +198,7 @@ class RunPaths:
     run_meta_path: Path  # `_write_run_meta()`'s target -- this process's own pid/started_at, never part of resumable `state.json`
     is_git_repo: bool
     worktree: Path  # `dispatch_role()`'s own default cwd -- `repo_root` until `setup()` replaces it with the run worktree (git targets only)
+    profile: str = prompt_profile.DEFAULT_PROFILE  # the prompt profile every role of this run is dispatched under -- `run()` resolves it once
 
 
 @dataclass
@@ -229,6 +230,7 @@ class RunResult:
     dev_flag: str | None = None
     review_flags: list[str] | None = None
     final_audit_flag: str | None = None
+    profile_flag: str | None = None
     # `None` when the operator gave no `--max-cycles` -- the run tracked
     # `make_plan.cycles` live instead, and `report.py` must not echo
     # a flag that would PIN the next run to whatever this one happened to
@@ -1183,7 +1185,7 @@ def consolidate(*, paths: RunPaths, dev_model: ResolvedModel) -> DevResult:
     )
     prompt = roles.consolidate_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), result_path=str(group.out), workdir=paths.workdir,
-        advisories=[f.desc for f in _advisory_findings(paths)],
+        profile=paths.profile, advisories=[f.desc for f in _advisory_findings(paths)],
     )
     text = dispatch_role(role="dev", label="consolidate", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=0, phase="main", session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
@@ -1229,7 +1231,7 @@ def dev_fix(
     prompt = roles.dev_fix_prompt(
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
         blocking=blocking, result_path=str(group.out), workdir=paths.workdir, from_final_review=from_final_review,
-        non_blocking=non_blocking,
+        non_blocking=non_blocking, profile=paths.profile,
     )
     text = dispatch_role(role="dev", label="dev", prompt=prompt, model=dev_model, group=group, paths=paths, cycle=cycle, phase=phase, session_role=DEV_SESSION_ROLE)
     dr = roles.parse_dev_result(text)
@@ -1327,7 +1329,7 @@ def review_all(
         prompt = roles.review_prompt(
             plan_file=str(paths.plan_file), repo_root=str(paths.worktree), cycle=cycle,
             result_path=str(group.out), workdir=paths.workdir, prior=prior_result, dev_changes=dev_changes,
-            operator_decided=operator_decided, advisories=advisories,
+            operator_decided=operator_decided, advisories=advisories, profile=paths.profile,
         )
         wt = _make_reviewer_worktree(paths, i) if use_worktrees else None
         try:
@@ -1481,7 +1483,7 @@ def final_review(*, paths: RunPaths, final_model: ResolvedModel, pass_number: in
         plan_file=str(paths.plan_file), repo_root=str(paths.worktree), pass_number=pass_number,
         result_path=str(group.out), workdir=paths.workdir, prior=prior, dev_changes=dev_changes,
         operator_decided=open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8")),
-        advisories=[f.desc for f in _advisory_findings(paths)],
+        advisories=[f.desc for f in _advisory_findings(paths)], profile=paths.profile,
     )
     warnings: list[str] = []
     # STEP-scoped guard, same shape as `review_all()`'s -- a single-role
@@ -2012,10 +2014,23 @@ def _absorb_main_revision(paths: RunPaths, revision: str) -> tuple[str, str]:
     return merged.decode("utf-8"), f"merged the revision {RUN_WORKTREE_BASE} made to {rel} during the run into the finished plan"
 
 
+def _profile_gap(paths: RunPaths) -> str | None:
+    """Why this run's profile cannot drive it, or None. A profile is never
+    completed from another one's files (`prompt_profile.resolve()`), so a
+    role it lacks is found here rather than at the stage that needs it,
+    cycles into a run."""
+    try:
+        for role in prompt_profile.ROLES:
+            prompt_profile.resolve(role, workdir=paths.workdir, profile=paths.profile)
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
 def run(
     plan_file: str | Path, *, workdir: str | Path,
     dev_flag: str | None = None, review_flags: list[str] | None = None, final_audit_flag: str | None = None,
-    max_cycles: int | None = None, restart: bool = False,
+    max_cycles: int | None = None, restart: bool = False, profile_flag: str | None = None,
 ) -> RunResult:
     """`max_cycles` PINS the convergence-loop cap for this whole run --
     `--max-cycles`, given explicitly. Left `None` (the flag omitted, the
@@ -2026,7 +2041,10 @@ def run(
     same liveness every other `make_plan` key has. A flag is fixed for the
     life of the process, so it can only ever be the pin, never the live
     value -- see `config_file.resolve_limit()`."""
-    result_kwargs = dict(dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, max_cycles=max_cycles)
+    result_kwargs = dict(
+        dev_flag=dev_flag, review_flags=review_flags, final_audit_flag=final_audit_flag, max_cycles=max_cycles,
+        profile_flag=profile_flag,
+    )
 
     plan_path_check = Path(plan_file)
     if not plan_path_check.is_file():
@@ -2036,6 +2054,12 @@ def run(
     dev_model, reviewers, final_model = resolved["dev"], resolved["review_all"], resolved["final_audit"]
 
     paths = paths_for(plan_file, workdir)
+    paths.profile = prompt_profile.resolve_profile_name(
+        flag=profile_flag, project_cfg=config_file.load_project(paths.workdir), global_cfg=config_file.load_global(),
+    )
+    if (gap := _profile_gap(paths)) is not None:
+        return RunResult(outcome="ABORT", cycles=0, reason=gap, warnings=resolved["warnings"], paths=paths, **result_kwargs)
+
     clear_warnings: list[str] = []
     if restart:
         clear_warnings = clear_run(paths)

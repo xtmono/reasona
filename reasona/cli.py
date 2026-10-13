@@ -292,6 +292,20 @@ def _add_role_flags(parser: argparse.ArgumentParser, roles: tuple[str, ...]) -> 
         )
 
 
+def _add_plan_profile_flag(parser: argparse.ArgumentParser) -> None:
+    """Shared by `make-plan` and `make-prd`: both dispatch prompts of the
+    one plan profile."""
+    parser.add_argument(
+        "--profile", default=None, metavar="NAME",
+        help=(
+            "Prompt profile the roles are dispatched under: a directory "
+            "under .reasona/prompts/ or ~/.reasona/prompts/. Highest "
+            "priority -- overrides REASONA_PLAN_PROFILE and `plan-profile:` "
+            "in .reasona/reasona.yaml (default: default-plan)."
+        ),
+    )
+
+
 def _add_dashboard_flags(parser: argparse.ArgumentParser) -> None:
     """Shared by `run-plan` and `make-plan`: both auto-start a live
     dashboard (`dashboard_server.start_background()`) alongside their own
@@ -863,7 +877,7 @@ def _cmd_make_plan(args: argparse.Namespace) -> int:
             result = plan_orchestrate.run(
                 args.plan_file, workdir=workdir,
                 dev_flag=args.dev, review_flags=args.review, final_audit_flag=args.final_audit,
-                max_cycles=args.max_cycles, restart=args.restart,
+                max_cycles=args.max_cycles, restart=args.restart, profile_flag=args.profile,
             )
             console.summary(plan_report.render(result))
             console.summary_record({
@@ -884,7 +898,10 @@ def _cmd_make_prd(args: argparse.Namespace) -> int:
     plan format. See `reasona.plan.make_prd`'s own docstring."""
     from reasona.plan import make_prd
 
-    result = make_prd.run(args.source, workdir=_workdir(args), out_dir=args.out, scope=args.scope, dev_flag=args.dev)
+    result = make_prd.run(
+        args.source, workdir=_workdir(args), out_dir=args.out, scope=args.scope, dev_flag=args.dev,
+        profile_flag=args.profile,
+    )
     print(result.render(), file=sys.stderr)
     return 0 if result.passed else 1
 
@@ -963,6 +980,11 @@ Environment variables (model override, by command):
 
 Each value is `agent[:model[:effort]]` (see README.md's "Model spec
 grammar").
+
+Environment variables (prompt profile, by command):
+
+  REASONA_DEV_PROFILE               run-plan   (`dev-profile:`)
+  REASONA_PLAN_PROFILE              make-plan / make-prd   (`plan-profile:`)
 
 Environment variables (caps and timeouts, by command):
 
@@ -1240,6 +1262,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--final-audit", dest="final_audit", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_FINAL_AUDIT_MODEL and config file.",
     )
+    _add_plan_profile_flag(p_make_plan)
     p_make_plan.add_argument(
         "--max-cycles", dest="max_cycles", type=int, default=None, metavar="N",
         help=(
@@ -1271,6 +1294,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dev", default=None, metavar="MODEL",
         help="Highest priority -- overrides REASONA_PLAN_DEV_MODEL and config file.",
     )
+    _add_plan_profile_flag(p_make_prd)
     p_make_prd.set_defaults(func=_cmd_make_prd, announce_build=True)
 
     p_ship_plan = sub.add_parser(

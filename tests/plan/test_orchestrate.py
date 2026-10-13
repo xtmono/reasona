@@ -4902,3 +4902,91 @@ def test_a_run_started_before_the_history_existed_seeds_it_from_its_baseline(tmp
     orchestrate.setup(orchestrate.paths_for(str(plan), repo))
 
     assert plan_history.authorized(repo, "plan") == paths.draft_orig.read_text(encoding="utf-8")
+
+
+HOUSE_MARK = "HOUSE-PLAN-PROFILE"
+
+
+def _house_profile(workdir: Path, role_names) -> None:
+    """A project-layer plan profile whose every prompt carries `HOUSE_MARK`."""
+    profile_dir = workdir / ".reasona" / "prompts" / "house-plan"
+    profile_dir.mkdir(parents=True)
+    for role in role_names:
+        (profile_dir / f"{role}.md").write_text(f"{HOUSE_MARK} {role} $plan_file\n", encoding="utf-8")
+
+
+def _capture_prompts(monkeypatch) -> list[str]:
+    prompts: list[str] = []
+
+    def fake(*, role, prompt, **kw):
+        prompts.append(prompt)
+        return REVIEW_PASS if role == "plan_reviewer" else DEV_PASS
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    return prompts
+
+
+def test_run_dispatches_the_prompts_of_the_profile_reasona_yaml_names(tmp_path, monkeypatch):
+    from reasona.plan import prompt_profile
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _house_profile(tmp_path, prompt_profile.ROLES)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("plan-profile: house-plan\n", encoding="utf-8")
+    prompts = _capture_prompts(monkeypatch)
+
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"
+    assert prompts and all(HOUSE_MARK in p for p in prompts)
+
+
+def test_run_keeps_the_default_profile_when_nothing_names_one(tmp_path, monkeypatch):
+    """A profile directory that merely exists is not a selection."""
+    from reasona.plan import prompt_profile
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _house_profile(tmp_path, prompt_profile.ROLES)
+    monkeypatch.delenv("REASONA_PLAN_PROFILE", raising=False)
+    prompts = _capture_prompts(monkeypatch)
+
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8)
+
+    assert result.outcome == "CONVERGED"
+    assert prompts and not any(HOUSE_MARK in p for p in prompts)
+
+
+def test_the_profile_flag_beats_the_env_var_and_reasona_yaml(tmp_path, monkeypatch):
+    from reasona.plan import prompt_profile
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _house_profile(tmp_path, prompt_profile.ROLES)
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("plan-profile: from-yaml\n", encoding="utf-8")
+    monkeypatch.setenv("REASONA_PLAN_PROFILE", "from-env")
+    prompts = _capture_prompts(monkeypatch)
+
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8, profile_flag="house-plan")
+
+    assert result.outcome == "CONVERGED"
+    assert prompts and all(HOUSE_MARK in p for p in prompts)
+
+
+def test_run_aborts_before_any_dispatch_when_the_profile_lacks_a_role(tmp_path, monkeypatch):
+    """A profile is never completed from another one's files, so a missing
+    role would otherwise surface as a crash at the stage that needs it."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    _house_profile(tmp_path, ["review"])
+    prompts = _capture_prompts(monkeypatch)
+
+    result = orchestrate.run(str(plan), workdir=tmp_path, max_cycles=8, profile_flag="house-plan")
+
+    assert result.outcome == "ABORT"
+    assert "house-plan" in result.reason
+    assert prompts == []

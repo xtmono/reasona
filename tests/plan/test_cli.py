@@ -98,3 +98,30 @@ def test_max_cycles_defaults_to_unpinned_not_to_a_number():
     assert config_file.MAKE_PLAN_DEFAULTS["cycles"] == 8
 
     assert parser.parse_args(["make-plan", "plan.md", "--max-cycles", "12"]).max_cycles == 12
+
+
+def test_make_plan_passes_its_profile_flag_to_the_run(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    seen: dict = {}
+    real_run = orchestrate.run
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr(orchestrate, "run", spy)
+    monkeypatch.setattr(
+        orchestrate, "dispatch_role",
+        lambda *, role, **kw: REVIEW_PASS if role == "plan_reviewer" else DEV_PASS,
+    )
+
+    assert cli.main(["make-plan", str(plan), "--workdir", str(tmp_path), "--profile", "default-plan"]) == 0
+    assert seen["profile_flag"] == "default-plan"
+
+
+def test_the_profile_flag_is_unset_unless_given():
+    parser = cli.build_parser()
+    assert parser.parse_args(["make-plan", "plan.md"]).profile is None
+    assert parser.parse_args(["make-prd", "prd.md"]).profile is None

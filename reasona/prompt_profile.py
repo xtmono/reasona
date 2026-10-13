@@ -83,6 +83,9 @@ from pathlib import Path
 #: profile without stating one. A Rust repo says `dev-profile: rust-dev`.
 DEFAULT_PROFILE = "python-dev"
 
+PROFILE_KEY = "dev-profile"
+PROFILE_ENV = "REASONA_DEV_PROFILE"
+
 
 class ProfileConflict(ValueError):
     """One PR unit's files map to more than one profile.
@@ -222,6 +225,9 @@ def resolve_profile_name(
     env: dict[str, str] | None = None,
     project_cfg: dict | None = None,
     global_cfg: dict | None = None,
+    key: str = PROFILE_KEY,
+    env_var: str = PROFILE_ENV,
+    default: str = DEFAULT_PROFILE,
 ) -> str:
     """flag > REASONA_DEV_PROFILE env var > project `dev-profile:` > global > "python-dev".
 
@@ -229,26 +235,29 @@ def resolve_profile_name(
     `reasona.model_config.resolve()` takes -- callers that already
     loaded them once (e.g. `resolve_all`'s caller) pass the same dicts
     through instead of re-reading the file.
+
+    `key`/`env_var`/`default` name the setting. make-plan resolves its own
+    `plan-profile` through this same chain (`reasona.plan.prompt_profile`).
     """
     if flag and flag.strip():
         return flag.strip()
 
     env = env if env is not None else dict(os.environ)
-    env_val = env.get("REASONA_DEV_PROFILE")
+    env_val = env.get(env_var)
     if env_val and env_val.strip():
         return env_val.strip()
 
     project_cfg = project_cfg or {}
-    project_val = project_cfg.get("dev-profile")
+    project_val = project_cfg.get(key)
     if isinstance(project_val, str) and project_val.strip():
         return project_val.strip()
 
     global_cfg = global_cfg or {}
-    global_val = global_cfg.get("dev-profile")
+    global_val = global_cfg.get(key)
     if isinstance(global_val, str) and global_val.strip():
         return global_val.strip()
 
-    return DEFAULT_PROFILE
+    return default
 
 
 def resolve_prompt(role: str, *, profile: str, workdir: str | Path | None = None) -> str | None:

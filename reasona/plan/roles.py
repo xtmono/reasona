@@ -295,7 +295,7 @@ def reformat_prompt(
     workdir: str | Path, scope: str | None = None, violations: list[str] | None = None,
     profile: str = prompt_profile.DEFAULT_PROFILE,
 ) -> str:
-    template = prompt_profile.resolve("reformat", workdir=workdir, profile=profile)
+    template = prompt_profile.resolve(prompt_profile.REFORMAT_ROLE, workdir=workdir, profile=profile)
     scope_clause = f"\nReformat only this slice of the source: {scope}. BASELINE counts the PRs in that slice." if scope else ""
     violations_block = ""
     if violations:

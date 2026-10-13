@@ -31,7 +31,7 @@ from pathlib import Path
 
 from reasona import config_file, run_artifacts
 from reasona.agent import worktree_guard
-from reasona.plan import format_gate, model_config, orchestrate, parse_plan, roles
+from reasona.plan import format_gate, model_config, orchestrate, parse_plan, prompt_profile, roles
 
 #: `cycles_log`'s stage for this command's dispatches, and their label.
 STAGE_NAME = "make-prd"
@@ -153,7 +153,7 @@ def _deliver(staging: Path, out: Path, summaries: dict[str, tuple[int, int]], wo
 
 def run(
     source: str | Path, *, workdir: str | Path, out_dir: str | Path | None = None,
-    scope: str | None = None, dev_flag: str | None = None,
+    scope: str | None = None, dev_flag: str | None = None, profile_flag: str | None = None,
 ) -> MakePrdResult:
     source = Path(source).resolve()
     workdir = Path(workdir).resolve()
@@ -161,13 +161,19 @@ def run(
         return MakePrdResult(passed=False, reason=f"source not found: {source}")
     out = Path(out_dir).resolve() if out_dir else Path.cwd()
 
+    project_cfg, global_cfg = config_file.load_project(workdir), config_file.load_global()
+    profile = prompt_profile.resolve_profile_name(flag=profile_flag, project_cfg=project_cfg, global_cfg=global_cfg)
+    try:
+        prompt_profile.resolve(prompt_profile.REFORMAT_ROLE, workdir=workdir, profile=profile)
+    except RuntimeError as exc:
+        return MakePrdResult(passed=False, reason=str(exc))
+
     paths = paths_for(source, workdir)
     staging = paths.rundir / STAGING
     # A file an earlier run left here would read as this run's output.
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
 
-    project_cfg, global_cfg = config_file.load_project(workdir), config_file.load_global()
     dev_model = model_config.resolve("dev", flag=dev_flag, project_cfg=project_cfg, global_cfg=global_cfg)
     spec = f"{dev_model.adapter}:{dev_model.model}:{dev_model.effort}"
     passes = 1 + config_file.resolve_limit(
@@ -182,7 +188,7 @@ def run(
         )
         prompt = roles.reformat_prompt(
             source_file=str(source), repo_root=str(workdir), staging_dir=str(staging), out_dir=str(out),
-            result_path=str(group.out), workdir=workdir, scope=scope, violations=violations,
+            result_path=str(group.out), workdir=workdir, scope=scope, violations=violations, profile=profile,
         )
         try:
             text = orchestrate.dispatch_role(

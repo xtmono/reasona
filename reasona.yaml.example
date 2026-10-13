@@ -54,6 +54,10 @@ dev-profile-map: {}
 #   "crates/**": rust-dev
 #   "services/**/*.py": python-dev
 
+# The same choice for make-plan and make-prd. `default-plan` is the one that
+# ships and assumes no language; any other name is a directory of your own.
+plan-profile: default-plan
+
 # ---------------------------------------------------------------------------
 # LOCAL -- commands this repository runs on its own machine
 #

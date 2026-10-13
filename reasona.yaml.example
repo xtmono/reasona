@@ -39,7 +39,7 @@ dev-models:                        # run-plan (all 7) + ship-plan (`dev` only)
 
 plan-models:                       # make-plan
   dev: claude:opus:high            # authors and revises the plan document
-  review: claude:opus:high         # reads it against the codebase
+  review: claude:opus:high         # reads it against the codebase; comma-separate to fan out
   final_audit: claude:opus:high    # the closing pass over the converged document
 
 # Which prompt profile the roles get. One name: a shipped one (`python-dev`,

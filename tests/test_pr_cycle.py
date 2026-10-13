@@ -3343,7 +3343,7 @@ def _run_role_on_log(tmp_path, monkeypatch, events, *, role="backend", rc=1):
 
     monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
     return run_role(
-        workdir=tmp_path / "unit", role=role, title="t", prompt="p",
+        workdir=tmp_path / "unit", role=role, index=None if role == "backend" else 1, title="t", prompt="p",
         model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
         rundir=tmp_path / "run", cycle=1,
     )
@@ -3368,6 +3368,50 @@ def test_run_role_still_takes_the_answer_of_a_turn_that_completed(tmp_path, monk
 
     assert result.review_result.role_status is RoleStatus.COMPLETE
     assert result.raw_output_path.read_text() == "- fixed: src/a.rs:10 foo"
+
+
+def _turn(text):
+    return {"type": "result", "subtype": "success", "is_error": False, "result": text}
+
+
+_REVIEW = "MUST_FIX:\n- [HIGH] src/a.rs:10 foo\n  || contract: c\n  || scenario: s\n  || fix: f\n\nVERDICT: FAIL"
+_NOTE = "The background wait ended. Nothing changed, and the report above stands."
+
+
+def test_run_role_takes_the_review_when_a_note_followed_it(tmp_path, monkeypatch):
+    """project-d plan 07 pr-21: a background command finished after the
+    reviewer had answered, the CLI ran one more turn for it, and that
+    turn's note was the dispatch's answer. The review was in the log."""
+    result = _run_role_on_log(tmp_path, monkeypatch, [_turn(_REVIEW), _turn(_NOTE)], role="reviewer", rc=0)
+
+    assert result.raw_output_path.read_text() == _REVIEW
+    assert len(result.review_result.must_fix) == 1
+
+
+def test_run_role_takes_devs_account_when_a_note_followed_it(tmp_path, monkeypatch):
+    """Same plan, dev's fix: the `fixed:` lines were in the turn before the
+    note, and the account read from the note was empty."""
+    report = "Rotated the token.\n\n- fixed: src/a.rs:10 foo"
+
+    result = _run_role_on_log(tmp_path, monkeypatch, [_turn("Working on it."), _turn(report), _turn(_NOTE)], rc=0)
+
+    assert result.raw_output_path.read_text() == report
+
+
+@pytest.mark.parametrize(("turns", "answer"), [
+    pytest.param(["I will read the diff first.", _REVIEW], _REVIEW, id="progress-then-the-review"),
+    pytest.param([_REVIEW, "MUST_FIX:\n\nADVISORY:\n\nVERDICT: PASS"], "MUST_FIX:\n\nADVISORY:\n\nVERDICT: PASS",
+                 id="a-review-then-its-revision"),
+    pytest.param(["Implemented the parser.", _NOTE], _NOTE, id="prose-then-prose"),
+    pytest.param([_REVIEW], _REVIEW, id="one-turn"),
+])
+def test_run_role_takes_the_last_turn_otherwise(tmp_path, monkeypatch, turns, answer):
+    """The last turn is the answer whenever it reads as one, and whenever
+    no turn does: a later review replaces an earlier one, and prose with no
+    contract to tell it by is taken as it always was."""
+    result = _run_role_on_log(tmp_path, monkeypatch, [_turn(t) for t in turns], role="reviewer", rc=0)
+
+    assert result.raw_output_path.read_text() == answer
 
 
 def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, monkeypatch):

@@ -881,6 +881,48 @@ def test_claude_capacity_marker_skips_what_is_not_an_overloaded_last_result(even
     assert registry.get("claude").capacity_marker(raw) is None
 
 
+# ---- every turn's answer ------------------------------------------------------
+
+def _claude_result(text, *, is_error=False, **extra):
+    return {"type": "result", "subtype": "success", "is_error": is_error, "result": text, **extra}
+
+
+def test_claude_answers_are_every_turn_text_oldest_first():
+    """project-d plan 07 pr-21: the review, then two notes that a
+    background wait had ended. Each turn ends on its own `result`."""
+    raw = "\n".join(json.dumps(e) for e in [
+        {"type": "system", "subtype": "init"},
+        _claude_result("MUST_FIX:\n\nADVISORY:\n"),
+        _claude_result("The background wait ended. The review stands."),
+        _claude_result(""),
+    ])
+    assert registry.get("claude").answers(raw) == [
+        "MUST_FIX:\n\nADVISORY:\n", "The background wait ended. The review stands.",
+    ]
+
+
+def test_claude_answers_leave_out_a_turn_that_ended_in_error():
+    raw = "\n".join(json.dumps(e) for e in [
+        _claude_result("API Error: 529 Overloaded.", is_error=True, api_error_status=529),
+        _claude_result("VERDICT: PASS"),
+    ])
+    assert registry.get("claude").answers(raw) == ["VERDICT: PASS"]
+
+
+@pytest.mark.parametrize("name", ["agy", "codex", "cursor", "muse", "omp", "opencode"])
+def test_a_provider_of_one_turn_answers_with_its_result(name):
+    provider = registry.get(name)
+    raw = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "VERDICT: PASS"}})
+    only = provider.extract_result(raw)
+    assert provider.answers(raw) == ([only] if only.strip() else [])
+    assert provider.answers("") == []
+
+
+@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"result","is_err'])
+def test_claude_answers_are_empty_and_never_raise_on_unusable_input(raw):
+    assert registry.get("claude").answers(raw) == []
+
+
 # ---- a turn the CLI itself reports as failed ----------------------------------
 
 #: project-d plan 01 pr-19 (2026-09-23): this was read as dev's report of

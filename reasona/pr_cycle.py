@@ -439,6 +439,38 @@ def _collect_stdout_result(
     )
 
 
+def _reads_as_an_answer(text: str) -> bool:
+    """Whether `text` carries what a role was asked to end on: a review's
+    block (`ReviewResult.missing_block`), or dev's account of a fix
+    (`fix_account`). Prose with neither is not told apart from a note."""
+    return not parse_role_output(text).missing_block or bool(fix_account.parse(text).lines)
+
+
+def _answer(provider, log_text: str) -> str:
+    """The dispatch's answer: the text its last turn ended on, unless that
+    does not read as an answer and an earlier turn's does -- then the most
+    recent one that does.
+
+    project-d plan 07 pr-21: a command the role had left in the
+    background finished after it answered, `claude` ran one more turn for
+    it, and that turn's note ("the wait ended, the report stands") replaced
+    the review as the dispatch's answer, and replaced dev's `fixed:` lines
+    in the fix after it. Eleven review and seventeen dev dispatches in the
+    run logs ended more than one turn. In most the last turn is the answer:
+    a progress line came first, or the role restated or revised what it had
+    said. So the last turn stands whenever it reads as an answer, and
+    whenever no turn does.
+    """
+    last = provider.extract_result(log_text).strip()
+    if _reads_as_an_answer(last):
+        return last
+
+    for text in reversed(provider.answers(log_text)):
+        if _reads_as_an_answer(text):
+            return text.strip()
+    return last
+
+
 def _collect_extracted_text_result(
     *, provider, dispatch, log_path: Path, raw_output_path: Path,
     file_key: str, cycle: int, session_id: str,
@@ -489,7 +521,7 @@ def _collect_extracted_text_result(
     # message, or the CLI's own error text (project-d plan 01 pr-19: a
     # revoked token's error was recorded as dev's report of its fix).
     failure = provider.failed_turn(log_text)
-    text = "" if failure is not None else provider.extract_result(log_text).strip()
+    text = "" if failure is not None else _answer(provider, log_text)
     raw_output_path.write_text(text, encoding="utf-8")
 
     if not text:

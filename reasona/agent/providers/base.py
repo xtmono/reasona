@@ -252,6 +252,25 @@ class Provider:
         """
         raise NotImplementedError
 
+    def answers(self, raw_output: str) -> list[str]:
+        """The text each turn of the dispatch ended on, oldest first, blank
+        ones and turns that ended in error left out.
+
+        `extract_result()` is the last of them, and usually the only one. A
+        CLI that runs a further turn by itself -- `claude`, when a command
+        the role left in the background finishes after it answered -- ends
+        that turn on a text of its own, and the answer is then an earlier
+        one. `pr_cycle` picks.
+
+        The default is the one text `extract_result()` returns: a provider
+        whose dispatch is one turn has nothing else to offer.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        text = self.extract_result(raw_output)
+        return [text] if text.strip() else []
+
     def diagnostic_text(self, raw_output: str) -> str:
         """The part of `raw_output` a dispatch-level marker scan may read.
 

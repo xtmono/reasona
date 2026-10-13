@@ -135,7 +135,11 @@ nothing to fix (`docs/ARCHITECTURE.md` §3.299). Its abort names that
 cause instead of the generic reason. Before either parser runs, a turn the
 CLI itself reports as failed (`Provider.failed_turn()`: `codex`'s
 `turn.failed`, `claude`'s error `result`) hands over no answer at all,
-whatever text it left, for every role including dev (§3.302).
+whatever text it left, for every role including dev (§3.302). And a
+`claude` dispatch that ended more than one turn answers with its last
+turn's text only when that reads as an answer -- a review's block, or
+dev's `fixed:` lines; otherwise with the most recent turn's that does
+(§3.303).
 
 A role's own dispatch/parse outcome, independent of any guard trip, still
 splits three ways:

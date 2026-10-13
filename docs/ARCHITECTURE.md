@@ -14956,3 +14956,34 @@ Across 13039 `claude` and `codex` dispatch logs, 21 report a failed turn, every 
 exit: 16 at capacity (§3.301 reaches those first), 4 on an exhausted account, 1 on the revoked token.
 
 Tests: `tests/agent/test_providers.py`, `tests/test_pr_cycle.py`, `tests/test_orchestrate.py`.
+
+## 3.303 A note after the answer does not replace it
+
+A `claude` dispatch can end more than one turn. When a command the role left in the background finishes
+after it has answered, the CLI runs another turn for the notification, and that turn ends on a `result`
+of its own. `extract_result()` returns the last `result`, so the note was the dispatch's answer.
+project-d plan 07 pr-21 shows both costs: a reviewer's note ("the wait ended, the report stands")
+replaced its review, which §3.299 now dispatches again, and in two fixes of the same PR a note replaced
+dev's `fixed:` lines, so the account read from it was empty.
+
+Twenty-eight `claude` dispatches in the run logs ended more than one turn, and in most the last turn is
+the answer: a progress line came first, or the role restated or revised what it had said. Neither "the
+first" nor "all of them" is right -- taking every turn doubles the findings of a review stated twice.
+
+- `Provider.answers()` is the text each turn ended on, oldest first, without blank ones and turns that
+  ended in error. The default is the one text `extract_result()` returns; `claude` returns every
+  `result`.
+- `pr_cycle._answer()` keeps the last turn's text whenever it reads as an answer, and whenever no turn's
+  does. Otherwise it takes the most recent turn's that does.
+- "Reads as an answer" (`_reads_as_an_answer()`) is a review's block (`ReviewResult.missing_block`,
+  §3.299) or at least one line of dev's account (`fix_account.parse()`).
+
+On the run logs this changes five dispatches, the three reviews and two fixes the note had replaced, and
+leaves the other twenty-three as they were.
+
+Not covered: prose with no contract. Three cycle-0 reports were followed by a note, and nothing in either
+text tells them apart; the note is still what cycle-0 hands on.
+
+Tests: `tests/agent/test_providers.py` (`answers()` for `claude` and for a one-turn provider),
+`tests/test_pr_cycle.py` (a review and an account each survive a note; a progress line, a revision, prose
+and a single turn keep the last).

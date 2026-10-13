@@ -268,6 +268,17 @@ class ClaudeProvider(Provider):
                 return _REJECTED_MARKER
         return None
 
+    def answers(self, raw_output: str) -> list[str]:
+        texts = []
+        for event in iter_json_lines(raw_output):
+            if event.get("type") != _RESULT_EVENT or event.get("is_error") is True:
+                continue
+
+            text = event.get("result")
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+        return texts
+
     def failed_turn(self, raw_output: str) -> str | None:
         error = _last_error_result(raw_output)
         if error is None:

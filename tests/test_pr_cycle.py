@@ -2984,22 +2984,62 @@ def _warm_with_one_role_at_capacity(tmp_path, at_capacity_role, **resolved):
     )
 
 
-@pytest.mark.parametrize("role", ["review", "recheck", "bugbot", "compliance"])
-def test_warm_unit_sessions_does_not_block_on_a_review_role_at_capacity(tmp_path, role):
+@pytest.mark.parametrize("role", ["dev", "review", "recheck", "bugbot", "compliance"])
+def test_warm_unit_sessions_does_not_block_on_a_role_at_capacity(tmp_path, role):
     """Whether the unit can go on without that role is decided where it is
-    dispatched, beside the roles it runs with. The warmup batch only
-    prepares sessions, and that role's first dispatch warms it again."""
-    ok, reason = _warm_with_one_role_at_capacity(tmp_path, role)
+    dispatched. The warmup batch only prepares sessions, and that role's
+    first dispatch warms it again."""
+    ok, reason = _warm_with_one_role_at_capacity(
+        tmp_path, role, dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+    )
     assert ok, reason
 
 
-def test_warm_unit_sessions_blocks_on_dev_at_capacity(tmp_path):
-    """Nothing runs beside dev, so nothing can go on without it."""
-    ok, reason = _warm_with_one_role_at_capacity(
-        tmp_path, "dev", dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+def _record_on_capacity(monkeypatch, tmp_path) -> dict[str, list]:
+    """What each role's `warmup.warm()` call was told to do at capacity."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "unit").mkdir()
+    (tmp_path / "repo").mkdir()
+    seen: dict[str, list] = {}
+
+    def fake_warm(*, model, workdir, log_path, limits=None, on_capacity):
+        seen.setdefault(model.role, []).append(on_capacity)
+        return warmup.WarmupOutcome(
+            ok=False, tool=model.adapter, spec="codex:m:high", reason="warmup exited 1", at_capacity=True,
+        )
+
+    monkeypatch.setattr(warmup, "warm", fake_warm)
+    return seen
+
+
+_CODEX_DEV = ResolvedModel("dev", "m", "codex", "high", "default")
+
+
+def test_the_warmup_batch_waits_on_no_role_at_capacity(tmp_path, monkeypatch):
+    """Half an hour here held cycle 0 back, and the role's first dispatch
+    waited the same half hour again."""
+    seen = _record_on_capacity(monkeypatch, tmp_path)
+
+    ok, reason = warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=_resolved_for_warmup(dev=_CODEX_DEV), rundir=tmp_path / "run",
     )
-    assert not ok
-    assert "dev" in reason
+
+    assert ok, reason
+    assert set(seen) == {"dev", "review", "recheck", "bugbot", "compliance"}
+    assert all(told == [warmup.OnCapacity.RETURN] for told in seen.values())
+
+
+def test_a_dispatch_s_own_warmup_waits_on_capacity(tmp_path, monkeypatch):
+    seen = _record_on_capacity(monkeypatch, tmp_path)
+
+    resolve_unit_session(
+        model=_CODEX_DEV, phase="main", index=1, naming_index=1,
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan", stage_name="pr-1",
+        rundir=tmp_path / "run",
+    )
+
+    assert seen == {"dev": [warmup.OnCapacity.WAIT]}
 
 
 def test_warm_unit_sessions_reports_a_raised_exception_as_a_blocked_result(tmp_path):
@@ -5444,7 +5484,7 @@ def test_a_unit_warmup_waits_by_the_repo_root_s_run_plan_limits(tmp_path, monkey
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     seen = []
 
-    def fake_warm(*, model, workdir, log_path, limits=None):
+    def fake_warm(*, model, workdir, log_path, limits=None, on_capacity):
         seen.append((workdir, limits))
         return warmup.WarmupOutcome(ok=False, tool=model.adapter, spec="codex:m:high", reason="x", raw_tail="")
 

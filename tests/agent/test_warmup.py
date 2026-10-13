@@ -384,11 +384,11 @@ class _Script:
         return RunResult(rc=0 if "thread-" in text else 1, timed_out=False)
 
 
-def _warm_waiting(tmp_path, script, *, limits=None):
+def _warm_waiting(tmp_path, script, *, limits=None, **kwargs):
     waits: list[float] = []
     outcome = warmup.warm(
         model=_model(adapter="codex"), workdir=tmp_path, log_path=tmp_path / "warmup.log",
-        run_process_fn=script, limits=limits, wait_fn=lambda s: waits.append(s) and False,
+        run_process_fn=script, limits=limits, wait_fn=lambda s: waits.append(s) and False, **kwargs,
     )
     return outcome, waits
 
@@ -426,6 +426,29 @@ def test_a_warmup_still_at_capacity_after_half_an_hour_fails_saying_so(tmp_path)
     assert waits == [300] * 6
     assert not outcome.ok
     assert outcome.at_capacity
+
+
+def test_a_warmup_told_to_return_on_capacity_does_not_wait(tmp_path):
+    """The batch ahead of cycle 0 leaves the wait to the role's first
+    dispatch, which warms again."""
+    script = _Script(_codex_error("Selected model is at capacity. Please try a different model."), _CODEX_OK)
+
+    outcome, waits = _warm_waiting(tmp_path, script, on_capacity=warmup.OnCapacity.RETURN)
+
+    assert script.calls == 1
+    assert waits == []
+    assert not outcome.ok
+    assert outcome.at_capacity
+
+
+def test_a_warmup_told_to_return_on_capacity_still_waits_out_an_exhausted_account(tmp_path):
+    script = _Script(_codex_error("You are out of credits"), _CODEX_OK)
+
+    outcome, waits = _warm_waiting(tmp_path, script, on_capacity=warmup.OnCapacity.RETURN)
+
+    assert script.calls == 2
+    assert waits == [1200]
+    assert outcome.ok
 
 
 def test_an_exhausted_warmup_fails_once_the_retries_run_out(tmp_path):

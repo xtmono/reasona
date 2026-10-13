@@ -86,6 +86,9 @@ rule with exceptions:
   `roles skipped at capacity` (`docs/ARCHITECTURE.md` §3.301). `make-plan`
   does the same for the reviewers of one review cycle, and reports each as
   `left out at capacity:` beside its `reduced reviewer set` mark (§3.305).
+  The warmup batch ahead of a unit's cycle-0 does not wait on capacity and
+  blocks on none: the role's first dispatch warms it again, and the wait
+  and the outcome above belong to that dispatch (§3.306).
 - **A second consecutive missing-or-essentially-empty log on the same
   role**: the same hard-blocker classification as the exhaustion/auth
   case above, and it also skips the retry loop. This streak counts log BYTES only
@@ -355,7 +358,8 @@ cycle-0; the first target (in declaration order) whose warmup fails aborts the w
 `session warmup: warmup failed for role '<role>' index <index> (<agent>:<model>:<effort>): <reason>`
 (`reasona/orchestrate.py`, around `_process_unit()`). An operator who sees a `blocked` unit before
 any review ever ran should read that reason line first — it names the role and the exact
-`agent:model:effort` spec that failed to warm, which is where to look.
+`agent:model:effort` spec that failed to warm, which is where to look. A provider at capacity is not
+such a failure: the batch passes it on to the role's first dispatch (see *At capacity* in §1.1).
 
 `make-plan`'s own `dispatch_role()` (`reasona/plan/orchestrate.py`, around line 328) resolves a
 session per dispatch rather than through a separate pre-batch, and raises `AbortRun` on a warmup

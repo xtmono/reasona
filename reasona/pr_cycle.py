@@ -636,6 +636,7 @@ def resolve_unit_session(
     stage_name: str,
     rundir: Path,
     resolve_session_fn=agent_dispatch.resolve_session,
+    on_capacity: warmup.OnCapacity = warmup.OnCapacity.WAIT,
 ) -> agent_dispatch.SessionResolution | warmup.WarmupOutcome:
     """The one place `run_role()`, `warm_unit_sessions()`, and
     `orchestrate.dispatch_unit_cycle0()` all go through to resolve
@@ -693,6 +694,9 @@ def resolve_unit_session(
     `phase` value this function receives is threaded into
     `_warmup_log_path_for()` too, so a lazily warmed session's warmup log and
     its store entry always name the one phase this call was actually given.
+
+    `on_capacity` reaches the warmup this call may run: a dispatch waits a
+    provider at capacity out, `warm_unit_sessions()` does not.
     """
     dispatch_workdir = Path(workdir)
 
@@ -703,7 +707,9 @@ def resolve_unit_session(
 
     def _warm_in_unit_worktree(*, model, workdir, log_path):
         del workdir  # `resolve_session()`'s own anchor is `repo_workdir`; the real warmup dispatch belongs in THIS unit's own worktree instead.
-        return warmup.warm(model=model, workdir=dispatch_workdir, log_path=log_path, limits=limits)
+        return warmup.warm(
+            model=model, workdir=dispatch_workdir, log_path=log_path, limits=limits, on_capacity=on_capacity,
+        )
 
     return resolve_session_fn(
         model=model, role=model.role, phase=phase, workdir=Path(repo_workdir),
@@ -813,6 +819,11 @@ def warm_unit_sessions(
     runs to completion before this returns -- a sibling that already paid
     for its own warmup dispatch keeps that result on disk even when this
     call reports failure, so a retry of THIS unit does not re-pay for it.
+
+    A provider with no capacity for a target's model is neither waited on
+    here nor a failure, whatever the role. That target's first dispatch
+    warms it again and waits there, where the unit is blocked or goes on
+    without the role.
     """
     targets = _warmup_targets(resolved, files)
     rundir = Path(rundir)
@@ -831,6 +842,8 @@ def warm_unit_sessions(
             workdir=workdir, repo_workdir=repo_workdir,
             plan_name=plan_name, stage_name=stage_name, rundir=rundir,
             resolve_session_fn=resolve_session_fn,
+            # The role's first dispatch warms it again and waits there, once.
+            on_capacity=warmup.OnCapacity.RETURN,
         )
 
     with ThreadPoolExecutor(max_workers=len(targets)) as executor:
@@ -850,13 +863,13 @@ def warm_unit_sessions(
                 f"({model.adapter}:{model.model}:{model.effort}): {exc!r}"
             )
         if isinstance(result, warmup.WarmupOutcome) and not result.ok:
-            if result.at_capacity and model.role != "dev":
+            if result.at_capacity:
                 # Left for the role's own first dispatch, which warms it
-                # again and is where going on without it is decided
-                # (`_dispatch_batch()`). Dev runs beside nobody.
+                # again, waits, and is where blocking the unit or going on
+                # without the role is decided (`_dispatch_batch()`).
                 console.report(
                     stage_name,
-                    f"warmup: {model.role} index {index} ({result.spec}) still at capacity -- "
+                    f"warmup: {model.role} index {index} ({result.spec}) at capacity -- "
                     "left for its first dispatch",
                 )
                 continue

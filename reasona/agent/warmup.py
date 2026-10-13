@@ -22,6 +22,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, replace
+from enum import Enum
 from pathlib import Path
 
 from reasona import console
@@ -57,6 +58,15 @@ class WarmupNotSupportedError(ValueError):
     """
 
 
+class OnCapacity(Enum):
+    """What `warm()` does with a provider that has no capacity for the model."""
+
+    #: Wait it out, as a dispatch does (`exhaustion.at_capacity()`).
+    WAIT = "wait"
+    #: Return the failure at once: the caller has a later warmup that waits.
+    RETURN = "return"
+
+
 @dataclass(frozen=True)
 class WarmupOutcome:
     """One warmup's result -- a distinct outcome from `dispatch.py`'s
@@ -77,8 +87,9 @@ class WarmupOutcome:
     session_id: str = ""
     reason: str = ""
     raw_tail: str = ""
-    #: The warmup failed because the provider had no capacity for the model,
-    #: and still had none when its retries ran out.
+    #: The warmup failed because the provider had no capacity for the model:
+    #: still none when its retries ran out, or none on the one try
+    #: `OnCapacity.RETURN` allows.
     at_capacity: bool = False
 
 
@@ -191,6 +202,7 @@ def warm(
     run_process_fn=None,
     limits: dict | None = None,
     wait_fn=None,
+    on_capacity: OnCapacity = OnCapacity.WAIT,
 ) -> WarmupOutcome:
     """Warm `model`'s role's session and return its id, or the reason it
     could not be obtained.
@@ -205,7 +217,8 @@ def warm(
     runtime outcome to report. A warmup that failed on an exhausted account
     or a model at capacity is waited out and re-run (`exhaustion.retry()`,
     with `limits` and `wait_fn`); any other failure is a setup failure,
-    never retried, and the caller aborts on it directly.
+    never retried, and the caller aborts on it directly. `on_capacity`
+    takes the capacity wait away, and only that one.
     """
     provider = registry.get(model.adapter)
     tool = model.adapter
@@ -228,7 +241,11 @@ def warm(
 
         found = exhaustion.outage(raw_output, provider, limits)
         at_capacity = found is not None and found.kind is exhaustion.OutageKind.CAPACITY
-        return replace(outcome, at_capacity=at_capacity), found
+        outcome = replace(outcome, at_capacity=at_capacity)
+        if at_capacity and on_capacity is OnCapacity.RETURN:
+            return outcome, None
+
+        return outcome, found
 
     return exhaustion.retry(_once, label=tool, spec=spec, wait_fn=wait_fn)
 

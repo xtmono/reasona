@@ -2273,6 +2273,140 @@ def test_one_inconclusive_reviewer_out_of_two_still_halts_the_whole_cycle(tmp_pa
     assert st2.reviewers_answered == st2.reviewers_configured == 2
 
 
+# ---- a reviewer still at capacity after its retries ----------------------------
+
+_TWO_REVIEWERS = ["claude:opus:high", "claude:sonnet:high"]
+
+
+def _run_with_reviewers(tmp_path, monkeypatch, answer, *, review_flags=_TWO_REVIEWERS):
+    """A make-plan run whose reviewer `label` answers `answer(label)`: a
+    RESULT text, or an exception to raise."""
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    _no_lint(monkeypatch)
+    seen: list[str] = []
+
+    def fake(*, role, label, prompt, model, group, paths, cycle, phase=None, cwd=None, session_role=None, session_index=1):
+        if role != "plan_reviewer":
+            return DEV_PASS
+        if phase != "main":
+            return REVIEW_PASS
+
+        seen.append(label)
+        said = answer(label)
+        if isinstance(said, Exception):
+            raise said
+        return said
+
+    monkeypatch.setattr(orchestrate, "dispatch_role", fake)
+    result = orchestrate.run(str(plan), workdir=tmp_path, review_flags=review_flags, max_cycles=8)
+    return result, seen
+
+
+def _at_capacity(label):
+    return orchestrate.AtCapacity(f"plan_reviewer MODEL_UNAVAILABLE at claude:opus:high: api_error_status=529 ({label})")
+
+
+def test_a_reviewer_still_at_capacity_is_left_out_and_the_review_goes_on(tmp_path, monkeypatch):
+    """The other reviewer answered, so the cycle is judged on it. The run
+    says so where it ends: the outcome line, and a line naming who was left
+    out, kept in the state so a resumed run still reports it."""
+    from reasona.plan import report
+    from reasona.plan import state as state_mod
+
+    result, seen = _run_with_reviewers(
+        tmp_path, monkeypatch, lambda label: _at_capacity(label) if label == "review-0" else REVIEW_PASS,
+    )
+
+    assert result.outcome == "CONVERGED"
+    st = state_mod.load(result.paths.state_path)
+    assert (st.reviewers_answered, st.reviewers_configured) == (1, 2)
+    assert st.reviewers_left_out == ["cycle 0: reviewer 0 (claude:opus:high)"]
+    text = report.render(result)
+    assert "reduced reviewer set: 1/2" in text
+    assert "left out at capacity: cycle 0: reviewer 0 (claude:opus:high)" in text
+
+
+def test_a_run_whose_reviewers_all_answered_reports_nobody_left_out(tmp_path, monkeypatch):
+    from reasona.plan import report
+    from reasona.plan import state as state_mod
+
+    result, _ = _run_with_reviewers(tmp_path, monkeypatch, lambda label: REVIEW_PASS)
+
+    assert result.outcome == "CONVERGED"
+    assert state_mod.load(result.paths.state_path).reviewers_left_out == []
+    assert "left out at capacity" not in report.render(result)
+
+
+def test_every_reviewer_at_capacity_aborts_the_run(tmp_path, monkeypatch):
+    """Nobody answered, so there is nothing to judge the cycle on."""
+    result, _ = _run_with_reviewers(tmp_path, monkeypatch, _at_capacity)
+
+    assert result.outcome == "ABORT"
+    assert "api_error_status=529" in result.reason
+
+
+def test_a_lone_reviewer_at_capacity_aborts_the_run(tmp_path, monkeypatch):
+    result, _ = _run_with_reviewers(tmp_path, monkeypatch, _at_capacity, review_flags=["claude:opus:high"])
+
+    assert result.outcome == "ABORT"
+    assert "api_error_status=529" in result.reason
+
+
+def test_an_unreadable_reviewer_still_halts_the_cycle_beside_one_left_out(tmp_path, monkeypatch):
+    """Leaving a reviewer out for capacity does not relax the rule for one
+    that answered unreadably: its findings may be in that output."""
+    result, _ = _run_with_reviewers(
+        tmp_path, monkeypatch,
+        lambda label: _at_capacity(label) if label == "review-0" else "the agent produced nothing readable",
+    )
+
+    assert result.outcome == "ABORT"
+    assert "INCONCLUSIVE" in result.reason
+    assert "reviewer 1" in result.reason
+    assert "reviewer 0" not in result.reason
+
+
+def test_a_reviewer_on_an_exhausted_account_still_aborts_the_run(tmp_path, monkeypatch):
+    """Only capacity is left out. Any other hard blocker ends the run."""
+    result, _ = _run_with_reviewers(
+        tmp_path, monkeypatch,
+        lambda label: orchestrate.AbortRun("plan_reviewer MODEL_UNAVAILABLE: out_of_credits") if label == "review-0" else REVIEW_PASS,
+    )
+
+    assert result.outcome == "ABORT"
+    assert "out_of_credits" in result.reason
+
+
+@pytest.mark.parametrize(("at_capacity", "blocker"), [(True, "AtCapacity"), (False, "AbortRun")])
+def test_dispatch_role_names_a_capacity_blocker_apart_from_any_other(tmp_path, monkeypatch, at_capacity, blocker):
+    from reasona.agent import dispatch as agent_dispatch
+
+    plan = tmp_path / "plan.md"
+    plan.write_text(VALID_PLAN, encoding="utf-8")
+    paths = orchestrate.paths_for(str(plan), tmp_path)
+    orchestrate.setup(paths)
+
+    def fake_run_role(**kw):
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="api_error_status=529", at_capacity=at_capacity,
+            ),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    model = ResolvedModel(role="dev", model="opus", adapter="claude", effort="high", source="default")
+
+    with pytest.raises(orchestrate.AbortRun) as raised:
+        orchestrate.dispatch_role(
+            phase="main", role="dev", label="dev", prompt="p", model=model,
+            group=_group(paths.logdir, "never-written"), paths=paths, cycle=0,
+        )
+
+    assert type(raised.value).__name__ == blocker
+
+
 def test_all_reviewers_inconclusive_aborts_with_the_resolved_specs_named(tmp_path, monkeypatch):
     plan = tmp_path / "plan.md"
     plan.write_text(VALID_PLAN, encoding="utf-8")

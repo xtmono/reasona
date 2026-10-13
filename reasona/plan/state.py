@@ -83,6 +83,13 @@ class State:
     # one reached on the full set (docs/plans/01-1-model-spec-parser.md PR 6).
     reviewers_answered: int = 0
     reviewers_configured: int = 0
+    # every reviewer a review cycle went on without because its provider
+    # still had no capacity when the retries ran out (`orchestrate.
+    # review_all()`), as `cycle N: reviewer I (spec)`. Accumulated across
+    # the whole run, unlike the pair above, which a later full cycle
+    # overwrites: report.py lists these so a plan that converged with a
+    # reviewer missing from any cycle says so.
+    reviewers_left_out: list[str] = field(default_factory=list)
     # SKILL.md "State & recovery": a review/final-audit verdict is durable
     # the moment it is computed, but `run()` used to only persist it
     # bundled with the FOLLOWING dev_fix's own result -- a kill -9 mid

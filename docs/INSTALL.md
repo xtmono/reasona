@@ -83,7 +83,9 @@ rule with exceptions:
   alone (dev, the final audit, a lone reviewer) and a cycle in which nobody
   answered is the hard blocker above. Every role left out is one console
   line, a row in the unit's ledger, and a line of the closing report under
-  `roles skipped at capacity` (`docs/ARCHITECTURE.md` §3.301).
+  `roles skipped at capacity` (`docs/ARCHITECTURE.md` §3.301). `make-plan`
+  does the same for the reviewers of one review cycle, and reports each as
+  `left out at capacity:` beside its `reduced reviewer set` mark (§3.305).
 - **A second consecutive missing-or-essentially-empty log on the same
   role**: the same hard-blocker classification as the exhaustion/auth
   case above, and it also skips the retry loop. This streak counts log BYTES only

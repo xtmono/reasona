@@ -182,6 +182,16 @@ class AbortRun(Exception):
     """A hard blocker (SKILL.md "Errors" table) -- caught in `run()`."""
 
 
+class AtCapacity(AbortRun):
+    """The hard blocker of a role whose provider still had no capacity for
+    the model when its retries ran out (`exhaustion.at_capacity()`).
+
+    An `AbortRun` to every caller but `review_all()`, which goes on without
+    such a reviewer when another one answered -- `pr_cycle._dispatch_batch()`'s
+    rule for a review cycle, docs/ARCHITECTURE.md §3.301.
+    """
+
+
 @dataclass
 class RunPaths:
     plan_file: Path  # the ACTIVE draft for this run -- redirected into `worktree` by `setup()` once a run worktree exists (`nongit-fallback`, decided (i): unchanged, still `operator_plan_file`, when the target is not a git repo)
@@ -668,7 +678,8 @@ def dispatch_role(
         )
         if isinstance(resolution, warmup.WarmupOutcome):
             detail = resolution.reason or "warmup failed"
-            raise AbortRun(
+            blocker = AtCapacity if resolution.at_capacity else AbortRun
+            raise blocker(
                 f"{session_role}[{session_index}] warmup failed at {resolution.spec}: "
                 f"{detail} -- {resolution.raw_tail}"
             )
@@ -786,7 +797,8 @@ def dispatch_role(
             new_session = False
         if dr.classification is not None and dr.classification.kind is agent_dispatch.DispatchKind.MODEL_UNAVAILABLE:
             detail = dr.classification.marker or f"{dr.classification.consecutive_empty} consecutive empty/garbled dispatches"
-            raise AbortRun(f"{role} MODEL_UNAVAILABLE at {_spec(model)}: {detail}")
+            blocker = AtCapacity if dr.classification.at_capacity else AbortRun
+            raise blocker(f"{role} MODEL_UNAVAILABLE at {_spec(model)}: {detail}")
         if result_path.exists():
             text = result_path.read_text(encoding="utf-8")
             if _parsed_ok(role, text):
@@ -1306,6 +1318,10 @@ class ReviewAllResult:
     #: INCONCLUSIVE entry there carries the same "FAIL, no blocking" shape
     #: as a reviewer that legitimately found nothing.
     answered_indices: list[int] = field(default_factory=list)
+    #: index into `reviewers` of every reviewer this cycle went on without
+    #: because it was still at capacity (`AtCapacity`). Never in
+    #: `answered_indices`.
+    left_out_indices: list[int] = field(default_factory=list)
 
 
 def review_all(
@@ -1317,7 +1333,7 @@ def review_all(
     operator_decided = open_decisions.decided_keys(paths.operator_plan_file.read_text(encoding="utf-8"))
     advisories = [f.desc for f in _advisory_findings(paths)]
 
-    def _one(i: int, model: ResolvedModel) -> ReviewResult:
+    def _one(i: int, model: ResolvedModel) -> ReviewResult | AtCapacity:
         p = prior[i] if i < len(prior) else None
         prior_result = ReviewResult(verdict=p["verdict"], blocking=p["blocking"]) if p else None
         group = run_artifacts.build_group(
@@ -1338,6 +1354,10 @@ def review_all(
                 paths=paths, cycle=cycle, phase="main", cwd=wt,
                 session_role=REVIEW_SESSION_ROLE, session_index=i + 1,
             )
+        except AtCapacity as blocker:
+            # Returned, not raised: whether the cycle can go on without this
+            # reviewer depends on the others, and they are still running.
+            return blocker
         finally:
             if wt is not None:
                 _remove_reviewer_worktree(paths, wt)
@@ -1407,10 +1427,32 @@ def review_all(
     # whole cycle -- `if not answered` is the special case of this where
     # `answered` is empty, and is absorbed into it rather than kept as a
     # separate branch.
-    answered = [(i, r) for i, r in enumerate(results) if r.role_status is roles.RoleStatus.COMPLETE]
-    if len(answered) < len(reviewers):
+    #
+    # A reviewer still at capacity is the one exception, and not a
+    # relaxation of that rule: it wrote nothing, so no finding of its is
+    # dropped. The cycle goes on without it when another reviewer returned;
+    # with none returning there is nothing to judge the cycle on.
+    left_out = {i: r for i, r in enumerate(results) if isinstance(r, AtCapacity)}
+    if left_out and len(left_out) == len(reviewers):
+        raise next(iter(left_out.values()))
+    for i in left_out:
+        results[i] = roles.parse_review_result("")
+        console.report(
+            paths.plan_name,
+            f"review cycle {cycle}: reviewer {i} ({_spec(reviewers[i])}) still at capacity after its retries "
+            f"-- going on with {len(reviewers) - len(left_out)} of {len(reviewers)}",
+        )
+
+    answered = [
+        (i, r) for i, r in enumerate(results)
+        if i not in left_out and r.role_status is roles.RoleStatus.COMPLETE
+    ]
+    if len(answered) < len(reviewers) - len(left_out):
         answered_idx = {i for i, _ in answered}
-        missing = [f"reviewer {i} ({_spec(reviewers[i])})" for i in range(len(reviewers)) if i not in answered_idx]
+        missing = [
+            f"reviewer {i} ({_spec(reviewers[i])})" for i in range(len(reviewers))
+            if i not in answered_idx and i not in left_out
+        ]
         raise AbortRun(
             f"plan_reviewer INCONCLUSIVE after {attempts} attempts: "
             f"{', '.join(missing)} produced no readable RESULT block"
@@ -1462,7 +1504,7 @@ def review_all(
     cd = finding_key.codedepth(str(paths.cycles_path))
     return ReviewAllResult(
         verdict=verdict, blocking=kept, demoted=demoted, reviewer_results=results, codedepth=cd,
-        warnings=warnings, answered_indices=[i for i, _ in answered],
+        warnings=warnings, answered_indices=[i for i, _ in answered], left_out_indices=sorted(left_out),
     )
 
 
@@ -2190,6 +2232,9 @@ def run(
                     # reads this straight from `state.json`.
                     st.reviewers_answered = len(review.answered_indices)
                     st.reviewers_configured = len(reviewers)
+                    st.reviewers_left_out += [
+                        f"cycle {st.cycle}: reviewer {i} ({_spec(reviewers[i])})" for i in review.left_out_indices
+                    ]
                     # An INCONCLUSIVE reviewer this cycle keeps its LAST real
                     # prior rather than being overwritten with
                     # `parse_review_result()`'s "FAIL, no blocking" fallback --

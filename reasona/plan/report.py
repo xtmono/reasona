@@ -158,6 +158,8 @@ def render(result: RunResult, *, dag_wave_job: int = 1) -> str:
     lines.append(f"total cycles: {result.cycles}")
     if result.final_verdict:
         lines.append(f"final-review verdict: {result.final_verdict}")
+    for left_out in (st.reviewers_left_out if st else []):
+        lines.append(f"left out at capacity: {left_out}")
     for w in result.warnings:
         lines.append(f"WARNING: {w}")
 

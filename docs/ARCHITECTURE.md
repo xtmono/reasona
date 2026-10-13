@@ -15008,3 +15008,31 @@ with a credential no cycle could have used.
 One log in 7732 carries it. 403 has no measured case and is not read.
 
 Tests: `tests/agent/test_providers.py`, `tests/agent/test_dispatch.py` (classified, and never waited on).
+
+## 3.305 make-plan goes on without a reviewer at capacity, as run-plan does
+
+§3.301 left make-plan aborting on a reviewer still at capacity, because `review_all()` halts on a partial
+reviewer set. That rule has a reason, and the reason does not reach this case: a reviewer whose RESULT
+block could not be read may have written findings into it, and judging the cycle on the others would drop
+them. A reviewer at capacity wrote nothing. Aborting only cost the run, where run-plan would have gone
+on.
+
+- `plan.orchestrate.AtCapacity` is the `AbortRun` `dispatch_role()` raises for a dispatch or a warmup that
+  ran out of `exhaustion.at_capacity()`'s retries. Every caller but one treats it as the `AbortRun` it is:
+  dev, the final audit and make-prd's reformat run alone and still end the run.
+- `review_all()` takes it from a reviewer as a result, not a raise, and leaves that reviewer out when at
+  least one other returned. With every reviewer at capacity, or a lone one, it is raised as before.
+- The partial-set rule is unchanged for everyone else: a reviewer that returned without a readable RESULT
+  block still aborts the cycle, whoever was left out beside it.
+- The next cycle dispatches every reviewer again.
+- The closing report says it twice. `reduced reviewer set: n/m` on the outcome line is the last review
+  cycle's count, as before. `left out at capacity: cycle N: reviewer I (spec)` lists every cycle that
+  went on without one, from `State.reviewers_left_out`, which accumulates across the run and survives a
+  resume.
+
+What this gives up: a plan can converge on one vendor's review when the reviewers were chosen to
+cross-check each other. The report line is where that shows.
+
+Tests: `tests/plan/test_orchestrate.py` (left out and still converged, with the state and the report; all
+at capacity and a lone reviewer abort; an unreadable reviewer still halts beside one left out; an exhausted
+account still aborts; `dispatch_role()` raises `AtCapacity` only for capacity).

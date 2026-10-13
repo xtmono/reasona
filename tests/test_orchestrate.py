@@ -3086,6 +3086,47 @@ def test_dispatch_unit_cycle0_logs_to_cycles_log_on_model_unavailable(tmp_path, 
     assert row["started_at"] == 1790917391.0
 
 
+def _cycle0_ending_on(tmp_path, monkeypatch, result_event, *, rc):
+    """`dispatch_unit_cycle0()` over a dev dispatch whose log ends on
+    `result_event`."""
+    import json
+
+    from reasona.agent import dispatch as agent_dispatch
+
+    def fake_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        log_path.write_text(json.dumps(result_event) + "\n")
+        return agent_dispatch.DispatchResult(returncode=rc, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_run_role)
+    return orchestrate.dispatch_unit_cycle0(
+        workdir=_repo(tmp_path), worktree_path=tmp_path / "repo", plan_name="testplan", stage_name="pr-1",
+        plan_text=_cycle0_plan(), only_index="1",
+    )
+
+
+def test_dispatch_unit_cycle0_does_not_take_a_failed_turn_for_devs_report(tmp_path, monkeypatch):
+    """project-d plan 01 pr-6 (2026-09-21): cycle-0 ended on `API Error:
+    529 Overloaded`, that text was dev's report, and the unit went to review
+    with nothing implemented."""
+    ok, reason = _cycle0_ending_on(tmp_path, monkeypatch, {
+        "type": "result", "subtype": "error_during_execution", "is_error": True,
+        "result": "API Error: stream ended before the response completed.",
+    }, rc=1)
+
+    assert not ok
+    assert "cycle-0" in reason
+    assert "stream ended before the response completed" in reason
+
+
+def test_dispatch_unit_cycle0_takes_the_report_of_a_turn_that_completed(tmp_path, monkeypatch):
+    ok, answer = _cycle0_ending_on(tmp_path, monkeypatch, {
+        "type": "result", "subtype": "success", "is_error": False, "result": "Implemented the parser.",
+    }, rc=0)
+
+    assert ok
+    assert answer == "Implemented the parser."
+
+
 def test_dispatch_unit_cycle0_reports_an_unextractable_answer_as_failure_not_a_silent_success(tmp_path, monkeypatch):
     """Negative case (docs/plans/03-run-log-naming.md PR 3): a cycle-0
     dispatch that exits clean but leaves no extractable answer behind (the

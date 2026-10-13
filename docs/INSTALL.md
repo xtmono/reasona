@@ -132,7 +132,10 @@ for the dispatches a gate reads a verdict from -- review, recheck, bugbot,
 compliance and the final audit. A turn cut short by a provider error or a
 timeout leaves such an answer, and it used to pass as a review with
 nothing to fix (`docs/ARCHITECTURE.md` §3.299). Its abort names that
-cause instead of the generic reason.
+cause instead of the generic reason. Before either parser runs, a turn the
+CLI itself reports as failed (`Provider.failed_turn()`: `codex`'s
+`turn.failed`, `claude`'s error `result`) hands over no answer at all,
+whatever text it left, for every role including dev (§3.302).
 
 A role's own dispatch/parse outcome, independent of any guard trip, still
 splits three ways:

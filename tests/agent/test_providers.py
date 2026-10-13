@@ -881,6 +881,80 @@ def test_claude_capacity_marker_skips_what_is_not_an_overloaded_last_result(even
     assert registry.get("claude").capacity_marker(raw) is None
 
 
+# ---- a turn the CLI itself reports as failed ----------------------------------
+
+#: project-d plan 01 pr-19 (2026-09-23): this was read as dev's report of
+#: its fix.
+_CLAUDE_REVOKED = {
+    "type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+    "api_error_status": 401,
+    "result": "Failed to authenticate. API Error: 401 OAuth access token has been revoked.",
+}
+_CLAUDE_ANSWER = {"type": "result", "subtype": "success", "is_error": False, "result": "- fixed: src/a.rs:10 foo"}
+
+
+def test_claude_failed_turn_is_the_error_its_last_result_reports():
+    raw = json.dumps(_CLAUDE_REVOKED)
+    assert registry.get("claude").failed_turn(raw) == _CLAUDE_REVOKED["result"]
+
+
+def test_claude_failed_turn_falls_back_to_the_subtype_when_the_result_has_no_text():
+    raw = json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True})
+    assert registry.get("claude").failed_turn(raw) == "error_during_execution"
+
+
+@pytest.mark.parametrize("events", [
+    pytest.param([_CLAUDE_ANSWER], id="answered"),
+    pytest.param([_CLAUDE_REVOKED, _CLAUDE_ANSWER], id="a-later-turn-answered"),
+    pytest.param([{"type": "assistant", "error": "server_error"}], id="no-result"),
+    pytest.param([dict(_CLAUDE_ANSWER, is_error="true")], id="flag-is-text"),
+])
+def test_claude_failed_turn_is_none_when_the_last_result_is_an_answer(events):
+    raw = "\n".join(json.dumps(e) for e in events)
+    assert registry.get("claude").failed_turn(raw) is None
+
+
+_CODEX_PROGRESS = {"type": "item.completed", "item": {"type": "agent_message", "text": "I will compare the references."}}
+_CODEX_FAILED = {"type": "turn.failed", "error": {"message": "stream disconnected before completion"}}
+
+
+def test_codex_failed_turn_is_the_error_the_last_turn_ended_on():
+    raw = "\n".join(json.dumps(e) for e in [{"type": "turn.started"}, _CODEX_PROGRESS, _CODEX_FAILED])
+    assert registry.get("codex").failed_turn(raw) == "stream disconnected before completion"
+
+
+@pytest.mark.parametrize("events", [
+    pytest.param([{"type": "turn.started"}, _CODEX_PROGRESS, {"type": "turn.completed"}], id="completed"),
+    pytest.param(
+        [{"type": "turn.started"}, _CODEX_FAILED, {"type": "turn.started"}, _CODEX_PROGRESS, {"type": "turn.completed"}],
+        id="a-later-turn-completed",
+    ),
+    pytest.param([{"type": "turn.started"}, {"type": "error", "message": "Reconnecting... 2/5"}, {"type": "turn.completed"}],
+                 id="recovered-error"),
+    pytest.param([{"type": "turn.started"}, _CODEX_PROGRESS], id="log-ends-inside-the-turn"),
+])
+def test_codex_failed_turn_is_none_unless_the_last_turn_failed(events):
+    raw = "\n".join(json.dumps(e) for e in events)
+    assert registry.get("codex").failed_turn(raw) is None
+
+
+def test_codex_failed_turn_names_a_failure_that_carries_no_message():
+    raw = json.dumps({"type": "turn.failed", "error": "boom"})
+    assert registry.get("codex").failed_turn(raw) == "turn.failed"
+
+
+@pytest.mark.parametrize("name", ["agy", "cursor", "muse", "ocr", "omp", "opencode"])
+def test_a_plain_transcript_provider_reports_no_failed_turn(name):
+    raw = "\n".join(json.dumps(e) for e in [_CLAUDE_REVOKED, _CODEX_FAILED])
+    assert registry.get(name).failed_turn(raw) is None
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"turn.fai'])
+def test_failed_turn_is_none_and_never_raises_on_unusable_input(name, raw):
+    assert registry.get(name).failed_turn(raw) is None
+
+
 @pytest.mark.parametrize("name", ["agy", "cursor", "muse", "ocr", "omp", "opencode"])
 def test_a_provider_with_no_measured_capacity_report_has_no_capacity_marker(name):
     raw = f"{_CAPACITY_TEXT}\n{_CLAUDE_OVERLOADED['result']}\n"

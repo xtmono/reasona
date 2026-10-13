@@ -301,6 +301,17 @@ class CodexProvider(Provider):
     def diagnostic_text(self, raw_output: str) -> str:
         return redact_json_lines(_drop_recovered(raw_output), _redact_event)
 
+    def failed_turn(self, raw_output: str) -> str | None:
+        failure = None
+        for event in iter_json_lines(raw_output):
+            event_type = event.get("type")
+            if event_type in (_TURN_STARTED_EVENT, _TURN_COMPLETED_EVENT):
+                failure = None
+            elif event_type == _TURN_FAILED_EVENT:
+                _field, text = _error_field(event)
+                failure = text if isinstance(text, str) else _TURN_FAILED_EVENT
+        return failure
+
     def structured_marker(self, raw_output: str) -> str | None:
         return _own_report(raw_output, _OUT_OF_CREDITS)
 

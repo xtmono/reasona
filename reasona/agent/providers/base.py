@@ -293,6 +293,24 @@ class Provider:
         """
         return None
 
+    def failed_turn(self, raw_output: str) -> str | None:
+        """What the CLI reports the dispatch's last turn failed on, or `None`
+        when that turn completed or the log does not say.
+
+        A turn that failed leaves text behind all the same -- the progress
+        message it had written by then, or the error itself -- and
+        `extract_result()` returns that text. It is not the role's answer:
+        `pr_cycle` asks this first and hands nothing over when a failure is
+        reported.
+
+        The default returns `None`: a plain transcript carries no event that
+        says how a turn ended.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        return None
+
     def capacity_marker(self, raw_output: str) -> str | None:
         """Evidence that the provider could not serve the model for want of
         capacity, read from a typed field of the CLI's own events, or `None`.

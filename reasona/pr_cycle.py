@@ -484,7 +484,12 @@ def _collect_extracted_text_result(
             f"no output at {log_path.name}; dispatch exit={dispatch.returncode}",
         )
 
-    text = provider.extract_result(log_path.read_text(encoding="utf-8", errors="replace")).strip()
+    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+    # What a failed turn left behind is not the role's answer -- a progress
+    # message, or the CLI's own error text (project-d plan 01 pr-19: a
+    # revoked token's error was recorded as dev's report of its fix).
+    failure = provider.failed_turn(log_text)
+    text = "" if failure is not None else provider.extract_result(log_text).strip()
     raw_output_path.write_text(text, encoding="utf-8")
 
     if not text:
@@ -496,9 +501,10 @@ def _collect_extracted_text_result(
         # nonzero exit stays ERROR, same split as every other path here.
         session_lost = session_probe_fn is not None and session_probe_fn() is SessionExistence.ABSENT
         status = _status_for_failed_dispatch(dispatch, session_lost=session_lost)
+        why = "no extractable final answer" if failure is None else f"the turn failed with no answer ({failure})"
         return _failed(
             status,
-            f"no extractable final answer; dispatch exit={dispatch.returncode} "
+            f"{why}; dispatch exit={dispatch.returncode} "
             f"stderr={dispatch.stderr_tail[:200]!r}",
         )
 

@@ -14933,3 +14933,26 @@ Tests: `tests/agent/test_providers.py` (both providers' reports and what is not 
 compliance each left out; all at capacity, a lone reviewer and an exhausted account still block; the
 next cycle dispatches it again; the real `run_role` path), `tests/test_pr_cycle.py` (the warmup batch),
 `tests/test_ledger.py`, `tests/test_plan_report.py`.
+
+## 3.302 A failed turn hands over no answer
+
+`Provider.extract_result()` returns the last text a dispatch wrote, and a turn that failed wrote some:
+the progress message it had reached, or the CLI's own error. For a review role §3.299 stops that text at
+the gate. Dev answers in prose, so nothing did. project-d plan 01 pr-6 ended cycle-0 on `API Error:
+529 Overloaded`, which became dev's report, and the unit went to review with nothing implemented. pr-19
+of the same plan ended a fix on a revoked token's 401, recorded as a report with nothing fixed.
+
+- `Provider.failed_turn()` is the CLI's own word that the dispatch's last turn failed: `codex`'s
+  `turn.failed` with no turn completing after it, `claude`'s last `result` event with `is_error`. A
+  plain-transcript provider returns `None`.
+- `pr_cycle._collect_extracted_text_result()` asks it before extracting, and a reported failure is the
+  existing no-answer case: nothing in the output file, `error_detail` naming the failure, and the status
+  `_status_for_failed_dispatch()` gives any dispatch without an answer.
+- For dev that means cycle-0 fails with the reason (`dispatch_unit_cycle0()` already requires an
+  answer), and a fix dispatch leaves no report to read an account from.
+- A non-zero exit alone still does not discard an answer.
+
+Across 13039 `claude` and `codex` dispatch logs, 21 report a failed turn, every one with a non-zero
+exit: 16 at capacity (§3.301 reaches those first), 4 on an exhausted account, 1 on the revoked token.
+
+Tests: `tests/agent/test_providers.py`, `tests/test_pr_cycle.py`, `tests/test_orchestrate.py`.

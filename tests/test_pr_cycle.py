@@ -1,3 +1,4 @@
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -3324,6 +3325,49 @@ def test_run_role_no_extractable_answer_after_a_clean_exit_is_inconclusive_not_e
     assert result.review_result.role_status is RoleStatus.INCONCLUSIVE
     assert "no extractable final answer" in result.error_detail
     assert (tmp_path / "run" / "main-c4-review1-out_claude_sonnet_high.txt").read_text() == ""
+
+
+#: project-d plan 01 pr-19 (2026-09-23): dev's fix dispatch ended on this
+#: and it was recorded as dev's report, with nothing fixed.
+_REVOKED_RESULT = {
+    "type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+    "api_error_status": 401,
+    "result": "Failed to authenticate. API Error: 401 OAuth access token has been revoked.",
+}
+
+
+def _run_role_on_log(tmp_path, monkeypatch, events, *, role="backend", rc=1):
+    def fake_dispatch_run_role(*, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None, session_id="", new_session=False, prompt_path=None):
+        log_path.write_text("\n".join(json.dumps(e) for e in events) + "\n")
+        return agent_dispatch.DispatchResult(returncode=rc, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+    return run_role(
+        workdir=tmp_path / "unit", role=role, title="t", prompt="p",
+        model=ResolvedModel("dev", "sonnet", "claude", "high", "default"),
+        rundir=tmp_path / "run", cycle=1,
+    )
+
+
+def test_run_role_does_not_take_a_failed_turn_for_an_answer(tmp_path, monkeypatch):
+    """The CLI's own error text is not what the role had to say. Nothing is
+    handed over as its answer, and the failure is named."""
+    result = _run_role_on_log(tmp_path, monkeypatch, [_REVOKED_RESULT])
+
+    assert result.review_result.role_status is RoleStatus.ERROR
+    assert result.raw_output_path.read_text() == ""
+    assert _REVOKED_RESULT["result"] in result.error_detail
+
+
+def test_run_role_still_takes_the_answer_of_a_turn_that_completed(tmp_path, monkeypatch):
+    """A nonzero exit alone does not make an answer untrustworthy -- only
+    the CLI saying the turn failed does."""
+    answer = {"type": "result", "subtype": "success", "is_error": False, "result": "- fixed: src/a.rs:10 foo"}
+
+    result = _run_role_on_log(tmp_path, monkeypatch, [answer])
+
+    assert result.review_result.role_status is RoleStatus.COMPLETE
+    assert result.raw_output_path.read_text() == "- fixed: src/a.rs:10 foo"
 
 
 def test_run_role_missing_output_after_a_nonzero_exit_is_still_error(tmp_path, monkeypatch):

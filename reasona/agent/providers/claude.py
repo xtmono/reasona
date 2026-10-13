@@ -59,7 +59,7 @@ _REJECTED_STATUS = "rejected"
 #: What `structured_marker()` reports: the field and the value the CLI wrote.
 _REJECTED_MARKER = f"rate_limit_info.status={_REJECTED_STATUS}"
 
-#: The event a turn ends on.
+#: The event a turn ends on, carrying its answer or the CLI's error.
 _RESULT_EVENT = "result"
 
 #: The HTTP status the API answers with when it is overloaded. The CLI
@@ -267,6 +267,12 @@ class ClaudeProvider(Provider):
             if isinstance(info, dict) and info.get("status") == _REJECTED_STATUS:
                 return _REJECTED_MARKER
         return None
+
+    def failed_turn(self, raw_output: str) -> str | None:
+        error = _last_error_result(raw_output)
+        if error is None:
+            return None
+        return str(error.get("result") or error.get("subtype") or _RESULT_EVENT)
 
     def capacity_marker(self, raw_output: str) -> str | None:
         error = _last_error_result(raw_output)

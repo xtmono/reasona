@@ -433,6 +433,28 @@ def read_handed_references(
     return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_HANDED_REFERENCES_KEY, {})
 
 
+# --- unit-level: roles a stage went on without -------------------------------
+
+_SKIPPED_ROLES_KEY = "skipped_roles"
+
+
+def record_skipped_role(workdir: str | Path, plan_name: str, stage_name: str, entry: dict) -> None:
+    """One role this unit's review or scan went on without, because its
+    provider still had no capacity when the retries ran out
+    (`pr_cycle._dispatch_batch()`): `{"stage", "cycle", "role", "model",
+    "reason"}`. Appended as it happens, under its own top-level key, so a
+    resumed run keeps what an earlier one skipped and the closing report
+    (`plan_report.skipped_roles()`) still reads it after the unit shipped."""
+    path = _unit_ledger_path(workdir, plan_name, stage_name)
+    data = _read(path)
+    data[_SKIPPED_ROLES_KEY] = [*data.get(_SKIPPED_ROLES_KEY, []), entry]
+    _write(path, data)
+
+
+def read_skipped_roles(workdir: str | Path, plan_name: str, stage_name: str) -> list[dict]:
+    return _read(_unit_ledger_path(workdir, plan_name, stage_name)).get(_SKIPPED_ROLES_KEY, [])
+
+
 # --- clearing (--restart) ----------------------------------------------------
 
 #: The `progress` keys that BOUND a unit rather than locate it -- the shared

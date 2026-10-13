@@ -128,10 +128,6 @@ _OUT_OF_CREDITS = "out of credits"
 #: the same model 16 minutes later.
 _AT_CAPACITY = "model is at capacity"
 
-#: Every phrase `structured_marker()` answers to. Each is a state time
-#: clears, which is what a structured marker means to `dispatch`.
-_WAITED_OUT = (_OUT_OF_CREDITS, _AT_CAPACITY)
-
 
 def _pick(source: dict, paths: tuple[str, ...]) -> dict:
     """`source` reduced to `paths`, each a key or a `key.subkey` pair."""
@@ -190,6 +186,25 @@ def _error_field(event: dict) -> tuple[str, object] | None:
     if not isinstance(item, dict) or item.get("type") != _ERROR_TYPE:
         return None
     return ("item.message", item.get("message"))
+
+
+def _own_report(raw_output: str, phrase: str) -> str | None:
+    """The first of the CLI's own error fields that holds `phrase`, as
+    `<field>=<text>`, or `None`.
+
+    Read from the raw log, not `diagnostic_text()`, and only from those
+    fields: a role quoting the phrase in an `agent_message` or a command's
+    output never reaches it.
+    """
+    for event in iter_json_lines(_drop_recovered(raw_output)):
+        found = _error_field(event)
+        if found is None:
+            continue
+
+        field, text = found
+        if isinstance(text, str) and phrase in text.lower():
+            return f"{field}={text}"
+    return None
 
 
 def _drop_recovered(raw_output: str) -> str:
@@ -287,17 +302,10 @@ class CodexProvider(Provider):
         return redact_json_lines(_drop_recovered(raw_output), _redact_event)
 
     def structured_marker(self, raw_output: str) -> str | None:
-        # Read from the raw log, not `diagnostic_text()`, and only from the
-        # CLI's own error fields: a role quoting the phrase in an
-        # `agent_message` or a command's output never reaches it.
-        for event in iter_json_lines(_drop_recovered(raw_output)):
-            found = _error_field(event)
-            if found is None:
-                continue
-            field, text = found
-            if isinstance(text, str) and any(phrase in text.lower() for phrase in _WAITED_OUT):
-                return f"{field}={text}"
-        return None
+        return _own_report(raw_output, _OUT_OF_CREDITS)
+
+    def capacity_marker(self, raw_output: str) -> str | None:
+        return _own_report(raw_output, _AT_CAPACITY)
 
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         return self._probe(session_id, created_in)[0]

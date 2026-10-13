@@ -255,10 +255,13 @@ class DispatchClassification:
     #: COMPLETED dispatch (the streak it just reset).
     consecutive_empty: int = 0
     #: The marker says the account ran out of credits or hit a usage or
-    #: rate limit, or the model is at capacity -- what time can fix --
-    #: rather than rejected the credential. Every
-    #: `Provider.structured_marker()` answer is one.
+    #: rate limit -- what time can fix -- rather than rejected the
+    #: credential. Every `Provider.structured_marker()` answer is one.
     exhausted: bool = False
+    #: The marker is `Provider.capacity_marker()`'s: the provider had no
+    #: capacity for the model. Time fixes this too, and sooner, so it is
+    #: never set together with `exhausted`.
+    at_capacity: bool = False
 
 
 def _scan_markers(log_text: str) -> str | None:
@@ -333,6 +336,10 @@ def _classify_log_text(
     provider = _provider_for(adapter)
     marker = provider.structured_marker(log_text) if provider is not None else None
     exhausted = marker is not None
+    at_capacity = False
+    if marker is None and provider is not None:
+        marker = provider.capacity_marker(log_text)
+        at_capacity = marker is not None
     if marker is None:
         marker = _scan_markers(_scan_target(log_text, provider))
         exhausted = marker is not None and exhaustion.is_exhaustion(marker)
@@ -343,7 +350,9 @@ def _classify_log_text(
         # neither advances nor resets that counter. A log carrying a marker
         # also has real content, so it was never "empty" in that row's own
         # sense.
-        return DispatchClassification(DispatchKind.MODEL_UNAVAILABLE, marker=marker, exhausted=exhausted)
+        return DispatchClassification(
+            DispatchKind.MODEL_UNAVAILABLE, marker=marker, exhausted=exhausted, at_capacity=at_capacity,
+        )
 
     if len(log_text.strip().encode("utf-8")) <= ESSENTIALLY_EMPTY_LOG_BYTES:
         count = tracker.record(tracker_key, empty=True)
@@ -926,15 +935,18 @@ def run_role(
     wait_fn=None,
 ) -> DispatchResult:
     """Dispatch one role via this project's own CLI provider + runner,
-    re-running it while the account is exhausted.
+    re-running it while the account is exhausted or the provider is short
+    of capacity.
 
     An exhausted account (`DispatchClassification.exhausted`: out of
-    credits, a usage or rate limit, a model at capacity) is waited out:
-    `exhausted_retry_wait_s` between attempts, up to `exhausted_retries`
-    re-runs of the same dispatch, from `limits` or the module defaults.
-    Each wait is reported. The last result stands when the retries run
-    out, so the caller still sees the hard blocker it always did. An auth
-    rejection is never waited on. `wait_fn` is `exhaustion.retry()`'s.
+    credits, a usage or rate limit) is waited out: `exhausted_retry_wait_s`
+    between attempts, up to `exhausted_retries` re-runs of the same
+    dispatch, from `limits` or the module defaults. A model at capacity
+    (`at_capacity`) is waited out on its own fixed schedule,
+    `exhaustion.at_capacity()`. Each wait is reported. The last result
+    stands when the retries run out, so the caller still sees the hard
+    blocker it always did. An auth rejection is never waited on. `wait_fn`
+    is `exhaustion.retry()`'s.
 
     `session_id` and `new_session` are threaded through unchanged to
     `provider.build_command` -- this function does not decide either one
@@ -962,18 +974,55 @@ def run_role(
     for why that distinction matters once a caller dispatches several
     differently-labeled roles under one `role` string.
     """
-    def _once() -> tuple[DispatchResult, str | None]:
+    create = new_session
+
+    def _once() -> tuple[DispatchResult, exhaustion.Outage | None]:
+        nonlocal create
         result = _run_role_once(
             role=role, prompt=prompt, model=model, workdir=workdir, log_path=log_path,
             prompt_path=prompt_path, timeout=timeout, limits=limits or {}, session_id=session_id,
-            new_session=new_session, run_process_fn=run_process_fn, tracker=tracker,
+            new_session=create, run_process_fn=run_process_fn, tracker=tracker,
             tracker_key=tracker_key,
         )
-        classification = result.classification
-        exhausted = classification is not None and classification.exhausted
-        return result, classification.marker if exhausted else None
+        # A turn that failed overloaded still created its conversation, and
+        # creating it again is refused: the re-run resumes it.
+        create = create and not conversation_started(log_path, session_id)
+        return result, _outage(result.classification, limits)
 
-    return exhaustion.retry(_once, label=role, spec=_spec(model), limits=limits, wait_fn=wait_fn)
+    return exhaustion.retry(_once, label=role, spec=_spec(model), wait_fn=wait_fn)
+
+
+def conversation_started(log_path: Path, session_id: str) -> bool:
+    """Whether the dispatch that wrote `log_path` got as far as creating
+    the conversation `session_id` names.
+
+    `claude`'s contract: `--session-id` CREATES a conversation and
+    `--resume` CONTINUES one, and `--session-id` a second time for the same
+    id fails outright ("Session ID ... is already in use"). So a dispatch
+    re-run under an id it was asked to create has to know whether the
+    first attempt did.
+
+    The log existing is evidence of nothing -- the runner opens it before
+    the child is spawned, and a CLI that never started still leaves one. The
+    id ITSELF in the log is evidence: `claude`'s leading `init` event echoes
+    it verbatim, and nothing else could have written a locally generated
+    uuid there.
+    """
+    if not session_id or not Path(log_path).is_file():
+        return False
+    return session_id in Path(log_path).read_text(encoding="utf-8", errors="replace")
+
+
+def _outage(classification: DispatchClassification | None, limits: dict | None) -> exhaustion.Outage | None:
+    """The wait `classification` earns, or `None` for one time does not fix."""
+    if classification is None or classification.marker is None:
+        return None
+    if classification.exhausted:
+        return exhaustion.exhausted(classification.marker, limits)
+    if classification.at_capacity:
+        return exhaustion.at_capacity(classification.marker)
+    return None
+
 
 def _run_role_once(
     *,

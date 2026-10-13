@@ -210,11 +210,17 @@ class ModelUnavailableAbort(Exception):
     `RoleStatus.ERROR` -> `cycle_gate.evaluate()` exactly as before.
     """
 
-    def __init__(self, result: RoleRunResult, *, reason: str, model: ResolvedModel):
+    def __init__(
+        self, result: RoleRunResult, *, reason: str, model: ResolvedModel, at_capacity: bool = False,
+    ):
         super().__init__(reason)
         self.result = result
         self.reason = reason
         self.model = model
+        # The provider had no capacity for the model and still had none
+        # after `exhaustion.at_capacity()`'s retries. `_dispatch_batch()`
+        # goes on without such a role when another one answered.
+        self.at_capacity = at_capacity
         # Sibling dispatches from the SAME `_dispatch_reviewer_set()` batch
         # that completed successfully before this one hard-blocked --
         # `_dispatch_reviewer_set()` fills this in so `run_pr_cycle()`'s
@@ -806,6 +812,16 @@ def warm_unit_sessions(
                 f"({model.adapter}:{model.model}:{model.effort}): {exc!r}"
             )
         if isinstance(result, warmup.WarmupOutcome) and not result.ok:
+            if result.at_capacity and model.role != "dev":
+                # Left for the role's own first dispatch, which warms it
+                # again and is where going on without it is decided
+                # (`_dispatch_batch()`). Dev runs beside nobody.
+                console.report(
+                    stage_name,
+                    f"warmup: {model.role} index {index} ({result.spec}) still at capacity -- "
+                    "left for its first dispatch",
+                )
+                continue
             return False, (
                 f"warmup failed for role {model.role!r} index {index} "
                 f"({result.spec}): {result.reason}"
@@ -1058,7 +1074,7 @@ def run_role(
                     review_result=ReviewResult(role_status=RoleStatus.ERROR),
                     raw_output_path=raw_output_path, error_detail=reason,
                 ),
-                reason=reason, model=model,
+                reason=reason, model=model, at_capacity=resolution.at_capacity,
             )
         session_id, new_session = resolution.session_id, resolution.new_session
 
@@ -1216,7 +1232,7 @@ def run_role(
                 returncode=dispatch.returncode, duration_seconds=dispatch.duration_seconds,
                 started_at=dispatch.started_at, timed_out=dispatch.timed_out,
             ),
-            reason=reason, model=model,
+            reason=reason, model=model, at_capacity=dispatch.classification.at_capacity,
         )
 
     if not reads_paths:
@@ -1848,11 +1864,23 @@ def _dispatch_batch(
     cycle: int,
     run_role_fn,
     log_fn=None,
+    skip_fn: Callable[[ModelUnavailableAbort, int, int], None] | None = None,
 ) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
     """Dispatch every entry CONCURRENTLY, wait for all of them, then run
     each one's evidence correction in declaration order. The barrier, the
     `ModelUnavailableAbort` rule and the return shape are
-    `_dispatch_reviewer_set()`'s own -- see its docstring."""
+    `_dispatch_reviewer_set()`'s own -- see its docstring.
+
+    **A role still at capacity is left out, when another one answered.**
+    An entry whose `ModelUnavailableAbort` is `at_capacity` spent its
+    retries on a provider that had none to give. The batch goes on with
+    the entries that did return, and `skip_fn(abort, answered, entries)`
+    is told of each one left out -- the caller's record of it, which is why
+    nothing is left out without a `skip_fn`. With no entry returning there
+    is nothing to go on with and the abort is raised as before; so is any
+    other failure, whoever else answered. A lone entry never reaches this:
+    it raises from its own dispatch.
+    """
 
     def _dispatch_one(entry: _BatchEntry) -> RoleRunResult:
         result = run_role_fn(
@@ -1863,48 +1891,53 @@ def _dispatch_batch(
         _hold_missing_block(result)
         return result
 
-    dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
+    answered: list[tuple[_BatchEntry, RoleRunResult]] = []
     if len(entries) <= 1:
         # No fan-out to overlap -- a thread pool of one buys nothing and
         # only adds thread-creation overhead on the common single-reviewer
         # path.
         if entries:
-            dispatched.append((_dispatch_one(entries[0]), entries[0].model))
+            answered.append((entries[0], _dispatch_one(entries[0])))
     else:
         with ThreadPoolExecutor(max_workers=len(entries)) as executor:
             futures = [executor.submit(_dispatch_one, entry) for entry in entries]
             wait_futures(futures)  # the barrier -- nobody reads a result yet
         first_exc: BaseException | None = None
+        left_out: list[ModelUnavailableAbort] = []
         for entry, future in zip(entries, futures):
             exc = future.exception()
-            if exc is not None:
-                if first_exc is None:
-                    first_exc = exc
+            if exc is None:
+                answered.append((entry, future.result()))
                 continue
-            dispatched.append((future.result(), entry.model))
+            if skip_fn is not None and isinstance(exc, ModelUnavailableAbort) and exc.at_capacity:
+                left_out.append(exc)
+                continue
+            if first_exc is None:
+                first_exc = exc
+        if first_exc is None and left_out and not answered:
+            first_exc = left_out[0]
         if first_exc is not None:
             if isinstance(first_exc, ModelUnavailableAbort):
                 # These siblings already ran and wrote to `rundir` -- attach
                 # them so the caller's abort handler can still `_log()` them
                 # instead of losing the dispatch record.
-                first_exc.completed = list(dispatched)
+                first_exc.completed = [(r, entry.model) for entry, r in answered]
             raise first_exc
+        for abort in left_out:
+            skip_fn(abort, len(answered), len(entries))
 
-    # Reaching here means every entry dispatched without raising, so
-    # `dispatched` has exactly one result per `entries`, in the same
-    # declaration order -- safe to zip.
     correction_results: list[RoleRunResult] = []
-    for entry, (r, model) in zip(entries, dispatched):
+    for entry, r in answered:
         if entry.corrected_as is None:
             continue
         correction_results.extend(_correct_incomplete_evidence(
             workdir=workdir, pr_title=pr_title, role=entry.corrected_as,
-            findings=r.review_result.must_fix, model=model,
+            findings=r.review_result.must_fix, model=entry.model,
             rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
             label=entry.label, log_fn=log_fn, phase=entry.phase, index=entry.index,
             parent_suffix=entry.suffix,
         ))
-    return dispatched, correction_results
+    return [(r, entry.model) for entry, r in answered], correction_results
 
 
 def _dispatch_reviewer_set(
@@ -1918,6 +1951,7 @@ def _dispatch_reviewer_set(
     cycle: int,
     run_role_fn,
     log_fn=None,
+    skip_fn=None,
 ) -> tuple[list[tuple[RoleRunResult, ResolvedModel]], list[RoleRunResult]]:
     """Dispatch every element of `models` CONCURRENTLY against the SAME
     `prompt` -- the one loop both the FULL review fan-out (`review_all`)
@@ -2017,7 +2051,7 @@ def _dispatch_reviewer_set(
     ]
     return _dispatch_batch(
         entries=entries, workdir=workdir, pr_title=pr_title, rundir=rundir, cycle=cycle,
-        run_role_fn=run_role_fn, log_fn=log_fn,
+        run_role_fn=run_role_fn, log_fn=log_fn, skip_fn=skip_fn,
     )
 
 
@@ -3213,6 +3247,23 @@ def run_pr_cycle(
             ci_discard_log=result.ci_discard_log, ci_fail_log=result.ci_fail_log,
         )
 
+    def _skip_at_capacity(stage: str, cycle: int, abort: ModelUnavailableAbort, answered: int, of: int) -> None:
+        """Record a role `_dispatch_batch()` left out: its failed dispatch
+        like any other, one console line, and the unit's ledger for the
+        closing report (`plan_report.skipped_roles()`)."""
+        role_results.append(abort.result)
+        _log(stage, cycle, abort.result, abort.model)
+        spec = f"{abort.model.adapter}:{abort.model.model}:{abort.model.effort}"
+        console.report(
+            stage_name or pr_title,
+            f"{stage} cycle {cycle}: {abort.result.role} ({spec}) still at capacity after its retries "
+            f"-- going on with {answered} of {of}",
+        )
+        if plan_name and stage_name:
+            ledger.record_skipped_role(log_workdir, plan_name, stage_name, {
+                "stage": stage, "cycle": cycle, "role": abort.result.role, "model": spec, "reason": abort.reason,
+            })
+
     def _demote_pr_meta(stage: str, cycle: int, result: ReviewResult) -> ReviewResult:
         """`result`, with a MUST_FIX about the not-yet-existing PR's own
         title/body/description reclassified ADVISORY -- review and scan
@@ -3780,6 +3831,7 @@ def run_pr_cycle(
                         models=rechecks, title_suffix="recheck",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                         log_fn=lambda r, m: _log("review", cycle, r, m),
+                        skip_fn=lambda abort, n, of: _skip_at_capacity("review", cycle, abort, n, of),
                     )
                 finally:
                     guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -3836,6 +3888,7 @@ def run_pr_cycle(
                         models=reviewers, title_suffix="review",
                         rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                         log_fn=lambda r, m: _log("review", cycle, r, m),
+                        skip_fn=lambda abort, n, of: _skip_at_capacity("review", cycle, abort, n, of),
                     )
                 finally:
                     guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)
@@ -4230,6 +4283,7 @@ def run_pr_cycle(
                     entries=scan_entries, workdir=workdir, pr_title=pr_title,
                     rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
                     log_fn=lambda r, m: _log("scan", cycle, r, m),
+                    skip_fn=lambda abort, n, of: _skip_at_capacity("scan", cycle, abort, n, of),
                 )
             finally:
                 guard_result = worktree_guard.enforce(workdir=workdir, before=guard_before)

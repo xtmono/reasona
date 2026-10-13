@@ -524,9 +524,8 @@ RUN_PLAN_DEFAULTS: dict[str, int] = {
     "dev_dispatch_timeout_s": 3600,
     "review_dispatch_timeout_s": 1800,
     # `agent.dispatch.run_role()` waits out an exhausted agent account
-    # (out of credits, a usage or rate limit) and a model at capacity:
-    # this long between re-runs, this many times. 15 x 20 min spans a
-    # subscription's five-hour reset.
+    # (out of credits, a usage or rate limit): this long between re-runs,
+    # this many times. 15 x 20 min spans a subscription's five-hour reset.
     "exhausted_retry_wait_s": 1200,
     "exhausted_retries": 15,
 }

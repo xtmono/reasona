@@ -749,7 +749,7 @@ def dispatch_role(
             returncode=dr.returncode, duration_seconds=dr.duration_seconds,
             started_at=dr.started_at, timed_out=dr.timed_out,
         )
-        if new_session and session_id and log_path.is_file() and session_id in log_path.read_text(encoding="utf-8", errors="replace"):
+        if new_session and agent_dispatch.conversation_started(log_path, session_id):
             # `claude`'s own contract (docs/plans/01-2-session-reuse.md:119,
             # providers/claude.py): `--session-id` CREATES a conversation and
             # `--resume` CONTINUES one -- the two are never mixed, and

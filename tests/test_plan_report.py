@@ -773,3 +773,38 @@ def test_agent_kept_references_list_what_reviewers_accepted_as_records(tmp_path)
 
 def test_no_agent_kept_section_when_none_was_kept(tmp_path):
     assert plan_report.agent_kept_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""
+
+
+def _skip(stage, cycle, role, model="codex:gpt:xhigh"):
+    return {"stage": stage, "cycle": cycle, "role": role, "model": model, "reason": "at capacity"}
+
+
+def test_skipped_roles_name_each_stage_that_went_on_without_a_role(tmp_path):
+    """A stage that passed without one of its roles reads like any other
+    pass in the run's own lines. The closing report is where a person
+    learns which reviews did not happen."""
+    from reasona import ledger
+
+    ledger.record_skipped_role(tmp_path, "plan", "pr-18", _skip("scan", 1, "bugbot"))
+    ledger.record_skipped_role(tmp_path, "plan", "pr-18", _skip("review", 2, "reviewer_2", "claude:opus:high"))
+    outcomes = [_outcome(s, [], []) for s in ("pr-18", "pr-19")]
+
+    out = plan_report.skipped_roles(tmp_path, outcomes, plan_name="plan")
+
+    assert "pr-18: scan cycle 1 -- bugbot (codex:gpt:xhigh)" in out
+    assert "pr-18: review cycle 2 -- reviewer_2 (claude:opus:high)" in out
+    assert "pr-19" not in out
+
+
+def test_no_skipped_roles_section_when_every_role_answered(tmp_path):
+    assert plan_report.skipped_roles(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""
+
+
+def test_build_reports_the_skipped_roles(tmp_path):
+    from reasona import ledger
+
+    ledger.record_skipped_role(tmp_path, "plan", "pr-1", _skip("scan", 1, "compliance"))
+
+    out = plan_report.build(tmp_path, [], [_outcome("pr-1", [], [])], plan_path=tmp_path / "plan.md")
+
+    assert "pr-1: scan cycle 1 -- compliance (codex:gpt:xhigh)" in out

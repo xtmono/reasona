@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from reasona import console
@@ -77,6 +77,9 @@ class WarmupOutcome:
     session_id: str = ""
     reason: str = ""
     raw_tail: str = ""
+    #: The warmup failed because the provider had no capacity for the model,
+    #: and still had none when its retries ran out.
+    at_capacity: bool = False
 
 
 def _spec(model: ResolvedModel) -> str:
@@ -200,9 +203,9 @@ def warm(
     `supports_session = False` (`ocr`) -- a caller error, since asking to
     warm a tool with no session concept is a bug in the caller, not a
     runtime outcome to report. A warmup that failed on an exhausted account
-    is waited out and re-run (`exhaustion.retry()`, with `limits` and
-    `wait_fn`); any other failure is a setup failure, never retried, and
-    the caller aborts on it directly.
+    or a model at capacity is waited out and re-run (`exhaustion.retry()`,
+    with `limits` and `wait_fn`); any other failure is a setup failure,
+    never retried, and the caller aborts on it directly.
     """
     provider = registry.get(model.adapter)
     tool = model.adapter
@@ -216,13 +219,18 @@ def warm(
     if not provider.warmup_required:
         return WarmupOutcome(ok=True, tool=tool, spec=spec, session_id=_generate_local_session_id())
 
-    def _once() -> tuple[WarmupOutcome, str | None]:
+    def _once() -> tuple[WarmupOutcome, exhaustion.Outage | None]:
         outcome, raw_output = _warm_once(
             provider, model=model, workdir=workdir, log_path=log_path, run_process_fn=run_process_fn,
         )
-        return outcome, None if outcome.ok else exhaustion.marker(raw_output, provider)
+        if outcome.ok:
+            return outcome, None
 
-    return exhaustion.retry(_once, label=tool, spec=spec, limits=limits, wait_fn=wait_fn)
+        found = exhaustion.outage(raw_output, provider, limits)
+        at_capacity = found is not None and found.kind is exhaustion.OutageKind.CAPACITY
+        return replace(outcome, at_capacity=at_capacity), found
+
+    return exhaustion.retry(_once, label=tool, spec=spec, wait_fn=wait_fn)
 
 
 def _warm_once(

@@ -503,3 +503,17 @@ def test_clear_progress_removes_the_fix_record_and_leaves_the_terminal_status(tm
     ledger.mark_unit_terminal(tmp_path, PLAN, "pr-1", status="shipped", reason="ok")
     assert ledger.load_progress(tmp_path, PLAN, "pr-1") is None
     assert ledger.unit_status(tmp_path, PLAN, "pr-1") == "shipped"
+
+
+def test_skipped_roles_accumulate_in_the_order_recorded(tmp_path):
+    first = {"stage": "review", "cycle": 1, "role": "reviewer_2", "model": "codex:o1:high", "reason": "at capacity"}
+    second = {"stage": "scan", "cycle": 2, "role": "bugbot", "model": "codex:o1:high", "reason": "at capacity"}
+
+    ledger.record_skipped_role(tmp_path, "plan", "pr-1", first)
+    ledger.record_skipped_role(tmp_path, "plan", "pr-1", second)
+
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == [first, second]
+
+
+def test_a_unit_that_skipped_no_role_reads_empty(tmp_path):
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == []

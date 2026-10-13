@@ -413,8 +413,19 @@ def test_a_warmup_at_capacity_is_waited_out_and_rerun(tmp_path):
     outcome, waits = _warm_waiting(tmp_path, script)
 
     assert script.calls == 2
-    assert waits == [1200]
+    assert waits == [300]
     assert outcome.ok and outcome.session_id == "thread-abc123"
+
+
+def test_a_warmup_still_at_capacity_after_half_an_hour_fails_saying_so(tmp_path):
+    script = _Script(_codex_error("Selected model is at capacity. Please try a different model."))
+
+    outcome, waits = _warm_waiting(tmp_path, script)
+
+    assert script.calls == 7
+    assert waits == [300] * 6
+    assert not outcome.ok
+    assert outcome.at_capacity
 
 
 def test_an_exhausted_warmup_fails_once_the_retries_run_out(tmp_path):
@@ -425,6 +436,7 @@ def test_an_exhausted_warmup_fails_once_the_retries_run_out(tmp_path):
     assert script.calls == 3
     assert waits == [60, 60]
     assert not outcome.ok
+    assert not outcome.at_capacity
 
 
 def test_a_warmup_failing_for_another_reason_is_not_waited_on(tmp_path):

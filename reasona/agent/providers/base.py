@@ -293,6 +293,24 @@ class Provider:
         """
         return None
 
+    def capacity_marker(self, raw_output: str) -> str | None:
+        """Evidence that the provider could not serve the model for want of
+        capacity, read from a typed field of the CLI's own events, or `None`.
+
+        Not `structured_marker()`'s answer: an exhausted account stays
+        exhausted until its limit resets, and a provider short of capacity
+        answers again within minutes, so `dispatch` gives the two different
+        waits. The marker names the field and the value the CLI wrote.
+
+        The default returns `None`: a provider with no measured capacity
+        report has nothing to read, and guessing one from a plain
+        transcript would match a role writing about a queue.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        return None
+
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         """Whether `session_id`'s conversation is still on this tool's own
         disk -- `dispatch.probe_and_drop_session()`'s one question, asked

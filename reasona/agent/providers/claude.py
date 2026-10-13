@@ -59,6 +59,14 @@ _REJECTED_STATUS = "rejected"
 #: What `structured_marker()` reports: the field and the value the CLI wrote.
 _REJECTED_MARKER = f"rate_limit_info.status={_REJECTED_STATUS}"
 
+#: The event a turn ends on.
+_RESULT_EVENT = "result"
+
+#: The HTTP status the API answers with when it is overloaded. The CLI
+#: retries it ten times on its own, then ends the turn with a `result`
+#: event carrying it as `api_error_status` (project-e plan 53 pr-7).
+_OVERLOADED_STATUS = 529
+
 #: Every character outside this set is rewritten to `-`, one replacement per
 #: source character, when a cwd becomes the directory name `claude` files a
 #: conversation's `.jsonl` under. See docs/plans/09-session-liveness.md's
@@ -68,6 +76,23 @@ _REJECTED_MARKER = f"rate_limit_info.status={_REJECTED_STATUS}"
 #: both get rewritten the same way a slash does, and a transform that
 #: missed either would look in a directory `claude` never wrote to.
 _PROJECT_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9-]")
+
+
+def _last_error_result(raw_output: str) -> dict | None:
+    """The dispatch's last `result` event when the CLI marked it an error,
+    else `None`.
+
+    The LAST one only: a dispatch can run several turns, and an error the
+    conversation went on from, in a later turn, was answered after all.
+    """
+    last = None
+    for event in iter_json_lines(raw_output):
+        if event.get("type") == _RESULT_EVENT:
+            last = event
+
+    if last is None or last.get("is_error") is not True:
+        return None
+    return last
 
 
 def _encode_project_key(cwd: str) -> str:
@@ -242,6 +267,12 @@ class ClaudeProvider(Provider):
             if isinstance(info, dict) and info.get("status") == _REJECTED_STATUS:
                 return _REJECTED_MARKER
         return None
+
+    def capacity_marker(self, raw_output: str) -> str | None:
+        error = _last_error_result(raw_output)
+        if error is None or error.get("api_error_status") != _OVERLOADED_STATUS:
+            return None
+        return f"api_error_status={_OVERLOADED_STATUS}"
 
     def session_exists(self, session_id: str, *, created_in: str | None) -> SessionExistence:
         return self._probe(session_id, created_in)[0]

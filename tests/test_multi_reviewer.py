@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from reasona import pr_cycle
+from reasona import ledger, pr_cycle
 from reasona.agent import dispatch as agent_dispatch
 from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS
-from reasona.finding_adapter import MISSING_BLOCK_CAUSE, RoleStatus, parse_text_contract
+from reasona.finding_adapter import MISSING_BLOCK_CAUSE, ReviewResult, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
-from reasona.pr_cycle import RoleRunResult, run_pr_cycle
+from reasona.pr_cycle import ModelUnavailableAbort, RoleRunResult, run_pr_cycle
 from tests.conftest import write_result_log
 
 _RESOLVED_BASE = {
@@ -887,3 +887,146 @@ def test_a_dev_fix_reported_in_prose_is_not_held(tmp_path, rust_dev_prompts, mon
     assert labels.count("backend") == 1
     fix = [r for r in result.role_results if r.role == "backend"][0]
     assert fix.review_result.role_status is RoleStatus.COMPLETE
+
+
+# ---- a role still at capacity after its retries ------------------------------
+
+_CAPACITY_REASON = "model unavailable for role 'reviewer' (codex:o1:high): message=Selected model is at capacity."
+
+
+def _unavailable_fn(unavailable, *, at_capacity=True, script=None):
+    """`_recording_role_fn`, except that `unavailable(label, nth)` dispatches
+    raise the hard blocker a dispatch out of retries raises."""
+    seen: list[str] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, **_):
+        key = label or role
+        seen.append(key)
+        nth = seen.count(key)
+        if unavailable(key, nth):
+            raise ModelUnavailableAbort(
+                RoleRunResult(
+                    role=key, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.ERROR),
+                    raw_output_path=Path("/dev/null"), error_detail=_CAPACITY_REASON,
+                ),
+                reason=_CAPACITY_REASON, model=model, at_capacity=at_capacity,
+            )
+        text = (script or {}).get((key, nth), PASS_TEXT)
+        return RoleRunResult(
+            role=key, cycle=cycle, review_result=parse_text_contract(text), raw_output_path=Path("/dev/null"),
+        )
+
+    return _fn, seen
+
+
+def _cycle(tmp_path, resolved, fn):
+    return run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=resolved,
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        run_role_fn=fn, files=["src/a.rs"],
+    )
+
+
+def _two_vendors() -> dict:
+    return dict(_RESOLVED_BASE, review_all=[
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "o1", "codex", "high", "flag"),
+    ])
+
+
+@pytest.mark.parametrize(("label", "stage", "spec"), [
+    ("reviewer_2", "review", "codex:o1:high"),
+    ("bugbot", "scan", "kilo:deepseek-v4-pro:high"),
+    ("compliance", "scan", "claude:sonnet:high"),
+])
+def test_a_role_still_at_capacity_is_skipped_and_its_stage_goes_on(tmp_path, rust_dev_prompts, label, stage, spec):
+    """One of several roles dispatched together gave out. The others
+    answered, so the stage is judged on them, and the skip is on record
+    for the closing report."""
+    fn, seen = _unavailable_fn(lambda key, nth: key == label)
+
+    result = _cycle(tmp_path, _two_vendors(), fn)
+
+    assert result.verdict == "PASS"
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == [
+        {"stage": stage, "cycle": 1, "role": label, "model": spec, "reason": _CAPACITY_REASON},
+    ]
+    skipped = [r for r in result.role_results if r.role == label]
+    assert [r.review_result.role_status for r in skipped] == [RoleStatus.ERROR]
+
+
+def test_every_reviewer_at_capacity_blocks_the_unit(tmp_path, rust_dev_prompts):
+    """Nobody answered, so there is nothing to go on with."""
+    fn, _ = _unavailable_fn(lambda key, nth: key in ("reviewer", "reviewer_2"))
+
+    result = _cycle(tmp_path, _two_vendors(), fn)
+
+    assert (result.verdict, result.stage) == ("ABORT", "review")
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == []
+
+
+def test_a_lone_reviewer_at_capacity_blocks_the_unit(tmp_path, rust_dev_prompts):
+    fn, _ = _unavailable_fn(lambda key, nth: key == "reviewer")
+
+    result = _cycle(tmp_path, dict(_RESOLVED_BASE), fn)
+
+    assert (result.verdict, result.stage) == ("ABORT", "review")
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == []
+
+
+def test_a_reviewer_on_an_exhausted_account_still_blocks_the_unit(tmp_path, rust_dev_prompts):
+    """Only a provider short of capacity is skipped. Any other hard
+    blocker ends the unit as it always did, whoever else answered."""
+    fn, _ = _unavailable_fn(lambda key, nth: key == "reviewer_2", at_capacity=False)
+
+    result = _cycle(tmp_path, _two_vendors(), fn)
+
+    assert (result.verdict, result.stage) == ("ABORT", "review")
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == []
+
+
+def test_a_skipped_reviewer_is_dispatched_again_on_the_next_cycle(tmp_path, rust_dev_prompts):
+    fn, seen = _unavailable_fn(
+        lambda key, nth: (key, nth) == ("reviewer_2", 1),
+        script={("reviewer", 1): MUST_FIX_TEXT},
+    )
+
+    result = _cycle(tmp_path, _two_vendors(), fn)
+
+    assert result.verdict == "PASS"
+    assert seen.count("reviewer_2") == 2
+    assert [e["cycle"] for e in ledger.read_skipped_roles(tmp_path, "plan", "pr-1")] == [1]
+
+
+def test_a_dispatch_classified_at_capacity_is_what_gets_skipped(tmp_path, rust_dev_prompts, monkeypatch):
+    """The real `run_role` path: the dispatch comes back classified at
+    capacity, and the batch reads that off the blocker it raises."""
+    def fake_dispatch_run_role(
+        *, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None,
+        session_id="", new_session=False, prompt_path=None,
+    ):
+        label = (tracker_key or role).split(":", 1)[0]
+        if label != "reviewer_2":
+            write_result_log(log_path, PASS_TEXT)
+            return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+        Path(log_path).write_text("")
+        return agent_dispatch.DispatchResult(
+            returncode=1, stderr_tail="",
+            classification=agent_dispatch.DispatchClassification(
+                agent_dispatch.DispatchKind.MODEL_UNAVAILABLE, marker="api_error_status=529", at_capacity=True,
+            ),
+        )
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_two_reviewers(),
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    [entry] = ledger.read_skipped_roles(tmp_path, "plan", "pr-1")
+    assert (entry["stage"], entry["role"], entry["model"]) == ("review", "reviewer_2", "claude:sonnet:high")
+    assert "api_error_status=529" in entry["reason"]

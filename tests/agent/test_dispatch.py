@@ -1078,7 +1078,7 @@ _PROGRESS_MESSAGE = {"type": "item.completed", "item": {"type": "agent_message",
     pytest.param([], id="at-turn-start"),
     pytest.param([_PROGRESS_MESSAGE], id="mid-turn"),
 ])
-def test_classify_a_codex_turn_failed_at_capacity_as_exhausted(tmp_path, before_failure):
+def test_classify_a_codex_turn_failed_at_capacity_as_at_capacity(tmp_path, before_failure):
     log_path = _write_stream(tmp_path / "r-c0.log", [
         {"type": "thread.started", "thread_id": "t1"},
         {"type": "turn.started"},
@@ -1088,7 +1088,48 @@ def test_classify_a_codex_turn_failed_at_capacity_as_exhausted(tmp_path, before_
     classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="codex")
     assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
     assert classification.marker == f"message={_AT_CAPACITY}"
+    assert classification.at_capacity
+    assert not classification.exhausted
+
+
+#: project-e plan 53 pr-7 (2026-09-03): the API was overloaded past the CLI's own
+#: ten retries, and the error text was read as the reviewer's answer.
+_OVERLOADED_RESULT = {
+    "type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+    "api_error_status": 529,
+    "result": "API Error: 529 Overloaded. This is a server-side issue, usually temporary.",
+}
+
+
+def test_classify_a_claude_overloaded_result_as_at_capacity(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "system", "subtype": "api_retry", "attempt": 10, "error_status": 529, "error": "overloaded"},
+        _OVERLOADED_RESULT,
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "api_error_status=529"
+    assert classification.at_capacity
+    assert not classification.exhausted
+
+
+def test_classify_a_claude_role_quoting_the_overloaded_error_as_completed(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "result", "subtype": "success", "is_error": False,
+         "result": f"MUST_FIX:\n- the client retries `{_OVERLOADED_RESULT['result']}` forever"},
+    ])
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.COMPLETED
+    assert not classification.at_capacity
+
+
+def test_an_exhausted_account_is_not_at_capacity(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}},
+    ], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
     assert classification.exhausted
+    assert not classification.at_capacity
 
 
 def test_classify_a_codex_role_quoting_the_capacity_message_as_completed(tmp_path):
@@ -2579,8 +2620,66 @@ def test_a_model_at_capacity_is_waited_out_and_the_dispatch_rerun(tmp_path):
     result, waits = _run_waiting(tmp_path, script, model=_model(adapter="codex"))
 
     assert script.calls == 2
-    assert waits == [exhaustion.RETRY_WAIT_SECONDS]
+    assert waits == [exhaustion.CAPACITY_WAIT_SECONDS]
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_a_model_at_capacity_is_given_half_an_hour_whatever_the_limits_say(tmp_path):
+    """Six waits of five minutes. `exhausted_*` are an exhausted account's
+    limits, set for a five-hour reset, and do not reach this wait."""
+    at_capacity = "\n".join(json.dumps(e) for e in [{"type": "turn.started"}, *_CAPACITY_FAILURE])
+    script = _Script(at_capacity + f"\n{DONE_MARKER_PREFIX} 1 ===\n")
+
+    result, waits = _run_waiting(
+        tmp_path, script, model=_model(adapter="codex"),
+        limits={"exhausted_retry_wait_s": 60, "exhausted_retries": 2},
+    )
+
+    assert script.calls == 7
+    assert waits == [300] * 6
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert result.classification.at_capacity
+
+
+_NEW_SESSION = "0dd62b16-65a4-435e-a93f-55757d685c97"
+
+
+def _overloaded_log(*, started: bool) -> str:
+    """A `claude` dispatch that ended overloaded. `started`: the CLI got as
+    far as its `init` event, which echoes the session id."""
+    events = [{"type": "system", "subtype": "init", "session_id": _NEW_SESSION}] if started else []
+    return "\n".join(json.dumps(e) for e in [*events, _OVERLOADED_RESULT]) + f"\n{DONE_MARKER_PREFIX} 1 ===\n"
+
+
+def _session_flags_over_a_capacity_wait(tmp_path, first_log):
+    commands: list[list[str]] = []
+    script = _Script(first_log, _HEALTHY_LOG)
+
+    def _run(cmd, **kwargs):
+        commands.append(list(cmd))
+        return script(cmd, **kwargs)
+
+    dispatch.run_role(
+        role="reviewer", prompt="hi", model=_model(), workdir=tmp_path,
+        log_path=tmp_path / "r-c0.log", prompt_path=tmp_path / "r-c0.prompt.txt",
+        run_process_fn=_run, wait_fn=lambda seconds: False,
+        session_id=_NEW_SESSION, new_session=True,
+    )
+    return [flag for cmd in commands for flag in cmd if flag in ("--session-id", "--resume")]
+
+
+def test_a_rerun_resumes_the_conversation_its_first_attempt_created(tmp_path):
+    """project-e plan 53 pr-7: bugbot's first dispatch ended overloaded, and its
+    next one resumed the same session id -- the turn that failed had created
+    the conversation. `--session-id` a second time would be refused."""
+    flags = _session_flags_over_a_capacity_wait(tmp_path, _overloaded_log(started=True))
+    assert flags == ["--session-id", "--resume"]
+
+
+def test_a_rerun_creates_the_conversation_its_first_attempt_never_started(tmp_path):
+    """No `init` event, no conversation: resuming it would fail as surely."""
+    flags = _session_flags_over_a_capacity_wait(tmp_path, _overloaded_log(started=False))
+    assert flags == ["--session-id", "--session-id"]
 
 
 def test_the_default_retries_span_five_hours(tmp_path):

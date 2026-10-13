@@ -2968,6 +2968,39 @@ def test_warm_unit_sessions_names_the_failing_role_and_resolved_spec(tmp_path):
     assert "warmup exited 1" in reason
 
 
+def _warm_with_one_role_at_capacity(tmp_path, at_capacity_role, **resolved):
+    def fake_resolve_session_fn(*, model, role, phase, workdir, plan_name, stage_name, log_path, index=1, warm_fn=None, now_fn=None):
+        if role == at_capacity_role:
+            return warmup.WarmupOutcome(
+                ok=False, tool="codex", spec="codex:m:high", reason="warmup exited 1", at_capacity=True,
+            )
+        return agent_dispatch.SessionResolution(session_id=f"{role}-{index}", new_session=False)
+
+    return warm_unit_sessions(
+        workdir=tmp_path / "unit", repo_workdir=tmp_path / "repo", plan_name="plan",
+        stage_name="pr-1", resolved=_resolved_for_warmup(**resolved), rundir=tmp_path / "run",
+        resolve_session_fn=fake_resolve_session_fn,
+    )
+
+
+@pytest.mark.parametrize("role", ["review", "recheck", "bugbot", "compliance"])
+def test_warm_unit_sessions_does_not_block_on_a_review_role_at_capacity(tmp_path, role):
+    """Whether the unit can go on without that role is decided where it is
+    dispatched, beside the roles it runs with. The warmup batch only
+    prepares sessions, and that role's first dispatch warms it again."""
+    ok, reason = _warm_with_one_role_at_capacity(tmp_path, role)
+    assert ok, reason
+
+
+def test_warm_unit_sessions_blocks_on_dev_at_capacity(tmp_path):
+    """Nothing runs beside dev, so nothing can go on without it."""
+    ok, reason = _warm_with_one_role_at_capacity(
+        tmp_path, "dev", dev=ResolvedModel("dev", "m", "codex", "high", "default"),
+    )
+    assert not ok
+    assert "dev" in reason
+
+
 def test_warm_unit_sessions_reports_a_raised_exception_as_a_blocked_result(tmp_path):
     """A warmup thread's own bug (e.g. an unregistered adapter reaching
     `registry.get()`) must not crash the whole run -- `fut.result()`

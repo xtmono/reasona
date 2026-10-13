@@ -675,6 +675,26 @@ def agent_kept_references(workdir: str | Path, outcomes, *, plan_name: str) -> s
     )
 
 
+def skipped_roles(workdir: str | Path, outcomes, *, plan_name: str) -> str:
+    """Each review or scan cycle that went on without one of its roles
+    (`ledger.read_skipped_roles()`), by unit; `""` when every role answered.
+
+    The cycle passed or failed on the roles that did answer, and its own
+    console lines read like any other cycle's. This is where a person
+    learns that a review they configured did not happen."""
+    body = [
+        f"  {outcome.stage_name}: {entry['stage']} cycle {entry['cycle']} -- {entry['role']} ({entry['model']})"
+        for outcome in outcomes
+        for entry in ledger.read_skipped_roles(workdir, plan_name, outcome.stage_name)
+    ]
+    if not body:
+        return ""
+    return "\n".join(
+        ["roles skipped at capacity (the provider had none after every retry; the cycle was judged without them):"]
+        + body
+    )
+
+
 def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None = None) -> str:
     """`completeness` + `scope_divergence`, rendered. Never raises.
 
@@ -692,6 +712,7 @@ def build(workdir: str | Path, units, outcomes, *, plan_path: str | Path | None 
         if plan_name is None:
             return report
         sections = [report, human_review(workdir, outcomes, plan_name=plan_name)]
+        sections.append(skipped_roles(workdir, outcomes, plan_name=plan_name))
         sections.append(stale_references(workdir, outcomes, plan_name=plan_name))
         sections.append(agent_kept_references(workdir, outcomes, plan_name=plan_name))
         return "\n".join(s for s in sections if s)

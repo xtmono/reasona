@@ -812,17 +812,85 @@ _CAPACITY_TEXT = "Selected model is at capacity. Please try a different model."
     pytest.param("message", {"type": "error", "message": _CAPACITY_TEXT}, id="error"),
     pytest.param("error.message", {"type": "turn.failed", "error": {"message": _CAPACITY_TEXT}}, id="turn.failed"),
 ])
-def test_codex_structured_marker_reads_a_model_at_capacity(field, event):
-    assert registry.get("codex").structured_marker(json.dumps(event)) == f"{field}={_CAPACITY_TEXT}"
+def test_codex_capacity_marker_names_the_field_and_quotes_the_text(field, event):
+    assert registry.get("codex").capacity_marker(json.dumps(event)) == f"{field}={_CAPACITY_TEXT}"
 
 
-def test_codex_structured_marker_skips_a_capacity_report_its_turn_recovered_from():
+def test_codex_capacity_is_not_an_exhausted_account():
+    raw = json.dumps({"type": "turn.failed", "error": {"message": _CAPACITY_TEXT}})
+    assert registry.get("codex").structured_marker(raw) is None
+
+
+def test_codex_capacity_marker_skips_a_report_its_turn_recovered_from():
     raw = "\n".join(json.dumps(e) for e in [
         {"type": "turn.started"},
         {"type": "error", "message": _CAPACITY_TEXT},
         {"type": "turn.completed"},
     ])
-    assert registry.get("codex").structured_marker(raw) is None
+    assert registry.get("codex").capacity_marker(raw) is None
+
+
+@pytest.mark.parametrize("event", [
+    pytest.param({"type": "error", "message": "the sandbox pool is at capacity"}, id="capacity-of-something-else"),
+    pytest.param({"type": "error", "message": _CREDITS_TEXT}, id="out-of-credits"),
+    pytest.param({"type": "item.completed", "item": {"type": "agent_message", "text": _CAPACITY_TEXT}}, id="role-text"),
+    pytest.param({"type": "error", "message": 529}, id="not-a-string"),
+])
+def test_codex_capacity_marker_skips_what_is_not_the_cli_own_capacity_report(event):
+    assert registry.get("codex").capacity_marker(json.dumps(event)) is None
+
+
+#: project-e plan 53 pr-7 (2026-09-03): ten `api_retry` events, then this result.
+#: Its `result` text was read as the reviewer's answer.
+_CLAUDE_OVERLOADED = {
+    "type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+    "api_error_status": 529,
+    "result": "API Error: 529 Overloaded. This is a server-side issue, usually temporary.",
+}
+
+
+def test_claude_capacity_marker_reads_an_overloaded_result():
+    raw = "\n".join(json.dumps(e) for e in [
+        {"type": "system", "subtype": "api_retry", "attempt": 10, "error_status": 529, "error": "overloaded"},
+        _CLAUDE_OVERLOADED,
+    ])
+    assert registry.get("claude").capacity_marker(raw) == "api_error_status=529"
+
+
+@pytest.mark.parametrize("events", [
+    pytest.param([dict(_CLAUDE_OVERLOADED, api_error_status=429)], id="session-limit"),
+    pytest.param([dict(_CLAUDE_OVERLOADED, api_error_status=401)], id="auth"),
+    pytest.param([dict(_CLAUDE_OVERLOADED, is_error=False)], id="not-an-error"),
+    pytest.param([dict(_CLAUDE_OVERLOADED, api_error_status="529")], id="status-is-text"),
+    pytest.param(
+        [{"type": "system", "subtype": "api_retry", "attempt": 3, "error_status": 529, "error": "overloaded"},
+         {"type": "result", "subtype": "success", "is_error": False, "result": "VERDICT: PASS"}],
+        id="retried-and-answered",
+    ),
+    pytest.param(
+        [_CLAUDE_OVERLOADED, {"type": "result", "subtype": "success", "is_error": False, "result": "VERDICT: PASS"}],
+        id="a-later-turn-answered",
+    ),
+    pytest.param(
+        [{"type": "result", "subtype": "success", "is_error": False, "result": _CLAUDE_OVERLOADED["result"]}],
+        id="role-quotes-the-error",
+    ),
+], )
+def test_claude_capacity_marker_skips_what_is_not_an_overloaded_last_result(events):
+    raw = "\n".join(json.dumps(e) for e in events)
+    assert registry.get("claude").capacity_marker(raw) is None
+
+
+@pytest.mark.parametrize("name", ["agy", "cursor", "muse", "ocr", "omp", "opencode"])
+def test_a_provider_with_no_measured_capacity_report_has_no_capacity_marker(name):
+    raw = f"{_CAPACITY_TEXT}\n{_CLAUDE_OVERLOADED['result']}\n"
+    assert registry.get(name).capacity_marker(raw) is None
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"result","is_err'])
+def test_capacity_marker_is_none_and_never_raises_on_unusable_input(name, raw):
+    assert registry.get(name).capacity_marker(raw) is None
 
 
 def test_codex_item_events_are_rows_of_the_event_table():

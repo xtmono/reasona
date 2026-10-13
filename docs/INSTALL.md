@@ -57,8 +57,7 @@ rule with exceptions:
     that reports the account exhausted or rejected. For `claude` it is
     `rate_limit_info.status=rejected`, read from a `rate_limit_event`
     (`allowed` and `allowed_warning` are not verdicts). For `codex` it is
-    the phrase `out of credits` or `model is at capacity` in the CLI's
-    own error report: an `error`
+    the phrase `out of credits` in the CLI's own error report: an `error`
     event's `message`, a `turn.failed` event's `error.message`, or an
     `error` item's `message`, quoted as `message=...`, `error.message=...`
     or `item.message=...`. A role's own words that quote the phrase are not
@@ -68,6 +67,19 @@ rule with exceptions:
     "rate limit", "quota", or an HTTP 401/403 in real auth context) found
     in the provider's diagnostic view of the log. The run quotes the
     tool's own matched text.
+- **At capacity**: the provider could not serve the model, read from the
+  CLI's own events -- `codex`'s `model is at capacity` in the error fields
+  above, `claude`'s last `result` event with `is_error` and
+  `api_error_status: 529`. No other provider has a measured report, so none
+  is read for them. The dispatch is re-run after 5 minutes, up to 6 times.
+  If the provider still has no capacity, what happens depends on who else
+  was dispatched: a role that ran beside others in one review, recheck or
+  scan cycle (reviewers, bugbots, compliance) is left out when at least one
+  of them answered, and the cycle is judged on those; a role dispatched
+  alone (dev, the final audit, a lone reviewer) and a cycle in which nobody
+  answered is the hard blocker above. Every role left out is one console
+  line, a row in the unit's ledger, and a line of the closing report under
+  `roles skipped at capacity` (`docs/ARCHITECTURE.md` §3.301).
 - **A second consecutive missing-or-essentially-empty log on the same
   role**: the same hard-blocker classification as the exhaustion/auth
   case above, and it also skips the retry loop. This streak counts log BYTES only

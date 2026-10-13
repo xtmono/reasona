@@ -37,10 +37,10 @@ only: reformatting an **already-written, free-form** PRD into the strict format 
        title: "<imperative, ≤60 chars, no trailing period>"
        type: feat                  # CC type: feat|fix|docs|refactor|chore|test|ci|deps|perf|build|style|revert
        depends_on: []              # other indices that must merge first
-       files: [crates/.../x.rs]    # repo-relative paths this PR creates/edits
+       files: [src/.../x.ext]      # repo-relative paths this PR creates/edits
        acceptance:                 # OPTIONAL -- executable acceptance criteria, `run-plan`'s ship gate runs these
          - id: AC-1-1
-           cmd: "cargo test -p mycrate parse_config_compat"
+           cmd: "make test TEST=parse_config_compat"   # any command the repository runs
            expect: exit0            # exit0 | exit_nonzero | stdout_matches (+ pattern:)
        kept_references:            # OPTIONAL -- lines outside `files` that cite a heading this PR removes as a record
          docs/backlog/x.md: ["§6", "「Runbook」", "#ports"]   # quote each target; `#` starts a YAML comment
@@ -122,16 +122,17 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
   basis, so under-declaring risks two PRs editing one file unseen. Two PRs declaring the same SOURCE file
   (`.rs`, `.py`, `.ts`, ...) never run at once: `run-plan` serializes them itself. Two sharing only a doc,
   config or lockfile run in parallel, and the later one's sync merge reconciles the file. depends_on records
-  a real ordering, never a shared file. List files, not directories: a directory entry (`crates/x/src/`) or
+  a real ordering, never a shared file. List files, not directories: a directory entry (`src/x/`) or
   a glob naming no extension declares every file under it and counts as SOURCE, so it serializes against
   any PR declaring a file it covers. An extensionless file the repository already holds (`Makefile`,
   `.gitignore`) is not source.
-  ENUMERATE, never sample: for every type, trait, field, variant, function or config key a PR changes,
-  renames or removes, search the repository for its uses (`git grep -w <name>`) and list each file the
-  change breaks or falsifies: implementors, struct literals and match arms, re-exports (`lib.rs`,
-  `mod.rs`), examples, unit and integration tests and their support files, and docs that state the
-  old name or behavior (runbooks, glossary, observability, test guides). A dependency change lists the
-  manifest and the lockfile; a file the Items create is listed too.
+  ENUMERATE, never sample: for every type, interface or trait, field, variant, function or config key a
+  PR changes, renames or removes, search the repository for its uses (`git grep -w <name>`) and list
+  each file the change breaks or falsifies: implementors, the literals that construct it and the
+  branches that match on it, re-exports (a package or module index file), examples, unit and
+  integration tests and their support files, and docs that state the old name or behavior (runbooks,
+  glossary, observability, test guides). A dependency change lists the manifest and the lockfile; a
+  file the Items create is listed too.
 - SHARED HELPER — when PRs that are otherwise independent (no depends_on path between them, each owning its
   own module) would each edit one shared SOURCE file (a boundary check, a util, a shared table), move every
   edit of that file into ONE foundation PR that lands first; the others depend_on it, consume what it adds,
@@ -147,7 +148,7 @@ PLAN-FORMAT (authoritative — the plan MUST satisfy all of these):
     both edit one source file for unrelated reasons: run-plan serializes them anyway. The conflict that
     may follow is text, and the sync merge reconciles it.
 - PR SIZE = DELIVERABLE COUNT, never file count or diff size. A deliverable is a contract revertible on
-  its own: a type/trait/schema, a config axis, a metric family + its dashboard panels, a mapping-table
+  its own: a type/interface/schema, a config axis, a metric family + its dashboard panels, a mapping-table
   entry set, a default-value change. "Introduce X" + "retire what X replaces" is ONE deliverable and stays
   together; "introduce X" + "introduce Y" is TWO and splits, even when both land in the same file. A wide
   single-deliverable PR — a rename, a type migration whose call sites break with it — is correctly sized
@@ -279,7 +280,7 @@ not because reviewers are strict but because the document made hundreds of claim
 | ✗ Drifts | ✓ Stable |
 | --- | --- |
 | `Before exclusion 249 lines → After exclusion 247 lines` | `After this PR <command> → 0 matches` |
-| `crates/target-plan/src/config_loader.rs:256` | `config_loader.rs`'s `MIN_SUPPORTED_SCHEMA` |
+| `src/plan/config_loader.ext:256` | `config_loader`'s `MIN_SUPPORTED_SCHEMA` |
 | a hand-copied 36-pair `files` intersection matrix | the `files`/`depends_on` in the manifest |
 
 Concrete implementation decisions belong to the dev stage that executes the plan, which is why the
@@ -369,7 +370,7 @@ are spelled out in the source. Do it **exhaustively**, in this order:
      review already has — and reserve anything that only exists once the PR is opened for the
      ship-stage description template, not a `review.md` acceptance item.
 4. **Reconcile with already-shipped code.** For schema/contracts that already exist in the repo,
-   **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct crates/modules
+   **EXTEND / CONSUME — do NOT re-introduce them**, and place new types in the **correct modules or packages
    per the project's layering** (read the code; don't guess from the architecture doc, which may
    describe the target shape, not the current one). State these "already shipped → reuse" caveats in
    the relevant PR's Design notes, written against the tree the PRs merging before it leave behind, not

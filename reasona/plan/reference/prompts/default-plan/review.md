@@ -60,7 +60,7 @@ $advisories_block
        this check — several plans may be in flight at once and every unrelated merge moves line numbers,
        so a stale coordinate is expected, not a defect. Judge by path + symbol only;
    (b) the plan RE-INTRODUCES an already-shipped type/contract it should EXTEND/CONSUME, or puts it in
-       the wrong crate/module per the project's layering;
+       the wrong module or package per the project's layering;
    (c) the plan makes an explicit RUNTIME-SEMANTICS claim the code it names contradicts (e.g. "excluding
        X from the score avoids blocking" when that path still feeds the verdict);
    (d) a file the PR must touch is missing from its `files` (or `files` under-declares a shared file).

@@ -14,6 +14,7 @@ from reasona.finding_adapter import (
     merge,
     parse_kv_contract,
     parse_ocr_result,
+    parse_role_output,
     parse_text_contract,
     pr_meta_fix_authorized,
     prior_location_context,
@@ -990,3 +991,52 @@ def test_merge_carries_an_unsubstantiated_fail_from_any_reviewer():
 
     assert merge(clean, unsubstantiated).gate() == "INCONCLUSIVE"
     assert merge(clean, clean).gate() == "PASS"
+
+
+#: project-e plan 66 pr-59 (2026-10-12): codex failed the turn at capacity, and
+#: its last message before that is what the dispatch handed over.
+_PROGRESS_NOTE = (
+    "스키마와 실행 경로에서 두 키 및 검사 49를 삭제한 것을 확인했습니다. "
+    "남은 참조와 출하 cascade의 동작 보존, 양·음성 테스트를 대조하겠습니다."
+)
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param(_PROGRESS_NOTE, id="progress-note"),
+    pytest.param("API Error: 529 Overloaded. This is a server-side issue.", id="api-error"),
+    pytest.param("cycle 5 보고(VERDICT: PASS)는 그대로 유효합니다. MUST_FIX 없음.", id="quotes-the-block-mid-line"),
+    pytest.param("- [HIGH] src/a.rs:10 foo\n  || contract: c\n", id="item-under-no-heading"),
+])
+def test_output_with_no_block_is_marked_missing_block(text):
+    """A turn cut short leaves a note, not a review: no section heading
+    and no VERDICT line. That is the absence of a verdict, never a clean
+    one."""
+    assert parse_role_output(text).missing_block is True
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("MUST_FIX:\n\nADVISORY:\n", id="empty-sections"),
+    pytest.param("VERDICT: PASS\n", id="verdict-only"),
+    pytest.param("## ADVISORY\n- [LOW] src/a.rs -- a note\n", id="one-section"),
+    pytest.param("BLOCKING:\n\nNON_BLOCKING:\n", id="v1-headings"),
+    pytest.param("MUST_FIX: 없음\n\nADVISORY: 없음\n", id="heading-with-inline-text"),
+    pytest.param(SAMPLE, id="full-review"),
+])
+def test_output_with_a_block_is_not_marked_missing_block(text):
+    assert parse_role_output(text).missing_block is False
+
+
+def test_a_kv_block_is_not_marked_missing_block():
+    assert parse_role_output(_kv("[]", "PASS")).missing_block is False
+
+
+def test_merge_carries_a_missing_block_from_any_reviewer():
+    """One reviewer's absent review must not vanish behind another's clean
+    one, and the merged result still says why it is inconclusive."""
+    clean = parse_text_contract("VERDICT: PASS\n")
+    held = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, missing_block=True)
+    never_ran = ReviewResult(role_status=RoleStatus.INCONCLUSIVE)
+
+    assert merge(clean, held).gate() == "INCONCLUSIVE"
+    assert merge(clean, held).missing_block is True
+    assert merge(clean, never_ran).missing_block is False

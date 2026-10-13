@@ -112,6 +112,7 @@ from reasona.pr_cycle import (
     RoleRunResult,
     _gate_fix,
     _head_sha,
+    _hold_missing_block,
     _missing_prompt_reason,
     _report_unmoved_head,
     _run_dev_fix,
@@ -2712,6 +2713,7 @@ def run_final_audit(
                 result.guard_tripped = True
         result.is_final_audit = True
         if not result.guard_tripped:
+            _hold_missing_block(result)
             result.review_result = _demote_forbidden_ci(
                 stage_name, cycle, result.review_result, forbidden_command=cycle_ci_full_command,
             )

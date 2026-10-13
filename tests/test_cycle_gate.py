@@ -21,7 +21,9 @@ from reasona.cycle_gate import (
     evaluate,
     recheck_route,
 )
-from reasona.finding_adapter import Finding, ReviewResult, RoleStatus, Disposition, Severity, VerdictMismatch
+from reasona.finding_adapter import (
+    MISSING_BLOCK_CAUSE, Finding, ReviewResult, RoleStatus, Disposition, Severity, VerdictMismatch,
+)
 
 
 def _git_repo(tmp_path):
@@ -860,6 +862,18 @@ def test_inconclusive_retries_then_aborts():
     d = evaluate(inc, FixBudget(), "review", RecurrenceTracker(), 3)
     assert d.action == "abort"
     assert "environment problem" in d.reason
+
+
+def test_a_missing_block_aborts_naming_the_output_not_the_environment():
+    """project-e plan 66 pr-59: the reviewer's turn was cut short. Its dispatch
+    ran and answered; what was missing is the review."""
+    held = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, missing_block=True)
+    assert evaluate(held, FixBudget(), "review", RecurrenceTracker(), 0).action == "inconclusive_retry"
+
+    d = evaluate(held, FixBudget(), "review", RecurrenceTracker(), 3)
+    assert d.action == "abort"
+    assert "environment problem" not in d.reason
+    assert MISSING_BLOCK_CAUSE in d.reason
 
 
 def test_an_unreadable_fail_aborts_naming_the_output_not_the_environment():

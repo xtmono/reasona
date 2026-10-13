@@ -20,7 +20,7 @@ from reasona.cycle_gate import (
     FixBudget,
     RecurrenceTracker,
 )
-from reasona.finding_adapter import ReviewResult, RoleStatus, parse_text_contract
+from reasona.finding_adapter import MISSING_BLOCK_CAUSE, ReviewResult, RoleStatus, parse_text_contract
 from reasona.final_phase import (
     BLOCKED,
     MERGED,
@@ -2685,6 +2685,49 @@ def test_final_audit_ordinary_inconclusive_exhausts_its_own_budget_and_aborts(tm
     assert len(dispatches) == MAX_INCONCLUSIVE_ATTEMPTS + 1
     assert all(d.review_result.role_status is RoleStatus.INCONCLUSIVE for d in dispatches)
     assert all(not d.guard_tripped for d in dispatches)
+
+
+#: project-e plan 65 pr-30 (2026-10-02): the audit's turn failed 85 seconds in,
+#: this note was read as an audit with nothing to fix, and the round went
+#: on to the ship gate.
+_AUDIT_NOTE = "지정된 지시서를 읽고, 이번 검토에서 요구한 범위만 확인하겠습니다."
+
+
+def _audit_answering(tmp_path, texts):
+    """`run_final_audit()` over an audit whose n-th dispatch answers
+    `texts[n]`, the last one repeating."""
+    _init_repo(tmp_path)
+    calls = {"n": 0}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        text = texts[min(calls["n"], len(texts) - 1)]
+        calls["n"] += 1
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    return final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+
+
+def test_final_audit_that_wrote_no_block_is_dispatched_again_not_read_as_clean(tmp_path, rust_dev_prompts):
+    passed, reason, dispatches = _audit_answering(tmp_path, [_AUDIT_NOTE, PASS_TEXT])
+
+    assert passed is True, reason
+    assert len(dispatches) == 2
+    assert dispatches[0].review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert MISSING_BLOCK_CAUSE in dispatches[0].error_detail
+    assert dispatches[1].review_result.role_status is RoleStatus.COMPLETE
+
+
+def test_final_audit_that_never_writes_a_block_aborts_naming_the_cause(tmp_path, rust_dev_prompts):
+    passed, reason, dispatches = _audit_answering(tmp_path, [_AUDIT_NOTE])
+
+    assert passed is False
+    assert len(dispatches) == MAX_INCONCLUSIVE_ATTEMPTS + 1
+    assert MISSING_BLOCK_CAUSE in reason
 
 
 def test_guard_trip_does_not_erase_the_previous_cycle_findings(tmp_path, rust_dev_prompts):

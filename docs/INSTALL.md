@@ -37,9 +37,10 @@ found in it (a provider-structured verdict or a literal text marker) —
 and, by its own docstring, never sees a role's parsed RESULT block. A log that IS present and non-empty but whose RESULT block
 is garbled or absent is instead the parse layer's own call --
 `RoleStatus.INCONCLUSIVE` on the plan half (`reasona/plan/roles.py`),
-or `RoleStatus.ERROR` (sometimes) / silently `RoleStatus.COMPLETE`
-(otherwise) on the dev half (`finding_adapter.py`) -- see the closing
-paragraph below for exactly which. Both layers feed the SAME three-way
+and on the dev half (`finding_adapter.py`) `RoleStatus.ERROR` for a
+malformed KV block or `RoleStatus.INCONCLUSIVE` for a review, scan or
+audit answer with no block at all -- see the closing paragraph below for
+exactly which. Both layers feed the SAME three-way
 contract below — an operator watching a run should not read it as one
 rule with exceptions:
 
@@ -94,13 +95,13 @@ attempt's own failure in the abort message. `reasona/pr_cycle.py`
 Inconclusive budget checked before it increments, so it spends up to 4
 dispatched cycles, not 3, before aborting with a generic "verification
 never ran" reason. What actually PRODUCES that `RoleStatus.INCONCLUSIVE`
-on the dev half is not a role's parsed output — no parse result on the
-live dispatch path ever yields it: `parse_text_contract`/`parse_kv_contract`
+on the dev half is never a parser's return value — no parse result on the
+live dispatch path yields it: `parse_text_contract`/`parse_kv_contract`
 (`finding_adapter.py`) only ever return `COMPLETE` or `ERROR`, and
 `parse_ocr_result()`, the sole parser that CAN return `INCONCLUSIVE`, is
 never reached by a live dispatch (see `docs/ARCHITECTURE.md` §3.38's
-"Parsing is not one of those special cases"). The dev half's live route to
-`INCONCLUSIVE` bypasses parsing entirely: `reasona/agent/worktree_guard.py`
+"Parsing is not one of those special cases"). The dev half has two live routes to
+`INCONCLUSIVE`. The first bypasses parsing entirely: `reasona/agent/worktree_guard.py`
 (step-scoped since PR 10, merged) brackets a whole review/recheck/scan
 batch or the single-role `final_audit` step, and on a trip
 `_mark_guard_tripped()` OVERWRITES every role result the step produced
@@ -110,6 +111,15 @@ trusted for ANY role that ran inside it. That flows into
 `cycle_gate.evaluate()` exactly like an ordinary Inconclusive, spending
 the SAME shared budget, and the eventual abort names the guard's own
 `detail` on top of the generic reason (`pr_cycle._with_guard_detail()`).
+The second route reads what the parser saw without changing what it
+returns: `parse_text_contract()` marks an answer with no section heading
+and no `VERDICT` line (`ReviewResult.missing_block`), and
+`pr_cycle._hold_missing_block()` turns that into `RoleStatus.INCONCLUSIVE`
+for the dispatches a gate reads a verdict from -- review, recheck, bugbot,
+compliance and the final audit. A turn cut short by a provider error or a
+timeout leaves such an answer, and it used to pass as a review with
+nothing to fix (`docs/ARCHITECTURE.md` §3.299). Its abort names that
+cause instead of the generic reason.
 
 A role's own dispatch/parse outcome, independent of any guard trip, still
 splits three ways:

@@ -169,6 +169,14 @@ class Finding:
         return cls(**d)
 
 
+#: Why an answer with no block is not a verdict, for the dispatch's
+#: `error_detail` and for the abort reason once the retries run out.
+MISSING_BLOCK_CAUSE = (
+    "the role's output holds no MUST_FIX/ADVISORY section and no VERDICT line -- "
+    "a turn cut short, or an answer that is not a review"
+)
+
+
 class VerdictMismatch(str, Enum):
     """How a role's own `VERDICT` line disagreed with its sections.
 
@@ -205,6 +213,11 @@ class ReviewResult:
     verdict_tail: str | None = None  # parsing anchor only, never authoritative
     mismatch: VerdictMismatch = VerdictMismatch.NONE
     schema_version: int = 2
+    #: The text held no section and no VERDICT line (`_BLOCK_MARK_RE`). On a
+    #: `COMPLETE` result it is the parser's observation, and says nothing of
+    #: a role that owes no review -- dev answers a fix in its own words. On
+    #: an `INCONCLUSIVE` one it is why: `pr_cycle._hold_missing_block()`.
+    missing_block: bool = False
 
     @property
     def must_fix(self) -> list[Finding]:
@@ -246,6 +259,16 @@ class ReviewResult:
 _SECTION_RE = re.compile(
     r"^\s*(?:#{1,6}\s*)?[*_]*\s*(?P<name>must[\s_-]*fix|advisory)\s*[*_]*\s*:?\s*[*_]*\s*$",
     re.IGNORECASE,
+)
+
+
+# A line that opens a block, whether or not `section_heading()` reads a
+# heading there: `MUST_FIX: 없음` on one line (project-e plan 63 pr-15) is a role
+# answering its sections. A name in the middle of a line is not one -- "the
+# cycle 5 report (VERDICT: PASS) still stands" is a note about a review.
+_BLOCK_MARK_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*)?[*_]*\s*(?:must[\s_-]*fix|advisory|blocking|non_blocking)\s*[*_]*\s*(?::|$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -425,6 +448,7 @@ def parse_text_contract(text: str) -> ReviewResult:
         findings=findings,
         verdict_tail=verdict_tail,
         mismatch=mismatch,
+        missing_block=verdict_tail is None and not _BLOCK_MARK_RE.search(text),
     )
 
 
@@ -693,8 +717,14 @@ def merge(*results: ReviewResult) -> ReviewResult:
     cannot be used (e.g. merging OCR's JSON output with a text-contract
     reviewer's output ahead of a single ``strategy: all`` stage).
     """
-    if any(r.role_status is RoleStatus.INCONCLUSIVE for r in results):
-        return ReviewResult(role_status=RoleStatus.INCONCLUSIVE, findings=[])
+    inconclusive = [r for r in results if r.role_status is RoleStatus.INCONCLUSIVE]
+    if inconclusive:
+        # The reason has to outlive the merge, as `mismatch` does below:
+        # the abort it may end in names it (`cycle_gate.evaluate()`).
+        return ReviewResult(
+            role_status=RoleStatus.INCONCLUSIVE, findings=[],
+            missing_block=any(r.missing_block for r in inconclusive),
+        )
     if any(r.role_status is RoleStatus.ERROR for r in results):
         return ReviewResult(role_status=RoleStatus.ERROR, findings=[])
     # Checked LAST -- a retry re-dispatches the WHOLE reviewer set

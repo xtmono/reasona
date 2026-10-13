@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 from reasona import ci_gate
 from reasona.config_file import RUN_PLAN_DEFAULTS
-from reasona.finding_adapter import PR_META_PATH, Finding, ReviewResult, VerdictMismatch
+from reasona.finding_adapter import MISSING_BLOCK_CAUSE, PR_META_PATH, Finding, ReviewResult, VerdictMismatch
 from reasona.plan_compile import covers, is_source
 
 # dev-ralf-renewal-claude.md §3.9 -- stage caps + one binding total.
@@ -764,13 +764,16 @@ def _inconclusive_cause(result: ReviewResult) -> str:
 
     An unsubstantiated FAIL is output the parser could not read, not a role
     that never ran: project-e plan 66 PR 11 bolded its section headings, and the
-    abort sent the operator looking at the environment.
+    abort sent the operator looking at the environment. A missing block is
+    a role that ran and answered with something other than a review.
     """
     if result.mismatch is VerdictMismatch.UNSUBSTANTIATED_FAIL:
         return (
             "the role wrote VERDICT: FAIL but no MUST_FIX item could be read from its output; "
             "check the role's output for a section heading or item shape the parser does not read"
         )
+    if result.missing_block:
+        return MISSING_BLOCK_CAUSE
     return "verification never ran, which is an environment problem, not a code one"
 
 

@@ -67,6 +67,7 @@ from reasona.cycle_gate import (
     name_paths,
 )
 from reasona.finding_adapter import (
+    MISSING_BLOCK_CAUSE,
     Disposition,
     Finding,
     ReviewResult,
@@ -1394,6 +1395,28 @@ def _with_guard_detail(reason: str, guard_result: worktree_guard.GuardResult) ->
     return f"{reason} -- last cycle's worktree guard trip: {guard_result.detail}"
 
 
+def _hold_missing_block(result: RoleRunResult) -> None:
+    """A verdict dispatch that answered with no block is `INCONCLUSIVE`,
+    never the clean review `parse_text_contract()` would make of it.
+
+    Called on the dispatches a gate reads a verdict from: review, recheck,
+    bugbot and compliance (`_dispatch_batch()`), and the final audit
+    (`final_phase.run_final_audit()`). Never on dev, a judge or an evidence
+    correction, whose answer is not a review.
+
+    project-e plan 65 pr-30 (2026-10-02): the audit's turn failed 85 seconds in,
+    the progress message it had written by then was the dispatch's answer,
+    and the round went to the ship gate as `final audit: clean`. A provider
+    error, a timeout and a turn that simply ended early all leave the same
+    thing behind.
+    """
+    if not result.review_result.missing_block:
+        return
+
+    result.review_result = ReviewResult(role_status=RoleStatus.INCONCLUSIVE, missing_block=True)
+    result.error_detail = "; ".join(filter(None, [MISSING_BLOCK_CAUSE, result.error_detail]))
+
+
 def _mark_guard_tripped(results: list[RoleRunResult], detail: str) -> None:
     """A tripped step untrusts EVERY role dispatched inside it, not just
     whichever dispatch happened to trip the check -- `worktree_guard`'s own
@@ -1832,11 +1855,13 @@ def _dispatch_batch(
     `_dispatch_reviewer_set()`'s own -- see its docstring."""
 
     def _dispatch_one(entry: _BatchEntry) -> RoleRunResult:
-        return run_role_fn(
+        result = run_role_fn(
             workdir=workdir, role=entry.role, label=entry.label, title=entry.title,
             phase=entry.phase, index=entry.index, suffix=entry.suffix,
             prompt=entry.prompt, model=entry.model, rundir=rundir, cycle=cycle,
         )
+        _hold_missing_block(result)
+        return result
 
     dispatched: list[tuple[RoleRunResult, ResolvedModel]] = []
     if len(entries) <= 1:

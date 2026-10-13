@@ -13,9 +13,12 @@ merged result exactly as a single reviewer's result was evaluated before.
 import threading
 from pathlib import Path
 
+import pytest
+
 from reasona import pr_cycle
 from reasona.agent import dispatch as agent_dispatch
-from reasona.finding_adapter import parse_text_contract
+from reasona.cycle_gate import MAX_INCONCLUSIVE_ATTEMPTS
+from reasona.finding_adapter import MISSING_BLOCK_CAUSE, RoleStatus, parse_text_contract
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, run_pr_cycle
 from tests.conftest import write_result_log
@@ -788,3 +791,99 @@ def test_two_bugbots_get_distinct_sessions_logs_and_resume_them_next_cycle(
     assert (second[1][2], second[1][3]) == (second[0][2], False)
     assert first[0][4].startswith("bugbot-c1-review1-")
     assert second[0][4].startswith("bugbot-c1-review2-")
+
+
+#: What a turn cut short hands over: its last progress message, with no
+#: section and no VERDICT line. project-e plan 66 pr-59 (2026-10-12) -- codex
+#: failed the turn at capacity and this was read as a review with nothing
+#: to fix.
+NOTE_TEXT = "I confirmed the two keys are gone. I will compare the remaining references next.\n"
+
+
+def _dispatch_writing(monkeypatch, answer):
+    """The real `run_role` path, each dispatch's log carrying
+    `answer(label, nth)` as its final answer. Returns the labels seen."""
+    labels: list[str] = []
+
+    def fake_dispatch_run_role(
+        *, role, prompt, model, workdir, log_path, limits=None, tracker=None, tracker_key=None,
+        session_id="", new_session=False, prompt_path=None,
+    ):
+        label = (tracker_key or role).split(":", 1)[0]
+        labels.append(label)
+        write_result_log(log_path, answer(label, labels.count(label)))
+        return agent_dispatch.DispatchResult(returncode=0, stderr_tail="")
+
+    monkeypatch.setattr(agent_dispatch, "run_role", fake_dispatch_run_role)
+    return labels
+
+
+#: `_RESOLVED_BASE`, every role on a registered adapter -- the real
+#: `run_role` path looks the provider up.
+_ON_CLAUDE = dict(_RESOLVED_BASE, bugbot=ResolvedModel("bugbot", "opus", "claude", "high", "default"))
+
+
+def _two_reviewers() -> dict:
+    return dict(_ON_CLAUDE, review_all=[
+        ResolvedModel("review", "opus", "claude", "high", "flag"),
+        ResolvedModel("review", "sonnet", "claude", "high", "flag"),
+    ])
+
+
+@pytest.mark.parametrize("cut_short", ["reviewer_2", "bugbot", "compliance"])
+def test_a_role_that_wrote_no_block_is_dispatched_again_not_read_as_clean(
+    tmp_path, rust_dev_prompts, monkeypatch, cut_short,
+):
+    """Its first answer is a progress note. The other roles of the stage
+    pass, and the stage still does not: the role is dispatched again."""
+    labels = _dispatch_writing(
+        monkeypatch, lambda label, nth: NOTE_TEXT if (label, nth) == (cut_short, 1) else PASS_TEXT,
+    )
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_two_reviewers(),
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    assert labels.count(cut_short) == 2
+    held = [r for r in result.role_results if r.role == cut_short][0]
+    assert held.review_result.role_status is RoleStatus.INCONCLUSIVE
+    assert MISSING_BLOCK_CAUSE in held.error_detail
+
+
+def test_a_reviewer_that_never_writes_a_block_aborts_naming_the_cause(tmp_path, rust_dev_prompts, monkeypatch):
+    _dispatch_writing(monkeypatch, lambda label, nth: NOTE_TEXT if label == "reviewer_2" else PASS_TEXT)
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=_two_reviewers(),
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert (result.verdict, result.stage) == ("ABORT", "review")
+    assert result.review_cycles == MAX_INCONCLUSIVE_ATTEMPTS + 1
+    assert MISSING_BLOCK_CAUSE in result.reason
+
+
+def test_a_dev_fix_reported_in_prose_is_not_held(tmp_path, rust_dev_prompts, monkeypatch):
+    """Only a verdict needs a block. Dev answers a fix in its own words,
+    and that answer is neither re-dispatched nor marked inconclusive."""
+    def _answer(label, nth):
+        if label == "reviewer":
+            return MUST_FIX_TEXT if nth == 1 else PASS_TEXT
+        return "Rotated the token inside the same transaction.\n" if label == "backend" else PASS_TEXT
+
+    labels = _dispatch_writing(monkeypatch, _answer)
+
+    result = run_pr_cycle(
+        workdir=tmp_path, repo_workdir=tmp_path, pr_title="PR 1", resolved=dict(_ON_CLAUDE),
+        rundir=tmp_path / "run", profile="rust-dev", plan_name="plan", stage_name="pr-1",
+        files=["src/a.rs"],
+    )
+
+    assert result.verdict == "PASS"
+    assert labels.count("backend") == 1
+    fix = [r for r in result.role_results if r.role == "backend"][0]
+    assert fix.review_result.role_status is RoleStatus.COMPLETE

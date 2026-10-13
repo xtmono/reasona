@@ -340,6 +340,9 @@ def _classify_log_text(
     if marker is None and provider is not None:
         marker = provider.capacity_marker(log_text)
         at_capacity = marker is not None
+    if marker is None and provider is not None:
+        # A rejected credential: neither flag, so it is never waited on.
+        marker = provider.auth_marker(log_text)
     if marker is None:
         marker = _scan_markers(_scan_target(log_text, provider))
         exhausted = marker is not None and exhaustion.is_exhaustion(marker)

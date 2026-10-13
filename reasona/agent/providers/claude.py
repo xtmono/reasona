@@ -62,6 +62,11 @@ _REJECTED_MARKER = f"rate_limit_info.status={_REJECTED_STATUS}"
 #: The event a turn ends on, carrying its answer or the CLI's error.
 _RESULT_EVENT = "result"
 
+#: The HTTP status the API answers a rejected credential with. A revoked
+#: OAuth token ends the turn on a `result` event carrying it
+#: (project-d plan 01 pr-19).
+_UNAUTHORIZED_STATUS = 401
+
 #: The HTTP status the API answers with when it is overloaded. The CLI
 #: retries it ten times on its own, then ends the turn with a `result`
 #: event carrying it as `api_error_status` (project-e plan 53 pr-7).
@@ -278,6 +283,12 @@ class ClaudeProvider(Provider):
             if isinstance(text, str) and text.strip():
                 texts.append(text)
         return texts
+
+    def auth_marker(self, raw_output: str) -> str | None:
+        error = _last_error_result(raw_output)
+        if error is None or error.get("api_error_status") != _UNAUTHORIZED_STATUS:
+            return None
+        return f"api_error_status={_UNAUTHORIZED_STATUS}"
 
     def failed_turn(self, raw_output: str) -> str | None:
         error = _last_error_result(raw_output)

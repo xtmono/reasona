@@ -312,6 +312,24 @@ class Provider:
         """
         return None
 
+    def auth_marker(self, raw_output: str) -> str | None:
+        """Evidence that the credential was rejected, read from a typed
+        field of the CLI's own events, or `None`.
+
+        The third typed verdict, after `structured_marker()` and
+        `capacity_marker()`, and the only one time does not clear:
+        `dispatch` never waits on it. It exists for a rejection the text
+        scan cannot see -- `claude` reports a revoked token as `API Error:
+        401`, which is none of the forms `_http_status_pattern()` reads.
+
+        The default returns `None`: a provider with no such field is
+        classified by the marker scan alone.
+
+        Must never raise on empty or malformed input, for the same reason
+        `extract_result` must not.
+        """
+        return None
+
     def failed_turn(self, raw_output: str) -> str | None:
         """What the CLI reports the dispatch's last turn failed on, or `None`
         when that turn completed or the log does not say.

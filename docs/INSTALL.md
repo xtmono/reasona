@@ -62,7 +62,11 @@ rule with exceptions:
     `error` item's `message`, quoted as `message=...`, `error.message=...`
     or `item.message=...`. A role's own words that quote the phrase are not
     read. The run quotes the field and its value in that form. It is read
-    before the text scan.
+    before the text scan. A rejected credential has a typed verdict too,
+    for `claude` alone: the last `result` event with `is_error` and
+    `api_error_status: 401`, quoted as `api_error_status=401`. The CLI
+    words a revoked token `API Error: 401`, which the text marker below
+    does not read.
   - A **literal text marker** (`out_of_credits`, "usage limit",
     "rate limit", "quota", or an HTTP 401/403 in real auth context) found
     in the provider's diagnostic view of the log. The run quotes the

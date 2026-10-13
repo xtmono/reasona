@@ -923,6 +923,43 @@ def test_claude_answers_are_empty_and_never_raise_on_unusable_input(raw):
     assert registry.get("claude").answers(raw) == []
 
 
+# ---- a rejected credential ------------------------------------------------------
+
+def test_claude_auth_marker_reads_a_rejected_credential():
+    """project-d plan 01 pr-19 (2026-09-23)."""
+    raw = json.dumps(_claude_result(
+        "Failed to authenticate. API Error: 401 OAuth access token has been revoked.",
+        is_error=True, api_error_status=401,
+    ))
+    assert registry.get("claude").auth_marker(raw) == "api_error_status=401"
+
+
+@pytest.mark.parametrize("events", [
+    pytest.param([_claude_result("API Error: 529 Overloaded.", is_error=True, api_error_status=529)], id="overloaded"),
+    pytest.param([_claude_result("session limit", is_error=True, api_error_status=429)], id="session-limit"),
+    pytest.param([_claude_result("the server answers 401", api_error_status=401)], id="not-an-error"),
+    pytest.param([_claude_result("x", is_error=True, api_error_status="401")], id="status-is-text"),
+    pytest.param(
+        [_claude_result("x", is_error=True, api_error_status=401), _claude_result("VERDICT: PASS")],
+        id="a-later-turn-answered",
+    ),
+])
+def test_claude_auth_marker_skips_what_is_not_a_rejected_last_result(events):
+    raw = "\n".join(json.dumps(e) for e in events)
+    assert registry.get("claude").auth_marker(raw) is None
+
+
+@pytest.mark.parametrize("name", ["agy", "codex", "cursor", "muse", "ocr", "omp", "opencode"])
+def test_a_provider_with_no_typed_auth_report_has_no_auth_marker(name):
+    raw = json.dumps(_claude_result("x", is_error=True, api_error_status=401))
+    assert registry.get(name).auth_marker(raw) is None
+
+
+@pytest.mark.parametrize("raw", ["", "{not json at all", json.dumps(["error"]), '{"type":"result","is_err'])
+def test_claude_auth_marker_is_none_and_never_raises_on_unusable_input(raw):
+    assert registry.get("claude").auth_marker(raw) is None
+
+
 # ---- a turn the CLI itself reports as failed ----------------------------------
 
 #: project-d plan 01 pr-19 (2026-09-23): this was read as dev's report of

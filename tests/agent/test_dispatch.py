@@ -1123,6 +1123,34 @@ def test_classify_a_claude_role_quoting_the_overloaded_error_as_completed(tmp_pa
     assert not classification.at_capacity
 
 
+#: project-d plan 01 pr-19 (2026-09-23): the token had been revoked, and
+#: `HTTP 401` is not how the CLI words it.
+_REVOKED_RESULT = {
+    "type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+    "api_error_status": 401,
+    "result": "Failed to authenticate. API Error: 401 OAuth access token has been revoked.",
+}
+
+
+def test_classify_a_claude_rejected_credential_as_model_unavailable(tmp_path):
+    log_path = _write_stream(tmp_path / "r-c0.log", [_REVOKED_RESULT], rc=1)
+    classification = dispatch.classify_dispatch(role="reviewer", log_path=log_path, adapter="claude")
+    assert classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+    assert classification.marker == "api_error_status=401"
+    assert not classification.exhausted
+    assert not classification.at_capacity
+
+
+def test_a_rejected_credential_is_never_waited_on(tmp_path):
+    script = _Script("\n".join([json.dumps(_REVOKED_RESULT), f"{DONE_MARKER_PREFIX} 1 ==="]) + "\n", _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 1
+    assert waits == []
+    assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
+
+
 def test_an_exhausted_account_is_not_at_capacity(tmp_path):
     log_path = _write_stream(tmp_path / "r-c0.log", [
         {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}},

@@ -14987,3 +14987,24 @@ text tells them apart; the note is still what cycle-0 hands on.
 Tests: `tests/agent/test_providers.py` (`answers()` for `claude` and for a one-turn provider),
 `tests/test_pr_cycle.py` (a review and an account each survive a note; a progress line, a revision, prose
 and a single turn keep the last).
+
+## 3.304 `claude`'s rejected credential is read from its result
+
+`_AUTH_PATTERNS` reads a 401 in the forms a tool writes one -- `HTTP 401`, `status 401`, `401
+Unauthorized`. `claude` words a revoked OAuth token `Failed to authenticate. API Error: 401 OAuth access
+token has been revoked.`, which is none of them, so the dispatch was not an auth failure to anything.
+project-d plan 01 pr-19 (2026-09-23): dev's fix ended on it, and the run went on to the next review
+with a credential no cycle could have used.
+
+- `Provider.auth_marker()` is the typed read, beside `structured_marker()` and `capacity_marker()`.
+  `claude`: the last `result` event with `is_error` and `api_error_status: 401`, as
+  `api_error_status=401`. Every other provider returns `None` and is classified by the scan as before.
+- `_classify_log_text()` asks it after the other two. The classification is `MODEL_UNAVAILABLE` with
+  neither `exhausted` nor `at_capacity`, so it is never waited on and never skipped: the hard blocker a
+  401 always was.
+- The phrase stays out of `_AUTH_PATTERNS`, for §3.161's reason. `api_error_status` is a `claude` field
+  name, and a provider scanned over its whole log would block on a role quoting it.
+
+One log in 7732 carries it. 403 has no measured case and is not read.
+
+Tests: `tests/agent/test_providers.py`, `tests/agent/test_dispatch.py` (classified, and never waited on).

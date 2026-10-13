@@ -312,7 +312,8 @@ layer configured gets `None` for that role and the cycle aborts rather
 than silently sliding onto a packaged default it never asked for. Drop a
 file at `<workdir>/.reasona/prompts/rust-dev/<role>.md` (or the global
 path) to override one role of a packaged profile without touching the
-rest.
+rest. `reasona prompts --show <role> --profile <name>` prints the prompt in
+force, to start that file from.
 
 **Mixed-language repos** resolve the profile per PR unit, from the `files:`
 it declares:

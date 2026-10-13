@@ -1584,3 +1584,55 @@ def test_ship_plan_has_no_no_ship_option(tmp_path):
 
     assert "no_ship" not in config_file.SHIP_PLAN_OPTIONS
     assert config_file.SHIP_PLAN_OPTIONS["no_merge"] is False
+
+
+# --- `prompts --show`: the prompt a role would be given ---------------------------
+
+def test_prompts_show_prints_the_packaged_prompt_exactly(tmp_path, monkeypatch, capsys):
+    """Byte for byte, so redirecting it into `.reasona/prompts/<profile>/`
+    starts an override from the text that was in force. The packaged layer
+    holds a template and its fragments, not a file to copy."""
+    from reasona.prompt_profile import resolve_prompt
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+
+    rc = main(["prompts", "--workdir", str(tmp_path), "--show", "review", "--profile", "rust-dev"])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert out == resolve_prompt("review", profile="rust-dev", workdir=tmp_path)
+    assert "src/session.rs:142 rotate_token" in out and "$" not in out
+
+
+def test_prompts_show_follows_the_configured_profile_and_the_project_layer(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+    monkeypatch.delenv("REASONA_DEV_PROFILE", raising=False)
+    (tmp_path / ".reasona" / "prompts" / "house").mkdir(parents=True)
+    (tmp_path / ".reasona" / "prompts" / "house" / "bugbot.md").write_text("house bugbot\n", encoding="utf-8")
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("dev-profile: house\n", encoding="utf-8")
+
+    rc = main(["prompts", "--workdir", str(tmp_path), "--show", "bugbot"])
+
+    assert rc == 0
+    assert capsys.readouterr().out == "house bugbot\n"
+
+
+def test_prompts_show_fails_for_a_prompt_that_does_not_resolve(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+
+    rc = main(["prompts", "--workdir", str(tmp_path), "--show", "review", "--profile", "no-such-profile"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out == ""
+    assert "no-such-profile" in captured.err
+
+
+def test_prompts_without_show_still_lists_profiles(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path / "empty-home")
+
+    rc = main(["prompts", "--workdir", str(tmp_path)])
+
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "rust-dev: bugbot, compliance, final_audit, recheck, review" in out

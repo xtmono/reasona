@@ -362,8 +362,13 @@ the cycle aborts. A profile needs 5 files: `review.md`, `recheck.md`,
 `bugbot.md`, `compliance.md`, `final_audit.md`.
 
 ```bash
-reasona prompts --workdir <repo>   # which profiles/roles resolve
+reasona prompts --workdir <repo>                                # which profiles/roles resolve
+reasona prompts --workdir <repo> --show review --profile rust-dev   # the prompt that role is given
 ```
+
+A packaged prompt is a shared template filled per profile, so there is no
+file to copy: redirect `--show` into `prompts/<profile>/<role>.md` to start
+an override from the text in force.
 
 Don't change a prompt's item notation without checking the parser — a
 mismatch drops findings as a silent false PASS (`docs/ARCHITECTURE.md`

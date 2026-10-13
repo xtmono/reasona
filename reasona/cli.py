@@ -461,10 +461,35 @@ def _cmd_acceptance(args: argparse.Namespace) -> int:
     return acceptance.main([args.criteria_file, str(_workdir(args))])
 
 
+def _show_prompt(role: str, profile_flag: str | None, workdir: Path) -> int:
+    """Print the prompt `role` would be given, exactly: the text to start an
+    override from, now that the packaged layer holds a template and its
+    fragments rather than a file to copy."""
+    from reasona import config_file
+    from reasona.prompt_profile import resolve_profile_name, resolve_prompt
+
+    profile = resolve_profile_name(
+        flag=profile_flag, project_cfg=config_file.load_project(workdir), global_cfg=config_file.load_global(),
+    )
+    text = resolve_prompt(role, profile=profile, workdir=workdir)
+    if text is None:
+        print(
+            f"no {role} prompt for profile {profile!r}. `reasona prompts` lists what resolves here.",
+            file=sys.stderr,
+        )
+        return 1
+
+    sys.stdout.write(text)
+    return 0
+
+
 def _cmd_prompts(args: argparse.Namespace) -> int:
     from reasona.prompt_profile import available_profiles
 
     workdir = _workdir(args)
+    if args.show:
+        return _show_prompt(args.show, args.profile, workdir)
+
     found = available_profiles(workdir)
     if not found:
         # Unreachable in practice -- `rust-dev`/`python-dev` are always
@@ -1050,6 +1075,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="List prompt profiles visible from here (project layer then global layer)",
     )
     p_prompts.add_argument("--workdir", default=None, help="Target repository root, resolved to an absolute path (default: cwd)")
+    p_prompts.add_argument(
+        "--show", default=None, metavar="ROLE",
+        help=(
+            "Print the prompt ROLE would be given instead of listing profiles -- "
+            "redirect it to .reasona/prompts/<profile>/<ROLE>.md to start an override."
+        ),
+    )
+    p_prompts.add_argument(
+        "--profile", default=None, metavar="NAME",
+        help="With --show: the profile to read (default: REASONA_DEV_PROFILE, then `dev-profile:`, then python-dev).",
+    )
     p_prompts.set_defaults(func=_cmd_prompts)
 
     p_run = sub.add_parser(

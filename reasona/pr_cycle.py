@@ -219,7 +219,7 @@ class ModelUnavailableAbort(Exception):
         self.model = model
         # The provider had no capacity for the model and still had none
         # after `exhaustion.at_capacity()`'s retries. `_dispatch_batch()`
-        # goes on without such a role when another one answered.
+        # goes on without such a role when another of its phase answered.
         self.at_capacity = at_capacity
         # Sibling dispatches from the SAME `_dispatch_reviewer_set()` batch
         # that completed successfully before this one hard-blocked --
@@ -1890,7 +1890,9 @@ class _BatchEntry:
 
     `label` is the dispatch's identity (`RoleRunResult.role`, the
     `cycles.jsonl` row, the session index through `_session_index_for()`);
-    `index` is its file name's index field. `corrected_as` is the role its
+    `index` is its file name's index field. `phase` is the question it is
+    asked -- `main` for a review, `bugbot`, `compliance` -- and entries of
+    one phase stand in for each other. `corrected_as` is the role its
     evidence correction dispatches under, `None` for an element that gets
     none (`ocr` answers in JSON, not the `||` text contract).
     """
@@ -1922,15 +1924,17 @@ def _dispatch_batch(
     `ModelUnavailableAbort` rule and the return shape are
     `_dispatch_reviewer_set()`'s own -- see its docstring.
 
-    **A role still at capacity is left out, when another one answered.**
-    An entry whose `ModelUnavailableAbort` is `at_capacity` spent its
-    retries on a provider that had none to give. The batch goes on with
-    the entries that did return, and `skip_fn(abort, answered, entries)`
-    is told of each one left out -- the caller's record of it, which is why
-    nothing is left out without a `skip_fn`. With no entry returning there
-    is nothing to go on with and the abort is raised as before; so is any
-    other failure, whoever else answered. A lone entry never reaches this:
-    it raises from its own dispatch.
+    **A role still at capacity is left out, when another of its phase
+    answered.** An entry whose `ModelUnavailableAbort` is `at_capacity`
+    spent its retries on a provider that had none to give. The batch goes
+    on with the entries that did return, and `skip_fn(abort, answered,
+    entries)` is told of each one left out -- the caller's record of it,
+    which is why nothing is left out without a `skip_fn`. An entry nobody
+    of its own phase answered for raises its abort as before: a second
+    reviewer or bugbot was asked the same question, and compliance and a
+    bugbot were not. So is any other failure raised, whoever else
+    answered. A lone entry never reaches this: it raises from its own
+    dispatch.
     """
 
     def _dispatch_one(entry: _BatchEntry) -> RoleRunResult:
@@ -1953,20 +1957,21 @@ def _dispatch_batch(
         with ThreadPoolExecutor(max_workers=len(entries)) as executor:
             futures = [executor.submit(_dispatch_one, entry) for entry in entries]
             wait_futures(futures)  # the barrier -- nobody reads a result yet
+        answered = [(entry, future.result()) for entry, future in zip(entries, futures) if future.exception() is None]
+        answered_phases = {entry.phase for entry, _ in answered}
+
         first_exc: BaseException | None = None
         left_out: list[ModelUnavailableAbort] = []
         for entry, future in zip(entries, futures):
             exc = future.exception()
             if exc is None:
-                answered.append((entry, future.result()))
                 continue
-            if skip_fn is not None and isinstance(exc, ModelUnavailableAbort) and exc.at_capacity:
+            at_capacity = isinstance(exc, ModelUnavailableAbort) and exc.at_capacity
+            if skip_fn is not None and at_capacity and entry.phase in answered_phases:
                 left_out.append(exc)
                 continue
             if first_exc is None:
                 first_exc = exc
-        if first_exc is None and left_out and not answered:
-            first_exc = left_out[0]
         if first_exc is not None:
             if isinstance(first_exc, ModelUnavailableAbort):
                 # These siblings already ran and wrote to `rundir` -- attach

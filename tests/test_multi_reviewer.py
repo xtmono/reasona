@@ -934,18 +934,22 @@ def _two_vendors() -> dict:
     ])
 
 
+def _two_of_each() -> dict:
+    return dict(_two_vendors(), bugbot=_TWO_BUGBOTS[0], bugbot_all=list(_TWO_BUGBOTS))
+
+
 @pytest.mark.parametrize(("label", "stage", "spec"), [
     ("reviewer_2", "review", "codex:o1:high"),
-    ("bugbot", "scan", "kilo:deepseek-v4-pro:high"),
-    ("compliance", "scan", "claude:sonnet:high"),
+    ("bugbot", "scan", "codex:gpt:xhigh"),
+    ("bugbot_2", "scan", "claude:opus:high"),
 ])
 def test_a_role_still_at_capacity_is_skipped_and_its_stage_goes_on(tmp_path, rust_dev_prompts, label, stage, spec):
-    """One of several roles dispatched together gave out. The others
-    answered, so the stage is judged on them, and the skip is on record
+    """One of several roles asked the same question gave out. Another of
+    them answered, so the stage is judged on it, and the skip is on record
     for the closing report."""
     fn, seen = _unavailable_fn(lambda key, nth: key == label)
 
-    result = _cycle(tmp_path, _two_vendors(), fn)
+    result = _cycle(tmp_path, _two_of_each(), fn)
 
     assert result.verdict == "PASS"
     assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == [
@@ -953,6 +957,25 @@ def test_a_role_still_at_capacity_is_skipped_and_its_stage_goes_on(tmp_path, rus
     ]
     skipped = [r for r in result.role_results if r.role == label]
     assert [r.review_result.role_status for r in skipped] == [RoleStatus.ERROR]
+
+
+@pytest.mark.parametrize(("resolved", "gave_out"), [
+    (_two_of_each, ("compliance",)),
+    (_two_of_each, ("bugbot", "bugbot_2")),
+    (_two_vendors, ("bugbot",)),
+])
+def test_a_scan_role_nobody_stands_in_for_blocks_the_unit(tmp_path, rust_dev_prompts, resolved, gave_out):
+    """Compliance has no second, and neither has a bugbot whose every
+    sibling gave out. The other scanner answering a different question
+    does not cover for it."""
+    fn, seen = _unavailable_fn(lambda key, nth: key in gave_out)
+
+    result = _cycle(tmp_path, resolved(), fn)
+
+    assert (result.verdict, result.stage) == ("ABORT", "scan")
+    assert ledger.read_skipped_roles(tmp_path, "plan", "pr-1") == []
+    answered = {"bugbot", "bugbot_2", "compliance"} & set(seen) - set(gave_out)
+    assert answered <= {r.role for r in result.role_results}
 
 
 def test_every_reviewer_at_capacity_blocks_the_unit(tmp_path, rust_dev_prompts):

@@ -15071,3 +15071,28 @@ An exhausted account or any other warmup failure in the batch blocks the unit as
 Tests: `tests/agent/test_warmup.py` (`RETURN` runs once with no wait, and still waits out an exhausted
 account), `tests/test_pr_cycle.py` (the batch blocks on no role at capacity and asks every warmup for
 `RETURN`; a dispatch's own warmup asks for `WAIT`).
+
+## 3.307 A role at capacity is left out only when another asked the same question answered
+
+§3.301 left an entry at capacity out of a batch whenever any other entry returned. A scan batch holds two
+questions: every bugbot is asked one, compliance the other. So a scan could pass with compliance left
+out because a bugbot answered, or with every bugbot left out because compliance did, and the unit could
+ship without that check ever having run. §3.301 named this as what it gave up.
+
+No cycle has been judged that way: nothing has been left out since §3.301 landed, and none of the 1,045
+compliance dispatches in the project-e and project-d logs ended at capacity (three bugbot, two final-audit
+and one reviewer dispatch did). The rule is tightened ahead of the first one.
+
+- `_BatchEntry.phase` is the question an entry is asked: `main` for every reviewer of a review or
+  recheck, `bugbot`, `compliance`.
+- `pr_cycle._dispatch_batch()` leaves an entry at capacity out only when another entry of its phase
+  returned. One nobody of its phase answered for raises its `ModelUnavailableAbort` as a lone dispatch
+  does, with the entries that did return attached, and the unit blocks at that stage.
+- A review is unchanged: its reviewers share a phase, so one of two is still left out. One of two
+  bugbots is too.
+
+What this gives up: a provider short of capacity for longer than the half hour now blocks every unit
+whose compliance, or only bugbot, runs on it. A re-run resumes the unit at its scan.
+
+Tests: `tests/test_multi_reviewer.py` (one of two reviewers and either of two bugbots left out;
+compliance, both bugbots, and a lone bugbot each block the unit with nothing recorded as skipped).

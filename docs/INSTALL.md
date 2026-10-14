@@ -77,13 +77,14 @@ rule with exceptions:
   `api_error_status: 529`. No other provider has a measured report, so none
   is read for them. The dispatch is re-run after 5 minutes, up to 6 times.
   If the provider still has no capacity, what happens depends on who else
-  was dispatched: a role that ran beside others in one review, recheck or
-  scan cycle (reviewers, bugbots, compliance) is left out when at least one
-  of them answered, and the cycle is judged on those; a role dispatched
-  alone (dev, the final audit, a lone reviewer) and a cycle in which nobody
-  answered is the hard blocker above. Every role left out is one console
-  line, a row in the unit's ledger, and a line of the closing report under
-  `roles skipped at capacity` (`docs/ARCHITECTURE.md` §3.301). `make-plan`
+  was dispatched: a reviewer or a bugbot that ran beside another of its
+  kind in one review, recheck or scan cycle is left out when at least one
+  of them answered, and the cycle is judged on those; a role nobody stands
+  in for (dev, the final audit, compliance, a lone reviewer or bugbot, and
+  every reviewer or every bugbot at once) is the hard blocker above. Every
+  role left out is one console line, a row in the unit's ledger, and a line
+  of the closing report under `roles skipped at capacity`
+  (`docs/ARCHITECTURE.md` §3.301, §3.307). `make-plan`
   does the same for the reviewers of one review cycle, and reports each as
   `left out at capacity:` beside its `reduced reviewer set` mark (§3.305).
   The warmup batch ahead of a unit's cycle-0 does not wait on capacity and

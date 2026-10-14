@@ -364,7 +364,9 @@ ci:
 
 Unconfigured (no `ci:` key, the default) is a no-op on both — nothing changes for a repo that
 doesn't set this. `fast` catches a broken fix locally, in seconds, instead of only via GitHub's
-own CI after the PR is already public; `full` refuses to open a PR at all when it fails.
+own CI after the PR is already public; `full` refuses to open a PR at all when it fails. With
+`fast` set and no `full`, `fast` runs in its place before the PR, so the whole branch is checked
+once on this machine either way.
 
 `ci.checks` chooses which local gates run; the PR's GitHub CI and the merge wait run under every
 value. Omitted, it is `all`.

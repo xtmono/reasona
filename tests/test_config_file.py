@@ -136,6 +136,26 @@ def test_resolve_ci_command_none_when_neither_configured():
     assert config_file.resolve_ci_command("fast", {}, {}) is None
 
 
+def test_the_check_before_the_pr_is_ci_full_when_it_is_configured():
+    project_cfg = {"ci": {"fast": "make ci-fast", "full": "make ci"}}
+    assert config_file.resolve_pre_pr_ci(project_cfg, {}) == ("make ci", "full")
+
+
+def test_the_check_before_the_pr_is_ci_fast_when_there_is_no_ci_full():
+    """Otherwise nothing checks the whole branch on this machine before the
+    PR, a fix kept over an unfinished run included."""
+    assert config_file.resolve_pre_pr_ci({"ci": {"fast": "make ci-fast"}}, {}) == ("make ci-fast", "fast")
+
+
+def test_a_global_ci_full_is_still_ci_full_beside_a_project_ci_fast():
+    project_cfg, global_cfg = {"ci": {"fast": "make ci-fast"}}, {"ci": {"full": "make ci"}}
+    assert config_file.resolve_pre_pr_ci(project_cfg, global_cfg) == ("make ci", "full")
+
+
+def test_no_check_runs_before_the_pr_with_neither_configured():
+    assert config_file.resolve_pre_pr_ci({"ci": {"doc": "make lint-md"}}, {}) == (None, "full")
+
+
 def test_model_specs_for_comma_string_and_yaml_list_agree():
     str_cfg = {"dev-models": {"review": "claude:opus:high,ocr"}}
     list_cfg = {"dev-models": {"review": ["claude:opus:high", "ocr"]}}
@@ -807,13 +827,23 @@ def test_run_plan_refuses_an_unknown_ci_checks_flag():
         cli.build_parser().parse_args(["run-plan", "plan.md", "--ci-checks", "none"])
 
 
-def test_ci_checks_pr_without_ci_full_warns_at_startup(tmp_path, capsys):
+def test_ci_checks_pr_with_no_check_to_run_before_the_pr_warns_at_startup(tmp_path, capsys):
+    from reasona import cli
+
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  doc: x\n  checks: pr\n")
+    cli._warn_ci_checks(tmp_path)
+    assert "no local check runs before" in capsys.readouterr().err
+
+
+def test_ci_checks_pr_with_only_ci_fast_does_not_warn(tmp_path, capsys):
+    """`ci.fast` runs in `ci.full`'s place before the PR."""
     from reasona import cli
 
     (tmp_path / ".reasona").mkdir()
     (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  fast: x\n  checks: pr\n")
     cli._warn_ci_checks(tmp_path)
-    assert "no local check runs before" in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
 
 def test_ci_checks_pr_with_ci_full_does_not_warn(tmp_path, capsys):

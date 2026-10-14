@@ -326,6 +326,22 @@ def resolve_ci_command(
     )
 
 
+def resolve_pre_pr_ci(project_cfg: dict, global_cfg: dict) -> tuple[str | None, str]:
+    """The command the check before the PR opens runs, and the kind it was
+    configured as: `ci.full`, or `ci.fast` in its place when there is no
+    `ci.full`. `(None, "full")` with neither.
+
+    That check is the one look at the whole branch on this machine, and the
+    last before the merge for whatever the final stage adds to it. A project
+    with only `ci.fast` had none: a final-stage fix kept over an unfinished
+    run blocks its unit (`ci_gate.OnUnfinished`), and the re-run went to the
+    audit with that commit still unchecked."""
+    for kind in ("full", "fast"):
+        if command := resolve_ci_command(kind, project_cfg, global_cfg):
+            return command, kind
+    return None, "full"
+
+
 # --- caps and timeouts, per command -------------------------------------------
 #
 # Every stage cap, convergence window, retry ceiling and timeout the three

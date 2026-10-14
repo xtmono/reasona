@@ -15125,8 +15125,35 @@ fixes, the last two of which finished their runs, and the merged head passed its
 
 What a re-run does: `run_final_stage()` runs the full check over the whole branch before the final phase
 starts again, so the kept commit is checked there. A project with `ci.fast` configured and no `ci.full`
-has no such check, and a re-run of a blocked unit reaches the audit without one.
+had no such check; `ci.fast` now runs in its place (§3.309).
 
 Tests: `tests/test_pr_cycle.py` (kept after one run by default; a second run that passes, does not
 finish, or fails; a finished run is not repeated), `tests/test_final_phase.py` (an audit fix and a ship
 fix each block on an unfinished check, and go on when it finished).
+
+## 3.309 `ci.fast` runs before the PR when there is no `ci.full`
+
+The check before the PR opens is the one look at the whole branch on this machine. §3.308 leans on it: a
+final-stage fix kept over two unfinished runs blocks its unit, and the re-run checks the branch there
+before the final phase starts again. A command left out of `ci:` runs no gate, so a project with
+`ci.fast` and no `ci.full` had nothing in that place, and the re-run took the kept commit to the audit
+unchecked.
+
+No project is configured that way today: target-repo, project-d, project-b and this
+repository each set both.
+
+- `config_file.resolve_pre_pr_ci()` returns the command that check runs and the kind it was configured
+  as: `ci.full`, or `ci.fast` when there is no `ci.full`, across the project and global layers alike.
+  With neither it returns no command and the gate is the no-op it was.
+- `gh_pr.run_gh_pr()` runs it. A `ci.fast` run there is bounded by `ci_fast_timeout_s`, as every
+  `ci.fast` run is, and says so on one console line. It refuses the PR on a failure or an unfinished
+  run and spends the same fix rounds, as `ci.full` does.
+- `ci.doc` still stands in for either on a markdown-only unit, and `ci.checks=gh` still runs no local
+  gate.
+- `cli._warn_ci_checks()` warns under `ci.checks=pr` only when neither command is configured.
+
+What this costs: a project with only `ci.fast` runs it once more per unit, before the PR.
+
+Tests: `tests/test_config_file.py` (which command and kind, per layer; the startup warning),
+`tests/test_gh_pr.py` (`ci.fast` under its own budget, refusing the PR on an unfinished run; `ci.full`
+when both are set; nothing under `ci.checks=gh`).

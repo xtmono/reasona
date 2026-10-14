@@ -2227,6 +2227,65 @@ def test_ci_checks_gh_skips_the_full_ci_before_the_pr(tmp_path, monkeypatch):
     assert _full_ci_result(tmp_path, monkeypatch, "gh").passed
 
 
+def _pre_pr_runs(tmp_path, monkeypatch, ci_yaml: str, outcome=ci_gate.CiOutcome.PASS):
+    """What the check before the PR ran under `ci_yaml`: the `run_gh_pr()`
+    result, and each `(command, timeout)` handed to the gate."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text(ci_yaml)
+    runs: list[tuple] = []
+
+    def _run_full(workdir, command, *, timeout):
+        runs.append((command, timeout))
+        return ci_gate.CiRun(outcome if command else ci_gate.CiOutcome.PASS, "timed out" if command else "")
+
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _run_full)
+    monkeypatch.setattr(
+        final_phase, "create_pr", lambda *a, **kw: ("https://github.com/o/r/pull/9", "PR created"),
+    )
+    result = gh_pr.run_gh_pr(workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name=None)
+    return result, runs
+
+
+_BOTH_TIMEOUTS = "run_plan:\n  ci_fast_timeout_s: 111\n  ci_full_timeout_s: 999\n"
+
+
+def test_ci_fast_runs_before_the_pr_when_there_is_no_ci_full(tmp_path, monkeypatch):
+    """Under its own budget: `ci_fast_timeout_s` bounds a `ci.fast` run
+    wherever it runs."""
+    result, runs = _pre_pr_runs(tmp_path, monkeypatch, "ci:\n  fast: make ci-fast\n" + _BOTH_TIMEOUTS)
+
+    assert result.passed
+    assert runs == [("make ci-fast", 111)]
+
+
+def test_ci_fast_in_ci_fulls_place_refuses_the_pr_like_ci_full(tmp_path, monkeypatch):
+    """A run that does not finish included -- the case this stands in for
+    is a fix the final stage kept over two unfinished runs."""
+    result, _ = _pre_pr_runs(
+        tmp_path, monkeypatch, "ci:\n  fast: make ci-fast\n", outcome=ci_gate.CiOutcome.UNKNOWN,
+    )
+
+    assert result.passed is False
+    assert "refusing to open a PR" in result.reason
+
+
+def test_ci_full_runs_before_the_pr_when_both_are_configured(tmp_path, monkeypatch):
+    result, runs = _pre_pr_runs(
+        tmp_path, monkeypatch, "ci:\n  fast: make ci-fast\n  full: make ci\n" + _BOTH_TIMEOUTS,
+    )
+
+    assert result.passed
+    assert runs == [("make ci", 999)]
+
+
+def test_ci_checks_gh_runs_no_ci_fast_before_the_pr_either(tmp_path, monkeypatch):
+    result, runs = _pre_pr_runs(tmp_path, monkeypatch, "ci:\n  fast: make ci-fast\n  checks: gh\n")
+
+    assert result.passed
+    assert [command for command, _ in runs] == [None]
+
+
 def test_the_full_ci_failure_that_refuses_a_pr_is_kept_whole(tmp_path, monkeypatch):
     """The pre-PR gate ends a unit on its failure, and nothing after it
     keeps the output -- a reason carrying the last 500 bytes was all a

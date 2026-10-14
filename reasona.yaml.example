@@ -89,6 +89,7 @@ plan-profile: default-plan
 # LOCAL -- commands this repository runs on its own machine
 #
 # These four have NO default: a command left out means its gate does not run.
+# One exception: with `full` left out, `fast` runs in its place before the PR.
 # The ones below are reasona's own, as an example of what goes here.
 # ---------------------------------------------------------------------------
 

@@ -1919,7 +1919,8 @@ def run_gh_pr(
 
     # B-5: the full CI gate, worker.md §4's placement -- once, right before
     # a PR is created, never per fix cycle (that is `ci.fast`'s job, inside
-    # `pr_cycle._run_dev_fix()`). No-op when `ci.full` is unconfigured.
+    # `pr_cycle._run_dev_fix()`). `ci.fast` stands in for an unconfigured
+    # `ci.full` (`config_file.resolve_pre_pr_ci()`); a no-op with neither.
     # `ci.doc` substitutes for `ci.full` -- source/doc/neither classified
     # from `workdir`'s live git diff against `base` (the ref this unit's
     # worktree was cut from, e.g. "origin/main" -- NOT the stripped local
@@ -1927,20 +1928,25 @@ def run_gh_pr(
     # may not even be a resolvable ref inside this worktree), never
     # cached, matching `pr_cycle.py`'s own iterative-gate substitution
     # (`ci_gate.classify_change()`'s own module docstring).
-    ci_full_command = config_file.resolve_ci_command(
-        "full", config_file.load_project(log_workdir), config_file.load_global(),
+    ci_source_command, ci_source_kind = config_file.resolve_pre_pr_ci(
+        config_file.load_project(log_workdir), config_file.load_global(),
     )
     ci_doc_command = config_file.resolve_ci_command(
         "doc", config_file.load_project(log_workdir), config_file.load_global(),
     )
     ship_change_kind = ci_gate.classify_change(workdir, base)
     ci_command = {
-        "source": ci_full_command, "doc": ci_doc_command, "neither": None,
+        "source": ci_source_command, "doc": ci_doc_command, "neither": None,
     }[ship_change_kind]
+    # `ci_fast_timeout_s` bounds a `ci.fast` run wherever it runs.
+    fast_in_place = ship_change_kind == "source" and ci_source_kind == "fast"
+    ci_timeout = dev_limits["ci_fast_timeout_s" if fast_in_place else "ci_full_timeout_s"]
     if skip := ci_gate.checks_skip(ci_gate.CiScope.FROM_PR, log_workdir):
         console.report(stage_name, f"gh-pr: full CI skipped by {skip}")
         ci_command = None
-    full_ci = ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"])
+    elif fast_in_place:
+        console.report(stage_name, "gh-pr: no ci.full configured -- running ci.fast in its place")
+    full_ci = ci_gate.run_full(workdir, ci_command, timeout=ci_timeout)
     # A bounded fix loop, spending the unit's own `ship_cycles` -- this IS
     # the ship gate's CI, so it draws on the ship stage's budget (issue #21).
     #
@@ -1992,7 +1998,7 @@ def run_gh_pr(
 
         full_ci = ci_fix.run_rounds(
             full_ci,
-            rerun=lambda: ci_gate.run_full(workdir, ci_command, timeout=dev_limits["ci_full_timeout_s"]),
+            rerun=lambda: ci_gate.run_full(workdir, ci_command, timeout=ci_timeout),
             dispatch=_preship_fix, lead=PRESHIP_CI_FIX_LEAD,
             budget=budget, stage="ship", preserve_dir=rundir,
             limits=lambda: config_file.resolve_limits(

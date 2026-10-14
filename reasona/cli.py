@@ -238,10 +238,10 @@ def _warn_ci_checks(workdir: Path) -> None:
     project, global_ = config_file.load_project(workdir), config_file.load_global()
     if config_file.resolve_ci_checks(project, global_) != "pr":
         return
-    if config_file.resolve_ci_command("full", project, global_):
+    if config_file.resolve_pre_pr_ci(project, global_)[0]:
         return
     print(
-        "reasona: ci.checks=pr with no ci.full configured -- "
+        "reasona: ci.checks=pr with no ci.full or ci.fast configured -- "
         "no local check runs before the PR's GitHub CI",
         file=sys.stderr,
     )

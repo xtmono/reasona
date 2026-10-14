@@ -45,7 +45,13 @@ from reasona.plan_contract import (
     change_entry,
     diff_contract,
 )
-from reasona.pr_cycle import UNCOMMITTED_FIX_LEAD, RoleRunResult
+from reasona.pr_cycle import (
+    UNCOMMITTED_FIX_LEAD,
+    RoleRunResult,
+    _current_unit_manifest,
+    _manifest_changed,
+    _manifest_fingerprint,
+)
 from reasona.ship_gate import GateOutcome, ShipDecision
 
 _UNIT = PRUnit(index="1", title="add subtract()", section="## PR 1: add subtract()\n\n- [ ] x\n")
@@ -9257,6 +9263,163 @@ def test_no_plan_means_no_live_manifest(tmp_path):
 
     unit = PRUnit(index="1", title="x", files=[], section="x")
     assert final_phase._live_manifest(tmp_path, tmp_path, None, unit, "pr-1", "base") is None
+
+
+# --- the checkpoint's fingerprint after a final-stage fix -----------------------
+
+_ENTRY_PLAN = (
+    "---\nplan: p\npr_units:\n"
+    '  - index: "1"\n    title: "x"\n    files: [src/a.rs]\n'
+    "---\n\n## PR 1: x\n\n- [ ] x\n"
+)
+_ENTRY_PLAN_PATH = "docs/plans/p.md"
+_ENTRY_UNIT = PRUnit(index="1", title="x", files=["src/a.rs"], section="- [ ] x")
+
+
+def _live_entry(tmp_path) -> tuple[list[str] | None, str | None]:
+    """The unit's entry as a resumed run reads it."""
+    return _current_unit_manifest(
+        workdir=tmp_path, log_workdir=tmp_path, plan_path=str(tmp_path / _ENTRY_PLAN_PATH), pr_index="1",
+        stage_name="pr-1", base_branch="base", fallback_files=["src/a.rs"], fallback_section="- [ ] x",
+    )
+
+
+def _resume_reads_a_change(tmp_path) -> bool:
+    files, section = _live_entry(tmp_path)
+    return _manifest_changed(ledger.load_progress(tmp_path, "plan", "pr-1"), files=files, section=section)
+
+
+def _entry_repo(tmp_path) -> str:
+    """A unit whose plan entry declares only src/a.rs, committed on `base`,
+    under a scan checkpoint fingerprinted from that entry. Returns the
+    fingerprint."""
+    _init_repo(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.rs").write_text("original\n")
+    plan = tmp_path / _ENTRY_PLAN_PATH
+    plan.parent.mkdir(parents=True)
+    plan.write_text(_ENTRY_PLAN)
+    _run_git("git", "add", "-A", cwd=tmp_path)
+    _run_git("git", "commit", "-q", "-m", "add src/a.rs and the plan", cwd=tmp_path)
+    _run_git("git", "branch", "base", cwd=tmp_path)
+    fingerprint = _manifest_fingerprint(*_live_entry(tmp_path))
+    ledger.save_progress(tmp_path, "plan", "pr-1", {"phase": "scan", "manifest_fingerprint": fingerprint})
+    return fingerprint
+
+
+def _widen(workdir: Path) -> None:
+    """The fix a final-stage dev makes: declare and create src/b.rs."""
+    (workdir / "src" / "b.rs").write_text("new\n")
+    plan = workdir / _ENTRY_PLAN_PATH
+    plan.write_text(plan.read_text().replace("files: [src/a.rs]", "files: [src/a.rs, src/b.rs]"))
+    _run_git("git", "add", "-A", cwd=workdir)
+    _run_git("git", "commit", "-q", "-m", "fix: declare src/b.rs", cwd=workdir)
+
+
+def _edit_code(workdir: Path) -> None:
+    """A fix that leaves the plan entry as it was."""
+    (workdir / "src" / "a.rs").write_text("fixed\n")
+    _run_git("git", "add", "-A", cwd=workdir)
+    _run_git("git", "commit", "-q", "-m", "fix: src/a.rs", cwd=workdir)
+
+
+def _auditing(fix):
+    """A `run_role_fn` whose audit reports a MUST_FIX once and whose dev
+    applies `fix`."""
+    audits: list[int] = []
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, **_):
+        if role == "backend":
+            fix(Path(workdir))
+            return RoleRunResult(role=role, cycle=cycle, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                                 raw_output_path=Path("/dev/null"))
+        if role == "compliance":
+            audits.append(cycle)
+        text = MUST_FIX_TEXT if role == "compliance" and len(audits) == 1 else PASS_TEXT
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    return _fn
+
+
+def _audit_under_entry(tmp_path, fix) -> None:
+    passed, reason, _ = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", profile="rust-dev", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_auditing(fix),
+        plan_name="plan", base="base",
+        entry_fingerprint=final_phase._entry_fingerprint(
+            tmp_path, tmp_path, _ENTRY_PLAN_PATH, _ENTRY_UNIT, "pr-1", "base", "plan",
+        ),
+    )
+    assert passed is True, reason
+
+
+#: project-e plan 66 PR 18: a final-audit fix added two files to its unit's
+#: `files:`, the run stopped before the merge, and the resumed run read a
+#: contract change since the PR opened -- review, scan and both audits
+#: again, 70 minutes.
+def test_a_final_audit_fix_that_widens_its_own_files_resumes_under_one_contract(tmp_path, rust_dev_prompts, monkeypatch):
+    _entry_repo(tmp_path)
+    _stub(monkeypatch, real_audit=True)
+
+    result = run_final_stage(
+        workdir=tmp_path, stage_name="pr-1", pr_title="x", unit_type="feat", unit=_ENTRY_UNIT,
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r", cycle_verdict="PASS",
+        ship_gate_fn=_ship_fn(), budget=FixBudget(), recurrence=RecurrenceTracker(),
+        plan_name="plan", plan_path=_ENTRY_PLAN_PATH, base="base", run_role_fn=_auditing(_widen),
+    )
+
+    assert result.status != BLOCKED, result.reason
+    assert _live_entry(tmp_path)[0] == ["src/a.rs", "src/b.rs"]
+    assert not _resume_reads_a_change(tmp_path)
+
+
+def test_a_ship_fix_that_widens_its_own_files_resumes_under_one_contract(tmp_path):
+    _entry_repo(tmp_path)
+    asked = {"n": 0}
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
+        asked["n"] += 1
+        return _ship_fn(passed=asked["n"] > 1, reason="AC-1 failed")(workdir, stage_name, cycle_verdict=cycle_verdict)
+
+    decision, _changed, _dispatches = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_auditing(_widen), plan_name="plan",
+        entry_fingerprint=final_phase._entry_fingerprint(
+            tmp_path, tmp_path, _ENTRY_PLAN_PATH, _ENTRY_UNIT, "pr-1", "base", "plan",
+        ),
+    )
+
+    assert decision.passed is True, decision.reason
+    assert not _resume_reads_a_change(tmp_path)
+
+
+def test_a_fix_that_leaves_the_entry_alone_leaves_the_checkpoint_alone(tmp_path, rust_dev_prompts):
+    fingerprint = _entry_repo(tmp_path)
+
+    _audit_under_entry(tmp_path, _edit_code)
+
+    assert ledger.load_progress(tmp_path, "plan", "pr-1")["manifest_fingerprint"] == fingerprint
+    assert not _resume_reads_a_change(tmp_path)
+
+
+def test_a_checkpoint_under_another_contract_stays_under_it(tmp_path, rust_dev_prompts):
+    """A change the checkpoint already missed is not the fix's to carry: the
+    resumed run still reviews it."""
+    _entry_repo(tmp_path)
+    stale = _manifest_fingerprint(["src/a.rs"], "an older section")
+    ledger.save_progress(tmp_path, "plan", "pr-1", {"phase": "scan", "manifest_fingerprint": stale})
+
+    _audit_under_entry(tmp_path, _widen)
+
+    assert ledger.load_progress(tmp_path, "plan", "pr-1")["manifest_fingerprint"] == stale
+    assert _resume_reads_a_change(tmp_path)
+
+
+@pytest.mark.parametrize(("plan_path", "plan_name"), [(None, "plan"), (_ENTRY_PLAN_PATH, None)])
+def test_no_plan_or_no_ledger_means_no_entry_fingerprint(tmp_path, plan_path, plan_name):
+    assert final_phase._entry_fingerprint(tmp_path, tmp_path, plan_path, _ENTRY_UNIT, "pr-1", "base", plan_name) is None
 
 
 def test_widened_files_trailer_treats_a_weakened_check_as_no_fix():

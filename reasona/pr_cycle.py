@@ -3005,6 +3005,17 @@ def _manifest_changed(progress: dict | None, *, files: list[str] | None, section
     return stored is not None and stored != _manifest_fingerprint(files, section)
 
 
+def _carry_fingerprint(progress: dict | None, *, before: str, after: str) -> bool:
+    """Move a checkpoint written under `before` onto `after`, the entry a
+    fix left behind; whether it moved. A checkpoint under any other contract
+    stays where it is: that difference is a change the checkpoint missed,
+    and a resume still has to read it."""
+    if not progress or before == after or progress.get("manifest_fingerprint") != before:
+        return False
+    progress["manifest_fingerprint"] = after
+    return True
+
+
 def _recurrence_from_progress(
     progress: dict | None, *, files: list[str] | None, section: str | None,
 ) -> RecurrenceTracker:

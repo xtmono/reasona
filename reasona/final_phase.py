@@ -117,6 +117,8 @@ from reasona.pr_cycle import (
     _report_unmoved_head,
     _run_dev_fix,
     _current_unit_manifest,
+    _carry_fingerprint,
+    _manifest_fingerprint,
     _uncommitted_notice,
     restated_keys,
     run_role,
@@ -1282,7 +1284,7 @@ def _live_manifest(
     a plan -- nothing to widen."""
     if not plan_path:
         return None
-    absolute = Path(plan_path) if Path(plan_path).is_absolute() else log_workdir / plan_path
+    absolute = _plan_file(log_workdir, plan_path)
     try:
         relative = str(absolute.resolve().relative_to(log_workdir.resolve()))
     except (OSError, ValueError):
@@ -1297,6 +1299,65 @@ def _live_manifest(
         return [*(files or []), relative]
 
     return read
+
+
+def _plan_file(log_workdir: Path, plan_path: str) -> Path:
+    """The plan document's own path, `plan_path` taken from the log workdir
+    when it is relative."""
+    return Path(plan_path) if Path(plan_path).is_absolute() else log_workdir / plan_path
+
+
+class _EntryFingerprint:
+    """A unit's plan entry as a resumed run fingerprints it, kept current
+    across the fixes of the final stage (§3.310).
+
+    `run_pr_cycle()` writes the fingerprint into every review and scan
+    checkpoint, and a resume compares it with a live read. A fix dispatched
+    after the last of those checkpoints may widen the unit's own `files:`
+    as any fix may, and the checkpoint then describes an entry the worktree
+    no longer holds: project-e plan 66 PR 18 stopped before its merge and resumed
+    into a contract change its own final-audit fix had made.
+    """
+
+    def __init__(self, *, entry: Callable[[], tuple[list[str] | None, str | None]],
+                 log_workdir: Path, plan_name: str, stage_name: str):
+        self._entry = entry
+        self._log_workdir = log_workdir
+        self._plan_name = plan_name
+        self._stage_name = stage_name
+
+    def read(self) -> str:
+        """The entry's fingerprint as the worktree's plan reads now."""
+        return _manifest_fingerprint(*self._entry())
+
+    def follow(self, before: str) -> None:
+        """Checkpoint the entry a fix left, when that fix is what moved it
+        off `before`. Read `before` right ahead of the dispatch: a merge
+        from the base is no fix, and what it changed stays a difference the
+        resume reads (`_carry_fingerprint()`)."""
+        progress = ledger.load_progress(self._log_workdir, self._plan_name, self._stage_name)
+        if _carry_fingerprint(progress, before=before, after=self.read()):
+            ledger.save_progress(self._log_workdir, self._plan_name, self._stage_name, progress)
+
+
+def _entry_fingerprint(
+    workdir: Path, log_workdir: Path, plan_path: str | None, unit, stage_name: str, base: str,
+    plan_name: str | None,
+) -> _EntryFingerprint | None:
+    """`_EntryFingerprint` for this unit, or `None` with no plan to read the
+    entry from or no `plan_name` to key a checkpoint by."""
+    if not plan_path or not plan_name:
+        return None
+    absolute = _plan_file(log_workdir, plan_path)
+
+    def entry() -> tuple[list[str] | None, str | None]:
+        return _current_unit_manifest(
+            workdir=workdir, log_workdir=log_workdir, plan_path=str(absolute), pr_index=unit.index,
+            stage_name=stage_name, base_branch=base,
+            fallback_files=list(unit.files), fallback_section=unit.section,
+        )
+
+    return _EntryFingerprint(entry=entry, log_workdir=log_workdir, plan_name=plan_name, stage_name=stage_name)
 
 
 def _widened_files_trailer(entries: list[dict]) -> str:
@@ -2398,6 +2459,7 @@ def run_final_audit(
     resolve_models_fn=None,
     plan_name: str | None = None,
     round_num: int = 1,
+    entry_fingerprint: _EntryFingerprint | None = None,
 ) -> tuple[bool, str, list[RoleRunResult]]:
     """A fresh whole-PR audit, with its own bounded fix loop.
 
@@ -3040,6 +3102,7 @@ def run_final_audit(
             last_desc_fix_reason = None
             desc_fix_retry_used = True
 
+        entry_before = entry_fingerprint.read() if entry_fingerprint else None
         fix = _run_dev_fix(
             workdir=workdir, pr_title=pr_title,
             findings=result.review_result.must_fix, dev_model=models["dev"],
@@ -3078,6 +3141,8 @@ def run_final_audit(
             pre_fix_head=pre_fix_head, post_fix_head=post_fix_head,
             must_fix=result.review_result.must_fix, account=account,
         )
+        if entry_fingerprint:
+            entry_fingerprint.follow(entry_before)
 
         # The fix, then any CI-fix rounds its gate earned -- each its own dispatch.
         for dispatch in (fix, *fix.ci_fix_rounds):
@@ -3258,6 +3323,7 @@ def run_ship_cycle(
     resolve_models_fn=None,
     plan_name: str | None = None,
     round_num: int = 1,
+    entry_fingerprint: _EntryFingerprint | None = None,
 ) -> tuple[ShipDecision, bool, list[RoleRunResult]]:
     """Runs `ship_gate_fn` and, on a failing acceptance criterion, dispatches
     dev against it and retries -- bounded by the `"ship"` stage of `budget`
@@ -3326,6 +3392,7 @@ def run_ship_cycle(
             + budget.position("ship", dev_limits),
         )
         pre_fix_head = _head_sha(workdir)
+        entry_before = entry_fingerprint.read() if entry_fingerprint else None
         ship_fix_result = _run_ship_fix(
             workdir=workdir, pr_title=pr_title, decision=decision,
             dev_model=models["dev"], rundir=rundir, cycle=cycle, run_role_fn=run_role_fn,
@@ -3349,6 +3416,8 @@ def run_ship_cycle(
             rundir=rundir, files=None, what=f"ship fix c{cycle}",
             on_unfinished=ci_gate.OnUnfinished.RERUN,
         )
+        if entry_fingerprint:
+            entry_fingerprint.follow(entry_before)
         for dispatch in (ship_fix_result, *ship_fix_result.ci_fix_rounds):
             dispatches.append(dispatch)
             cycles_log.record_dispatch(
@@ -3486,6 +3555,7 @@ def run_final_phase(
     run_role_fn=run_role,
     resolve_models_fn=None,
     plan_name: str | None = None,
+    entry_fingerprint: _EntryFingerprint | None = None,
 ) -> tuple[ShipDecision | None, str, list[RoleRunResult], str]:
     """`sync -> final_audit (until the unit has had its whole-PR passes, then
     only on moved code) -> ship_gate (with its own bounded
@@ -3645,7 +3715,7 @@ def run_final_phase(
                     profile=profile, resolved=models, rundir=rundir, budget=budget,
                     recurrence=recurrence, convergence=round_convergence, base=base,
                     run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-                    plan_name=plan_name, round_num=round_,
+                    plan_name=plan_name, round_num=round_, entry_fingerprint=entry_fingerprint,
                 )
             except FinalPhaseStopped as exc:
                 dispatches.extend(exc.dispatches)
@@ -3701,7 +3771,7 @@ def run_final_phase(
                 workdir=workdir, repo_workdir=repo_workdir, stage_name=stage_name, pr_title=pr_title, resolved=models,
                 rundir=rundir, budget=budget, cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn,
                 run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn,
-                plan_name=plan_name, round_num=round_,
+                plan_name=plan_name, round_num=round_, entry_fingerprint=entry_fingerprint,
             )
         except FinalPhaseStopped as exc:
             dispatches.extend(exc.dispatches)
@@ -3962,6 +4032,7 @@ def run_final_stage(
     log_workdir = Path(repo_workdir) if repo_workdir is not None else workdir
     rundir = Path(rundir)
     live_manifest = _live_manifest(workdir, log_workdir, plan_path, unit, stage_name, base)
+    entry_fingerprint = _entry_fingerprint(workdir, log_workdir, plan_path, unit, stage_name, base, plan_name)
 
     def _marked(
         blocking: list[plan_contract.ContractChange], reported: list[plan_contract.ContractChange],
@@ -4288,6 +4359,7 @@ def run_final_stage(
             resolved=resolved, rundir=rundir, budget=budget, recurrence=recurrence,
             cycle_verdict=cycle_verdict, ship_gate_fn=ship_gate_fn, base=base,
             run_role_fn=run_role_fn, resolve_models_fn=resolve_models_fn, plan_name=plan_name,
+            entry_fingerprint=entry_fingerprint,
         )
         dispatches = dispatches + phase_dispatches
         audit = next((d for d in phase_dispatches if d.is_final_audit), audit)

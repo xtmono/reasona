@@ -151,6 +151,10 @@ class RoleRunResult:
     # window cut it, and 180 later reruns under load reproduced nothing --
     # there was no original assertion left to compare against.
     ci_discard_log: str | None = None
+    # How the gate over this fix ended when it never finished
+    # (`CiRun.summary()`), `None` when it finished or did not run. The fix
+    # commit is on HEAD all the same, with no verdict on it.
+    ci_unfinished: str | None = None
     # Set on a CI-fix round only: where the failing gate output it was sent
     # to repair was kept in full (`ci_fix.run_rounds(preserve_dir=...)`). A
     # failure a round repairs is never discarded, so `ci_discard_log` never
@@ -2529,6 +2533,7 @@ def _run_dev_fix(
     addendum: str = "",
     budget: FixBudget | None = None,
     limits: dict | None = None,
+    on_unfinished: ci_gate.OnUnfinished = ci_gate.OnUnfinished.KEEP,
 ) -> RoleRunResult:
     """Dispatch one dev fix-cycle. `escalated_model` -- the resolved
     `dev_escalation`, passed when `GateDecision.escalated_model` is set --
@@ -2721,6 +2726,7 @@ def _run_dev_fix(
         ci_format_command=ci_format_command, ci_timeout=ci_timeout, budget=budget, limits=limits,
         run_role_fn=run_role_fn, label=label, phase=phase, name_scope=name_scope,
         name_suffix=name_suffix, model=model, rundir=rundir, files=files, what=f"dev fix c{cycle}",
+        on_unfinished=on_unfinished,
     )
     return result
 
@@ -2759,12 +2765,18 @@ def _gate_fix(
     rundir: Path,
     files: list[str] | None,
     what: str,
+    on_unfinished: ci_gate.OnUnfinished = ci_gate.OnUnfinished.KEEP,
 ) -> None:
     """The CI gate one fix dispatch passes through once it returns: fold what
     it left uncommitted, run the check its own diff calls for, repair a
     failure in rounds, and revert what the rounds could not save. Records
     the outcome on `result`. `what` names the fix in its reports
-    (`"dev fix c3"`)."""
+    (`"dev fix c3"`).
+
+    A run that did not finish reverts nothing and leaves
+    `result.ci_unfinished` for the caller. `on_unfinished` says whether the
+    gate is run once more first; that second run's outcome is then the
+    fix's own, a failure included."""
     _restore_history(workdir, pre_fix_head, pr_title=pr_title, what=what)
     # What the fix left uncommitted joins its commit before anything reads
     # the tree -- here and not only inside the gate, because a unit with no
@@ -2801,6 +2813,13 @@ def _gate_fix(
         ci_run = ci_fix.note_formatted(
             _gate(pre_fix_head), subject=pr_title, what=f"{what}: {change_kind} CI",
         )
+        # The second run starts from what the first one built, so a budget
+        # the first ran past is usually enough for it.
+        if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN and on_unfinished is ci_gate.OnUnfinished.RERUN:
+            console.report(pr_title, f"{what}: {change_kind} CI {ci_run.summary()} -- running it once more")
+            ci_run = ci_fix.note_formatted(
+                _gate(pre_fix_head), subject=pr_title, what=f"{what}: {change_kind} CI",
+            )
         # Repaired on top of the fix before anything is thrown away: a fix
         # that fails one assertion is nearly all of a correct one.
         # target-repo plan 56 PR-10's fix c4 was discarded whole over
@@ -2847,6 +2866,7 @@ def _gate_fix(
             # "reverted" would go looking for a commit that is still on HEAD.
             if ci_run.outcome is ci_gate.CiOutcome.UNKNOWN:
                 aftermath = "the fix commit was kept, unverified"
+                result.ci_unfinished = ci_run.summary()
             elif ci_run.discarded_uncommitted:
                 # Not "the fix commit": what the gate threw away may never
                 # have been committed at all. It was snapshotted first.

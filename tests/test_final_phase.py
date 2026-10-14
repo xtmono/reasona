@@ -5850,6 +5850,109 @@ def test_fast_forward_base_still_refuses_a_tracked_edit_beside_an_untracked_file
     assert _rev_parse_head(clone) == before
 
 
+def _audit_with_one_fix(tmp_path, monkeypatch, *, ci_unfinished):
+    """`run_final_audit()` over an audit that reports a MUST_FIX once and is
+    clean after it, with a fix whose gate ended `ci_unfinished`. Returns its
+    result, how many audits ran, and what the fix was called with."""
+    _init_repo(tmp_path)
+    audits: list[int] = []
+    fix_kw: dict = {}
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        audits.append(cycle)
+        text = MUST_FIX_TEXT if len(audits) == 1 else "VERDICT: PASS\n"
+        return RoleRunResult(role=role, cycle=cycle, review_result=parse_text_contract(text),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_dev_fix(**kw):
+        fix_kw.update(kw)
+        fix = RoleRunResult(role="backend", cycle=kw["cycle"], model=kw["dev_model"],
+                            review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                            raw_output_path=Path("/dev/null"))
+        fix.ci_unfinished = ci_unfinished
+        return fix
+
+    monkeypatch.setattr(final_phase, "_run_dev_fix", _fake_dev_fix)
+    result = final_phase.run_final_audit(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t",
+        profile="rust-dev", resolved=_RESOLVED, rundir=tmp_path / "r",
+        budget=FixBudget(), recurrence=RecurrenceTracker(), run_role_fn=_fn,
+    )
+    return result, audits, fix_kw
+
+
+def test_an_audit_fix_whose_ci_never_finished_blocks_the_unit(tmp_path, rust_dev_prompts, monkeypatch):
+    """Nothing local runs between a final-audit fix and the merge: the full
+    check ran before the PR opened. A fix kept without a finished check is
+    not handed to another audit that could pass it."""
+    (passed, reason, dispatches), audits, fix_kw = _audit_with_one_fix(
+        tmp_path, monkeypatch, ci_unfinished="did not finish: timed out after 900s",
+    )
+
+    assert passed is False
+    assert "did not finish: timed out after 900s" in reason
+    assert len(audits) == 1
+    assert [d.role for d in dispatches][-1] == "backend"
+    assert fix_kw["on_unfinished"] is ci_gate.OnUnfinished.RERUN
+
+
+def test_an_audit_fix_whose_ci_finished_goes_on_to_the_next_audit(tmp_path, rust_dev_prompts, monkeypatch):
+    (passed, _reason, _dispatches), audits, _ = _audit_with_one_fix(tmp_path, monkeypatch, ci_unfinished=None)
+
+    assert passed is True
+    assert len(audits) == 2
+
+
+def _ship_cycle_with_one_fix(tmp_path, monkeypatch, *, ci_unfinished):
+    """`run_ship_cycle()` over a gate that fails once and passes after it,
+    with a ship fix whose CI ended `ci_unfinished`. Returns the decision, how
+    many times the gate was asked, and what the fix's CI was called with."""
+    asked = {"n": 0}
+    gate_kw: dict = {}
+
+    def flaky_ship_gate(workdir, stage_name, *, cycle_verdict, log_workdir=None, plan_name=None):
+        asked["n"] += 1
+        return _ship_fn(passed=asked["n"] > 1, reason="AC-1 failed")(workdir, stage_name, cycle_verdict=cycle_verdict)
+
+    def _fn(*, workdir, role, title, prompt, model, rundir, cycle, label=None, port=None, files=None, **_):
+        return RoleRunResult(role=role, cycle=cycle,
+                             review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+                             raw_output_path=Path("/dev/null"))
+
+    def _fake_gate_fix(result, **kw):
+        gate_kw.update(kw)
+        result.ci_unfinished = ci_unfinished
+
+    monkeypatch.setattr(final_phase, "_gate_fix", _fake_gate_fix)
+    decision, _changed, dispatches = final_phase.run_ship_cycle(
+        workdir=tmp_path, stage_name="pr-1", pr_title="t", resolved=_RESOLVED,
+        rundir=tmp_path / "r", budget=FixBudget(), cycle_verdict="PASS",
+        ship_gate_fn=flaky_ship_gate, run_role_fn=_fn,
+    )
+    return decision, asked["n"], gate_kw, dispatches
+
+
+def test_a_ship_fix_whose_ci_never_finished_blocks_the_unit(tmp_path, monkeypatch):
+    """The acceptance re-check runs only the criteria that failed, so it
+    would pass a ship fix whose build nobody finished checking."""
+    decision, asked, gate_kw, dispatches = _ship_cycle_with_one_fix(
+        tmp_path, monkeypatch, ci_unfinished="did not finish: timed out after 900s",
+    )
+
+    assert decision.passed is False
+    assert "did not finish: timed out after 900s" in decision.reason
+    assert asked == 1
+    assert len(dispatches) == 1
+    assert gate_kw["on_unfinished"] is ci_gate.OnUnfinished.RERUN
+
+
+def test_a_ship_fix_whose_ci_finished_is_checked_against_the_gate_again(tmp_path, monkeypatch):
+    decision, asked, _, _ = _ship_cycle_with_one_fix(tmp_path, monkeypatch, ci_unfinished=None)
+
+    assert decision.passed is True
+    assert asked == 2
+
+
 def test_the_retry_after_a_discard_carries_the_ci_output_that_caused_it(tmp_path, rust_dev_prompts, monkeypatch):
     """A discarded fix used to end the unit on a question dev was never
     asked: the CI output that provoked the revert went into an operator

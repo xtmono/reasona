@@ -4821,6 +4821,96 @@ def test_a_fix_whose_ci_passed_reports_no_revert(tmp_path, rust_dev_prompts, mon
     assert not [m for m in reports if "reverted" in m or "kept, unverified" in m]
 
 
+# --- a fix whose CI did not finish ---------------------------------------------
+
+_CI = pr_cycle.ci_gate.CiOutcome
+
+
+def _fix_through_gate(tmp_path, monkeypatch, outcomes, **kw):
+    """One dev fix whose gate ends `outcomes` in turn: the fix, and the
+    runs the gate took."""
+    left = list(outcomes)
+    taken: list = []
+
+    def _run_fast(*a, **k):
+        outcome = left.pop(0)
+        taken.append(outcome)
+        return pr_cycle.ci_gate.CiRun(outcome, "timed out after 900s" if outcome is _CI.UNKNOWN else "boom")
+
+    monkeypatch.setattr(pr_cycle.ci_gate, "run_fast", _run_fast)
+    monkeypatch.setattr(pr_cycle.ci_gate, "classify_change", lambda *a, **k: "source")
+    monkeypatch.setattr(
+        pr_cycle.ci_gate, "discard",
+        lambda workdir, run, **k: (
+            pr_cycle.ci_gate.CiRun(run.outcome, run.tail, discarded="39f5b503aa11bb22cc33dd44ee55ff6677889900")
+            if run.outcome is _CI.FAIL else run
+        ),
+    )
+    fix = _run_dev_fix(
+        workdir=tmp_path, pr_title="PR 1", findings=[],
+        dev_model=_RESOLVED["dev"], escalated_model=None, rundir=tmp_path / "r", cycle=1,
+        run_role_fn=lambda **k: RoleRunResult(
+            role="backend", cycle=1, review_result=ReviewResult(role_status=RoleStatus.COMPLETE),
+            raw_output_path=Path("/dev/null"),
+        ),
+        pre_fix_head="0" * 40, ci_fast_command="make ci-fast", **kw,
+    )
+    return fix, taken
+
+
+def test_a_fix_whose_ci_did_not_finish_is_kept_and_says_so(tmp_path, rust_dev_prompts, monkeypatch):
+    """A review or scan fix: one run, the commit stays, and the fix carries
+    how the run ended for whoever must not merge it that way."""
+    fix, taken = _fix_through_gate(tmp_path, monkeypatch, [_CI.UNKNOWN])
+
+    assert taken == [_CI.UNKNOWN]
+    assert fix.ci_discarded is None
+    assert fix.ci_unfinished == "did not finish: timed out after 900s"
+    assert "kept, unverified" in fix.error_detail
+
+
+def test_a_rerun_that_passes_leaves_the_fix_verified(tmp_path, rust_dev_prompts, monkeypatch):
+    fix, taken = _fix_through_gate(
+        tmp_path, monkeypatch, [_CI.UNKNOWN, _CI.PASS], on_unfinished=pr_cycle.ci_gate.OnUnfinished.RERUN,
+    )
+
+    assert taken == [_CI.UNKNOWN, _CI.PASS]
+    assert fix.ci_unfinished is None
+    assert fix.error_detail is None
+
+
+def test_a_rerun_that_does_not_finish_either_is_the_last_one(tmp_path, rust_dev_prompts, monkeypatch):
+    fix, taken = _fix_through_gate(
+        tmp_path, monkeypatch, [_CI.UNKNOWN, _CI.UNKNOWN, _CI.PASS],
+        on_unfinished=pr_cycle.ci_gate.OnUnfinished.RERUN,
+    )
+
+    assert taken == [_CI.UNKNOWN, _CI.UNKNOWN]
+    assert fix.ci_discarded is None
+    assert fix.ci_unfinished == "did not finish: timed out after 900s"
+
+
+def test_a_rerun_that_fails_is_a_verdict_on_the_fix(tmp_path, rust_dev_prompts, monkeypatch):
+    """The second run finished and rejected the code, so the fix goes the
+    way any failed fix does."""
+    fix, taken = _fix_through_gate(
+        tmp_path, monkeypatch, [_CI.UNKNOWN, _CI.FAIL], on_unfinished=pr_cycle.ci_gate.OnUnfinished.RERUN,
+    )
+
+    assert taken == [_CI.UNKNOWN, _CI.FAIL]
+    assert fix.ci_discarded == "39f5b503aa11bb22cc33dd44ee55ff6677889900"
+    assert fix.ci_unfinished is None
+
+
+def test_a_run_that_finished_is_not_run_again(tmp_path, rust_dev_prompts, monkeypatch):
+    fix, taken = _fix_through_gate(
+        tmp_path, monkeypatch, [_CI.PASS, _CI.PASS], on_unfinished=pr_cycle.ci_gate.OnUnfinished.RERUN,
+    )
+
+    assert taken == [_CI.PASS]
+    assert fix.ci_unfinished is None
+
+
 # --- a fix that edits but never commits (target-repo plan 56 PR 2) --
 
 def _rev(repo):

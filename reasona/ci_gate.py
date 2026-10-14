@@ -219,6 +219,19 @@ class CiOutcome(Enum):
     UNKNOWN = "unknown"  # timed out, or could not be launched -- nothing checked
 
 
+class OnUnfinished(Enum):
+    """What a fix's gate does with a run that did not finish
+    (`CiOutcome.UNKNOWN`). The fix commit is kept under either: only what
+    happens before the caller reads the outcome differs."""
+
+    #: Go on. Review and scan fixes: the full check before the PR opens
+    #: still stands between the commit and a PR.
+    KEEP = "keep"
+    #: Run the gate once more. Final-stage fixes: the PR is open, the full
+    #: check is behind them, and nothing local runs before the merge.
+    RERUN = "rerun"
+
+
 @dataclass(frozen=True)
 class CiRun:
     """One CI gate invocation: what it established, what it printed, and
@@ -653,9 +666,11 @@ def discard(
     on it destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast`
     ran past a 300s budget on a Rust workspace and a commit dev had
     verified (clippy clean, 89 tests green) was thrown away. The unverified
-    commit is kept instead: the next cycle re-runs the gate over it, the
-    pre-PR `run_full()` gate still stands between it and a PR, and a
-    too-small budget now costs a slow cycle rather than the work. A run
+    commit is kept instead, and a too-small budget costs a slow cycle
+    rather than the work. What stands between that commit and the merge
+    depends on the stage: for a review or scan fix the pre-PR `run_full()`
+    gate, and for a final-stage fix, which that gate is behind, its caller
+    (`OnUnfinished.RERUN`, then a block on `RoleRunResult.ci_unfinished`). A run
     that passed, and a caller with no `pre_fix_head` to go back to, get
     `run` back untouched.
 

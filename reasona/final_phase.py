@@ -3056,6 +3056,7 @@ def run_final_audit(
             pr_issue_num=pr_issue_num,
             addendum=retry_addendum,
             budget=budget, limits=dev_limits,
+            on_unfinished=ci_gate.OnUnfinished.RERUN,
         )
         account = _account_lines(fix, result.review_result.must_fix, result.review_result.advisory)
         prev_declined = _declined_lines(account)
@@ -3209,6 +3210,10 @@ def run_final_audit(
         last_meta_landed = meta_moved
         if post_fix_head is not None and not last_fix_landed and not last_meta_landed:
             _report_unmoved_head(stage_name, cycle, fix)
+        # The next audit reads the code and could pass it; nothing after it
+        # builds or tests the branch on this machine.
+        if fix.ci_unfinished:
+            return False, _unverified_fix_reason(f"final audit fix c{cycle}", fix), dispatches
 
 
 # --- ship_gate: bounded dev-fix loop for a failing acceptance criterion ----
@@ -3342,6 +3347,7 @@ def run_ship_cycle(
             run_role_fn=run_role_fn, label=f"ship-fix-r{round_num}", phase="final",
             name_scope=f"r{round_num}", name_suffix=("ship_fix",), model=models["dev"],
             rundir=rundir, files=None, what=f"ship fix c{cycle}",
+            on_unfinished=ci_gate.OnUnfinished.RERUN,
         )
         for dispatch in (ship_fix_result, *ship_fix_result.ci_fix_rounds):
             dispatches.append(dispatch)
@@ -3368,6 +3374,21 @@ def run_ship_cycle(
                 workdir, plan_name=plan_name, stage_name=stage_name,
                 label=f"ship gate fix cycle {cycle}",
             )
+        # The re-check above this loop runs the failed criteria alone, and
+        # would pass a fix whose build nobody finished checking.
+        if ship_fix_result.ci_unfinished:
+            unverified = GateOutcome("fix-ci", False, _unverified_fix_reason(f"ship fix c{cycle}", ship_fix_result))
+            return ShipDecision(stage_name=stage_name, passed=False, outcomes=[unverified]), changed, dispatches
+
+
+def _unverified_fix_reason(what: str, fix: RoleRunResult) -> str:
+    """Why a final-stage fix the gate never finished checking ends its
+    unit. The full check ran before the PR opened, so this fix's own gate
+    was the last local check before the merge."""
+    return (
+        f"{what}: CI {fix.ci_unfinished} -- the fix commit is kept, "
+        "and is not merged without a finished check"
+    )
 
 
 # --- final phase: sync -> final_audit -> ship_gate, re-verified as a whole -

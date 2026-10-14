@@ -2626,8 +2626,9 @@ compile never survives into the next cycle's recheck-route diff. Only on a FAILU
 out or never launched (`CiOutcome.UNKNOWN`) establishes nothing about the code, and reverting on it
 destroys a fix on no evidence -- 54-2 pr-1, where `make ci-fast` ran past a 300s budget on a Rust
 workspace and a commit dev had verified was thrown away, then reported as "no new commit reached the
-remote". The unverified commit is kept instead; the pre-PR `run_full()` gate still stands between it
-and a PR. A commit that IS discarded is pinned to `refs/discarded/<sha>` first, since `reset --hard`
+remote". The unverified commit is kept instead; the pre-PR `run_full()` gate still stands between a
+review or scan fix and a PR, and a final-stage fix, which has no such gate ahead of it, is run again
+and then blocks (§3.308). A commit that IS discarded is pinned to `refs/discarded/<sha>` first, since `reset --hard`
 leaves it reachable from nothing and `git gc` would eventually collect it. Wired into
 `pr_cycle._run_dev_fix()`,
 which is the single function ALL of review's, scan's, and the final audit's dev-fix dispatches
@@ -15096,3 +15097,36 @@ whose compliance, or only bugbot, runs on it. A re-run resumes the unit at its s
 
 Tests: `tests/test_multi_reviewer.py` (one of two reviewers and either of two bugbots left out;
 compliance, both bugbots, and a lone bugbot each block the unit with nothing recorded as skipped).
+
+## 3.308 A final-stage fix whose CI did not finish is checked once more, then blocks
+
+A fix whose `ci.fast` run timed out keeps its commit (`CiOutcome.UNKNOWN`, `ci_gate.discard()`): a
+timeout is no verdict on the code. The change that introduced this named two checks still ahead of such
+a commit, the next fix's own gate and the full check before the PR opens. Neither is ahead of a
+final-stage fix. `run_final_stage()` opens the PR, and runs the full check, before the final phase; and
+when the audit after the fix passes there is no next fix. The audit loop read a fix's discard, its
+uncommitted files and whether HEAD moved, and an unfinished run set none of them, so the fix read as
+landed. From there the unit went through the ship gate, the push and the merge with no build or test of
+that commit on this machine, and the PR's GitHub CI was the only check left. project-d runs none.
+
+No unit has merged this way. The run logs hold seven unfinished runs, all target-repo plan 62
+pr-8 (900s budget, three of them final-audit fixes): each was followed by a block, a stop or further
+fixes, the last two of which finished their runs, and the merged head passed its PR checks.
+
+- `ci_gate.OnUnfinished` is what a fix's gate does with a run that did not finish. `KEEP`, the default,
+  is the behaviour above. `RERUN` runs the gate once more; that run starts from what the first built.
+  Its outcome is the fix's own: a pass verifies it, a failure goes to the repair rounds and the discard
+  like any failure.
+- `RoleRunResult.ci_unfinished` is how the gate ended when it never finished, under either setting.
+- `run_final_audit()` and `run_ship_cycle()` ask for `RERUN` and return not-passed on a fix that still
+  carries `ci_unfinished`, before the next audit or acceptance re-check can pass it. The unit blocks
+  with the fix commit kept.
+- Review and scan fixes are unchanged: `KEEP`, and the full check before the PR.
+
+What a re-run does: `run_final_stage()` runs the full check over the whole branch before the final phase
+starts again, so the kept commit is checked there. A project with `ci.fast` configured and no `ci.full`
+has no such check, and a re-run of a blocked unit reaches the audit without one.
+
+Tests: `tests/test_pr_cycle.py` (kept after one run by default; a second run that passes, does not
+finish, or fails; a finished run is not repeated), `tests/test_final_phase.py` (an audit fix and a ship
+fix each block on an unfinished check, and go on when it finished).

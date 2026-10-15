@@ -129,6 +129,10 @@ def test_a_suite_asserting_on_a_504_response_body_is_still_code():
 # --- the watch loop reruns instead of dispatching --------------------------------
 
 
+def _reads_job_log(cmd):
+    return cmd[:2] == ["gh", "api"] and cmd[-1].endswith("/logs")
+
+
 class _Gh:
     """Scripted `gh` double: records argv, answers `run view`/`run rerun`
     from the script it was built with."""
@@ -139,7 +143,7 @@ class _Gh:
 
     def __call__(self, cmd, workdir, *, timeout=300, retries=0):
         self.calls.append(cmd)
-        if cmd[:3] == ["gh", "run", "view"] and "--log-failed" in cmd:
+        if _reads_job_log(cmd):
             return 0, self.log, ""
         if cmd[:3] == ["gh", "run", "rerun"]:
             return 0, "", ""
@@ -154,7 +158,7 @@ def test_an_infra_failure_is_rerun_and_never_becomes_a_fix_prompt(monkeypatch, t
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
+        tmp_path, [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}], base="origin/main",
     )
 
     assert plan.rerun == ["bugbot"]
@@ -168,7 +172,7 @@ def test_a_code_failure_still_becomes_a_fix_prompt(monkeypatch, tmp_path):
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}], base="origin/main",
     )
 
     assert plan.rerun == []
@@ -185,11 +189,11 @@ def test_a_code_failures_log_is_kept_whole_and_its_prompt_carries_the_end(monkey
     monkeypatch.setattr(gh_review._shell, "run", _Gh(log=log))
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}],
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}],
         base="origin/main", log_dir=tmp_path / "logs",
     )
 
-    kept = tmp_path / "logs" / "gh-ci-9001.log"
+    kept = tmp_path / "logs" / "gh-ci-79001.log"
     assert kept.read_text() == log
     assert "route_e2e::scenario_7" in plan.fix_prompt
     assert "compile line 0\n" not in plan.fix_prompt
@@ -200,7 +204,7 @@ def test_a_code_failures_log_is_not_written_without_a_log_dir(monkeypatch, tmp_p
     monkeypatch.setattr(gh_review._shell, "run", _Gh(log=REAL_TEST_FAILURE))
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main",
+        tmp_path, [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}], base="origin/main",
     )
 
     assert "panicked" in plan.fix_prompt
@@ -212,16 +216,16 @@ def test_a_mixed_cycle_reruns_one_and_dispatches_the_other(monkeypatch, tmp_path
     the crashed job gets rerun, and the genuinely failing one still
     reaches the dev agent in the same cycle."""
     def gh(cmd, workdir, *, timeout=300, retries=0):
-        if cmd[:3] == ["gh", "run", "view"]:
-            return 0, (OCTOKIT_CRASH if cmd[3] == "9001" else REAL_TEST_FAILURE), ""
+        if _reads_job_log(cmd):
+            return 0, (OCTOKIT_CRASH if cmd[-1].endswith("/79001/logs") else REAL_TEST_FAILURE), ""
         return 0, "", ""
 
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
     plan = gh_review.plan_ci_response(
         tmp_path,
-        [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"},
-         {"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9002"}],
+        [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"},
+         {"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9002", "job_id": "79002"}],
         base="origin/main",
     )
 
@@ -238,7 +242,7 @@ def test_a_check_that_keeps_crashing_is_handed_over_rather_than_rerun_forever(mo
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
-    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}]
     seen = {}
     for _ in range(gh_review.MAX_GH_RERUNS):
         plan = gh_review.plan_ci_response(tmp_path, checks, base="origin/main", rerun_counts=seen)
@@ -254,8 +258,8 @@ def test_the_rerun_count_is_kept_per_check(monkeypatch, tmp_path):
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
     seen = {}
-    gh_review.plan_ci_response(tmp_path, [{"name": "a", "conclusion": "FAILURE", "run_id": "9001"}], base="origin/main", rerun_counts=seen)
-    gh_review.plan_ci_response(tmp_path, [{"name": "b", "conclusion": "FAILURE", "run_id": "9002"}], base="origin/main", rerun_counts=seen)
+    gh_review.plan_ci_response(tmp_path, [{"name": "a", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}], base="origin/main", rerun_counts=seen)
+    gh_review.plan_ci_response(tmp_path, [{"name": "b", "conclusion": "FAILURE", "run_id": "9002", "job_id": "79002"}], base="origin/main", rerun_counts=seen)
     assert seen == {"a": 1, "b": 1}
 
 
@@ -285,7 +289,7 @@ def test_a_check_is_rerun_through_its_own_run_even_when_its_workflow_is_named_ot
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
     plan = gh_review.plan_ci_response(
-        tmp_path, [{"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078"}],
+        tmp_path, [{"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078", "job_id": "734748464078"}],
         base="origin/main",
     )
 
@@ -305,14 +309,14 @@ def test_a_log_github_will_not_serve_is_retried_then_handed_over_never_fixed(mon
 
     def gh(cmd, workdir, *, timeout=300, retries=0):
         calls.append(cmd)
-        if cmd[:3] == ["gh", "run", "view"]:
+        if _reads_job_log(cmd):
             return 1, "", "HTTP 502: Bad Gateway"
         return 0, "", ""
 
     monkeypatch.setattr(gh_review._shell, "run", gh)
     now = [1000.0]
     counts, last = {}, {}
-    checks = [{"name": "labeler", "conclusion": "FAILURE", "run_id": "9001"}]
+    checks = [{"name": "labeler", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}]
 
     def plan():
         return gh_review.plan_ci_response(
@@ -376,12 +380,13 @@ def test_parse_ci_carries_each_failing_checks_conclusion():
 
 
 def test_parse_ci_carries_the_actions_run_behind_each_failing_check():
-    """The run to read and rerun comes with the check itself. A check no
-    workflow produced, and a `StatusContext`, have none."""
+    """The run to rerun and the job to read come with the check itself. A
+    check no workflow produced, and a `StatusContext`, have neither."""
     data = {"commits": {"nodes": [{"commit": {
         "oid": "abc",
         "statusCheckRollup": {"state": "FAILURE", "contexts": {"nodes": [
             {"__typename": "CheckRun", "name": "labeler", "status": "COMPLETED", "conclusion": "FAILURE",
+             "databaseId": 734748464078,
              "checkSuite": {"app": {"databaseId": 15368}, "workflowRun": {"databaseId": 34748464078}}},
             {"__typename": "CheckRun", "name": "external", "status": "COMPLETED", "conclusion": "FAILURE",
              "checkSuite": {"app": {"databaseId": 7}, "workflowRun": None}},
@@ -389,7 +394,7 @@ def test_parse_ci_carries_the_actions_run_behind_each_failing_check():
         ]}},
     }}]}}
     assert watch.parse_ci(data)["failing_details"] == [
-        {"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078"},
+        {"name": "labeler", "conclusion": "FAILURE", "run_id": "34748464078", "job_id": "734748464078"},
         {"name": "external", "conclusion": "FAILURE"},
         {"name": "legacy", "conclusion": "FAILURE"},
     ]
@@ -400,6 +405,7 @@ def test_both_context_queries_ask_for_the_run_behind_a_check():
     first page must not arrive without its run or that run's workflow state."""
     for query in (watch.SNAPSHOT_QUERY, watch.MORE_CONTEXTS_QUERY):
         assert "workflowRun { databaseId workflow { state } }" in query
+        assert "conclusion\n                    databaseId\n" in query
 
 
 # --- a GitHub issue: what happens once the reruns are spent --------------------------
@@ -411,7 +417,7 @@ def test_the_rerun_cap_comes_from_the_limits_not_a_constant(monkeypatch, tmp_pat
     gh = _Gh()
     monkeypatch.setattr(gh_review._shell, "run", gh)
 
-    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}]
     seen = {}
     for _ in range(4):
         plan = gh_review.plan_ci_response(
@@ -621,7 +627,7 @@ def _watch_with_unresolved_ci(
 
     snap = {
         "ci": {"state": "failing", "failing_checks": ["bugbot"],
-               "failing_details": [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}],
+               "failing_details": [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}],
                "head_sha": "abc"},
         "compliance": {"state": "pass", "body": ""},
         "bugbot": {"state": "clean", "body": ""},
@@ -633,7 +639,7 @@ def _watch_with_unresolved_ci(
     monkeypatch.setattr(gh_review, "_sync_with_origin_main", lambda *a, **k: None)
 
     def gh(cmd, workdir, *, timeout=300, retries=0):
-        if cmd[:3] == ["gh", "run", "view"]:
+        if _reads_job_log(cmd):
             return (view_code, "", "HTTP 502: Bad Gateway") if view_code else (0, log, "")
         return 0, "", ""
 
@@ -689,3 +695,97 @@ def test_a_flag_pinned_policy_beats_the_config_file_it_is_re_read_from():
     assert config_file.resolve_option(
         config_file.RUN_PLAN, "gh_unresolved",
         project_cfg={"run_plan": {"gh_unresolved": "stop"}}, env={}) == "skip"
+
+
+# --- a failed job's log is read from the job, not from its run ----------------
+
+#: A job log as the jobs endpoint serves it: every step, then the runner's
+#: cleanup. A `curl` failure a setup step retried past, a failing step, and
+#: the post-job lines `gh run view --log-failed` never printed.
+JOB_LOG = """\
+2026-10-14T23:33:24Z ##[group]Run taiki-e/install-action@cargo-audit
+2026-10-14T23:33:25Z curl: (56) Recv failure: Connection reset by peer
+2026-10-14T23:33:26Z retrying in 1s; installed cargo-audit
+2026-10-14T23:33:45Z ##[group]Run make audit
+2026-10-14T23:33:55Z error: 4 vulnerabilities found!
+2026-10-14T23:33:55Z make: *** [Makefile:346: audit] Error 1
+2026-10-14T23:33:55Z ##[error]Process completed with exit code 2.
+2026-10-14T23:33:55Z Post job cleanup.
+2026-10-14T23:33:55Z Cleaning up orphan processes
+"""
+
+
+def test_only_the_failed_step_of_a_job_log_is_kept():
+    """`gh run view --log-failed` printed the failed steps alone. The job
+    log carries every step and the cleanup after them: a setup step's
+    recovered `curl` error would read as a crashed job, and the cleanup
+    would fill the tail a fix prompt carries."""
+    kept = watch.failed_steps(JOB_LOG)
+
+    assert kept.splitlines()[0].endswith("##[group]Run make audit")
+    assert kept.splitlines()[-1].endswith("##[error]Process completed with exit code 2.")
+    assert "curl:" not in kept
+    assert "Cleaning up" not in kept
+    assert watch.classify_ci_failure("FAILURE", kept) is watch.CiFailure.CODE
+
+
+def test_every_failed_step_is_kept():
+    log = JOB_LOG + "2026-10-14T23:34:00Z ##[group]Run make lint\nlint broke\n##[error]Process completed with exit code 1.\n"
+
+    kept = watch.failed_steps(log)
+
+    assert "4 vulnerabilities" in kept and "lint broke" in kept
+    assert "Post job cleanup" not in kept
+
+
+def test_a_job_log_without_an_error_line_is_kept_whole():
+    log = "2026-10-14T23:33:24Z something went wrong\n"
+    assert watch.failed_steps(log) == log
+
+
+def test_a_failed_jobs_log_is_read_from_the_job(monkeypatch, tmp_path):
+    """`gh run view` refuses any log of a run still in progress, `--job`
+    or not (gh 2.101.0), so a job that failed early waited on the slowest
+    one -- target-repo plan 66-2 (2026-10-15): `audit` failed at
+    08:33:57, `test (libs)` ran until 08:41:44, and two refused reads
+    spent `gh_rerun_attempts` and blocked the unit at 08:40:14 as GitHub
+    failing to answer. The jobs endpoint served a finished job of an
+    in-progress run (measured 2026-10-15)."""
+    gh = _Gh(log=JOB_LOG)
+    monkeypatch.setattr(gh_review._shell, "run", gh)
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, [{"name": "audit", "conclusion": "FAILURE", "run_id": "38654800651", "job_id": "116161979204"}],
+        base="origin/main",
+    )
+
+    assert ["gh", "api", "--allow-escape-sequences",
+            "repos/{owner}/{repo}/actions/jobs/116161979204/logs"] in gh.calls
+    assert not gh.argv("gh", "run", "view")
+    assert "4 vulnerabilities found" in plan.fix_prompt
+    assert "Cleaning up orphan processes" not in plan.fix_prompt
+    assert plan.unread == []
+
+
+def test_a_job_that_never_started_is_rerun_without_reading_a_log(monkeypatch, tmp_path):
+    """A job that never started has no log on the jobs endpoint. Its
+    conclusion settles it alone, so asking for the log would only count a
+    404 as GitHub failing to answer and hand a crash over unrerun."""
+    calls = []
+
+    def gh(cmd, workdir, *, timeout=300, retries=0):
+        calls.append(cmd)
+        if _reads_job_log(cmd):
+            return 1, "", "gh: HTTP 404"
+        return 0, "", ""
+
+    monkeypatch.setattr(gh_review._shell, "run", gh)
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, [{"name": "bugbot", "conclusion": "STARTUP_FAILURE", "run_id": "9001", "job_id": "79001"}],
+        base="origin/main",
+    )
+
+    assert plan.rerun == ["bugbot"]
+    assert plan.unread == []
+    assert not [c for c in calls if _reads_job_log(c)]

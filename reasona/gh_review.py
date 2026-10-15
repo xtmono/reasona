@@ -642,36 +642,49 @@ def plan_ci_response(
         # check is a job, `gh run list` names workflows, and the two differ
         # for most jobs -- target-repo's `labeler` runs in `Label PRs`.
         run_id = detail.get("run_id")
+        job_id = detail.get("job_id")
 
-        if run_id is None:
+        if run_id is None or job_id is None:
             # No Actions run behind this check (a `StatusContext`, another
             # app's check run): nothing to rerun and no log to classify. The
             # unknown case is CODE, so it surfaces in one cycle instead of never.
             excerpts.append(f"- {name}: no GitHub Actions run behind this check -- no log to read")
             continue
 
-        code, log_out, _ = _shell.run(
-            ["gh", "run", "view", run_id, "--log-failed"], workdir, timeout=60, retries=2,
-        )
-        if code != 0:
-            # GitHub did not serve the log: nothing is known about the code,
-            # and no dev edit brings GitHub back. Retried on later polls under
-            # the rerun cap and interval, then handed over as unresolved --
-            # never read as the empty log `classify_ci_failure()` calls CODE.
-            if counts.get(name, 0) >= max_reruns:
-                unresolved.append(name)
-            elif now - last_rerun.get(name, float("-inf")) >= rerun_interval_s:
-                counts[name] = counts.get(name, 0) + 1
-                last_rerun[name] = now
-                unread.append(name)
-            continue
+        # A job that never started has no log: its conclusion settles it
+        # (`classify_ci_failure()` reads that first), and a read would only
+        # count the endpoint's 404 as GitHub failing to answer.
+        settled = watch.classify_ci_failure(conclusion, "") is watch.CiFailure.INFRA
+        if not settled:
+            # Read from the job, not the run: `gh run view` refuses the log of
+            # any run still in progress, `--job` or not, so a job that failed
+            # early waited on the slowest one and the refusals spent the rerun
+            # cap as unread logs (§3.312). The escape-sequence flag: `gh api`
+            # will not print a coloured build log without it.
+            code, log_out, _ = _shell.run(
+                ["gh", "api", "--allow-escape-sequences", f"repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"],
+                workdir, timeout=60, retries=2,
+            )
+            if code != 0:
+                # GitHub did not serve the log: nothing is known about the code,
+                # and no dev edit brings GitHub back. Retried on later polls under
+                # the rerun cap and interval, then handed over as unresolved --
+                # never read as the empty log `classify_ci_failure()` calls CODE.
+                if counts.get(name, 0) >= max_reruns:
+                    unresolved.append(name)
+                elif now - last_rerun.get(name, float("-inf")) >= rerun_interval_s:
+                    counts[name] = counts.get(name, 0) + 1
+                    last_rerun[name] = now
+                    unread.append(name)
+                continue
 
-        if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
-            tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
-            kept = ci_gate.keep_log(log_dir, f"gh-ci-{run_id}.log", log_out)
-            where = f" (full log: {kept})" if kept else ""
-            excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
-            continue
+            log_out = watch.failed_steps(log_out)
+            if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
+                tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
+                kept = ci_gate.keep_log(log_dir, f"gh-ci-{job_id}.log", log_out)
+                where = f" (full log: {kept})" if kept else ""
+                excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
+                continue
 
         if counts.get(name, 0) >= max_reruns:
             unresolved.append(name)

@@ -184,6 +184,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                     name
                     status
                     conclusion
+                    databaseId
                     isRequired(pullRequestNumber: $number)
                     checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
                   }
@@ -259,6 +260,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                     name
                     status
                     conclusion
+                    databaseId
                     isRequired(pullRequestNumber: $number)
                     checkSuite { app { databaseId } workflowRun { databaseId workflow { state } } }
                   }
@@ -491,6 +493,36 @@ def classify_ci_failure(conclusion: str, log: str) -> CiFailure:
     return CiFailure.INFRA if _INFRA_LOG_RE.search(log or "") else CiFailure.CODE
 
 
+#: A step's first line in a job log, and the runner's line ending a failed
+#: step. Searched, not matched: every line opens with a timestamp.
+_STEP_START_RE = re.compile(r"##\[group\]Run ")
+_STEP_ERROR_RE = re.compile(r"##\[error\]")
+
+
+def failed_steps(log: str) -> str:
+    """The failed steps of a whole job log: each from its `##[group]Run`
+    line to the `##[error]` line that ends it -- what `gh run view
+    --log-failed` printed.
+
+    The jobs endpoint serves every step and the runner's cleanup after
+    them. `classify_ci_failure()` must not read a setup step's recovered
+    `curl:` error as a crashed job, and a fix prompt's tail must not be the
+    cleanup. A log with no `##[error]` line is returned whole."""
+    lines = log.splitlines()
+    kept: list[str] = []
+    start = 0
+    taken = 0
+    for i, line in enumerate(lines):
+        if _STEP_START_RE.search(line):
+            start = i
+            continue
+        if not _STEP_ERROR_RE.search(line):
+            continue
+        kept.extend(lines[max(start, taken):i + 1])
+        taken = i + 1
+    return "\n".join(kept) if kept else log
+
+
 def parse_ci(pr_data: dict) -> dict:
     """Return {state, failing_checks, failing_details, pending_checks, head_sha, contexts, contexts_truncated}.
 
@@ -576,6 +608,11 @@ def parse_ci(pr_data: dict) -> dict:
                 run_id = ((c.get("checkSuite") or {}).get("workflowRun") or {}).get("databaseId")
                 if run_id:
                     detail["run_id"] = str(run_id)
+                    # A check run of an Actions workflow is its job, under
+                    # the same id: the one log GitHub serves before the
+                    # whole run has finished.
+                    if c.get("databaseId"):
+                        detail["job_id"] = str(c["databaseId"])
                 failing_details.append(detail)
             ok = status == "COMPLETED" and conclusion in CI_OK_CONCLUSIONS
             producer = ((c.get("checkSuite") or {}).get("app") or {}).get("databaseId")

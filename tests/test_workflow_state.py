@@ -146,7 +146,7 @@ def test_a_check_is_not_re_dispatched_again_before_the_interval_elapses(monkeypa
 
     now = [1000.0]
     counts, last = {}, {}
-    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001"}]
+    checks = [{"name": "bugbot", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}]
 
     def plan():
         return gh_review.plan_ci_response(

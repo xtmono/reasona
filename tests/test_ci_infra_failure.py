@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from reasona import cycles_log, gh_review, gh_review_watch as watch
+from reasona import base_ci, cycles_log, gh_review, gh_review_watch as watch
 
 
 OCTOKIT_CRASH = """
@@ -584,6 +584,7 @@ def test_skip_proceeds_when_the_required_answer_is_unreadable(tmp_path, monkeypa
 
 def _watch_with_unresolved_ci(
     tmp_path, monkeypatch, *, policy, log=OCTOKIT_CRASH, required=_UNSET, required_gh=_UNSET, view_code=0,
+    **unit,
 ):
     """Drive `run_gh_review()` against a PR whose only failing check keeps
     crashing, with the reruns spent after one attempt.
@@ -659,7 +660,7 @@ def _watch_with_unresolved_ci(
         workdir=Path(tmp_path), pr_url="https://github.com/o/r/pull/7", pr_num=7, pr_title="t",
         resolved={"dev": ResolvedModel("dev", "sonnet", "claude", "high", "d")},
         rundir=Path(tmp_path) / "r", budget=FixBudget(),
-        run_role_fn=_fix, poll_interval_seconds=0,
+        run_role_fn=_fix, poll_interval_seconds=0, **unit,
     )
 
 
@@ -789,3 +790,52 @@ def test_a_job_that_never_started_is_rerun_without_reading_a_log(monkeypatch, tm
     assert plan.rerun == ["bugbot"]
     assert plan.unread == []
     assert not [c for c in calls if _reads_job_log(c)]
+
+
+# --- a failure another unit of the run meets the same way ---------------------
+
+
+@pytest.fixture
+def _no_failures(monkeypatch):
+    monkeypatch.setattr(base_ci, "_FAILURES", {})
+
+
+_UNIT_TESTS = [{"name": "unit-tests", "conclusion": "FAILURE", "run_id": "9001", "job_id": "79001"}]
+
+
+def test_a_failure_no_other_unit_met_still_becomes_a_fix_prompt(monkeypatch, tmp_path, _no_failures):
+    monkeypatch.setattr(gh_review._shell, "run", _Gh(log=REAL_TEST_FAILURE))
+
+    plan = gh_review.plan_ci_response(tmp_path, _UNIT_TESTS, plan_name="66-3", stage_name="pr-9")
+
+    assert plan.shared == {}
+    assert "panicked" in plan.fix_prompt
+
+
+def test_a_failure_another_unit_met_the_same_way_is_not_sent_to_a_fix(monkeypatch, tmp_path, _no_failures):
+    """target-repo plan 66-3: a runner toolchain update turned one
+    test red on six PRs within six minutes, and six dev agents each fixed it
+    in their own unit."""
+    monkeypatch.setattr(gh_review._shell, "run", _Gh(log=REAL_TEST_FAILURE))
+    gh_review.plan_ci_response(tmp_path, _UNIT_TESTS, plan_name="66-3", stage_name="pr-9")
+
+    plan = gh_review.plan_ci_response(
+        tmp_path, _UNIT_TESTS, plan_name="66-3", stage_name="pr-14", log_dir=tmp_path / "logs",
+    )
+
+    assert plan.shared == {"unit-tests": ["pr-9"]}
+    assert plan.fix_prompt is None
+    assert "panicked" in (tmp_path / "logs" / "gh-ci-79001.log").read_text()
+
+
+def test_a_unit_whose_failure_another_unit_shares_is_blocked_without_a_fix(tmp_path, monkeypatch, _no_failures):
+    base_ci.record_gh_failure("66-3", "pr-9", "bugbot", REAL_TEST_FAILURE)
+
+    result = _watch_with_unresolved_ci(
+        tmp_path, monkeypatch, policy="stop", log=REAL_TEST_FAILURE, plan_name="66-3", stage_name="pr-14",
+    )
+
+    assert result.passed is False
+    assert "bugbot" in result.reason
+    assert "pr-9" in result.reason
+    assert "fix the base" in result.reason

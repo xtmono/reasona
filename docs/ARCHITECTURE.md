@@ -15213,8 +15213,8 @@ then read the bump as a dependency change outside the unit, and its fix reverted
 What this costs: one more full CI run per base commit, only after a unit's full CI fails. Without a
 `plan_name` (ship-plan, tests) or a fix budget, nothing runs on the base.
 
-Not covered: GitHub CI going red on the base after the PR is open (`gh_review.run_gh_review()`), and a
-`ci.checks: gh` run, which has no local full gate to compare.
+Not covered: a `ci.checks: gh` run, which has no local full gate to compare. GitHub CI going red on
+the base after the PR is open is §3.313's.
 
 Tests: `tests/test_base_ci.py` (target comparison both ways; the merge-base commit, not the moved
 ref; one run per commit; the checkout removed and a leftover replaced; nothing run on an unresolvable
@@ -15252,3 +15252,36 @@ a job that has finished.
 Tests: `tests/test_ci_infra_failure.py` (the job log read, never `gh run view`; the failed step kept
 and the setup and cleanup lines dropped; several failed steps; a log with no error line; a job that
 never started rerun without a read; the job id carried by `parse_ci()` and asked for by both queries).
+
+## 3.313 A GitHub CI failure other units share is not fixed in the unit
+
+§3.311 runs the pre-PR command on the base. A failure only GitHub's runner shows has no local command
+to run there: a local base passes where the runner fails.
+
+project-e plan 66-3 (2026-10-15): `rust-toolchain.toml` pins `stable`, and the runner moved from rustc
+1.99.0 to 1.99.1. The rust-cache key changed with it, the cache missed, and a test running `cargo
+metadata --offline` failed on six PRs within six minutes. Each unit's gh-review cycle fixed it on its
+own -- `--offline` removed four times, a `cargo fetch` CI step once, `--filter-platform` once (reverted
+by a final audit as a weakened check) -- and two of those unit plans kept `files:` entries for a diff
+the squash no longer carried.
+
+- `base_ci.record_gh_failure()` records each failed check a unit's gh-review reads as CODE, per plan,
+  check name and signature, and returns the other units recorded under the same key.
+- The signature is the last `SIGNATURE_LINES` (30) lines of the failed steps (§3.312), each without the
+  runner's timestamp, colour codes and numbers, compared as a set. Measured on three of the six jobs:
+  above the end they differ in download order; at the end only in the thread id, the test time and
+  where stderr's `error:` line lands.
+- `plan_ci_response()` (given `plan_name` and `stage_name`) puts a check another unit shares in
+  `CiResponse.shared` instead of the fix prompt, and still keeps its log. `run_gh_review()` blocks the
+  unit on it before any fix, naming the check and the units: fix the base, then resume.
+- The first unit to fail has no witness and gets its fix as before. A later unit is held, and so is the
+  first one if its fix leaves the same failure.
+
+Known limits: numbers are dropped, so two units whose own assertions fail on the same line with
+different values read as one failure and are held for a human rather than fixed. The record lives in
+the process; a resumed run starts empty, so its first unit to fail is fixed again.
+
+Tests: `tests/test_base_ci.py` (a second unit shares, the first and a repeat of one unit do not;
+another test, check or plan shares nothing; only the end of the log is compared),
+`tests/test_ci_infra_failure.py` (an unshared failure is fixed; a shared one is not, and its log is
+kept; the watch blocks with the check and the unit named).

@@ -189,7 +189,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
+from reasona import _shell, base_ci, ci_gate, config_file, console, cycles_log, gh_review_watch as watch, ledger, plan_compile
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.model_config import ResolvedModel
 from reasona.pr_cycle import RoleRunResult, _head_sha, _restore_history, _uncommitted_paths, run_role
@@ -527,6 +527,10 @@ class CiResponse:
     #: Checks whose failed log GitHub would not serve this poll. Retried
     #: within the same cap as a rerun: no dev edit brings GitHub back.
     unread: list[str]
+    #: Checks that other units of the plan failed the same way, each with
+    #: those units (`base_ci.record_gh_failure()`). Not a fix: the failure
+    #: is the base's or the runner's, and is fixed there once.
+    shared: dict[str, list[str]]
 
 
 def apply_skips(snap: dict, skipped: list[str]) -> dict:
@@ -609,6 +613,8 @@ def plan_ci_response(
     rerun_interval_s: int = GH_RERUN_INTERVAL_S,
     now_fn=time.monotonic,
     log_dir: Path | None = None,
+    plan_name: str | None = None,
+    stage_name: str | None = None,
 ) -> CiResponse:
     """Decide, per failing check, between re-dispatching the job and asking
     a dev agent to fix the code.
@@ -625,6 +631,9 @@ def plan_ci_response(
     the cap survives across the watch loop's cycles. Omitted, each call
     starts from zero, which is right for a one-shot caller and wrong for a
     loop -- so `run_gh_review()` owns one dict for the whole watch.
+
+    `plan_name` and `stage_name` name the unit for `base_ci`'s record of
+    failures; omitted, nothing is recorded and nothing is shared.
     """
     counts = rerun_counts if rerun_counts is not None else {}
     last_rerun = rerun_at if rerun_at is not None else {}
@@ -632,6 +641,7 @@ def plan_ci_response(
     rerun: list[str] = []
     unresolved: list[str] = []
     unread: list[str] = []
+    shared: dict[str, list[str]] = {}
     excerpts: list[str] = []
 
     for detail in failing_details[:_CI_CHECKS_IN_PROMPT]:
@@ -680,8 +690,13 @@ def plan_ci_response(
 
             log_out = watch.failed_steps(log_out)
             if watch.classify_ci_failure(conclusion, log_out) is watch.CiFailure.CODE:
-                tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
                 kept = ci_gate.keep_log(log_dir, f"gh-ci-{job_id}.log", log_out)
+                others = base_ci.record_gh_failure(plan_name, stage_name, name, log_out) if plan_name and stage_name else []
+                if others:
+                    shared[name] = others
+                    continue
+
+                tail = "\n".join(log_out.splitlines()[-_CI_LOG_LINES:])
                 where = f" (full log: {kept})" if kept else ""
                 excerpts.append(f"### {name}{where}\n```\n{tail}\n```")
                 continue
@@ -711,7 +726,16 @@ def plan_ci_response(
                 *excerpts,
             ]
         )
-    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved, unread=unread)
+    return CiResponse(rerun=rerun, fix_prompt=prompt, unresolved=unresolved, unread=unread, shared=shared)
+
+
+def _shared_failure_reason(shared: dict[str, list[str]]) -> str:
+    """The block reason for checks other units of the plan failed the same way."""
+    met = "; ".join(f"{check} as {', '.join(units)} did" for check, units in shared.items())
+    return (
+        f"CI fails {met} -- the base or the CI runner carries it, so no fix is dispatched "
+        "here: fix the base, then resume"
+    )
 
 
 def _compliance_fix_prompt(body: str, *, base: str = "origin/main") -> str:
@@ -2059,7 +2083,7 @@ def run_gh_review(
                 base=base, rerun_counts=gh_rerun_counts, rerun_at=gh_rerun_at,
                 max_reruns=limits["gh_rerun_attempts"],
                 rerun_interval_s=limits["gh_rerun_interval_s"],
-                log_dir=rundir,
+                log_dir=rundir, plan_name=plan_name, stage_name=stage_name,
             )
             if ci_response.rerun:
                 console.report(
@@ -2082,6 +2106,15 @@ def run_gh_review(
                     pr_title,
                     "gh-review: GitHub did not serve the failed log of "
                     + ", ".join(ci_response.unread) + " -- retrying, not dispatching a fix",
+                )
+            if ci_response.shared:
+                # Before any fix of this unit's own: a base fixed once,
+                # then a resume, clears every unit that met it (§3.313).
+                return GhReviewResult(
+                    passed=False, reason=_shared_failure_reason(ci_response.shared),
+                    fix_commits=fix_commits, watcher_calls=watcher_calls,
+                    elapsed_sec=time.monotonic() - start, dispatches=dispatches,
+                    deferred_notes=deferred_notes,
                 )
             other_work = (
                 snap["compliance"]["state"] == "fail" or snap["bugbot"]["state"] == "found"

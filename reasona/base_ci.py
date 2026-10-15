@@ -1,4 +1,4 @@
-"""Whether a pre-PR CI failure is the base's own rather than the unit's.
+"""Whether a CI failure is the base's own rather than the unit's.
 
 A check can turn red on the base with no commit at all: a dependency audit
 reads an advisory database that changes under it. target-repo plan
@@ -19,10 +19,22 @@ and the rest read its result, waiting on the lock while it runs. Nothing is
 kept across processes: a resumed run asks again, so a base fixed in the
 meantime, or a base run that failed for a reason of its own, is not read
 back.
+
+A failure that only GitHub's runner shows has no local command to run on
+the base. Plan 66-3 (2026-10-15) met one: the runner's `stable` toolchain
+moved, its cache key changed, and one test turned red on six PRs within six
+minutes -- each unit's gh-review fix then changed the same test on its own.
+`gh_review.plan_ci_response()` records each failed check here instead, and
+a second unit of the plan failing the same check the same way
+(`record_gh_failure()`) is evidence enough that the failure is not its own.
+The first unit to fail has no witness yet and gets its fix; every later one
+is held. Kept for the process too, for the same reason.
 """
 
 from __future__ import annotations
 
+import hashlib
+import re
 import threading
 from pathlib import Path
 
@@ -30,6 +42,21 @@ from reasona import _shell, ci_gate, worktree
 
 _LOCK = threading.Lock()
 _RUNS: dict[tuple[str, str], ci_gate.CiRun] = {}
+
+#: How many of a failed log's last lines `record_gh_failure()` compares --
+#: where a runner prints what failed. Above them, units differ in what they
+#: compiled and downloaded, and in what order.
+SIGNATURE_LINES = 30
+
+#: What differs between two runs of one failure: the runner's line
+#: timestamp, colour codes, and every number (a duration, a thread id, a
+#: line shifted by an unrelated edit).
+_TIMESTAMP_RE = re.compile(r"^\d{4}-\d\d-\d\dT\S+Z ?")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_NUMBER_RE = re.compile(r"\d+")
+
+_FAILURES_LOCK = threading.Lock()
+_FAILURES: dict[tuple[str, str, str], set[str]] = {}
 
 
 def run_on_base(
@@ -70,3 +97,28 @@ def shares_failure(unit: ci_gate.CiRun, base: ci_gate.CiRun) -> bool:
     if unit.target and base.target:
         return unit.target == base.target
     return True
+
+
+def record_gh_failure(plan_name: str, unit: str, check: str, log: str) -> list[str]:
+    """Record that `unit` failed GitHub's `check` with `log`, and return the
+    other units of `plan_name` that failed it the same way, sorted.
+
+    The same way: the last `SIGNATURE_LINES` lines, compared as a set once
+    `_signature_line()` drops what varies between runs. A set, because a
+    job interleaves stdout and stderr in no fixed order."""
+    key = (plan_name, check, _signature(log))
+    with _FAILURES_LOCK:
+        units = _FAILURES.setdefault(key, set())
+        units.add(unit)
+        return sorted(units - {unit})
+
+
+def _signature(log: str) -> str:
+    lines = [line for line in map(_signature_line, log.splitlines()) if line]
+    tail = sorted(set(lines[-SIGNATURE_LINES:]))
+    return hashlib.sha256("\n".join(tail).encode("utf-8")).hexdigest()
+
+
+def _signature_line(line: str) -> str:
+    line = _ANSI_RE.sub("", _TIMESTAMP_RE.sub("", line))
+    return " ".join(_NUMBER_RE.sub("#", line).split())

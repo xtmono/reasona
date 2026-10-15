@@ -280,6 +280,12 @@ class CiRun:
         return " -- ".join(parts)
 
     @property
+    def target(self) -> str | None:
+        """The make target that failed: `None` for a pass, or for a command
+        that is not make."""
+        return self._failure()[0]
+
+    @property
     def first_error(self) -> str:
         """The failed make target and the first error's block, for a fix
         prompt whose tail another gate's output filled."""

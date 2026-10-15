@@ -53,17 +53,22 @@ are a sibling pair over the same shared internals
 (`_create_worktree_or_raise()`, `_remove_worktree()`), keyed by plan name
 plus a `RunSegment` because neither command has PR units to key a stage on.
 What has to hold for that segment is not that there is only one of them --
-`RunSegment` has two members, `MAKE` and `SHIP` -- but that whichever one is
-in play is FINAL: a name no unit stage can ever produce
+`RunSegment` has three members, `MAKE`, `SHIP` and `BASE` -- but that
+whichever one is in play is FINAL: a name no unit stage can ever produce
 (`plan_compile._stage_name()` always yields `pr-<index>`). See
 `ensure_run_worktree()`'s own docstring for why that finality is what keeps
 a run worktree a sibling of a unit worktree rather than its parent.
+
+`BASE` is no command's: `base_checkout()` puts the base a unit synced with
+there, detached, for as long as one CI run on it takes (`base_ci.py`).
 """
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 from reasona import _shell
@@ -201,6 +206,8 @@ class RunSegment(enum.Enum):
     MAKE = "_run"
     #: `ship-plan`'s own segment.
     SHIP = "_ship"
+    #: A detached checkout of the base a unit synced with -- `base_checkout()`.
+    BASE = "_base"
 
 
 def _segment_value(segment: RunSegment) -> str:
@@ -305,6 +312,35 @@ def remove_run_worktree(
     if not path.is_dir():
         return
     _remove_worktree(workdir, path, run_branch_name(plan_name, segment=segment))
+
+
+@contextlib.contextmanager
+def base_checkout(workdir: str | Path, plan_name: str, sha: str) -> Iterator[Path]:
+    """A detached checkout of `sha` at `.worktrees/<plan>/_base` for the
+    length of the `with` block, removed after it.
+
+    Detached, so nothing is left in `refs/heads` to collide with the next
+    one. A checkout still at the path is what an interrupted run left: it is
+    removed first rather than reused, since it may hold another commit.
+    """
+    workdir = Path(workdir)
+    path = run_worktree_path(workdir, plan_name, segment=RunSegment.BASE)
+    if path.exists():
+        _reap_worktree_processes(path)
+        _shell.run(["git", "worktree", "remove", "--force", str(path)], workdir, timeout=60)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _WORKTREE_ADD_LOCK:
+        code, out, err = _shell.run(["git", "worktree", "add", "--detach", str(path), sha], workdir, timeout=180)
+    if code != 0:
+        _cleanup_empty_ancestors(path.parent, workdir)
+        raise RuntimeError(f"git worktree add failed for base {sha[:12]}: {(err or out).strip()[:300]}")
+
+    try:
+        yield path
+    finally:
+        _reap_worktree_processes(path)
+        _shell.run(["git", "worktree", "remove", "--force", str(path)], workdir, timeout=60)
 
 
 def _reap_worktree_processes(path: Path) -> None:

@@ -2424,6 +2424,94 @@ def test_a_failing_full_ci_gets_a_budgeted_fix_round_before_it_blocks(tmp_path, 
     assert budget.ship_cycles == 1 and budget.total_used == 1
 
 
+def _base_check(tmp_path, monkeypatch, *, base_run):
+    """`run_gh_pr()` with its full CI red on `audit` and the base's own run
+    answering `base_run`; returns the result, the fix titles dispatched,
+    and the base runs asked for."""
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    red = ci_gate.CiRun(
+        ci_gate.CiOutcome.FAIL, "", output="error: 4 vulnerabilities found!\nmake: *** [Makefile:346: audit] Error 1\n",
+    )
+    runs = {"n": 0}
+
+    def _gate(workdir, command, **kw):
+        runs["n"] += 1
+        return red if runs["n"] == 1 else ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok")
+
+    asked = []
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", _gate)
+    monkeypatch.setattr(
+        gh_pr.base_ci, "run_on_base",
+        lambda workdir, **kw: asked.append(kw) or ("1a2b3c4d5e6f7a8b", base_run),
+    )
+    monkeypatch.setattr(final_phase, "create_pr", lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"))
+    dispatched = []
+
+    def _fix(**kwargs):
+        dispatched.append(kwargs.get("title", ""))
+        return RoleRunResult(
+            role="backend", cycle=kwargs.get("cycle", 1),
+            review_result=ReviewResult(role_status=RoleStatus.COMPLETE), raw_output_path=tmp_path / "out.txt",
+        )
+
+    budget = FixBudget()
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan",
+        resolved=_RESOLVED, rundir=tmp_path / "r", run_role_fn=_fix, budget=budget,
+    )
+    fixes = [title for title in dispatched if "pre-PR full CI failure" in title]
+    return result, fixes, asked, budget
+
+
+def test_a_full_ci_failure_the_base_shares_blocks_without_a_fix(tmp_path, monkeypatch):
+    """target-repo plan 66-2: a RustSec advisory turned `make
+    audit` red on main with no commit. Each of six units bumped the lockfile
+    on its own, a final audit then had it reverted as a dependency change
+    outside the unit, and GitHub CI failed on the revert. A failure the base
+    carries is fixed once, on the base."""
+    shared = ci_gate.CiRun(
+        ci_gate.CiOutcome.FAIL, "", output="error: 4 vulnerabilities found!\nmake: *** [Makefile:346: audit] Error 1\n",
+    )
+
+    result, fixes, asked, budget = _base_check(tmp_path, monkeypatch, base_run=shared)
+
+    assert result.passed is False
+    assert "1a2b3c4d5e6f" in result.reason and "base" in result.reason
+    assert fixes == []
+    assert budget.total_used == 0
+    assert asked[0]["plan_name"] == "plan" and asked[0]["command"] == "whatever"
+
+
+def test_a_full_ci_failure_the_base_does_not_share_is_fixed_as_before(tmp_path, monkeypatch):
+    result, fixes, _asked, budget = _base_check(
+        tmp_path, monkeypatch, base_run=ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok"),
+    )
+
+    assert result.passed is True
+    assert len(fixes) == 1
+    assert budget.total_used == 1
+
+
+def test_a_passing_full_ci_runs_nothing_on_the_base(tmp_path, monkeypatch):
+    _stub_shell(monkeypatch)
+    (tmp_path / ".reasona").mkdir()
+    (tmp_path / ".reasona" / "reasona.yaml").write_text("ci:\n  full: whatever\n")
+    asked = []
+    monkeypatch.setattr(gh_pr.ci_gate, "run_full", lambda workdir, command, **kw: ci_gate.CiRun(ci_gate.CiOutcome.PASS, "ok"))
+    monkeypatch.setattr(gh_pr.base_ci, "run_on_base", lambda workdir, **kw: asked.append(kw))
+    monkeypatch.setattr(final_phase, "create_pr", lambda workdir, **kw: ("https://github.com/o/r/pull/7", "PR created"))
+
+    result = gh_pr.run_gh_pr(
+        workdir=tmp_path, stage_name="pr-1", unit=UNIT, plan_name="plan",
+        rundir=tmp_path / "r", budget=FixBudget(),
+    )
+
+    assert result.passed is True
+    assert asked == []
+
+
 def _ship_rows(tmp_path, monkeypatch, *, first_run_passes):
     """The `cycles_log` rows `run_gh_pr()` writes for the ship stage, with
     its full CI failing once (or never)."""

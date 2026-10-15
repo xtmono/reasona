@@ -71,7 +71,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from reasona import _shell, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger
+from reasona import _shell, base_ci, ci_fix, ci_gate, config_file, console, cycles_log, final_phase, ledger
 from reasona.model_config import ResolvedModel
 from reasona.cycle_gate import FixBudget, name_paths
 from reasona.plan_compile import PRUnit
@@ -1761,6 +1761,33 @@ PRESHIP_CI_FIX_LEAD = (
 )
 
 
+def _base_failure_reason(
+    full_ci: ci_gate.CiRun, *, workdir: Path, log_workdir: Path, plan_name: str, base: str,
+    command: str | None, timeout: int, stage_name: str, rundir: str | Path | None,
+) -> str | None:
+    """The block reason when the base fails the pre-PR CI where the unit
+    does, so no fix round is spent on it; `None` otherwise -- a pass, a run
+    that did not finish, or a base that could not be run (`base_ci.py`)."""
+    if full_ci.outcome is not ci_gate.CiOutcome.FAIL or not command:
+        return None
+
+    console.report(stage_name, "gh-pr: full CI failed -- running it on the base to tell whose failure it is")
+    answer = base_ci.run_on_base(
+        workdir, repo_workdir=log_workdir, plan_name=plan_name, base=base, command=command, timeout=timeout,
+    )
+    if answer is None:
+        return None
+
+    sha, base_run = answer
+    if not base_ci.shares_failure(full_ci, base_run):
+        console.report(stage_name, f"gh-pr: the base {sha[:12]} does not fail it -- the failure is the unit's")
+        return None
+    return (
+        f"full CI {ci_fix.block_summary(full_ci, Path(rundir) if rundir else None)} -- the base {sha[:12]} "
+        "fails the same check, so no fix is dispatched here: fix the base, then resume"
+    )
+
+
 def run_gh_pr(
     *,
     workdir: str | Path,
@@ -1947,6 +1974,15 @@ def run_gh_pr(
     elif fast_in_place:
         console.report(stage_name, "gh-pr: no ci.full configured -- running ci.fast in its place")
     full_ci = ci_gate.run_full(workdir, ci_command, timeout=ci_timeout)
+    # A failure the base shares is the base's to fix, not this unit's (§3.311).
+    if budget is not None and plan_name:
+        shared = _base_failure_reason(
+            full_ci, workdir=workdir, log_workdir=log_workdir, plan_name=plan_name, base=base,
+            command=ci_command, timeout=ci_timeout, stage_name=stage_name, rundir=rundir,
+        )
+        if shared:
+            return GhPrResult(passed=False, reason=shared, issue_num=issue_num, branch=branch)
+
     # A bounded fix loop, spending the unit's own `ship_cycles` -- this IS
     # the ship gate's CI, so it draws on the ship stage's budget (issue #21).
     #

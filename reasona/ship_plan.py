@@ -197,6 +197,10 @@ NOT_ON_DOCUMENT_PATH: dict[str, str] = {
     "checks_skip": "no local CI gate runs on this path (see resolve_ci_command above), so ci.checks has nothing to switch off.",
     "classify_change": "no CI command is ever resolved on this path (see resolve_ci_command above), so nothing classifies the diff to pick one.",
     "run_full": "no CI command is ever resolved on this path (see resolve_ci_command above), so there is nothing to run.",
+    "_base_failure_reason": (
+        "asks whether the base shares a run_full() failure -- and run_full() never "
+        "runs here, per its own entry above."
+    ),
     "run_rounds": (
         "the fix loop that runs when run_full() fails (issue #21) -- and "
         "run_full() never runs here, per its own entry above. A markdown lint "

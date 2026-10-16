@@ -187,7 +187,8 @@ _CHECKBOX_RE = re.compile(r"^(\s*)-\s+\[[ xX]\]", re.MULTILINE)
 
 #: This unit's manifest keys a row above names; any other key is unattributed.
 _MANIFEST_FIELDS = ("index", "title", "type", "depends_on", "profile", "shared")
-_KNOWN_UNIT_KEYS = frozenset(_MANIFEST_FIELDS) | {"files", "acceptance"}
+_KEPT_REFERENCES = "kept_references"
+_KNOWN_UNIT_KEYS = frozenset(_MANIFEST_FIELDS) | {"files", "acceptance", _KEPT_REFERENCES}
 
 
 @dataclass
@@ -592,6 +593,22 @@ def _files_change(unit_index: str, bu: dict | None, hu: dict | None) -> list[Con
             json.dumps(sorted(bf)), json.dumps(sorted(hf)),
         ))
     return changes
+
+
+def _kept_references_change(unit_index: str, bu: dict | None, hu: dict | None) -> list[ContractChange]:
+    """This unit's `kept_references:` declared, changed or dropped. Reported,
+    as row 1 is: the declaration is read from the base's plan, so a branch
+    edit exempts none of this unit's lines -- it is a record a human reads.
+    Read raw, as the unmodelled-key row read it: an absent key and `null`
+    differ."""
+    bv = _canonical(bu[_KEPT_REFERENCES]) if bu and _KEPT_REFERENCES in bu else None
+    hv = _canonical(hu[_KEPT_REFERENCES]) if hu and _KEPT_REFERENCES in hu else None
+    if bv == hv:
+        return []
+    return [_change(
+        "unit-kept-references", REPORTED, f"unit:{unit_index}:{_KEPT_REFERENCES}",
+        f"PR {unit_index}: `kept_references:` changed", bv, hv,
+    )]
 
 
 def _acceptance_changes(unit_index: str, bu: dict | None, hu: dict | None) -> list[ContractChange]:
@@ -1211,6 +1228,7 @@ def diff_contract(
     changes += _frontmatter_changes(base.manifest, head.manifest)
     changes += _heading_line_changes(base.heading_pairs, head.heading_pairs)
     changes += _files_change(unit_index, bu, hu)
+    changes += _kept_references_change(unit_index, bu, hu)
     changes += _acceptance_changes(unit_index, bu, hu)
     changes += _manifest_field_changes(unit_index, bu, hu)
     changes += _unmodelled_key_changes(unit_index, bu, hu)
@@ -1279,6 +1297,7 @@ _EXCERPT_KINDS = {
     "pr-heading": _ExcerptKind.PROSE,
     "other-unit": _ExcerptKind.STRUCTURED,
     "unit-files": _ExcerptKind.SET,
+    "unit-kept-references": _ExcerptKind.STRUCTURED,
     "unit-acceptance-added": _ExcerptKind.STRUCTURED,
     "unit-acceptance-changed": _ExcerptKind.STRUCTURED,
     "unit-manifest": _ExcerptKind.STRUCTURED,

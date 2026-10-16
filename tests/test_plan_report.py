@@ -677,13 +677,17 @@ def test_human_review_lists_every_agent_only_judgment(tmp_path):
     ledger.save_contract_listing(tmp_path, "plan", "pr-25", {"blocking": [], "reported": [{
         "category": "unit-files", "provenance": "commit: f282054 fix: align shim layout",
     }]})
-    outcomes = [_outcome(s, [], []) for s in ("pr-13", "pr-25", "pr-26")]
+    ledger.save_contract_listing(tmp_path, "plan", "pr-27", {"blocking": [], "reported": [{
+        "category": "unit-kept-references", "provenance": "commit: 6a448fb docs: keep record lines",
+    }]})
+    outcomes = [_outcome(s, [], []) for s in ("pr-13", "pr-25", "pr-26", "pr-27")]
 
     out = plan_report.human_review(tmp_path, outcomes, plan_name="plan")
 
     assert "pr-13" in out and "crates/sink.rs" in out and "89f4bd1a" in out
     assert "pr-25" in out and "f282054" in out
     assert "pr-26" not in out
+    assert "pr-27: kept_references" in out and "6a448fb" in out
 
 
 def test_human_review_says_so_when_nothing_needs_a_look(tmp_path):

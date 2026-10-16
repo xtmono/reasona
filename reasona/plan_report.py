@@ -585,7 +585,7 @@ def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     """What an agent alone decided during the run, per unit, for a person to
     check afterwards: a file a gh-review fix added to its own `files:`
     (`gh_review.FixScope.live`), then judged by `final_audit`, and a unit's
-    own `files:` rewrite. Each relaxation
+    own `files:` or `kept_references:` rewrite. Each relaxation
     that let the run proceed without a reviewer's call is named here, so
     none of them passes unseen. Never raises past `build()`."""
     lines = ["for human review (agents decided these alone; nothing here blocked a merge):"]
@@ -598,10 +598,11 @@ def human_review(workdir: str | Path, outcomes, *, plan_name: str) -> str:
             )
         listing = ledger.read_contract_listing(workdir, plan_name, stage) or {}
         for entry in (listing.get("blocking") or []) + (listing.get("reported") or []):
+            provenance = entry.get("provenance") or "no commit recorded"
             if entry.get("category") == "unit-files":
-                lines.append(
-                    f"  {stage}: files: entries added or removed ({entry.get('provenance') or 'no commit recorded'})"
-                )
+                lines.append(f"  {stage}: files: entries added or removed ({provenance})")
+            if entry.get("category") == "unit-kept-references":
+                lines.append(f"  {stage}: kept_references changed ({provenance})")
     if len(lines) == 1:
         lines.append("  nothing -- every judgment in this run had a reviewer")
     return "\n".join(lines)

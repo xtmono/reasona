@@ -785,6 +785,46 @@ def test_an_unmodelled_unit_key_is_blocking():
     assert [c.category for c in blocking] == ["unattributed"]
 
 
+_KEPT = '    kept_references:\n      docs/x.md: ["「Old」"]\n'
+
+
+def _with_kept(text: str, kept: str = _KEPT) -> str:
+    return text.replace('    title: "First unit"\n', '    title: "First unit"\n' + kept, 1)
+
+
+def test_an_own_kept_references_declared_on_the_branch_is_reported():
+    """project-e plan 66-3 PR 25: the plan's shared rule had the unit removing a
+    heading declare the record lines in the same PR, and the hold stopped
+    it after its final audit and ship gate passed. The declaration is read
+    from the base's plan, so a branch edit exempts none of this unit's lines."""
+    blocking, reported = _diff(_with_kept(BASE))
+
+    assert blocking == []
+    assert [(c.category, c.location) for c in reported] == [("unit-kept-references", "unit:1:kept_references")]
+
+
+def test_an_own_kept_references_changed_or_dropped_is_reported():
+    base = _with_kept(BASE)
+    widened = _with_kept(BASE, _KEPT.replace('["「Old」"]', '["「Old」", "§7"]'))
+
+    for head in (widened, BASE):
+        blocking, reported = diff_contract(base, head, "1")
+        assert blocking == []
+        assert [c.category for c in reported] == ["unit-kept-references"]
+
+
+def test_an_unchanged_kept_references_reports_nothing():
+    base = _with_kept(BASE)
+    assert diff_contract(base, base, "1") == ([], [])
+
+
+def test_another_units_kept_references_is_still_blocking():
+    head = BASE.replace('    title: "Second unit"\n', '    title: "Second unit"\n' + _KEPT, 1)
+    blocking, reported = _diff(head)
+    assert [c.category for c in blocking] == ["other-unit"]
+    assert reported == []
+
+
 def test_a_duplicate_manifest_index_fails_closed():
     head = BASE.replace('  - index: "2"', '  - index: "1"\n    title: "Dup"\n  - index: "2"')
     blocking, _ = _diff(head)

@@ -11035,7 +11035,7 @@ would need git access in `plan_contract`, which its module docstring keeps out o
 | Kind | Categories | Read as |
 |---|---|---|
 | prose | `unit-item-changed`, `unit-item-added`, `unit-body`, `open-decision`, `h1`, `other-heading`, `pr-heading` | words |
-| structured | `other-unit`, `unit-files`, `unit-acceptance-added`, `unit-acceptance-changed`, `unit-manifest`, `frontmatter-key`, `unattributed` at any location but `document` | characters of the canonical value |
+| structured | `other-unit`, `unit-files`, `unit-kept-references`, `unit-acceptance-added`, `unit-acceptance-changed`, `unit-manifest`, `frontmatter-key`, `unattributed` at any location but `document` | characters of the canonical value |
 | none | `unparseable`, `unreadable`, `document`, `unattributed` at `document` | no excerpt: the description names the failure, and the whole document does not fit in a comment |
 
 A side shows its differing span with shared context around it: four words of context for prose, forty
@@ -13086,8 +13086,7 @@ exempt a line: no marker, no plan declaration, no override.
   in `References.kept`, before handover, so a kept line is neither this unit's MUST_FIX nor a later unit's.
   `pr_cycle` shows kept lines to reviewers as a record not to raise.
 - The declaration is read from the base's plan, as §3.227's successors are, so dev cannot exempt a line from
-  its branch. A branch edit of it is also an unmodelled manifest key to `plan_contract.diff_contract()`, which
-  holds the merge.
+  its branch. A branch edit of it is reported, not held, by `plan_contract.diff_contract()` (§3.314).
 - `doc_move_check.check()`, the make-plan ADVISORY, lists each unit's kept lines for the author to confirm as
   records, and each declared target no line names. `plan-format.md` states when a line may be kept and has
   the Design say why.
@@ -15285,3 +15284,24 @@ Tests: `tests/test_base_ci.py` (a second unit shares, the first and a repeat of 
 another test, check or plan shares nothing; only the end of the log is compared),
 `tests/test_ci_infra_failure.py` (an unshared failure is fixed; a shared one is not, and its log is
 kept; the watch blocks with the check and the unit named).
+
+## 3.314 A unit's own `kept_references:` edit is reported, not held
+
+§3.228 held the merge on any branch edit of a unit's `kept_references:`, as an unmodelled manifest key
+(§3.149's row 15). The declaration is read from the base's plan, so that edit never exempted a line of the
+unit that made it; the hold guarded nothing the read had not already guarded.
+
+project-e plan 66-3 (2026-10-15): the plan's shared cleanup rule had the unit that removes a heading declare the
+lines citing it as a record in its own PR. A final audit asked PR 25 to do so, the fix added the
+declaration, and the unit was held at 23:24 after its final audit and ship gate had both passed. Every
+unit following that rule meets the same hold.
+
+- `plan_contract._kept_references_change()` compares this unit's `kept_references:` raw, as the
+  unmodelled-key row did (an absent key and `null` differ), and reports a change as
+  `unit-kept-references`, tier `REPORTED`, like row 1's `unit-files`. Its excerpt is structured.
+- Another unit's `kept_references:` is still part of that unit's entry, `other-unit`, blocking.
+- `plan_report.human_review()` lists the change with its commit, beside a unit's `files:` rewrite.
+
+Tests: `tests/test_plan_contract.py` (declared, changed and dropped on the branch are reported; unchanged
+reports nothing; another unit's edit still blocks), `tests/test_plan_report.py` (the closing report lists
+it).

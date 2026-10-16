@@ -3716,7 +3716,7 @@ def test_dev_fix_writes_where_body_text_citing_a_decision_changed(tmp_path, monk
     assert str(detail) in err
     written = detail.read_text(encoding="utf-8")
     assert "[key: retry]" in written and "## PR 1:" in written
-    assert "-- [ ] retry three times" in written and "+- [ ] retry five times" in written
+    assert "[-three-]{+five+}" in written
 
 
 def test_dev_fix_reports_nothing_when_dev_leaves_decisions_alone(tmp_path, monkeypatch, capsys):

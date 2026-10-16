@@ -575,8 +575,8 @@ def test_a_changed_citing_item_names_its_section_and_the_changed_lines():
 
     assert change.key == "retry-cap"
     assert change.sections == ["## PR 1: x"]
-    assert "-- Item one cites [key: retry-cap] for its budget." in change.diff
-    assert "+- Item one cites [key: retry-cap] for its budget, five retries." in change.diff
+    assert change.diff[0].startswith("@@ ## PR 1: x (")
+    assert change.diff[1:] == ["~ …[key: retry-cap] for its [-budget.-]{+budget, five retries.+}"]
 
 
 def test_a_fenced_heading_does_not_name_the_citing_section():
@@ -590,6 +590,62 @@ def test_a_fenced_heading_does_not_name_the_citing_section():
     (change,) = cited_text_diffs(fenced, changed)
 
     assert change.sections == ["## PR 1: x"]
+
+
+def _two_sections(one: str, two: str) -> str:
+    head = "---\npr_units:\n  - index: 1\n    title: x\n  - index: 2\n    title: y\n---\n"
+    return f"{head}\n## PR 1: x\n\n{one}\n\n## PR 2: y\n\n{two}\n" + _DECIDED_BEFORE[len(PLAN_NO_SECTION):]
+
+
+_RENAME = "- [ ] Move `/admin/status` to `/status` (`[key: retry-cap]` (i)). Keep the response shape."
+
+
+def test_text_moved_to_another_section_with_an_edit_shows_only_the_changed_words():
+    """project-e plan 66-4: 19 warnings each showed whole paragraphs removed from
+    PR 3 and added under PR 28, rewrapped, to find the few words that
+    changed."""
+    moved = (
+        "- [ ] Move `/admin/status` to `/status` (`[key: retry-cap]` (i)). Change the path constant\n"
+        "  and URL helper with it, and keep the response shape."
+    )
+
+    (change,) = cited_text_diffs(_two_sections(_RENAME, "Nothing."), _two_sections("Nothing.", moved))
+
+    assert change.diff[0].startswith("@@ moved from ## PR 1: x to ## PR 2: y (")
+    assert change.diff[1:] == [
+        "~ …`/status` (`[key: retry-cap]` (i)). [-Keep-]{+Change the path constant and URL helper with it, and keep+} "
+        "the response shape."
+    ]
+
+
+def test_dissimilar_citing_text_is_shown_whole_not_paired():
+    replaced = "| path | answer |\n| --- | --- |\n| `/config/admin` | admin identity (`[key: retry-cap]`) |"
+
+    (change,) = cited_text_diffs(_two_sections(_RENAME, "Nothing."), _two_sections("Nothing.", replaced))
+
+    assert change.diff == [
+        "@@ removed under ## PR 1: x",
+        "-" + _RENAME,
+        "@@ added under ## PR 2: y",
+        "+| path | answer |",
+        "+| --- | --- |",
+        "+| `/config/admin` | admin identity (`[key: retry-cap]`) |",
+    ]
+
+
+def test_each_changed_paragraph_is_paired_with_its_own_successor():
+    first = "- Cap retries at three (`[key: retry-cap]`), counted per request."
+    second = "- Log each retry with its attempt number and the cap (`[key: retry-cap]`)."
+    before = _two_sections(first + "\n" + second, "Nothing.")
+    after = _two_sections("Nothing.", second.replace("number", "count") + "\n" + first.replace("three", "five"))
+
+    (change,) = cited_text_diffs(before, after)
+
+    words = [line for line in change.diff if line.startswith("~")]
+    assert words == [
+        "~ - Cap retries at [-three-]{+five+} (`[key: retry-cap]`), counted per…",
+        "~ …retry with its attempt [-number-]{+count+} and the cap (`[key:…",
+    ]
 
 
 def test_unchanged_citing_text_has_no_diff():

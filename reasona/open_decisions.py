@@ -458,12 +458,19 @@ def cited_text_changed(before: str, after: str) -> list[str]:
 @dataclass(frozen=True)
 class CitedChange:
     """Where body text citing one decided key changed: the `## ` headings
-    it sits under, and a unified diff of the citing text with one line of
-    context."""
+    it sits under, and what changed (`_change_lines()`)."""
 
     key: str
     sections: list[str]
     diff: list[str]
+
+
+#: How alike a removed and an added unit must be to read as one unit
+#: edited, moved or not (`difflib.SequenceMatcher.ratio()` over words).
+_PAIRED_RATIO = 0.6
+
+#: Unchanged words kept on each side of a changed run.
+_WORD_CONTEXT = 4
 
 
 def cited_text_diffs(before: str, after: str) -> list[CitedChange]:
@@ -479,12 +486,85 @@ def cited_text_diffs(before: str, after: str) -> list[CitedChange]:
         removed = [(h, u) for h, u in was if _flat(u) not in kept]
         added = [(h, u) for h, u in now if _flat(u) not in kept]
         sections = sorted({h for h, _ in removed + added if h})
-        diff = difflib.unified_diff(
-            "\n".join(u for _, u in removed).splitlines(), "\n".join(u for _, u in added).splitlines(),
-            lineterm="", n=1,
-        )
-        out.append(CitedChange(key=key, sections=sections, diff=[ln for ln in diff if not ln.startswith(("---", "+++"))]))
+        out.append(CitedChange(key=key, sections=sections, diff=_change_lines(removed, added)))
     return out
+
+
+def _change_lines(removed: list[tuple[str, str]], added: list[tuple[str, str]]) -> list[str]:
+    """Each removed unit paired with the added one most like it, as the
+    words that changed, under where it was and where it is; a unit with no
+    pair, whole.
+
+    project-e plan 66-4: one diff of every removed against every added unit
+    paired unrelated paragraphs, and a moved paragraph read as removed and
+    added whole, rewrapped, around the few words that changed."""
+    pairs = _pairs(removed, added)
+    paired_old = {i for i, _, _ in pairs}
+    paired_new = {j for _, j, _ in pairs}
+
+    lines: list[str] = []
+    for i, j, ratio in sorted(pairs):
+        (was_at, old), (now_at, new) = removed[i], added[j]
+        where = was_at or _NO_HEADING
+        if now_at != was_at:
+            where = f"moved from {where} to {now_at or _NO_HEADING}"
+        lines.append(f"@@ {where} ({round(ratio * 100)}% alike)")
+        lines += [f"~ {hunk}" for hunk in _word_hunks(old.split(), new.split())]
+    for i, (at, unit) in enumerate(removed):
+        if i not in paired_old:
+            lines += [f"@@ removed under {at or _NO_HEADING}", *(f"-{ln}" for ln in unit.splitlines())]
+    for j, (at, unit) in enumerate(added):
+        if j not in paired_new:
+            lines += [f"@@ added under {at or _NO_HEADING}", *(f"+{ln}" for ln in unit.splitlines())]
+    return lines
+
+
+_NO_HEADING = "(no section heading)"
+
+
+def _pairs(removed: list[tuple[str, str]], added: list[tuple[str, str]]) -> list[tuple[int, int, float]]:
+    """`(removed index, added index, ratio)`, most alike first, each unit
+    in one pair at most, none under `_PAIRED_RATIO`."""
+    scored = []
+    for i, (_, old) in enumerate(removed):
+        for j, (_, new) in enumerate(added):
+            ratio = difflib.SequenceMatcher(None, old.split(), new.split(), autojunk=False).ratio()
+            if ratio >= _PAIRED_RATIO:
+                scored.append((ratio, i, j))
+
+    pairs, used_old, used_new = [], set(), set()
+    for ratio, i, j in sorted(scored, key=lambda s: (-s[0], s[1], s[2])):
+        if i in used_old or j in used_new:
+            continue
+        used_old.add(i)
+        used_new.add(j)
+        pairs.append((i, j, ratio))
+    return pairs
+
+
+def _word_hunks(old: list[str], new: list[str]) -> list[str]:
+    """Each run of changed words with `_WORD_CONTEXT` unchanged ones on
+    each side, `[-removed-]{+added+}`; `…` marks words left out:
+    `…for its [-budget.-]{+budget, five retries.+}`."""
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    hunks = []
+    for group in matcher.get_grouped_opcodes(_WORD_CONTEXT):
+        parts = []
+        for tag, i1, i2, j1, j2 in group:
+            if tag == "equal":
+                parts.append(" ".join(old[i1:i2]))
+                continue
+            changed = ""
+            if i2 > i1:
+                changed += f"[-{' '.join(old[i1:i2])}-]"
+            if j2 > j1:
+                changed += f"{{+{' '.join(new[j1:j2])}+}}"
+            parts.append(changed)
+        first, last = group[0], group[-1]
+        lead = "…" if first[1] > 0 else ""
+        tail = "…" if last[2] < len(old) else ""
+        hunks.append(lead + " ".join(parts) + tail)
+    return hunks
 
 
 def _flat(unit: str) -> str:

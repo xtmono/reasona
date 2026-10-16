@@ -13910,7 +13910,7 @@ it (`_guard_decided_entries()`). project-e plan 66 (2026-10-10) raised it 8 time
 decision, and every one meant finding the change in the diff by hand.
 
 - `open_decisions.cited_text_diffs()` returns, per key, the `## ` headings the changed citing text sits
-  under and a unified diff of that text with one line of context. It reads the same units as
+  under and what changed in it (since §3.323, paired by unit). It reads the same units as
   `cited_text_changed()`, which it calls; `_citing()` now yields them as written, with their heading, and
   `_cited_units()` flattens them as before.
 - The diff does not fit one `run.log` line, so `_record_cited_changes()` appends it to
@@ -15490,3 +15490,28 @@ ride in every plan reviewer's prompt (§3.207).
 Tests: `tests/plan/test_check_plan.py` (one advisory with a line per file; the count of files and
 pairs; ordered and unordered pairs each named on the shorter side; a shared doc keeps its own line;
 the serial-span cases of §3.245).
+
+## 3.323 A changed citing paragraph is paired with its successor
+
+§3.264's diff ran every removed citing unit of a key against every added one. project-e plan 66-4
+(2026-10-16): a consolidation that split 24 units into 30 raised the warning for 19 keys, and the
+detail file held 335 lines. Each was a paragraph moved to a new unit with a few words changed, shown
+as removed and added whole, rewrapped; one diff paired PR 3's name table with PR 28's unrelated path
+table. A unit moved word for word was already not reported.
+
+- `_change_lines()` pairs each removed unit with the added unit most like it, one pair per unit, when
+  `difflib.SequenceMatcher` over their words gives at least `_PAIRED_RATIO` (0.6). A pair is headed
+  `@@ <heading> (N% alike)`, or `@@ moved from <heading> to <heading> (N% alike)`, then a `~` line per
+  run of changed words, `[-removed-]{+added+}`, with `_WORD_CONTEXT` (4) unchanged words each side.
+  Every changed word is shown; rewrapping changes none.
+- A unit with no pair is shown whole, under `@@ removed under <heading>` or `@@ added under <heading>`.
+  A similarity threshold cannot hide a change: under it, the text is shown as before.
+- Not classified as a move and left out: a decision can turn on one word, so a moved paragraph is
+  still reported, with that word.
+- On plan 66-4's draft against its consolidated plan the 19 keys gave 16 pairs (12 moved) and 13 units
+  shown whole, in 15,371 characters.
+
+Tests: `tests/test_open_decisions.py` (a changed item shows its changed words under its section; a
+paragraph moved with an edit shows only the changed words under both headings; dissimilar text is shown
+whole, not paired; two changed paragraphs are each paired with their own successor),
+`tests/plan/test_orchestrate.py` (the detail file holds the changed words).

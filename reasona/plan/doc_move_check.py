@@ -52,6 +52,7 @@ may do.
 
 from __future__ import annotations
 
+import posixpath
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -105,7 +106,6 @@ def referencers(
     declared directory or glob is declared (`covers()`): 62-1-dev, project-e
     plan 62-1 PR 2 declared `docs/runbook/`, and its files were still
     named as ones to add."""
-    pattern = _boundary_pattern(doc_path)
     hits = []
     for rel in _candidate_files(workdir, doc_path):
         if covers(rel, declared) or _is_plan_doc(rel, plan_path):
@@ -114,7 +114,7 @@ def referencers(
             text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
         except OSError:
             continue
-        if pattern.search(text):
+        if any(_mentions(line, doc_path, rel) for line in text.splitlines()):
             hits.append(rel)
     return sorted(hits)
 
@@ -171,8 +171,22 @@ class _Outline:
         return any(name == h or name in h for h in self.names)
 
 
-def _targets(line: str, pattern: re.Pattern[str]) -> list[str]:
-    """What `line` points at inside the doc `pattern` matches: `#anchor`,
+def _mentions(line: str, doc: str, rel: str) -> list[re.Match[str]]:
+    """Where `line`, a line of the file `rel`, names `doc`. A Markdown
+    link's target is relative to `rel`'s directory: `(README.md)` in
+    `docs/config/axes.md` is `docs/config/README.md`, not the root one
+    (project-e plan 66-3)."""
+    return [m for m in _boundary_pattern(doc).finditer(line) if not _links_elsewhere(line, m, doc, rel)]
+
+
+def _links_elsewhere(line: str, mention: re.Match[str], doc: str, rel: str) -> bool:
+    if not line.endswith("](", 0, mention.start()):
+        return False
+    return posixpath.normpath(posixpath.join(posixpath.dirname(rel), mention.group(0))) != doc
+
+
+def _targets(line: str, doc: str, rel: str) -> list[str]:
+    """What `line`, a line of the file `rel`, points at inside `doc`: `#anchor`,
     `§N`, `「name」` and `` §`name` `` written after a mention of its path and
     before the next doc path or table cell. A `§N` inside a `「name」` is
     part of the name, and one after another doc's path is that doc's --
@@ -181,7 +195,7 @@ def _targets(line: str, pattern: re.Pattern[str]) -> list[str]:
     doc (project-e plan 63, 268 of 314 flagged lines). One in the next cell is
     not the doc's either (project-e plan 66-3, `| axes.md §8 | 이 문서 §4.14 |`)."""
     targets: list[str] = []
-    for mention in pattern.finditer(line):
+    for mention in _mentions(line, doc, rel):
         next_doc = next(
             (m.start() for m in _DOC_PATH_RE.finditer(line, mention.end()) if not _same_doc(m.group(0), mention.group(0))),
             len(line),
@@ -366,7 +380,6 @@ def check_diff(
     head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
     base = _Outline.of(_merge_base_text(workdir, base_branch, doc))
     heading_left = bool(set(base.names) - set(head.names))
-    pattern = _boundary_pattern(doc)
 
     for rel in referencers(workdir, doc, files, plan_path=plan_path):
         try:
@@ -375,10 +388,10 @@ def check_diff(
             continue
         assignee = _assignee(rel, successors)
         for number, line in enumerate(text.splitlines(), start=1):
-            if not pattern.search(line):
+            if not _mentions(line, doc, rel):
                 continue
             where = f"{rel}:{number}: {line.strip()}"
-            targets = _targets(line, pattern)
+            targets = _targets(line, doc, rel)
             gone = [t for t in targets if not head.has(t)]
             broken = [t for t in gone if base.has(t)]
             if gone and not broken:
@@ -414,7 +427,6 @@ def still_dangling(
     if not (workdir / doc).is_file():
         return []
     head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
-    pattern = _boundary_pattern(doc)
     lines = []
     for rel in _candidate_files(workdir, doc):
         if not covers(rel, files) or _is_plan_doc(rel, plan_path):
@@ -424,9 +436,7 @@ def still_dangling(
         except OSError:
             continue
         for number, line in enumerate(text.splitlines(), start=1):
-            if not pattern.search(line):
-                continue
-            missing = [t for t in _targets(line, pattern) if t in gone and not head.has(t)]
+            missing = [t for t in _targets(line, doc, rel) if t in gone and not head.has(t)]
             if missing:
                 lines.append(f"{rel}:{number}: {line.strip()}  [gone: {', '.join(missing)}]")
     return sorted(lines)
@@ -498,7 +508,6 @@ def check_unit(
     for doc in docs:
         if not doc.lower().endswith(_DOC_EXTS) or not (workdir / doc).is_file():
             continue
-        pattern = _boundary_pattern(doc)
         by_target: dict[str, list[str]] = {}
         path_only: list[str] = []
         for rel in referencers(workdir, doc, files, plan_path=plan_path):
@@ -508,7 +517,7 @@ def check_unit(
                 continue
             targeted = False
             for number, line in enumerate(text.splitlines(), start=1):
-                targets = _targets(line, pattern) if pattern.search(line) else []
+                targets = _targets(line, doc, rel)
                 for target in targets:
                     by_target.setdefault(target, []).append(f"{rel}:{number}")
                 targeted |= bool(targets)
@@ -615,7 +624,7 @@ def _unit_advisories(plan_file: str, workdir: str | Path) -> list[tuple[str, lis
         # A file a later dependent unit declares is that unit's to fix; a
         # kept one is listed for the author to confirm instead.
         assigned = [f for u in successors(units, index) for f in u.files]
-        named = {doc: {t for c in chunks for t in _targets(c, _boundary_pattern(doc))} for doc in moved}
+        named = {doc: {t for c in chunks for t in _targets(c, doc, plan_path or "")} for doc in moved}
         advisories = check_unit(
             f"PR {index}", unit["pr_files"] + assigned + list(kept), moved, workdir,
             plan_path=plan_path, named=named,
@@ -629,7 +638,7 @@ def _kept_advisory(pr_label: str, kept: dict[str, list[str]], files: list[str], 
     """The lines `kept` exempts, for the author to confirm each is a
     record, and each declared target no line names -- a typo, or a line
     already gone, that would otherwise keep nothing unseen."""
-    patterns = [_boundary_pattern(f) for f in files if f.lower().endswith(_DOC_EXTS)]
+    docs = [f for f in files if f.lower().endswith(_DOC_EXTS)]
     found, unmatched = [], []
     for rel, targets in kept.items():
         try:
@@ -638,7 +647,7 @@ def _kept_advisory(pr_label: str, kept: dict[str, list[str]], files: list[str], 
             text = ""
         named = set()
         for number, line in enumerate(text.splitlines(), start=1):
-            hits = {t for p in patterns if p.search(line) for t in _targets(line, p)} & set(targets)
+            hits = {t for doc in docs for t in _targets(line, doc, rel)} & set(targets)
             if hits:
                 found.append(f"  {rel}:{number}: {line.strip()}")
                 named |= hits

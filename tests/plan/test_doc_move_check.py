@@ -844,3 +844,33 @@ def test_a_target_in_the_docs_own_cell_is_still_the_docs(tmp_path):
         "a.md:1: | docs/deployment.md §2.1 | other |  [gone: §2.1]",
         "a.md:2: see docs/deployment.md a \\| b §2.1  [gone: §2.1]",
     ]
+
+
+def _linked_readme_repo(tmp_path):
+    """A root `README.md` whose `## 목록` HEAD removed, a `docs/config/
+    README.md` beside it, and two links written `(README.md)`: one from the
+    root, one from `docs/config/`."""
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "docs" / "config").mkdir(parents=True)
+    (repo / "README.md").write_text("# R\n\n## 목록\n\n## Build\n")
+    (repo / "docs" / "config" / "README.md").write_text("# C\n\n## 목록\n")
+    (repo / "docs" / "config" / "axes.md").write_text("[`docs/config/README.md`](README.md) 「목록」\n")
+    (repo / "b.md").write_text("[readme](README.md) 「목록」\n")
+    _commit_all(repo)
+    _git(repo, "branch", "base")
+    (repo / "README.md").write_text("# R\n\n## Build\n")
+    _commit_all(repo)
+    return repo
+
+
+def test_a_relative_link_is_the_doc_it_resolves_to(tmp_path):
+    """project-e plan 66-3, `docs/config/axes.md`: `(README.md)` links its own
+    directory's README, and was checked against the root one."""
+    repo = _linked_readme_repo(tmp_path)
+
+    refs = doc_move_check.check_diff(["README.md"], repo, "base", "README.md")
+
+    assert refs.broken == ["b.md:1: [readme](README.md) 「목록」  [gone: 「목록」]"]
+    assert (refs.stale, refs.prose) == ([], [])
+    assert doc_move_check.referencers(repo, "README.md", []) == ["b.md"]

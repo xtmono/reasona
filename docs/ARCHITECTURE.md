@@ -15400,7 +15400,14 @@ project-e plan 66-3 (2026-10-16) closed with 31 dangling doc references. Checked
 - A doc's reference ends at the end of its table cell, an unescaped `|` (`_targets()`). A glossary row
   `| [axes.md](config/axes.md) §8 | 이 문서 §4.14 |` checked `§4.14` against `axes.md`. A row that puts the
   path and its `§N` in two cells loses the target; the line then reads as a path-only reference.
+- A Markdown link's target is resolved against the referencing file's directory (`_mentions()`):
+  `[docs/config/README.md](README.md)` in `docs/config/axes.md` names `docs/config/README.md`, and was
+  read as the root `README.md`. A link resolving elsewhere is no mention of the doc, for `referencers()`
+  as for each line. A link written from the repository root by mistake is a broken link this check no
+  longer reports. A relative link with a directory part (`../README.md`) was never matched and still is
+  not.
 
 Tests: `tests/plan/test_doc_move_check.py` (a number after a leading symbol is the heading's, and a symbol
 with no number after it gives none; a target in the next cell is not the doc's, one in the doc's own cell
-or after an escaped `\|` is).
+or after an escaped `\|` is; a relative link is the doc it resolves to, and its file is no referencer of
+another doc of the same name).

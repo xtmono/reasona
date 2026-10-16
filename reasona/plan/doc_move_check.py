@@ -431,15 +431,36 @@ def still_dangling(
     for rel in _candidate_files(workdir, doc):
         if not covers(rel, files) or _is_plan_doc(rel, plan_path):
             continue
-        try:
-            text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        for number, line in enumerate(text.splitlines(), start=1):
-            missing = [t for t in _targets(line, doc, rel) if t in gone and not head.has(t)]
-            if missing:
-                lines.append(f"{rel}:{number}: {line.strip()}  [gone: {', '.join(missing)}]")
+        lines += _dangling_in(workdir, rel, doc, gone, head)
     return sorted(lines)
+
+
+def recheck_stale(workdir: str | Path, doc: str, entry: str) -> list[str]:
+    """A `References.stale` entry read again on the tree at `workdir`: the
+    lines of its file that still point at one of its missing targets,
+    found by target as `still_dangling()` finds them, so a line that moved
+    is still found and one repointed is not. The entry as it is when `doc`
+    is no longer a file -- every pointer into it dangles."""
+    workdir = Path(workdir)
+    if not (workdir / doc).is_file():
+        return [entry]
+    rel, _, gone = entry_location(entry)
+    head = _Outline.of((workdir / doc).read_text(encoding="utf-8", errors="ignore"))
+    return _dangling_in(workdir, rel, doc, gone, head)
+
+
+def _dangling_in(workdir: Path, rel: str, doc: str, gone: list[str], head: _Outline) -> list[str]:
+    """The lines of `rel` pointing at one of `gone` that `head` lacks."""
+    try:
+        text = (workdir / rel).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    lines = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        missing = [t for t in _targets(line, doc, rel) if t in gone and not head.has(t)]
+        if missing:
+            lines.append(f"{rel}:{number}: {line.strip()}  [gone: {', '.join(missing)}]")
+    return lines
 
 
 def entry_location(entry: str) -> tuple[str, int, list[str]]:

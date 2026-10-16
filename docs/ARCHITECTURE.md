@@ -15411,3 +15411,20 @@ Tests: `tests/plan/test_doc_move_check.py` (a number after a leading symbol is t
 with no number after it gives none; a target in the next cell is not the doc's, one in the doc's own cell
 or after an escaped `\|` is; a relative link is the doc it resolves to, and its file is no referencer of
 another doc of the same name).
+
+## 3.319 The closing report lists a dangling doc reference only while it still dangles
+
+A unit records the doc references it found already dangling (`References.stale`) at each review cycle,
+and the closing report listed every record as written. project-e plan 66-3 (2026-10-16) listed 31; five had
+been fixed by later units before the run ended.
+
+- `plan_report.stale_references()` reads each recorded line again on the operator's checkout, which the
+  run fast-forwards after each merge (`doc_move_check.recheck_stale()`). It looks in the line's file for a
+  line still pointing at one of the recorded missing targets, as `still_dangling()` does, so a moved line
+  is listed at its new number and a repointed one, a restored heading or a deleted file drops it.
+- A doc that is no longer a file keeps the record as written: every pointer into it dangles.
+- When the base sync was refused (`base_sync_warnings`), the checkout is older than the base, and a line
+  fixed after it is still listed.
+
+Tests: `tests/test_plan_report.py` (a repointed line, a restored heading and a deleted file are not
+listed; a line still dangling is listed at its current number).

@@ -630,14 +630,19 @@ def stale_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
     once with the units that found it. No unit broke them, so none raised
     them; `""` when there are none.
 
+    Each is read again on `workdir`'s tree, the operator's checkout the run
+    fast-forwards after each merge (`doc_move_check.recheck_stale()`): a
+    unit's record is its review cycle's, and a later unit may have fixed the
+    line (project-e plan 66-3, five of 31).
+
     One reference is one file, text and target: units on trees a line apart
     find it at two line numbers (project-e plan 65-3, `glossary.md:634` and `635`),
     listed together."""
     seen: dict[tuple[str, str], tuple[list[int], list[str]]] = {}
     for outcome in outcomes:
         stage = outcome.stage_name
-        for lines in ledger.read_stale_references(workdir, plan_name, stage).values():
-            for line in lines:
+        for doc, recorded in ledger.read_stale_references(workdir, plan_name, stage).items():
+            for line in (now for entry in recorded for now in doc_move_check.recheck_stale(workdir, doc, entry)):
                 rel, number, _gone = doc_move_check.entry_location(line)
                 numbers, stages = seen.setdefault((rel, line.split(":", 2)[2].lstrip()), ([], []))
                 if number not in numbers:
@@ -653,7 +658,8 @@ def stale_references(workdir: str | Path, outcomes, *, plan_name: str) -> str:
         shown = f"{_around_target(text, targets)}{sep}{gone}" if sep else _around_target(rest, [])
         body.append(f"  {rel}:{', '.join(map(str, sorted(numbers)))}: {shown}  ({', '.join(stages)})")
     return "\n".join(
-        ["dangling doc references found (reporting only -- already dangling before the unit that found them):"]
+        ["dangling doc references found (reporting only -- already dangling before the unit that found them, "
+         "and still at the run's end):"]
         + body
     )
 

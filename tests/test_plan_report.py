@@ -746,6 +746,44 @@ def test_a_long_stale_reference_line_is_cut_around_its_target(tmp_path):
     assert len(line) < 300
 
 
+def _stale_tree(tmp_path, doc: str, referencing: str | None):
+    """The run's final tree: `docs/x.md` holding `doc`, `a.md` holding
+    `referencing` (absent when `None`), and pr-1's record of `a.md:1`
+    pointing at a `§9.6` the doc had lost."""
+    from reasona import ledger
+
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "x.md").write_text(doc)
+    if referencing is not None:
+        (tmp_path / "a.md").write_text(referencing)
+    ledger.save_stale_references(
+        tmp_path, "plan", "pr-1", {"docs/x.md": ["a.md:1: see docs/x.md §9.6  [gone: §9.6]"]},
+    )
+    return plan_report.stale_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan")
+
+
+def test_a_stale_reference_fixed_before_the_run_ended_is_not_listed(tmp_path):
+    """project-e plan 66-3: five of the closing report's dangling references had
+    been fixed by later units -- the line repointed, the heading restored,
+    or the file gone."""
+    assert _stale_tree(tmp_path, "# X\n\n## 1.1 Build\n", "see docs/x.md §1.1\n") == ""
+
+
+def test_a_stale_reference_whose_heading_came_back_is_not_listed(tmp_path):
+    assert _stale_tree(tmp_path, "# X\n\n## 9.6 Ports\n", "see docs/x.md §9.6\n") == ""
+
+
+def test_a_stale_reference_whose_file_is_gone_is_not_listed(tmp_path):
+    assert _stale_tree(tmp_path, "# X\n", None) == ""
+
+
+def test_a_stale_reference_still_dangling_is_listed_where_it_now_is(tmp_path):
+    out = _stale_tree(tmp_path, "# X\n\n## 1.1 Build\n", "new line\n\nsee docs/x.md §9.6\n")
+
+    assert "a.md:3: see docs/x.md §9.6  [gone: §9.6]  (pr-1)" in out
+    assert "a.md:1:" not in out
+
+
 def test_no_stale_reference_section_when_none_was_found(tmp_path):
     assert plan_report.stale_references(tmp_path, [_outcome("pr-1", [], [])], plan_name="plan") == ""
 

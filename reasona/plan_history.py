@@ -14,6 +14,7 @@ This history outlives both -- one directory per plan, never cleared:
         <stamp>-<event>.md          the text as recorded
         authorized.md               the plan the operator authorized so far
         <stamp>-<event>.drift.md    a stage's drift, when it found any
+        last-audit.json             the latest stage's event and drift items
 
 The authorized plan moves only by the operator's own edits. An operator
 record merges what changed since the last whole record -- whoever wrote
@@ -43,6 +44,7 @@ from reasona import _shell, console, open_decisions
 
 INDEX = "index.jsonl"
 AUTHORIZED = "authorized.md"
+LAST_AUDIT = "last-audit.json"
 
 _clock = time.time
 
@@ -92,26 +94,35 @@ def accept(workdir: str | Path, plan_name: str, event: str, *, base: str, text: 
 
 @dataclass(frozen=True)
 class Audit:
-    """One stage's drift against the authorized plan, and where it lies."""
+    """One stage's drift against the authorized plan, and where it lies.
+    `since` is the stage audited before this one, and `reported` the
+    drift items (`_items()`) it found."""
 
     drift: open_decisions.DecisionDrift
     history: Path
     detail: Path | None
+    since: str | None = None
+    reported: frozenset[str] = frozenset()
 
     def render(self) -> str:
+        """Drift is measured against the authorized plan, so every later
+        stage finds what an earlier one did. After an earlier audit, what
+        it already reported is listed apart: project-e plan 66-3's ship-plan and
+        two run-plan ends listed the same 20 decisions, and a run's own
+        drift would have read as one more of them."""
         d = self.drift
         if d.clean:
             return f"decisions: {d.decided} decided, none changed against the authorized plan ({self.history})"
         lines = [f"decisions: {d.decided} decided -- changed without the operator (detail: {self.detail}):"]
-        if d.removed:
-            lines.append(f"  removed: {_keys(d.removed)}")
-        if d.reworded:
-            lines.append(f"  reworded: {_keys(d.reworded)}")
-        if d.self_decided:
-            lines.append(f"  decided without the operator: {_keys(d.self_decided)}")
-        if d.body:
-            counts = ", ".join(f"[key: {k}] (-{len(gone)} +{len(added)})" for k, (gone, added) in d.body.items())
-            lines.append(f"  body citing a decision changed: {counts}")
+        items = _items(d)
+        if self.since is None:
+            return "\n".join(lines + _item_lines(items, "  "))
+
+        new = _item_lines([i for i in items if i[2] not in self.reported], "    ")
+        unchanged = _item_lines([i for i in items if i[2] in self.reported], "    ")
+        lines += [f"  new since {self.since}:" + ("" if new else " none")] + new
+        if unchanged:
+            lines += [f"  unchanged since {self.since}:"] + unchanged
         return "\n".join(lines)
 
     def as_record(self) -> dict:
@@ -136,7 +147,12 @@ def audit(workdir: str | Path, plan_name: str, event: str, final: str) -> Audit 
             return None
         drift = open_decisions.drift(baseline, final)
         detail = None if drift.clean else _write_detail(hdir, event, drift)
-        return Audit(drift, hdir, detail)
+        since, reported = _last_audit(hdir)
+        (hdir / LAST_AUDIT).write_text(
+            json.dumps({"event": event, "items": [i[2] for i in _items(drift)]}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        return Audit(drift, hdir, detail, since, reported)
     except OSError as exc:
         console.report(plan_name, f"plan history: could not audit {event}: {exc}")
         return None
@@ -232,5 +248,47 @@ def _stamp() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_clock()))
 
 
-def _keys(keys) -> str:
-    return ", ".join(f"[key: {k}]" for k in keys)
+#: Each drift category's label, in the order a render lists them.
+_CATEGORIES = (
+    ("removed", "removed"), ("reworded", "reworded"),
+    ("self_decided", "decided without the operator"), ("body", "body citing a decision changed"),
+)
+
+
+def _items(drift: open_decisions.DecisionDrift) -> list[tuple[str, str, str]]:
+    """`(category, shown, identity)` per drift item. The identity is what
+    moved, both wordings included, so a decision reworded again is a new
+    item."""
+    items = [("removed", f"[key: {k}]", json.dumps(["removed", k])) for k in drift.removed]
+    items += [
+        ("reworded", f"[key: {k}]", json.dumps(["reworded", k, *pair], ensure_ascii=False))
+        for k, pair in drift.reworded.items()
+    ]
+    items += [
+        ("self_decided", f"[key: {k}]", json.dumps(["self_decided", k, v], ensure_ascii=False))
+        for k, v in drift.self_decided.items()
+    ]
+    items += [
+        ("body", f"[key: {k}] (-{len(gone)} +{len(added)})", json.dumps(["body", k, gone, added], ensure_ascii=False))
+        for k, (gone, added) in drift.body.items()
+    ]
+    return items
+
+
+def _item_lines(items: list[tuple[str, str, str]], indent: str) -> list[str]:
+    lines = []
+    for category, label in _CATEGORIES:
+        shown = [s for c, s, _ in items if c == category]
+        if shown:
+            lines.append(f"{indent}{label}: {', '.join(shown)}")
+    return lines
+
+
+def _last_audit(hdir: Path) -> tuple[str | None, frozenset[str]]:
+    """The event and drift items of the audit before this one; none when
+    there was none, or its record cannot be read."""
+    try:
+        last = json.loads((hdir / LAST_AUDIT).read_text(encoding="utf-8"))
+        return last["event"], frozenset(last["items"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None, frozenset()

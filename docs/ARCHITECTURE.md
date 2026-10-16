@@ -13713,7 +13713,8 @@ because a restart had happened to keep it.
 
 - `plan_history` keeps every version of a plan its stages saw under `.reasona/log/plan-history/<plan>/`,
   apart from any run's own state and never cleared: `<stamp>-<event>.md` per record, `index.jsonl` with
-  event, source (`operator` or `reasona`), file and sha256, and `authorized.md`.
+  event, source (`operator` or `reasona`), file and sha256, `authorized.md`, and `last-audit.json`
+  (§3.320).
 - `authorized.md` moves only by the operator's edits. An operator record merges what changed since the last
   whole record, whoever wrote it, into the authorized plan (`git merge-file --theirs`, the operator's side
   winning a clash). A revision dev made therefore stays unauthorized in every later stage, however often
@@ -15428,3 +15429,18 @@ been fixed by later units before the run ended.
 
 Tests: `tests/test_plan_report.py` (a repointed line, a restored heading and a deleted file are not
 listed; a line still dangling is listed at its current number).
+
+## 3.320 Decision drift an earlier stage reported is listed apart
+
+`plan_history.audit()` measures drift against the authorized plan, so every later stage finds what an
+earlier one did. project-e plan 66-3 (2026-10-16) listed the same 20 decisions at the end of ship-plan and of
+two run-plan runs; none was new, and a drift a run made would have read as one more of them.
+
+- Each audit writes its event and drift items to `last-audit.json` in the plan's history. An item is
+  what moved, both wordings included: a decision reworded again is a new item.
+- After an earlier audit, `Audit.render()` lists the drift in two groups, `new since <event>:` (`none`
+  when empty) and `unchanged since <event>:`. The first audit of a plan lists it as before. The detail
+  file and `summary.jsonl` keep the whole drift.
+
+Tests: `tests/test_plan_history.py` (a first audit lists its drift in one group; drift an earlier audit
+reported is listed apart from new drift; nothing new says `none`; a decision reworded again is new).

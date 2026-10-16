@@ -85,6 +85,56 @@ def test_a_reworded_decision_is_reported_with_its_detail(tmp_path, clock):
     assert audit.as_record()["reworded"] == ["retry-cap"]
 
 
+_REWORDED = ORIGINAL.replace("(i) 3 (ii) 5", "(i) 3 (ii) 5 (iii) a config key")
+
+
+def test_a_first_audit_lists_its_drift_without_an_earlier_one(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, ORIGINAL)
+
+    out = plan_history.audit(tmp_path, PLAN, "ship-plan-merged", _REWORDED).render()
+
+    assert out.splitlines()[1:] == ["  reworded: [key: retry-cap]"]
+
+
+def test_drift_an_earlier_audit_reported_is_listed_apart_from_new_drift(tmp_path, clock):
+    """project-e plan 66-3: ship-plan and two run-plan ends listed the same 20
+    decisions, so a drift a run added would have read as one more of them."""
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "ship-plan-merged", _REWORDED)
+    cited = _REWORDED.replace("follows [key: retry-cap].", "follows [key: retry-cap], five retries.")
+
+    out = plan_history.audit(tmp_path, PLAN, "run-plan-end", cited).render()
+
+    assert out.splitlines()[1:] == [
+        "  new since ship-plan-merged:",
+        "    body citing a decision changed: [key: retry-cap] (-1 +1)",
+        "  unchanged since ship-plan-merged:",
+        "    reworded: [key: retry-cap]",
+    ]
+
+
+def test_an_audit_with_nothing_new_says_so(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "ship-plan-merged", _REWORDED)
+
+    out = plan_history.audit(tmp_path, PLAN, "run-plan-end", _REWORDED).render()
+
+    assert out.splitlines()[1:] == [
+        "  new since ship-plan-merged: none",
+        "  unchanged since ship-plan-merged:",
+        "    reworded: [key: retry-cap]",
+    ]
+
+
+def test_a_decision_reworded_again_is_new(tmp_path, clock):
+    plan_history.record(tmp_path, PLAN, "ship-plan-start", Source.OPERATOR, ORIGINAL)
+    plan_history.audit(tmp_path, PLAN, "ship-plan-merged", _REWORDED)
+
+    out = plan_history.audit(tmp_path, PLAN, "run-plan-end", _REWORDED.replace("a config key", "an env var")).render()
+
+    assert out.splitlines()[1:] == ["  new since ship-plan-merged:", "    reworded: [key: retry-cap]"]
+
+
 def test_a_dev_revision_stays_unauthorized_across_a_later_operator_edit(tmp_path, clock):
     """The operator reads and edits dev's converged plan before the next
     stage; only their own edit joins the authorized plan."""

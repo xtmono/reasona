@@ -11,7 +11,9 @@ tool-level part of its log), `Provider.capacity_marker()` the second, and
 The two get different waits (`Outage`). An exhausted account resets on its
 subscription's schedule: `limits["exhausted_retry_wait_s"]` apart, up to
 `limits["exhausted_retries"]` times -- 15 x 20 min by default, the five
-hours a usage limit resets on (docs/ARCHITECTURE.md §3.214). A provider
+hours a usage limit resets on (docs/ARCHITECTURE.md §3.214) -- after one
+uncounted `RECHECK_SECONDS` look, for a refusal that clears within
+minutes (§3.321). A provider
 short of capacity answers again within minutes: `CAPACITY_RETRIES` waits
 of `CAPACITY_WAIT_SECONDS`, half an hour in all (§3.301). `retry()` re-runs
 one dispatch while it keeps coming back with either.
@@ -32,6 +34,11 @@ T = TypeVar("T")
 
 RETRY_WAIT_SECONDS = 1200
 RETRIES = 15
+
+#: The first wait on an exhausted account, outside `RETRIES`. project-e plan
+#: 66-3: two claude dispatches refused at 22:25 waited 20 minutes each,
+#: while the same account served others from 22:26.
+RECHECK_SECONDS = 120
 
 CAPACITY_WAIT_SECONDS = 300
 CAPACITY_RETRIES = 6
@@ -64,14 +71,18 @@ class Outage:
     marker: str
     wait_seconds: int
     retries: int
+    #: One shorter wait before the counted ones; 0 for none.
+    recheck_seconds: int = 0
 
 
 def exhausted(marker: str, limits: dict | None = None) -> Outage:
     limits = limits or {}
+    wait = limits.get("exhausted_retry_wait_s", RETRY_WAIT_SECONDS)
     return Outage(
         OutageKind.EXHAUSTED, marker,
-        wait_seconds=limits.get("exhausted_retry_wait_s", RETRY_WAIT_SECONDS),
+        wait_seconds=wait,
         retries=limits.get("exhausted_retries", RETRIES),
+        recheck_seconds=RECHECK_SECONDS if RECHECK_SECONDS < wait else 0,
     )
 
 
@@ -125,13 +136,30 @@ def retry(
     Each wait is one console line under `label`. `wait_fn(seconds)` returns
     True when a stop arrived during the wait, which ends the retries; it
     defaults to `runner.wait_unless_stopped`. When the outage's retries run
-    out, or a stop arrives, the last result stands."""
+    out, or a stop arrives, the last result stands. An outage's
+    `recheck_seconds` is waited once, first, and not counted."""
     wait = wait_fn or wait_unless_stopped
 
     attempt = 0
+    rechecked = False
     while True:
         result, found = once()
-        if found is None or attempt >= found.retries:
+        if found is None:
+            return result
+
+        # A refusal that clears within minutes costs minutes, not a full wait.
+        if found.recheck_seconds and not rechecked:
+            rechecked = True
+            console.report(
+                label,
+                f"{spec}: unavailable for now ({found.marker}) -- "
+                f"checking again in {found.recheck_seconds // 60} min",
+            )
+            if wait(found.recheck_seconds):
+                return result
+            continue
+
+        if attempt >= found.retries:
             return result
 
         attempt += 1

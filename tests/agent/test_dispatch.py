@@ -2637,7 +2637,20 @@ def test_an_exhausted_account_is_waited_out_and_the_dispatch_rerun(tmp_path):
     result, waits = _run_waiting(tmp_path, script)
 
     assert script.calls == 3
-    assert waits == [exhaustion.RETRY_WAIT_SECONDS] * 2
+    assert waits == [exhaustion.RECHECK_SECONDS, exhaustion.RETRY_WAIT_SECONDS]
+    assert result.classification.kind == dispatch.DispatchKind.COMPLETED
+
+
+def test_a_limit_that_clears_within_minutes_costs_one_short_wait(tmp_path):
+    """project-e plan 66-3: two claude dispatches refused at 22:25 waited 20
+    minutes each, while the same account served other dispatches from
+    22:26."""
+    script = _Script(_EXHAUSTED_LOG, _HEALTHY_LOG)
+
+    result, waits = _run_waiting(tmp_path, script)
+
+    assert script.calls == 2
+    assert waits == [exhaustion.RECHECK_SECONDS]
     assert result.classification.kind == dispatch.DispatchKind.COMPLETED
 
 
@@ -2715,8 +2728,8 @@ def test_the_default_retries_span_five_hours(tmp_path):
 
     result, waits = _run_waiting(tmp_path, script)
 
-    assert script.calls == 16
-    assert waits == [1200] * 15
+    assert script.calls == 17
+    assert waits == [120] + [1200] * 15
     assert result.classification.kind == dispatch.DispatchKind.MODEL_UNAVAILABLE
     assert result.classification.exhausted
 
@@ -2778,6 +2791,7 @@ def test_each_wait_is_reported(tmp_path, monkeypatch):
     reports: list[str] = []
     monkeypatch.setattr(console, "report", lambda stage, msg: reports.append(msg))
 
-    _run_waiting(tmp_path, _Script(_EXHAUSTED_LOG, _HEALTHY_LOG))
+    _run_waiting(tmp_path, _Script(_EXHAUSTED_LOG, _EXHAUSTED_LOG, _HEALTHY_LOG))
 
+    assert any("checking again in 2 min" in m and "usage limit" in m for m in reports)
     assert any("retry 1/15 in 20 min" in m and "usage limit" in m for m in reports)

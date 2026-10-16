@@ -942,9 +942,10 @@ def run_role(
     of capacity.
 
     An exhausted account (`DispatchClassification.exhausted`: out of
-    credits, a usage or rate limit) is waited out: `exhausted_retry_wait_s`
-    between attempts, up to `exhausted_retries` re-runs of the same
-    dispatch, from `limits` or the module defaults. A model at capacity
+    credits, a usage or rate limit) is waited out: one short recheck
+    (`exhaustion.RECHECK_SECONDS`), then `exhausted_retry_wait_s` between
+    attempts, up to `exhausted_retries` re-runs of the same dispatch, from
+    `limits` or the module defaults. A model at capacity
     (`at_capacity`) is waited out on its own fixed schedule,
     `exhaustion.at_capacity()`. Each wait is reported. The last result
     stands when the retries run out, so the caller still sees the hard

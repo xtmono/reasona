@@ -401,7 +401,7 @@ def test_an_exhausted_warmup_is_waited_out_and_rerun(tmp_path):
     outcome, waits = _warm_waiting(tmp_path, script)
 
     assert script.calls == 2
-    assert waits == [1200]
+    assert waits == [120]
     assert outcome.ok and outcome.session_id == "thread-abc123"
 
 
@@ -447,7 +447,7 @@ def test_a_warmup_told_to_return_on_capacity_still_waits_out_an_exhausted_accoun
     outcome, waits = _warm_waiting(tmp_path, script, on_capacity=warmup.OnCapacity.RETURN)
 
     assert script.calls == 2
-    assert waits == [1200]
+    assert waits == [120]
     assert outcome.ok
 
 

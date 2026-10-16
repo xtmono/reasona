@@ -12785,8 +12785,8 @@ run, and a person re-ran the command once the limit reset. Time fixes the first 
   rejected `rate_limit_event`, codex's `out_of_credits`) and the `out_of_credits`/`usage limit`/`rate
   limit`/`quota` text markers are exhaustion; HTTP 401/403 stay auth.
 - `agent.dispatch.run_role()` re-runs an exhausted dispatch after `exhausted_retry_wait_s` (1200), up to
-  `exhausted_retries` (15) times -- five hours, the span a subscription's usage limit resets on. Each wait
-  is one console line. When the retries run out, the last result stands and callers see the hard blocker
+  `exhausted_retries` (15) times -- five hours, the span a subscription's usage limit resets on. A first,
+  uncounted wait of `RECHECK_SECONDS` comes before them (§3.321). Each wait is one console line. When the retries run out, the last result stands and callers see the hard blocker
   they always did.
 - The wait is `runner.wait_unless_stopped()`, so `reasona stop` ends it at once.
 - Both keys live in `run_plan:`, `make_plan:` and `ship_plan:`. `plan.orchestrate.dispatch_role()` now
@@ -15449,3 +15449,21 @@ two run-plan runs; none was new, and a drift a run made would have read as one m
 
 Tests: `tests/test_plan_history.py` (a first audit lists its drift in one group; drift an earlier audit
 reported is listed apart from new drift; nothing new says `none`; a decision reworded again is new).
+
+## 3.321 An exhausted account is checked again after two minutes first
+
+A claude dispatch refused for its account's limit waited `exhausted_retry_wait_s` (20 minutes) before
+its first re-run. project-e plan 66-3 (2026-10-15): two dispatches refused at 22:25 waited 20 minutes each,
+while the same account served other dispatches from 22:26; one fix took 1.5 minutes of work and 21.6 of
+wall time. The rejection's `resetsAt` cannot shorten it: the account's warnings that hour named 03:20.
+
+- `exhaustion.exhausted()` gives the outage `recheck_seconds` = `RECHECK_SECONDS` (120), and
+  `exhaustion.retry()` waits it once, before the counted retries. A limit that has not cleared then
+  waits `exhausted_retry_wait_s`, `exhausted_retries` times, as before: the five hours stay whole.
+- No recheck when `exhausted_retry_wait_s` is not longer than it. A model at capacity has none; its
+  waits are already five minutes.
+- Its console line reads `checking again in 2 min`.
+
+Tests: `tests/agent/test_dispatch.py` (a limit that clears costs one short wait; the defaults give the
+recheck and 15 waits of 1200s; a configured wait of 60s has no recheck; capacity waits are unchanged;
+both lines are reported), `tests/agent/test_warmup.py` (a warmup rechecks the same way).

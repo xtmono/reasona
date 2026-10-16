@@ -68,8 +68,8 @@ _CRATE_OF = re.compile(r"^(crates/[^/]+)/")
 # 3 is a nudge, not a hard cap -- see the advisory text.
 _BLAST_RADIUS_CRATE_THRESHOLD = 3
 
-# Sharers of one source file before it gets a line of its own; two are
-# already one pair line.
+# Sharers of one source file before its line names a serial span; two
+# are one pair.
 _SERIAL_SPAN_THRESHOLD = 3
 
 # `## Open decisions (human)` -- a NON-PR section (the `## PR <n>:` 1:1
@@ -296,41 +296,77 @@ def _longest_chain(graph: dict[str, list[str]]) -> list[str]:
     return max(chains, key=len) if chains else []
 
 
-def _serial_spans(
+def _shared_source(
     graph: dict[str, list[str]], files_of: dict[str, list[str]], root: Path | None,
+    reach: dict[str, set[str]], indices: set[str],
 ) -> list[str]:
-    """One line per source file whose sharers outnumber the longest
-    depends_on chain.
+    """One advisory for every source file PRs share: reasona runs them one
+    at a time. A line per file names its PRs, the pairs no depends_on
+    edge orders, and its serial span when its sharers outnumber the
+    longest depends_on chain -- that file then sets the critical path
+    (project-d plan 06: one helper across ten label PRs, a span of 10
+    against a chain of 6). A sharer count is used, not connectivity: a
+    foundation PR every sharer depends_on joins them into one connected
+    component.
 
-    The pair lines name each pair; this names the file, because run-plan
-    runs its sharers one at a time, and when there are more of them than
-    the longest chain, that one file sets the critical path (project-d
-    plan 06: one helper across ten label PRs, a span of 10 against a chain
-    of 6). A sharer count is used, not connectivity: a foundation PR every
-    sharer depends_on joins them into one connected component.
+    project-e plan 66-4: a line per pair and per file made 275 of 298
+    advisories, and buried the other 23.
     """
     sharers: dict[str, set[str]] = {}
+    unordered: dict[str, list[tuple[str, str]]] = {}
     for a, b in itertools.combinations(files_of, 2):
+        ordered = b in reach.get(a, set()) or a in reach.get(b, set())
         for p in overlap(files_of[a], files_of[b]):
-            if is_source(p, root):
-                sharers.setdefault(p, set()).update((a, b))
+            if not is_source(p, root):
+                continue
+            sharers.setdefault(p, set()).update((a, b))
+            if not ordered and a in indices and b in indices:
+                unordered.setdefault(p, []).append((a, b))
 
-    chain = len(_longest_chain(graph))
+    chain = None if _has_cycle(graph) else len(_longest_chain(graph))
     order = {idx: k for k, idx in enumerate(files_of)}
-    spans = [
-        (path, sorted(prs, key=order.__getitem__))
-        for path, prs in sharers.items()
-        if len(prs) >= _SERIAL_SPAN_THRESHOLD and len(prs) > chain
-    ]
+    rows = []
+    for path, pairs in unordered.items():
+        prs = sorted(sharers[path], key=order.__getitem__)
+        span = chain is not None and len(prs) >= _SERIAL_SPAN_THRESHOLD and len(prs) > chain
+        rows.append((not span, -len(prs), path, prs, span, pairs))
+    if not rows:
+        return []
+    rows.sort(key=lambda r: r[:3])
 
-    spans.sort(key=lambda s: (-len(s[1]), s[0]))
-    return [
-        f"`{path}` is declared by {len(prs)} PRs {prs} -- "
-        f"run-plan runs them one at a time, a serial span of {len(prs)} PRs against a longest "
-        f"depends_on chain of {chain}; if they belong to independent groups, move every edit of "
-        f"`{path}` into one foundation PR the others depend_on"
-        for path, prs in spans
-    ]
+    lines = []
+    for _, _, path, prs, span, pairs in rows:
+        line = f"  `{path}`: PRs {prs}"
+        if span:
+            line += f", a serial span of {len(prs)} PRs against a longest depends_on chain of {chain};"
+        else:
+            line += ","
+        # Name the shorter side: the unordered pairs, or the ordered ones.
+        # Both are in plan order, as `files_of` is.
+        ordered = [q for q in itertools.combinations(prs, 2) if q not in pairs]
+        if not ordered:
+            line += " no depends_on edge between any two"
+        elif len(ordered) < len(pairs):
+            line += " no depends_on edge between any two except " + _pair_list(ordered)
+        else:
+            line += " no depends_on edge either way: " + _pair_list(pairs)
+        lines.append(line)
+
+    files = len(rows)
+    pair_count = len({q for _, _, _, _, _, pairs in rows for q in pairs})
+    head = (
+        f"{files} source file{'s' if files != 1 else ''}: PRs that share source run one at a time -- "
+        f"reasona serializes them implicitly; {pair_count} pair{'s' if pair_count != 1 else ''} with no "
+        "depends_on edge either way. Re-scope a file boundary to run such a pair concurrently, and declare "
+        "an edge only if one must land first. A serial span longer than the longest depends_on chain sets "
+        "the critical path: if its PRs belong to independent groups, move every edit of that file into one "
+        "foundation PR the others depend_on"
+    )
+    return ["\n".join([head, *lines])]
+
+
+def _pair_list(pairs: list[tuple[str, str]]) -> str:
+    return ", ".join(f"PR {a}-PR {b}" for a, b in pairs)
 
 
 def _has_cycle(graph: dict[str, list[str]]) -> bool:
@@ -510,24 +546,12 @@ def check(path: str, root: Path | None = None) -> dict:
         if b in reach.get(a, set()) or a in reach.get(b, set()):
             continue
         shared = overlap(files_of.get(a, []), files_of.get(b, []))
-        src = {p for p in shared if is_source(p, root)}
-        other = shared - src
-        if src:
+        if shared and not any(is_source(p, root) for p in shared):
             adv.append(
-                f"PR {a} and PR {b} share source {sorted(src)} with no depends_on "
-                "edge either way -- reasona serializes them implicitly; re-scope "
-                "the file boundary to run them concurrently, and declare an edge "
-                "only if one must land first"
-            )
-        elif other:
-            adv.append(
-                f"PR {a} and PR {b} share non-source {sorted(other)} -- they run "
+                f"PR {a} and PR {b} share non-source {sorted(shared)} -- they run "
                 "CONCURRENTLY (the implicit rule covers source paths only); if one "
                 "must land first, declare a depends_on edge"
             )
-
-    if not _has_cycle(graph):
-        adv.extend(_serial_spans(graph, files_of, root))
 
     # An edge over shared files, none of them source: run-plan reconciles a
     # shared doc or config when the later PR merges, so the edge only costs
@@ -551,6 +575,9 @@ def check(path: str, root: Path | None = None) -> dict:
                 "round re-verifies the whole diff); consider whether it can split along crate "
                 "boundaries"
             )
+
+    # Last: one block that would otherwise bury the advisories above.
+    adv += _shared_source(graph, files_of, root, reach, idx_set)
 
     waves = [] if _has_cycle(graph) else _waves(graph)
     dag = {

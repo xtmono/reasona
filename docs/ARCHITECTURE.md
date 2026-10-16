@@ -13477,9 +13477,9 @@ file, so groups that were independent by content ran one at a time: ten PRs in a
 `depends_on` chain of 6. `compile-plan` listed the 73 shared-source pairs one by one, and none of them
 said that one file set the critical path; the operator found it by hand.
 
-- `check_plan._serial_spans()` adds one advisory per source file declared by 3 or more PRs when the
-  number of PRs exceeds the longest `depends_on` chain. The line gives both numbers and the PRs in
-  plan order; files are listed widest first. The pair lines stay.
+- A source file declared by 3 or more PRs, more than the longest `depends_on` chain, names its serial
+  span: both numbers and the PRs in plan order; such files are listed widest first. Since §3.322 the
+  span is part of the file's line in the one shared-source advisory, `check_plan._shared_source()`.
 - The test is the count, not the `depends_on` connected components. A foundation PR every label PR
   depends on joins them into one component, and the span is still there.
 - The ROLE-INVARIANTS block gains a SHARED HELPER rule: edits that otherwise independent PRs would each
@@ -15467,3 +15467,26 @@ wall time. The rejection's `resetsAt` cannot shorten it: the account's warnings 
 Tests: `tests/agent/test_dispatch.py` (a limit that clears costs one short wait; the defaults give the
 recheck and 15 waits of 1200s; a configured wait of 60s has no recheck; capacity waits are unchanged;
 both lines are reported), `tests/agent/test_warmup.py` (a warmup rechecks the same way).
+
+## 3.322 Shared source is one advisory, a line per file
+
+`compile-plan` wrote a line per PR pair sharing a source file with no `depends_on` edge either way, and
+a line per file with a serial span (§3.245). project-e plan 66-4 (2026-10-16): 275 of 298 advisories were
+these, 193 pairs and 82 files; a rename plan shares files by nature and leaves the operator nothing to
+do, and the other 23 -- crate width, shared docs, doc moves -- were buried among them. The advisories
+ride in every plan reviewer's prompt (§3.207).
+
+- `check_plan._shared_source()` returns one advisory, placed after the others. Its head counts the
+  files and the unordered pairs and carries the guidance both kinds of line gave: re-scope a file
+  boundary to run a pair concurrently, declare an edge only if one must land first, and move a serial
+  span's edits into one foundation PR.
+- A line per file names its PRs in plan order, its serial span when it has one, and its pairs on the
+  shorter side: `no depends_on edge between any two`, `... except` the ordered pairs, or `either way:`
+  the unordered ones. Files with a span come first, widest first. A file whose sharers `depends_on`
+  orders entirely has no line, as before.
+- A pair sharing only a doc or config keeps its own `run CONCURRENTLY` line: it means the opposite.
+- On plan 66-4 the shared-source text went from 149,713 characters to 40,403.
+
+Tests: `tests/plan/test_check_plan.py` (one advisory with a line per file; the count of files and
+pairs; ordered and unordered pairs each named on the shorter side; a shared doc keeps its own line;
+the serial-span cases of §3.245).

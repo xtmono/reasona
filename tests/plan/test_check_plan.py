@@ -347,9 +347,66 @@ def _advisories(tmp_path, units: str, sections: str) -> list[str]:
     return check(str(p))["advisories"]
 
 
-def _span(units: list[str], tmp_path) -> list[str]:
+def _shared_source(units: list[str], tmp_path) -> list[str]:
+    """The shared-source advisory's file lines, in order."""
     sections = "".join(_section(int(u.split("index: ")[1].split("\n")[0]), "T") for u in units)
-    return [a for a in _advisories(tmp_path, "".join(units), sections) if "serial span" in a]
+    found = [a for a in _advisories(tmp_path, "".join(units), sections) if "share source" in a]
+    assert len(found) <= 1
+    return [line.strip() for a in found for line in a.splitlines()[1:]]
+
+
+def _span(units: list[str], tmp_path) -> list[str]:
+    return [line for line in _shared_source(units, tmp_path) if "serial span" in line]
+
+
+def test_shared_source_is_one_advisory_with_a_line_per_file(tmp_path):
+    """project-e plan 66-4: 275 of 298 advisories said reasona runs two PRs one
+    at a time, one line per pair or file, and buried the other 23."""
+    units = [_pr(i, "T", files=["src/x.py"]) for i in (1, 2)] + [
+        _pr(i, "T", files=["src/y.py"]) for i in (3, 4)
+    ]
+    assert _shared_source(units, tmp_path) == [
+        "`src/x.py`: PRs ['1', '2'], no depends_on edge between any two",
+        "`src/y.py`: PRs ['3', '4'], no depends_on edge between any two",
+    ]
+
+
+def test_a_file_mostly_unordered_names_its_ordered_pairs(tmp_path):
+    units = [_pr(1, "T", files=["src/x.py"]), _pr(2, "T", deps=[1], files=["src/x.py"]),
+             _pr(3, "T", files=["src/x.py"])]
+    assert _shared_source(units, tmp_path) == [
+        "`src/x.py`: PRs ['1', '2', '3'], a serial span of 3 PRs against a longest depends_on "
+        "chain of 2; no depends_on edge between any two except PR 1-PR 2",
+    ]
+
+
+def test_a_file_mostly_ordered_names_its_unordered_pairs(tmp_path):
+    units = [_pr(1, "T", files=["src/x.py"]), _pr(2, "T", deps=[1], files=["src/x.py"]),
+             _pr(3, "T", deps=[2], files=["src/x.py"]), _pr(4, "T", files=["src/x.py"])]
+    assert _shared_source(units, tmp_path) == [
+        "`src/x.py`: PRs ['1', '2', '3', '4'], a serial span of 4 PRs against a longest depends_on "
+        "chain of 3; no depends_on edge either way: PR 1-PR 4, PR 2-PR 4, PR 3-PR 4",
+    ]
+
+
+def test_the_shared_source_advisory_counts_files_and_pairs(tmp_path):
+    units = [_pr(i, "T", files=["src/x.py", "src/y.py"]) for i in (1, 2)]
+    sections = _section(1, "T") + _section(2, "T")
+    [advisory] = [a for a in _advisories(tmp_path, "".join(units), sections) if "share source" in a]
+    assert advisory.splitlines()[0].startswith("2 source files: PRs that share source run one at a time")
+    assert "1 pair with no depends_on edge either way" in advisory.splitlines()[0]
+
+
+def test_a_shared_doc_stays_out_of_the_shared_source_advisory(tmp_path):
+    """Two PRs sharing only a doc run at once: that line stays its own."""
+    units = [_pr(i, "T", files=["src/x.py"]) for i in (1, 2)] + [
+        _pr(i, "T", files=["docs/a.md"]) for i in (3, 4)
+    ]
+    sections = "".join(_section(i, "T") for i in (1, 2, 3, 4))
+    adv = _advisories(tmp_path, "".join(units), sections)
+    [shared] = [a for a in adv if "share source" in a]
+    assert "docs/a.md" not in shared
+    assert any("PR 3 and PR 4 share non-source ['docs/a.md']" in a for a in adv)
 
 
 def test_a_source_file_shared_across_independent_prs_reports_its_serial_span(tmp_path):
@@ -357,10 +414,8 @@ def test_a_source_file_shared_across_independent_prs_reports_its_serial_span(tmp
     helper; the pair lines never said that one file set the critical path."""
     units = [_pr(i, "T", files=["src/x.py"]) for i in (1, 2, 3)]
     assert _span(units, tmp_path) == [
-        "`src/x.py` is declared by 3 PRs ['1', '2', '3'] -- "
-        "run-plan runs them one at a time, a serial span of 3 PRs against a longest "
-        "depends_on chain of 1; if they belong to independent groups, move every edit of "
-        "`src/x.py` into one foundation PR the others depend_on"
+        "`src/x.py`: PRs ['1', '2', '3'], a serial span of 3 PRs against a longest depends_on "
+        "chain of 1; no depends_on edge between any two",
     ]
 
 
@@ -371,7 +426,7 @@ def test_a_shared_foundation_does_not_hide_the_serial_span(tmp_path):
         _pr(i, "T", deps=[1], files=["src/x.py"]) for i in (2, 3, 4)
     ]
     [line] = _span(units, tmp_path)
-    assert "declared by 4 PRs" in line
+    assert "PRs ['1', '2', '3', '4']" in line
     assert "a serial span of 4 PRs against a longest depends_on chain of 2" in line
 
 
@@ -384,7 +439,7 @@ def test_spans_are_listed_widest_first(tmp_path):
 
 def test_a_span_lists_its_prs_in_plan_order(tmp_path):
     units = [_pr(i, "T", files=["src/x.py"]) for i in (2, 10, 3)]
-    assert "declared by 3 PRs ['2', '10', '3']" in _span(units, tmp_path)[0]
+    assert "PRs ['2', '10', '3']" in _span(units, tmp_path)[0]
 
 
 @pytest.mark.parametrize("units", [
@@ -446,12 +501,12 @@ def test_an_edge_over_a_doc_glob_is_an_advisory(tmp_path):
 def test_a_directory_over_a_file_with_no_edge_shares_source(tmp_path):
     units = _pr(1, "First", files=["crates/x/src/"]) + _pr(2, "Second", files=["crates/x/src/main.rs"])
     adv = _advisories(tmp_path, units, _section(1, "First") + _section(2, "Second"))
-    assert any("share source ['crates/x/src/main.rs']" in a for a in adv)
+    assert any("share source" in a and "`crates/x/src/main.rs`: PRs ['1', '2']" in a for a in adv)
 
 
 @pytest.mark.parametrize(("in_tree", "expected"), [
     (True, "share non-source ['Makefile']"),  # the repository holds it as a file
-    (False, "share source ['Makefile']"),     # not there yet: may be a directory
+    (False, "`Makefile`: PRs ['1', '2']"),    # not there yet: may be a directory
 ])
 def test_a_shared_extensionless_entry_is_judged_against_the_repository(tmp_path, in_tree, expected):
     """project-d plan 05: a shared `Makefile` read as source, so two
